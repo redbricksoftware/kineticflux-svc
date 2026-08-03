@@ -16,6 +16,37 @@ export interface VerifyArgs {
   replayWindowSeconds: number;
   /** Signature header name. */
   signatureHeader: string;
+  /**
+   * Expected `aud` claim, for the token-bearing strategies (today: only
+   * `MONDAY_JWT`). `aud` is the *only* thing binding a vendor-minted bearer
+   * token to ONE endpoint, so without it a token minted for any other endpoint
+   * of the same vendor app verifies here.
+   *
+   * ENFORCED-WHEN-CONFIGURED: a non-empty string makes the audience check
+   * mandatory; `undefined`/`null`/`''` skips it (and the strategy documents the
+   * residual). It is deliberately optional rather than required because
+   * NOTHING SETS IT YET.
+   *
+   * TODO(SEC-MONDAY-AUD) — what must be plumbed to make this mandatory:
+   *   1. shared-dto: add `expectedAudience?: string | null` to
+   *      `WebhookTriggerConfig` (`src/triggers/webhookTriggerConfig.ts`) and
+   *      to `WebhookTriggerConfigDTO` (`@IsOptional() @IsString()`), defaulting
+   *      to `null` in `DEFAULT_WEBHOOK_TRIGGER_CONFIG`.
+   *   2. svc: populate it for `monday.monday_webhook_trigger` — monday puts the
+   *      registered webhook URL in `aud`, so the value is this trigger's own
+   *      ingress URL (`${PUBLIC_BASE_URL}/webhooks/${flowId}/${triggerId}`),
+   *      which is only known at Trigger-row creation time. That is
+   *      `buildConnectorWebhookExtraConfig` in
+   *      `src/triggers/services/connectorWebhookTriggers.ts` (owned elsewhere;
+   *      it needs the trigger id, which it does not currently receive) plus a
+   *      backfill for already-provisioned rows (see MED-4).
+   *   3. svc: `WebhookIngressService.ingress` passes `expectedAudience:
+   *      cfg.expectedAudience ?? null` into `signatures.verify(...)`.
+   * Until (1)-(3) land, monday tokens minted for a DIFFERENT endpoint of the
+   * same monday app are accepted. Tracked in the 2026-08-03 trigger-workstream
+   * security review, HIGH-2.
+   */
+  expectedAudience?: string | null;
   /** Time provider — injected for testability. */
   now?: () => number;
 }

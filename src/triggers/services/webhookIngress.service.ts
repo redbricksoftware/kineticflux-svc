@@ -328,6 +328,13 @@ export class WebhookIngressService {
         throw new UnauthorizedException({ error: 'unauthorized' });
       }
 
+      // TODO(SEC-MONDAY-AUD): `expectedAudience` is NOT passed — nothing
+      // persists it yet, so MondayJwtStrategy's `aud` check stays inert and a
+      // monday JWT minted for another endpoint of the same monday app is
+      // accepted here. Closing it needs `WebhookTriggerConfig.expectedAudience`
+      // in shared-dto, populated with this trigger's own ingress URL at row
+      // creation, then `expectedAudience: cfg.expectedAudience ?? null` below.
+      // Full plumbing note on `VerifyArgs.expectedAudience`.
       const verifyResult = this.signatures.verify(cfg.signatureStrategy, {
         secret,
         rawBody: args.rawBody,
