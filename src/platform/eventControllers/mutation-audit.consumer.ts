@@ -406,6 +406,29 @@ export class MutationAuditConsumer {
     });
   }
 
+  /**
+   * HIGH-1: an operator supplying a VENDOR-MINTED signing secret changes what
+   * authenticates an internet-facing endpoint, so it is audited on its own
+   * action rather than folded into `trigger.updated` — "who made this trigger
+   * start verifying, and when" must be answerable without inference.
+   *
+   * The payload is ids only; the secret never reaches the emitter, the log or
+   * this row.
+   */
+  @OnEvent('trigger.signing_secret_set')
+  async onTriggerSigningSecretSet(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'trigger.signing_secret_set',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'trigger',
+      targetResourceId: asStringOrNull(p['triggerId']),
+      metadata: { flowId: p['flowId'] ?? null },
+    });
+  }
+
   @OnEvent('trigger.deleted')
   async onTriggerDeleted(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);

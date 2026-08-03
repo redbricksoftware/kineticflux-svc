@@ -222,6 +222,32 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  describe('trigger.signing_secret_set (HIGH-1)', () => {
+    it('writes its own action — not folded into trigger.updated', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTriggerSigningSecretSet({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('trigger.signing_secret_set');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.targetResourceId).toBe(TRIGGER_ID);
+      expect(row.targetOrgId).toBe(ORG_A);
+    });
+
+    it('records ids only — no secret material reaches the audit row', () => {
+      const { consumer, auditWrite } = build();
+      return consumer.onTriggerSigningSecretSet({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID }).then(() => {
+        expect(JSON.stringify(saved(auditWrite))).not.toContain('whsec');
+        expect(saved(auditWrite).metadata).toEqual({ flowId: FLOW_ID });
+      });
+    });
+
+    it('falls back to SYSTEM sentinel when actorUserId is absent', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTriggerSigningSecretSet({ organizationId: ORG_A, triggerId: TRIGGER_ID, flowId: FLOW_ID });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+  });
+
   describe('trigger.deleted', () => {
     it('writes trigger.deleted with actorUserId from payload', async () => {
       const { consumer, auditWrite } = build();
