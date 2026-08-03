@@ -75,8 +75,19 @@ export class ZoomSignatureStrategy implements SignatureStrategy {
     // Zoom sends unix SECONDS in this header (the millisecond value in the body
     // is `event_ts`, a different field). A non-numeric value cannot be a real
     // Zoom header, so the parse stays narrow rather than accepting ISO-8601.
-    if (!/^\d{9,11}$/.test(tsRaw.trim())) return { ok: false, reason: 'SIGNATURE_INVALID' };
-    const tsMs = Number(tsRaw.trim()) * 1000;
+    //
+    // INFO-2 (2026-08-03 security review): normalise ONCE, then use `ts`
+    // everywhere. The previous code validated `tsRaw.trim()` but signed the
+    // untrimmed `tsRaw`, so the value that passed the check and the value whose
+    // bytes went into the HMAC could differ. Harmless in practice (Node's HTTP
+    // parser strips OWS, and the regex rejects any embedded non-digit) but
+    // "validate one variable, use another" is exactly the shape that becomes a
+    // bypass the moment either side is loosened. Trimmed is also the correct
+    // choice on the merits: Zoom signs the digits it sent, never the padding a
+    // proxy might add.
+    const ts = tsRaw.trim();
+    if (!/^\d{9,11}$/.test(ts)) return { ok: false, reason: 'SIGNATURE_INVALID' };
+    const tsMs = Number(ts) * 1000;
 
     // Replay window before the HMAC: cheaper, and it does not leak whether the
     // signature would have verified. Math.abs also rejects future-dated headers.
@@ -85,9 +96,9 @@ export class ZoomSignatureStrategy implements SignatureStrategy {
       return { ok: false, reason: 'REPLAY_WINDOW_EXPIRED' };
     }
 
-    // `v0:${ts}:${rawBody}` over BYTES — the raw timestamp string verbatim, since
-    // it is what Zoom signed.
-    const message = Buffer.concat([Buffer.from(`v0:${tsRaw}:`, 'utf8'), args.rawBody]);
+    // `v0:${ts}:${rawBody}` over BYTES — the SAME `ts` that was validated and
+    // replay-gated above (INFO-2), which is what Zoom signed.
+    const message = Buffer.concat([Buffer.from(`v0:${ts}:`, 'utf8'), args.rawBody]);
     const expected = `v0=${createHmac('sha256', args.secret).update(message).digest('hex')}`;
 
     return constantTimeStringEqual(expected, presented) ? { ok: true } : { ok: false, reason: 'SIGNATURE_INVALID' };

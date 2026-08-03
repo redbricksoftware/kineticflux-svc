@@ -80,6 +80,25 @@ describe('ZoomSignatureStrategy', () => {
     expect(strategy.verify(args({ headers: { 'x-zm-signature': SIG, 'x-zm-request-timestamp': ts } }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
+  // INFO-2 (2026-08-03 security review): the validated value and the signed
+  // value must be the SAME variable. Pre-fix the strategy validated
+  // `tsRaw.trim()` but signed `tsRaw`, so a header carrying OWS passed the
+  // regex and then hashed different bytes than Zoom did.
+  it.each([
+    ['leading space', ` ${TS}`],
+    ['trailing space', `${TS} `],
+    ['both', `  ${TS}  `],
+    ['tab', `\t${TS}`],
+  ])('validates and SIGNS the same normalised timestamp (%s)', (_label, padded) => {
+    expect(padded).not.toBe(TS); // fixture integrity: the padding is really there
+    expect(strategy.verify(args({ headers: { 'x-zm-signature': SIG, 'x-zm-request-timestamp': padded } }))).toEqual({ ok: true });
+  });
+
+  it('still rejects internal whitespace rather than normalising it away', () => {
+    // Only surrounding OWS is stripped; `171 7689600` is not a timestamp.
+    expect(strategy.verify(args({ headers: { 'x-zm-signature': SIG, 'x-zm-request-timestamp': '171 7689600' } }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('fails closed without throwing on a malformed signature', () => {
     let result: unknown;
     expect(() => {
