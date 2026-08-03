@@ -159,7 +159,12 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     // CONNECTOR_WEBHOOK_TRIGGER_INDEX" would red-build the whole repo for the
     // window between the two merges. The override is simply inert until the
     // pin bumps.
-    const EXPECTED_OVERRIDE_IDS = ['adp.adp_trigger', 'airtable.airtable_webhook_trigger', 'calendly.calendly_events_trigger', 'gitlab.gitlab_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'zoom.zoom_events_trigger'];
+    // ClickUp (T-B) is deliberately ABSENT: its webhook-create API never
+    // accepts a caller-supplied secret (always vendor-minted, revealed once)
+    // and svc's Trigger secret is likewise always server-minted with no
+    // intake path — two one-way generators can never share a secret, so a
+    // ClickUp trigger cannot verify under the current provisioning contract.
+    const EXPECTED_OVERRIDE_IDS = ['adp.adp_trigger', 'airtable.airtable_webhook_trigger', 'calendly.calendly_events_trigger', 'gitlab.gitlab_webhook_trigger', 'jira.jira_webhook_trigger', 'linear.linear_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'typeform.typeform_webhook_trigger', 'zoom.zoom_events_trigger'];
 
     it('carries exactly the vendors whose native scheme the default cannot express', () => {
       expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()].sort()).toEqual([...EXPECTED_OVERRIDE_IDS].sort());
@@ -210,24 +215,6 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       // Absent, not `undefined` — the persisted config must stay byte-identical
       // to what a default-scheme trigger produces.
       expect(Object.keys(cfg)).not.toContain('replayWindowSeconds');
-    it('carries exactly the vendors whose native scheme diverges from the default (ADP + T-B: jira)', () => {
-    it('carries exactly the vendors whose native scheme diverges from the default (ADP + T-B: jira, typeform)', () => {
-    it('carries exactly the vendors whose native scheme diverges from the default (ADP + T-B: jira, linear, typeform)', () => {
-      // NOTE: this is a known contention point — sibling trigger batches
-      // (T-A, T-C) add their own entries to the same map in parallel worktrees.
-      // A failure here after a rebase most likely means another batch landed
-      // first; update the expected list rather than reverting their entries.
-      //
-      // ClickUp (T-B) is deliberately ABSENT: ClickUp's webhook-create API
-      // never accepts a caller-supplied secret (always vendor-generated,
-      // returned once in the create response), and svc's Trigger signing
-      // secret is likewise always server-generated with no accept-a-custom-
-      // value path (CreateTriggerDTO: "generated server-side... same contract
-      // as langflow's per-flow API key reveal"). Two one-way generators can
-      // never agree on a shared secret, so ClickUp's webhook trigger cannot
-      // verify under this platform's contract — skipped, not shipped. See the
-      // T-B batch report for the runner-side finding.
-      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger', 'jira.jira_webhook_trigger', 'linear.linear_webhook_trigger', 'typeform.typeform_webhook_trigger']);
     });
 
     it('the default scheme matches the generic requireSignature=true toggle', () => {

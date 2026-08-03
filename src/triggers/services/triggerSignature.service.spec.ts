@@ -19,6 +19,8 @@ describe('TriggerSignatureService', () => {
   const svc = new TriggerSignatureService(
     new ApiKeyStrategy(),
     new HmacSha256Strategy(),
+    new HmacSha256Base64Strategy(),
+    new HmacSha256HexStrategy(),
     new AdpSharedSecretStrategy(),
     new NoneStrategy(),
     new AirtableHmacSha256Strategy(),
@@ -27,10 +29,6 @@ describe('TriggerSignatureService', () => {
     new ShopifyHmacStrategy(),
     new CalendlySignatureStrategy(),
     new ZoomSignatureStrategy(),
-    new HmacSha256Base64Strategy(),
-    new HmacSha256HexStrategy(),
-    new AdpSharedSecretStrategy(),
-    new NoneStrategy(),
   );
   const baseArgs = {
     secret: 'x',
@@ -79,6 +77,9 @@ describe('TriggerSignatureService', () => {
       signatureHeader: 'Authorization',
       headers: { authorization: 'not-a-jwt' },
     });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('routes HMAC_SHA256_BASE64 to HmacSha256Base64Strategy', () => {
     const result = svc.verify(SignatureStrategyENUM.HMAC_SHA256_BASE64, baseArgs);
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });

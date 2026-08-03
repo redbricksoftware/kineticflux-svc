@@ -196,6 +196,7 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       timestampHeader: 'x-zm-request-timestamp',
     },
   ],
+  [
     'jira.jira_webhook_trigger',
     {
       // Jira Cloud admin-registered webhooks (System > WebHooks, secret added
