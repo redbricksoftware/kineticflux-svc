@@ -25,7 +25,89 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   // with typed inputs — no scheduler/webhook. MANUAL is the on-demand kind (mirrors
   // generic.manual_trigger). Needed so list_triggers/add_trigger/generate_flow can place it.
   'generic.flow_input_trigger': TriggerKindENUM.MANUAL,
+
+  // ── Pre-T6, caught BY T6's drift test (see trigger-catalog.spec.ts) ──────
+  // These two shipped in runner (with `webhookSignature: true`, full
+  // svc-side HMAC verification, and complete aiSystemPromptNotes — no known
+  // gaps of any kind) BEFORE the T-A/T-B/T-C batches below, but were never
+  // added here. The drift test added for T6 is a general sweep, not scoped
+  // to the 11 new triggers — it immediately flagged these two as the exact
+  // silent-omission failure mode T6 exists to close, so they are fixed
+  // alongside rather than left broken with a dishonest "documented
+  // exclusion" (neither has any functional gap to document).
+  'github.github_webhook_trigger': TriggerKindENUM.WEBHOOK,
+  'zendesk.zendesk_events_trigger': TriggerKindENUM.WEBHOOK,
+
+  // ── T6: trigger batches T-A/T-B/T-C (runner pin 6c378d1a) ────────────────
+  // All 11 carry `webhookSignature: true` in their runner manifest and are
+  // fully wired svc-side (connectorWebhookTriggers.ts signature overrides +
+  // Trigger-row provisioning) — but that wiring is independent of THIS
+  // catalog. Without an entry here, list_triggers/add_trigger/generate_flow
+  // silently never offer the trigger (SILENT failure mode — no error, no
+  // log, Assist just falls back to a generic webhook). 9 of the 11 are
+  // added below; 2 (monday, zoom) are DELIBERATELY EXCLUDED — see the
+  // `EXCLUDED FROM CATALOG` block beneath this map for why. See
+  // trigger-catalog.spec.ts's drift test: it fails the build if a future
+  // webhookSignature-flagged manifest lands without either a catalog entry
+  // or an addition to that test's documented-exclusions list.
+  'stripe.stripe_events_trigger': TriggerKindENUM.WEBHOOK,
+  'shopify.shopify_events_trigger': TriggerKindENUM.WEBHOOK,
+  'calendly.calendly_events_trigger': TriggerKindENUM.WEBHOOK,
+  'jira.jira_webhook_trigger': TriggerKindENUM.WEBHOOK,
+  'typeform.typeform_webhook_trigger': TriggerKindENUM.WEBHOOK,
+  'linear.linear_webhook_trigger': TriggerKindENUM.WEBHOOK,
+  'airtable.airtable_webhook_trigger': TriggerKindENUM.WEBHOOK,
+  'notion.notion_webhook_trigger': TriggerKindENUM.WEBHOOK,
+  'gitlab.gitlab_webhook_trigger': TriggerKindENUM.WEBHOOK,
 };
+
+// ── EXCLUDED FROM CATALOG (documented, tested — see trigger-catalog.spec.ts) ──
+//
+// This map has no per-entry caveat/disabled field — it is a bare
+// componentId → kind lookup, and every list_triggers/add_trigger result for
+// an id present here reads as "fully supported" to both the LLM and the
+// end user. Offering a trigger through Assist that cannot actually deliver
+// verified events is worse than omitting it (the user believes the flow is
+// armed when it silently never fires), so a trigger with an unresolved
+// end-to-end delivery gap is EXCLUDED rather than added with a caveat this
+// map cannot express.
+//
+//   - monday.monday_webhook_trigger: TWO independent, complete blockers.
+//     (1) monday's `create_webhook` mutation refuses to create the
+//     subscription at all unless the target URL echoes a one-time
+//     `{"challenge": "<token>"}` body; svc's generic ingress always returns
+//     a fixed 202 envelope and structurally cannot answer it, so the
+//     subscription can never be created through kineticflux today. (2) Even
+//     past that, monday only sends the JWT this trigger's signature
+//     strategy verifies (MONDAY_JWT) for webhooks created via an app/OAuth
+//     token — NOT the personal-API-token credential kineticflux currently
+//     issues — so a hand-created subscription would still never verify.
+//     See monday-webhook.trigger.ts's module doc comment (runner) for the
+//     full write-up; its own aiSystemPromptNotes already tells a caller
+//     "do not use today if you need this to work end-to-end without
+//     engineering follow-up."
+//
+//   - zoom.zoom_events_trigger: Zoom's marketplace "Validate" step (which
+//     some app types require to pass before they can publish/activate)
+//     POSTs an `endpoint.url_validation` challenge and requires an echoed
+//     `{plainToken, encryptedToken}` body within 3s; svc's generic ingress
+//     cannot produce that response, so validation fails for any app type
+//     that gates on it. Unlike monday, event delivery + signature
+//     verification (ZOOM_V0) DO work today for app types that don't gate
+//     publish on the Validate click — but (a) this map has no field to
+//     surface that nuance to the LLM/user, and (b) zoom's own
+//     aiSystemPromptNotes does NOT mention the gap either (unlike monday's),
+//     so there is no warning anywhere in the Assist path. Offering it here
+//     risks Assist arming a flow the user believes is live but that never
+//     receives an event. Revisit once the generic ingress gets a
+//     response-shaping seam (same architecture decision needed for
+//     monday's challenge-echo) or zoom's aiSystemPromptNotes is amended to
+//     carry the caveat explicitly.
+//
+// Both are tracked by trigger-catalog.spec.ts's drift test — if either
+// ships a fix that closes the gap, remove it from that test's
+// DOCUMENTED_EXCLUSIONS set (which will make the test fail until a real
+// entry is added above), not just from this comment.
 
 export const TRIGGER_COMPONENT_IDS: readonly string[] = Object.keys(TRIGGER_KIND_BY_COMPONENT_ID);
 

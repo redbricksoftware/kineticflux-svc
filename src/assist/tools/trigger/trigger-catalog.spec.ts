@@ -1,3 +1,4 @@
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { TRIGGER_KIND_BY_COMPONENT_ID, TRIGGER_COMPONENT_IDS, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
 
 describe('trigger-catalog', () => {
@@ -34,5 +35,88 @@ describe('trigger-catalog', () => {
     expect(TRIGGER_KIND_BY_COMPONENT_ID['generic.flow_input_trigger']).toBe('MANUAL');
     expect(isTriggerComponentId('generic.flow_input_trigger')).toBe(true);
     expect(TRIGGER_COMPONENT_IDS).toContain('generic.flow_input_trigger');
+  });
+});
+
+// ─── Drift guard: catalog vs. pinned-runner webhookSignature manifests ─────
+//
+// T6 (2026-08-03): registering 11 new webhook triggers by hand in this file
+// was a SILENT failure mode when skipped — no error anywhere, Assist just
+// never offered the trigger. This test makes the omission LOUD: every
+// manifest in the pinned runner that carries `webhookSignature: true`
+// (svc's OWN signal for "this is a connector-scoped webhook trigger that
+// needs signing-secret provisioning", already relied on by
+// `connectorWebhookTriggers.ts`'s `buildConnectorWebhookTriggerIndex`) must
+// either have a `TRIGGER_KIND_BY_COMPONENT_ID` entry OR appear in
+// `DOCUMENTED_EXCLUSIONS` below with a reason. A future trigger batch that
+// lands a manifest but forgets this file now fails CI instead of shipping
+// a silently-incomplete Assist catalog.
+describe('trigger-catalog vs. pinned-runner manifest drift', () => {
+  /** Minimal manifest shape the drift check actually reads. */
+  type ManifestLike = { componentId: string; webhookSignature?: boolean };
+
+  // Kept in sync with the "EXCLUDED FROM CATALOG" comment block in
+  // trigger-catalog.ts — see that block for the full reasoning on each
+  // entry. If a fix lands that closes one of these gaps (e.g. the generic
+  // ingress gets a response-shaping seam for challenge/validation echoes),
+  // remove it from BOTH places and add a real TRIGGER_KIND_BY_COMPONENT_ID
+  // entry — do not just delete it from here, which would silently disable
+  // the drift guard's coverage of that id without re-enabling the trigger.
+  const DOCUMENTED_EXCLUSIONS: ReadonlySet<string> = new Set<string>([
+    // monday's create_webhook subscription can never be created through
+    // kineticflux (challenge-echo unanswerable) AND its JWT signature never
+    // fires under our current (personal-API-token) credential shape — two
+    // independent complete blockers.
+    'monday.monday_webhook_trigger',
+    // zoom's marketplace "Validate" step is unanswerable by the generic
+    // ingress for app types that gate publish on it, and neither this
+    // catalog nor zoom's own aiSystemPromptNotes can surface that caveat to
+    // the LLM/user today — excluded rather than offered with no warning.
+    'zoom.zoom_events_trigger',
+  ]);
+
+  const flaggedComponentIds = (): string[] =>
+    (ALL_MANIFESTS as ReadonlyArray<ManifestLike>)
+      .filter((m) => m.webhookSignature === true)
+      .map((m) => m.componentId)
+      // generic.webhook_trigger is signature-flagged but is the bare
+      // fallback webhook, not a connector-vendor trigger — it already has
+      // its own catalog entry (WEBHOOK_TRIGGER_COMPONENT_ID) via a
+      // different code path and is intentionally not part of this sweep.
+      .filter((id) => id !== WEBHOOK_TRIGGER_COMPONENT_ID);
+
+  it('every webhookSignature manifest has a catalog entry or a documented exclusion', () => {
+    const missing = flaggedComponentIds().filter((id) => !isTriggerComponentId(id) && !DOCUMENTED_EXCLUSIONS.has(id));
+    expect(missing).toEqual([]);
+  });
+
+  it('the documented exclusions are still real (flagged in the pinned runner, still absent from the catalog)', () => {
+    const flagged = new Set(flaggedComponentIds());
+    for (const id of DOCUMENTED_EXCLUSIONS) {
+      // Stale-exclusion guard: if a manifest is renamed/removed, catches the
+      // exclusion entry pointing at nothing.
+      expect(flagged.has(id)).toBe(true);
+      // If this ever becomes a real catalog entry, the exclusion list must
+      // be updated too (see the comment above) rather than left stale.
+      expect(isTriggerComponentId(id)).toBe(false);
+    }
+  });
+
+  it('sanity: the T6 batch is actually present in the pinned runner (catches a stale runner pin)', () => {
+    const flagged = new Set(flaggedComponentIds());
+    for (const id of [
+      'stripe.stripe_events_trigger',
+      'shopify.shopify_events_trigger',
+      'calendly.calendly_events_trigger',
+      'jira.jira_webhook_trigger',
+      'typeform.typeform_webhook_trigger',
+      'linear.linear_webhook_trigger',
+      'airtable.airtable_webhook_trigger',
+      'notion.notion_webhook_trigger',
+      'gitlab.gitlab_webhook_trigger',
+    ]) {
+      expect(flagged.has(id)).toBe(true);
+      expect(isTriggerComponentId(id)).toBe(true);
+    }
   });
 });
