@@ -182,10 +182,14 @@ describe('WebhookDeliveryProcessor', () => {
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(
       expect.objectContaining({
         result: WebhookDeliveryResultENUM.ACCEPTED,
-        sigHeader: 'sha256=…',
+        // `sha256=<algorithm label>` + `…` + an 8-hex-char non-reversible
+        // correlation fingerprint (MED-1); the digest itself never lands here.
+        sigHeader: expect.stringMatching(/^sha256=…[0-9a-f]{8}$/) as unknown as string,
         direction: 'outbound',
       }),
     );
+    const saved = mockDeliveryRepo.save.mock.calls.find(([row]: [Record<string, unknown>]) => row['result'] === WebhookDeliveryResultENUM.ACCEPTED)?.[0] as Record<string, unknown>;
+    expect(saved['sigHeader']).not.toContain('deadbeef');
   });
 
   it('records latencyMs as a number (not null) on successful delivery', async () => {
