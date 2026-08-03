@@ -211,6 +211,20 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     },
   ],
   [
+    'linear.linear_webhook_trigger',
+    {
+      // Linear `Linear-Signature`: hex HMAC-SHA256 of the raw body, no
+      // prefix, no timestamp mixed into the signed payload (linear.app/
+      // developers/webhooks, verified 2026-08-02; Linear separately sends
+      // `Linear-Timestamp` for a client-side replay check, but does not
+      // include it in the signed payload, so timestampHeader stays null
+      // here rather than changing what bytes are signed).
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_HEX,
+      signatureHeader: 'Linear-Signature',
+      timestampHeader: null,
+    },
+  ],
+  [
     'typeform.typeform_webhook_trigger',
     {
       // Typeform `Typeform-Signature`: `sha256=<base64 hmacSha256(rawBody)>`,

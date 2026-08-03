@@ -212,12 +212,22 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       expect(Object.keys(cfg)).not.toContain('replayWindowSeconds');
     it('carries exactly the vendors whose native scheme diverges from the default (ADP + T-B: jira)', () => {
     it('carries exactly the vendors whose native scheme diverges from the default (ADP + T-B: jira, typeform)', () => {
+    it('carries exactly the vendors whose native scheme diverges from the default (ADP + T-B: jira, linear, typeform)', () => {
       // NOTE: this is a known contention point — sibling trigger batches
-      // (T-A, T-C) add their own entries to the same map in parallel worktrees,
-      // and T-B's own remaining vendor (linear) lands in a follow-up commit.
-      // A failure here after a rebase most likely means another batch/commit
-      // landed first; update the expected list rather than reverting entries.
-      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger', 'jira.jira_webhook_trigger', 'typeform.typeform_webhook_trigger']);
+      // (T-A, T-C) add their own entries to the same map in parallel worktrees.
+      // A failure here after a rebase most likely means another batch landed
+      // first; update the expected list rather than reverting their entries.
+      //
+      // ClickUp (T-B) is deliberately ABSENT: ClickUp's webhook-create API
+      // never accepts a caller-supplied secret (always vendor-generated,
+      // returned once in the create response), and svc's Trigger signing
+      // secret is likewise always server-generated with no accept-a-custom-
+      // value path (CreateTriggerDTO: "generated server-side... same contract
+      // as langflow's per-flow API key reveal"). Two one-way generators can
+      // never agree on a shared secret, so ClickUp's webhook trigger cannot
+      // verify under this platform's contract — skipped, not shipped. See the
+      // T-B batch report for the runner-side finding.
+      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger', 'jira.jira_webhook_trigger', 'linear.linear_webhook_trigger', 'typeform.typeform_webhook_trigger']);
     });
 
     it('the default scheme matches the generic requireSignature=true toggle', () => {
