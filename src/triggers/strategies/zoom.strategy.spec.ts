@@ -107,7 +107,22 @@ describe('ZoomSignatureStrategy', () => {
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
-  it('rejects an empty secret (misconfiguration must never verify)', () => {
+  // ── Empty-secret structural guard (INFO-1) ──────────────────────────────
+  // The assertion this replaced held for any wrong secret. The load-bearing
+  // question is whether a signature genuinely computed UNDER the empty secret
+  // verifies — pre-guard, it did.
+
+  it.each([
+    ['empty', ''],
+    ['whitespace-only', '   '],
+  ])('rejects a signature validly computed under a %s secret', (_label, emptySecret) => {
+    const { createHmac } = jest.requireActual<typeof import('node:crypto')>('node:crypto');
+    const forgedSig = `v0=${createHmac('sha256', emptySecret).update(`v0:${TS}:${BODY}`).digest('hex')}`;
+    expect(forgedSig).not.toBe(SIG); // fixture integrity
+    expect(strategy.verify(args({ secret: emptySecret, headers: { 'x-zm-signature': forgedSig, 'x-zm-request-timestamp': TS } }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('rejects an empty secret against the real-secret fixture too', () => {
     expect(strategy.verify(args({ secret: '' }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 

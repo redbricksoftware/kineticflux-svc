@@ -55,3 +55,36 @@ export interface SignatureStrategy {
   readonly id: SignatureStrategyENUM;
   verify(args: VerifyArgs): VerifyResult;
 }
+
+/**
+ * Structural empty-secret guard — every secret-consuming strategy calls this
+ * FIRST (INFO-1, 2026-08-03 trigger-workstream security review).
+ *
+ * WHY THIS EXISTS AS A REAL GUARD AND NOT JUST A TEST
+ * --------------------------------------------------
+ * Several strategy specs carried a "rejects an empty secret" case that only
+ * asserted a fixture signature (minted under the REAL secret) fails to verify
+ * when `secret: ''`. That is true of any wrong secret and proved nothing about
+ * empty ones. What the specs implied — that an empty secret can never verify —
+ * was NOT true of the implementations:
+ *
+ *   - every HMAC strategy happily keys `createHmac('sha256', '')`, so a caller
+ *     who knows the stored secret is empty can compute a signature that
+ *     verifies;
+ *   - `AdpSharedSecretStrategy`'s bearer arm was worse — `Authorization:
+ *     "Bearer "` yields an empty token, and `constantTimeStringEqual('', '')`
+ *     is `true`, i.e. an outright bypass.
+ *
+ * `WebhookIngressService` does reject an unresolvable/empty secret before
+ * `verify()` is ever reached, and that remains the primary control. This is
+ * defense in depth at the class boundary: these strategies are public,
+ * independently constructible verifiers, and "an empty secret authenticates
+ * nobody" should hold at the class, not only at today's one caller.
+ *
+ * Whitespace-only counts as empty: no vendor mints such a secret, and it is
+ * the same misconfiguration wearing a different mask. The check trims only for
+ * the DECISION — the secret itself is always used verbatim.
+ */
+export function hasNoUsableSecret(args: VerifyArgs): boolean {
+  return typeof args.secret !== 'string' || args.secret.trim().length === 0;
+}

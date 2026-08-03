@@ -23,6 +23,25 @@ describe('HmacSha256Strategy', () => {
     expect(result).toEqual({ ok: true });
   });
 
+  // ── Empty-secret structural guard (INFO-1) ────────────────────────────
+
+  it.each([
+    ['empty', ''],
+    ['whitespace-only', '   '],
+  ])('rejects a signature validly computed under a %s secret', (_label, emptySecret) => {
+    const forged = signHmacSha256({ secret: emptySecret, body });
+    expect(forged).not.toBe(signFor(body)); // fixture integrity
+    const result = strategy.verify({
+      secret: emptySecret,
+      rawBody: body,
+      headers: { 'x-kf-signature': forged },
+      timestampHeader: null,
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Kf-Signature',
+    });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('rejects body-only signature when sig is wrong', () => {
     const result = strategy.verify({
       secret,

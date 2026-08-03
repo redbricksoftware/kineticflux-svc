@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { ShopifyHmacStrategy } from './shopify.strategy.js';
 
@@ -85,7 +86,23 @@ describe('ShopifyHmacStrategy', () => {
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
-  it('rejects an empty secret (misconfiguration must never verify)', () => {
+  // ── Empty-secret structural guard (INFO-1) ──────────────────────────────
+  // The assertion this replaced (`args({ secret: '' })` against the REAL
+  // fixture signature) held for any wrong secret and proved nothing about
+  // empty ones. The load-bearing question is whether a signature genuinely
+  // computed UNDER the empty secret verifies — pre-guard, it did.
+
+  it.each([
+    ['empty', ''],
+    ['whitespace-only', '   '],
+  ])('rejects a signature validly computed under a %s secret', (_label, emptySecret) => {
+    const forgedSig = createHmac('sha256', emptySecret).update(BODY).digest('base64');
+    // Fixture integrity: this really is the digest the strategy would compute.
+    expect(forgedSig).not.toBe(SIG_B64);
+    expect(strategy.verify(args({ secret: emptySecret, headers: { 'x-shopify-hmac-sha256': forgedSig } }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('rejects an empty secret against the real-secret fixture too', () => {
     expect(strategy.verify(args({ secret: '' }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 

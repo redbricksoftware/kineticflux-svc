@@ -197,6 +197,25 @@ describe('MondayJwtStrategy', () => {
     });
   });
 
+  // ── Empty-secret structural guard (INFO-1) ────────────────────────────────
+
+  it.each([
+    ['empty', ''],
+    ['whitespace-only', '   '],
+  ])('rejects a JWT validly signed with a %s secret', (_label, emptySecret) => {
+    // `jwt.sign` refuses an empty key, so the token is assembled by hand —
+    // which is exactly what an attacker aware of the misconfiguration would do.
+    // node's HMAC accepts a zero-length key, so pre-guard this token verified.
+    const { createHmac } = jest.requireActual<typeof import('node:crypto')>('node:crypto');
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const claims = Buffer.from(JSON.stringify({ accountId: 1, iat: NOW_S, exp: NOW_S + 60 })).toString('base64url');
+    const signingInput = `${header}.${claims}`;
+    const mac = createHmac('sha256', emptySecret).update(signingInput).digest('base64url');
+    const forged = `${signingInput}.${mac}`;
+
+    expect(strategy.verify(args({ secret: emptySecret, headers: { authorization: forged } }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('does not read the body — the JWT authenticates the SENDER, not the payload', () => {
     // Documents the weaker property in an executable form: the same token
     // verifies against an attacker-chosen body. This is NOT a bug to "fix"

@@ -35,16 +35,30 @@ describe('ApiKeyStrategy', () => {
     });
   });
 
+  // ── Empty-secret structural guard (INFO-1) ──────────────────────────────
+
   it('rejects when the secret is empty even if the header value matches', () => {
-    // Empty secrets would otherwise constant-time-compare equal to an empty
-    // header, which is an auth-bypass shape. The "missing header" guard
-    // handles the most common case; an empty stored secret indicates a
-    // misconfigured trigger row.
+    // `!presented` already covers an empty header value; this pins that the
+    // empty STORED secret is itself rejected.
     expect(
       strategy.verify({
         ...baseArgs,
         secret: '',
         headers: { 'x-api-key': '' },
+      }),
+    ).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('rejects a whitespace-only secret matched by a whitespace-only header', () => {
+    // The load-bearing case the old test missed: ' ' is truthy, so `!presented`
+    // does NOT fire, and `constantTimeStringEqual(' ', ' ')` is TRUE. Pre-guard
+    // this returned {ok:true} — a misconfigured trigger row authenticating an
+    // attacker who sends a single space.
+    expect(
+      strategy.verify({
+        ...baseArgs,
+        secret: ' ',
+        headers: { 'x-api-key': ' ' },
       }),
     ).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });

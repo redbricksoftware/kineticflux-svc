@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { MAX_TOLERANCE_SECONDS } from './tsV1Hmac.strategy.js';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
+import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 
 /** Pinned algorithm — see verifyAccessToken.ts for why this must never be caller-controlled. */
 const MONDAY_JWT_ALGORITHM = 'HS256' as const;
@@ -70,6 +70,11 @@ export class MondayJwtStrategy implements SignatureStrategy {
   readonly id = SignatureStrategyENUM.MONDAY_JWT;
 
   verify(args: VerifyArgs): VerifyResult {
+    // INFO-1: an empty/whitespace-only secret is a misconfiguration, never a
+    // credential — reject structurally before any compare. See
+    // `hasNoUsableSecret`.
+    if (hasNoUsableSecret(args)) return { ok: false, reason: 'SIGNATURE_INVALID' };
+
     const raw = args.headers[args.signatureHeader.toLowerCase()];
     if (!raw) return { ok: false, reason: 'SIGNATURE_INVALID' };
 

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { CalendlySignatureStrategy } from './calendly.strategy.js';
 import { StripeSignatureStrategy } from './stripe.strategy.js';
@@ -104,6 +105,24 @@ describe('StripeSignatureStrategy', () => {
   it('rejects a tampered body (same signature, one byte changed)', () => {
     const tampered = stripe.verify(stripeArgs({ rawBody: Buffer.from(STRIPE_BODY.replace('charge.succeeded', 'charge.refunded'), 'utf8') }));
     expect(tampered).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  // ── Empty-secret structural guard (INFO-1) ──────────────────────────────
+  // Shared by both concrete strategies via TsV1HmacStrategy.verify.
+
+  it.each([
+    ['empty', ''],
+    ['whitespace-only', '   '],
+  ])('rejects a v1 signature validly computed under a %s secret', (_label, emptySecret) => {
+    const forged = createHmac('sha256', emptySecret).update(`${TS}.${STRIPE_BODY}`).digest('hex');
+    expect(forged).not.toBe(STRIPE_SIG); // fixture integrity
+    expect(stripe.verify(stripeArgs({ secret: emptySecret, headers: { 'stripe-signature': `t=${TS},v1=${forged}` } }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('rejects an empty secret BEFORE the replay-window gate (misconfiguration, not staleness)', () => {
+    // Ordering matters for the audit log: an unresolvable secret must read as
+    // SIGNATURE_INVALID, not REPLAY_WINDOW_EXPIRED.
+    expect(stripe.verify(stripeArgs({ secret: '', now: () => TS_MS + 999_000 }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
   it('rejects a wrong signing secret', () => {
@@ -275,6 +294,12 @@ describe('CalendlySignatureStrategy', () => {
     } finally {
       delete process.env['KF_CALENDLY_WEBHOOK_TOLERANCE_SECONDS'];
     }
+  });
+
+  it('inherits the empty-secret structural guard (INFO-1)', () => {
+    const forged = createHmac('sha256', '').update(`${TS}.${CALENDLY_BODY}`).digest('hex');
+    expect(forged).not.toBe(CALENDLY_SIG); // fixture integrity
+    expect(calendly.verify(calendlyArgs({ secret: '', headers: { 'calendly-webhook-signature': `t=${TS},v1=${forged}` } }))).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
   it('does not accept a Stripe-signed payload (different key, same grammar)', () => {

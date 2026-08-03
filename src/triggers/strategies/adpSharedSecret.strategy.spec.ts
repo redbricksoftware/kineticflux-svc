@@ -20,6 +20,42 @@ describe('AdpSharedSecretStrategy', () => {
     expect(result.ok).toBe(true);
   });
 
+  // ── Empty-secret structural guard (INFO-1) ────────────────────────────
+  // The sharpest case in the whole strategy set: `Authorization: "Bearer "`
+  // slices to an EMPTY token, and `constantTimeStringEqual('', '')` is TRUE.
+  // Pre-guard this returned {ok:true} — an outright authentication bypass on a
+  // trigger row whose secret failed to resolve.
+
+  it.each([
+    ['empty secret + bare "Bearer "', '', 'Bearer '],
+    ['empty secret + "Bearer" with trailing whitespace', '', 'Bearer    '],
+    ['whitespace-only secret + matching bearer token', '   ', 'Bearer    '],
+  ])('rejects %s', (_label, emptySecret, authHeader) => {
+    const result = strategy.verify({
+      secret: emptySecret,
+      rawBody: body,
+      headers: { authorization: authHeader },
+      timestampHeader: null,
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Adp-Signature',
+    });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('rejects an HMAC validly computed under an empty secret', () => {
+    const forged = signHmacSha256({ secret: '', body });
+    expect(forged).not.toBe(signHmacSha256({ secret, body })); // fixture integrity
+    const result = strategy.verify({
+      secret: '',
+      rawBody: body,
+      headers: { 'x-adp-signature': forged },
+      timestampHeader: null,
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Adp-Signature',
+    });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('rejects a Bearer token that does not match', () => {
     const result = strategy.verify({
       secret,

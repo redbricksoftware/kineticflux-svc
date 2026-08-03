@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
+import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 
 /**
  * Shopify webhook signature verification.
@@ -40,6 +40,11 @@ export class ShopifyHmacStrategy implements SignatureStrategy {
   readonly id = SignatureStrategyENUM.SHOPIFY_HMAC;
 
   verify(args: VerifyArgs): VerifyResult {
+    // INFO-1: an empty/whitespace-only secret is a misconfiguration, never a
+    // credential — reject structurally before any compare. See
+    // `hasNoUsableSecret`.
+    if (hasNoUsableSecret(args)) return { ok: false, reason: 'SIGNATURE_INVALID' };
+
     const presented = args.headers[args.signatureHeader.toLowerCase()];
     if (!presented) return { ok: false, reason: 'SIGNATURE_INVALID' };
 

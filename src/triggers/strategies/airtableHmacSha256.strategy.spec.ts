@@ -94,6 +94,27 @@ describe('AirtableHmacSha256Strategy', () => {
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
+  // ── Empty-secret structural guard (INFO-1) ────────────────────────────
+
+  it.each([
+    ['empty', ''],
+    ['whitespace-only', '   '],
+  ])('rejects a signature validly computed under a %s macSecretBase64', (_label, emptySecret) => {
+    // `Buffer.from('', 'base64')` is a zero-length key, which node's HMAC
+    // accepts — so pre-guard this digest verified.
+    const forged = `hmac-sha256=${createHmac('sha256', Buffer.from(emptySecret, 'base64')).update(body).digest('hex')}`;
+    expect(forged).not.toBe(sign(body)); // fixture integrity
+    const result = strategy.verify({
+      secret: emptySecret,
+      rawBody: body,
+      headers: { 'x-airtable-content-mac': forged },
+      timestampHeader: null,
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Airtable-Content-MAC',
+    });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('exposes the AIRTABLE_HMAC_SHA256 strategy id', () => {
     expect(strategy.id).toBe('AIRTABLE_HMAC_SHA256');
   });

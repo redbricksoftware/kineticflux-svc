@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { parseWebhookTimestamp } from '@kineticflux/shared-dto/network';
 import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
+import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 
 /**
  * Generic HMAC-SHA256 verifier, hex-encoded, NO prefix.
@@ -43,6 +43,11 @@ export class HmacSha256HexStrategy implements SignatureStrategy {
   readonly id = SignatureStrategyENUM.HMAC_SHA256_HEX;
 
   verify(args: VerifyArgs): VerifyResult {
+    // INFO-1: an empty/whitespace-only secret is a misconfiguration, never a
+    // credential — reject structurally before any compare. See
+    // `hasNoUsableSecret`.
+    if (hasNoUsableSecret(args)) return { ok: false, reason: 'SIGNATURE_INVALID' };
+
     const now = args.now ?? Date.now;
     const sig = args.headers[args.signatureHeader.toLowerCase()];
 

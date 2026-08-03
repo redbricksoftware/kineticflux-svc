@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
+import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 
 /**
  * Shared implementation of the `t=<unix-seconds>,v1=<hex>` webhook signature
@@ -110,6 +110,11 @@ export abstract class TsV1HmacStrategy implements SignatureStrategy {
   protected abstract readonly toleranceEnvVar: string;
 
   verify(args: VerifyArgs): VerifyResult {
+    // INFO-1: an empty/whitespace-only secret is a misconfiguration, never a
+    // credential — reject structurally before any compare. See
+    // `hasNoUsableSecret`.
+    if (hasNoUsableSecret(args)) return { ok: false, reason: 'SIGNATURE_INVALID' };
+
     const now = args.now ?? Date.now;
     const parsed = parseTsV1Header(args.headers[args.signatureHeader.toLowerCase()]);
 

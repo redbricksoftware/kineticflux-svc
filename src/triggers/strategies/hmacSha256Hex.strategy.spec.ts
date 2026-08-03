@@ -36,6 +36,25 @@ describe('HmacSha256HexStrategy', () => {
     expect(result).toEqual({ ok: true });
   });
 
+  // ── Empty-secret structural guard (INFO-1) ────────────────────────────
+
+  it.each([
+    ['empty', ''],
+    ['whitespace-only', '   '],
+  ])('rejects a signature validly computed under a %s secret', (_label, emptySecret) => {
+    const forged = createHmac('sha256', emptySecret).update(body).digest('hex');
+    expect(forged).not.toBe(signFor(body)); // fixture integrity
+    const result = strategy.verify({
+      secret: emptySecret,
+      rawBody: body,
+      headers: { 'linear-signature': forged },
+      timestampHeader: null,
+      replayWindowSeconds: 300,
+      signatureHeader: 'Linear-Signature',
+    });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('rejects a wrong signature', () => {
     const result = strategy.verify({
       secret,

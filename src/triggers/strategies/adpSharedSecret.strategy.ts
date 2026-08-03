@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { parseWebhookTimestamp } from '@kineticflux/shared-dto/network';
 import { constantTimeStringEqual, verifyHmacSignature } from '@kineticflux/runner/crypto';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
+import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 
 /**
  * ADP signature strategy. Accepts ONE of two paths:
@@ -25,6 +25,11 @@ export class AdpSharedSecretStrategy implements SignatureStrategy {
   readonly id = SignatureStrategyENUM.ADP_SHARED_SECRET;
 
   verify(args: VerifyArgs): VerifyResult {
+    // INFO-1: an empty/whitespace-only secret is a misconfiguration, never a
+    // credential — reject structurally before any compare. See
+    // `hasNoUsableSecret`.
+    if (hasNoUsableSecret(args)) return { ok: false, reason: 'SIGNATURE_INVALID' };
+
     const now = args.now ?? Date.now;
 
     // ── Replay-window check (when timestampHeader is configured) ──────────

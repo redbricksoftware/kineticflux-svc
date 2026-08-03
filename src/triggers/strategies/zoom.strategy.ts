@@ -4,7 +4,7 @@ import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { MAX_TOLERANCE_SECONDS } from './tsV1Hmac.strategy.js';
-import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
+import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from './signatureStrategy.js';
 
 /**
  * Zoom webhook signature verification.
@@ -61,6 +61,11 @@ export class ZoomSignatureStrategy implements SignatureStrategy {
   private readonly toleranceEnvVar = 'KF_ZOOM_WEBHOOK_TOLERANCE_SECONDS';
 
   verify(args: VerifyArgs): VerifyResult {
+    // INFO-1: an empty/whitespace-only secret is a misconfiguration, never a
+    // credential — reject structurally before any compare. See
+    // `hasNoUsableSecret`.
+    if (hasNoUsableSecret(args)) return { ok: false, reason: 'SIGNATURE_INVALID' };
+
     const now = args.now ?? Date.now;
 
     const presented = args.headers[args.signatureHeader.toLowerCase()];
