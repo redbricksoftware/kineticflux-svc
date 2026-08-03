@@ -24,8 +24,11 @@ interface ConflictBody {
   updatedAt: string | null;
 }
 
+// `type: 'component'` + a real `componentId` is what validateGraphStructure
+// accepts — a bare `genericNode` with empty data 422s before the concurrency
+// check is ever reached, which is how this spec failed on its first real run.
 const graphWith = (nodeId: string) => ({
-  nodes: [{ id: nodeId, type: 'genericNode', position: { x: 0, y: 0 }, data: {} }],
+  nodes: [{ id: nodeId, type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.http_request' } }],
   edges: [],
   viewport: { x: 0, y: 0, zoom: 1 },
 });
