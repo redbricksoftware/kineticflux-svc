@@ -20,6 +20,13 @@ async function build() {
   return { guard: mod.get(PlatformImpersonationReadOnlyGuard), elevations };
 }
 
+// WEB-BUG-002: the header carries base64 of the reason's UTF-8 bytes. Mirrors
+// web/src/auth/impersonation/reasonTransport.ts's encoder — reimplemented
+// (not imported; svc cannot depend on web) purely to build fixtures.
+function encodeReason(reason: string): string {
+  return Buffer.from(reason, 'utf-8').toString('base64');
+}
+
 describe('PlatformImpersonationReadOnlyGuard', () => {
   it('passes through when no impersonation is active', async () => {
     const { guard, elevations } = await build();
@@ -45,7 +52,7 @@ describe('PlatformImpersonationReadOnlyGuard', () => {
     const req = {
       impersonation: { sessionId: 's' },
       method: 'POST',
-      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? 'short' : undefined),
+      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? encodeReason('short') : undefined),
     };
     await expect(guard.canActivate(ctxFor(req))).rejects.toBeInstanceOf(BadRequestException);
   });
@@ -58,7 +65,7 @@ describe('PlatformImpersonationReadOnlyGuard', () => {
       path: '/organizations/org-1/flows',
       route: { path: '/organizations/:orgId/flows' },
       params: { orgId: 'org-1' },
-      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? 'creating connector for ticket SUP-1234' : undefined),
+      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? encodeReason('creating connector for ticket SUP-1234') : undefined),
     };
     await expect(guard.canActivate(ctxFor(req))).resolves.toBe(true);
     expect(elevations.insert).toHaveBeenCalledWith(
@@ -71,5 +78,63 @@ describe('PlatformImpersonationReadOnlyGuard', () => {
         outcome: 'allowed',
       }),
     );
+  });
+
+  // WEB-BUG-002: the reason must survive non-Latin1 content (the exact class
+  // that broke pre-fix: setRequestHeader threw before the request even left
+  // the browser). Asserts the DECODED text — not the wire-format base64 — is
+  // what lands in the audit row.
+  it('decodes a non-Latin1 reason (accents, CJK, emoji) into the elevation row', async () => {
+    const { guard, elevations } = await build();
+    const reason = 'Résolution urgente 🔥 pour le client 中文 — ticket #4821';
+    const req = {
+      impersonation: { sessionId: 'sess-i18n' },
+      method: 'PATCH',
+      path: '/organizations/org-2/connectors/c-1',
+      route: { path: '/organizations/:orgId/connectors/:id' },
+      params: { orgId: 'org-2', id: 'c-1' },
+      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? encodeReason(reason) : undefined),
+    };
+    await expect(guard.canActivate(ctxFor(req))).resolves.toBe(true);
+    expect(elevations.insert).toHaveBeenCalledWith(expect.objectContaining({ reason }));
+  });
+
+  // WEB-BUG-002 fail-closed: a header that is NOT valid base64 (e.g. the
+  // pre-fix raw-text wire shape, or genuine corruption) must reject the
+  // write — never proceed with an empty, partial, or silently-mangled
+  // reason. A privileged action with no recorded justification is exactly
+  // what this guard exists to prevent.
+  it('400s (fail-closed) a write with a malformed/undecodable reason header', async () => {
+    const { guard, elevations } = await build();
+    const req = {
+      impersonation: { sessionId: 's' },
+      method: 'POST',
+      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? 'not valid base64 !!! raw text' : undefined),
+    };
+    await expect(guard.canActivate(ctxFor(req))).rejects.toBeInstanceOf(BadRequestException);
+    // Fail-closed means the request never reaches the audit-insert step with
+    // a partial/garbage reason — it is rejected outright, not logged as an
+    // "allowed" elevation with bad data.
+    expect(elevations.insert).not.toHaveBeenCalled();
+  });
+
+  // Same fail-closed contract for a header that IS syntactically plausible
+  // base64 but whose bytes are not valid UTF-8 (silent-mangling class, not
+  // silent-drop-of-invalid-chars class — see impersonationReasonTransport.spec.ts).
+  it('400s (fail-closed) a write whose reason header decodes to invalid UTF-8 bytes', async () => {
+    const { guard, elevations } = await build();
+    // 20 lone continuation bytes (0x80-0xBF): never valid as a UTF-8 lead
+    // byte, so this can never decode to real text. base64-encoded it's ~28
+    // chars — comfortably inside the pre-fix code's 10-500 raw-length check,
+    // so a pre-fix failure here is a genuine "it never validated the
+    // encoding at all" finding, not a coincidence of being too short.
+    const invalidUtf8Base64 = Buffer.from(Array.from({ length: 20 }, (_, i) => 0x80 + i)).toString('base64');
+    const req = {
+      impersonation: { sessionId: 's' },
+      method: 'POST',
+      header: (k: string) => (k === 'x-impersonation-elevate' ? '1' : k === 'x-impersonation-reason' ? invalidUtf8Base64 : undefined),
+    };
+    await expect(guard.canActivate(ctxFor(req))).rejects.toBeInstanceOf(BadRequestException);
+    expect(elevations.insert).not.toHaveBeenCalled();
   });
 });

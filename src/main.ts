@@ -192,8 +192,11 @@ async function bootstrap() {
   //
   // X-Impersonation-Elevate / X-Impersonation-Reason: sent by the web axios
   //   interceptor on every non-GET mutating request while a platform admin is
-  //   impersonating (web/src/api/client.ts:67-68, 80-81). Required by
+  //   impersonating (web/src/api/client.ts). Required by
   //   PlatformImpersonationReadOnlyGuard (platform/guards/platformImpersonationReadOnly.guard.ts).
+  //   X-Impersonation-Reason is base64 of the reason's UTF-8 bytes
+  //   (WEB-BUG-002) — decode is fail-closed, see
+  //   platform/helpers/impersonationReasonTransport.ts.
   // X-Request-Id: propagated by the client and the sse-gateway for distributed tracing.
   //
   // Keep this list in sync with every custom header the web client and gateway send.

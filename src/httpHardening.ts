@@ -188,7 +188,9 @@ export const WEBHOOK_JSON_BODY_LIMIT = '2mb';
  * send to svc:
  *   - X-Impersonation-Elevate / X-Impersonation-Reason — sent by web/src/api/client.ts
  *     on every non-GET mutating request during platform-admin impersonation;
- *     required by PlatformImpersonationReadOnlyGuard.
+ *     required by PlatformImpersonationReadOnlyGuard. X-Impersonation-Reason's
+ *     value is base64 of the reason's UTF-8 bytes (WEB-BUG-002) — decoded by
+ *     platform/helpers/impersonationReasonTransport.ts, fail-closed.
  *   - X-Request-Id — propagated by the web client and sse-gateway for tracing.
  *
  * Standard headers (Authorization, Content-Type) are intentionally listed

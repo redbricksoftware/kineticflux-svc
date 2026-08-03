@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ImpersonationElevation } from '@kineticflux/shared-dto';
 import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware.js';
+import { decodeImpersonationReason } from '../helpers/impersonationReasonTransport.js';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const MIN_REASON = 10;
@@ -25,7 +26,16 @@ export class PlatformImpersonationReadOnlyGuard implements CanActivate {
       });
     }
 
-    const reason = req.header('x-impersonation-reason');
+    // WEB-BUG-002: the header carries the reason base64-encoded (web/src/
+    // auth/impersonation/reasonTransport.ts) so non-Latin1 justifications
+    // survive the HTTP header ByteString restriction. Decode FAILS CLOSED —
+    // a missing header and an undecodable/malformed one are treated
+    // identically (both yield `reason === null` below): reject the elevated
+    // write rather than proceed with an empty or silently-mangled reason. A
+    // privileged action with no recorded justification is exactly what this
+    // guard exists to prevent.
+    const rawReason = req.header('x-impersonation-reason');
+    const reason = rawReason ? decodeImpersonationReason(rawReason) : null;
     if (!reason || reason.length < MIN_REASON || reason.length > MAX_REASON) {
       throw new BadRequestException({
         code: 'ELEVATION_REASON_INVALID',
