@@ -9,9 +9,14 @@ import type { Organization, TierOrgConfig } from '@kineticflux/shared-dto';
  * bypass it by skipping a controller-only check. These tests call the
  * service directly (no controller in the loop) to prove the invariant is
  * enforced regardless of caller.
+ *
+ * SVC-SEC-121 (W10.1) adds the merge-base half: `update()` is a
+ * read-modify-write of a security control, so its base must come from the
+ * WRITER under a row lock, never from the read replica.
  */
 describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', () => {
-  let repo: { save: jest.Mock };
+  let em: { findOne: jest.Mock; save: jest.Mock };
+  let repo: { manager: { transaction: jest.Mock } };
   let repoRead: { findOne: jest.Mock };
   let organizationRepoRead: { findOne: jest.Mock };
   let providerAllowlist: { assertChangeKeepsCoverage: jest.Mock };
@@ -19,7 +24,12 @@ describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', 
   let service: TierOrgConfigService;
 
   beforeEach(() => {
-    repo = { save: jest.fn() };
+    em = { findOne: jest.fn().mockResolvedValue(null), save: jest.fn() };
+    repo = {
+      manager: {
+        transaction: jest.fn(async (cb: (m: typeof em) => Promise<unknown>) => cb(em)),
+      },
+    };
     repoRead = { findOne: jest.fn() };
     organizationRepoRead = { findOne: jest.fn().mockResolvedValue({ organizationId: 'org-1' }) };
     providerAllowlist = { assertChangeKeepsCoverage: jest.fn().mockResolvedValue(undefined) };
@@ -35,12 +45,12 @@ describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', 
 
   it('rejects a starving patch called directly on the service (no controller involved) and never persists', async () => {
     providerAllowlist.assertChangeKeepsCoverage.mockRejectedValue(new Error('would starve tier SWIFT v1'));
-    repoRead.findOne.mockResolvedValue(null);
 
     await expect(service.update('org-1', { providerAllowlist: ['anthropic'] }, 'user-1')).rejects.toThrow('would starve tier SWIFT v1');
 
     expect(providerAllowlist.assertChangeKeepsCoverage).toHaveBeenCalledWith(['anthropic']);
-    expect(repo.save).not.toHaveBeenCalled();
+    expect(em.save).not.toHaveBeenCalled();
+    expect(repo.manager.transaction).not.toHaveBeenCalled();
   });
 
   it('checks coverage BEFORE the org-existence lookup, preserving the prior controller-level ordering', async () => {
@@ -52,8 +62,7 @@ describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', 
   });
 
   it('skips the coverage check when providerAllowlist is absent (disclosure-only patch)', async () => {
-    repoRead.findOne.mockResolvedValue(null);
-    repo.save.mockResolvedValue({ organizationId: 'org-1', providerAllowlist: [], modelDisclosure: true, standardFields: {} });
+    em.save.mockResolvedValue({ organizationId: 'org-1', providerAllowlist: [], modelDisclosure: true, standardFields: {} });
 
     await service.update('org-1', { modelDisclosure: true }, 'user-1');
 
@@ -61,14 +70,53 @@ describe('TierOrgConfigService.update — >=2/no-starve invariant enforcement', 
   });
 
   it('persists and emits when the coverage check passes', async () => {
-    repoRead.findOne.mockResolvedValue(null);
-    repo.save.mockResolvedValue({ organizationId: 'org-1', providerAllowlist: ['anthropic', 'openai'], modelDisclosure: false, standardFields: {} });
+    em.save.mockResolvedValue({ organizationId: 'org-1', providerAllowlist: ['anthropic', 'openai'], modelDisclosure: false, standardFields: {} });
 
     const result = await service.update('org-1', { providerAllowlist: ['anthropic', 'openai'] }, 'user-1');
 
     expect(providerAllowlist.assertChangeKeepsCoverage).toHaveBeenCalledWith(['anthropic', 'openai']);
-    expect(repo.save).toHaveBeenCalled();
+    expect(em.save).toHaveBeenCalled();
     expect(events.emit).toHaveBeenCalled();
     expect(result.providerAllowlist).toEqual(['anthropic', 'openai']);
+  });
+
+  // ─── SVC-SEC-121 — merge base must come from the writer, under a row lock ───
+
+  it('reads the merge base from the WRITER inside a transaction, never from the read replica', async () => {
+    em.save.mockResolvedValue({ organizationId: 'org-1', providerAllowlist: ['anthropic'], modelDisclosure: true, standardFields: {} });
+
+    await service.update('org-1', { modelDisclosure: true }, 'user-1');
+
+    expect(repo.manager.transaction).toHaveBeenCalledTimes(1);
+    expect(em.findOne).toHaveBeenCalledTimes(1);
+    // Negative control: the replica repo is NOT consulted for the merge base.
+    expect(repoRead.findOne).not.toHaveBeenCalled();
+  });
+
+  it('takes a pessimistic_write lock on the config row so a concurrent PATCH cannot interleave read→save', async () => {
+    em.save.mockResolvedValue({ organizationId: 'org-1', providerAllowlist: [], modelDisclosure: true, standardFields: {} });
+
+    await service.update('org-1', { modelDisclosure: true }, 'user-1');
+
+    const [, opts] = em.findOne.mock.calls[0] as [unknown, { where: { organizationId: string }; lock: { mode: string } }];
+    expect(opts.where).toEqual({ organizationId: 'org-1' });
+    expect(opts.lock).toEqual({ mode: 'pessimistic_write' });
+  });
+
+  it('a disclosure-only PATCH preserves the WRITER allowlist — a stale replica value can no longer revert a just-tightened control', async () => {
+    // The regression: the replica still serves the pre-tightening (wide) list...
+    repoRead.findOne.mockResolvedValue({ organizationId: 'org-1', providerAllowlist: ['anthropic', 'openai', 'google'], modelDisclosure: false });
+    // ...while the writer already holds the tightened one.
+    em.findOne.mockResolvedValue({ organizationId: 'org-1', providerAllowlist: ['anthropic', 'openai'], modelDisclosure: false });
+    em.save.mockImplementation((_entity: unknown, row: TierOrgConfig) => Promise.resolve({ ...row, standardFields: {} }));
+
+    const result = await service.update('org-1', { modelDisclosure: true }, 'user-1');
+
+    const [, saved] = em.save.mock.calls[0] as [unknown, TierOrgConfig];
+    expect(saved.providerAllowlist).toEqual(['anthropic', 'openai']);
+    expect(saved.modelDisclosure).toBe(true);
+    expect(result.providerAllowlist).toEqual(['anthropic', 'openai']);
+    // The audit event must carry the true post-write state, not the clobbered one.
+    expect(events.emit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ providerAllowlist: ['anthropic', 'openai'] }));
   });
 });

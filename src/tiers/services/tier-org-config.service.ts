@@ -43,14 +43,34 @@ export class TierOrgConfigService {
     const org = await this.organizationRepoRead.findOne({ where: { organizationId } });
     if (!org) throw new NotFoundException(`Organization ${organizationId} not found`);
 
-    const existing = await this.repoRead.findOne({ where: { organizationId } });
-    const saved = await this.repo.save({
-      ...existing,
-      organizationId,
-      providerAllowlist: patch.providerAllowlist ?? existing?.providerAllowlist ?? [],
-      modelDisclosure: patch.modelDisclosure ?? existing?.modelDisclosure ?? false,
-      updatedByUserId: actorUserId,
-    } as TierOrgConfig);
+    // SVC-SEC-121: this is a read-modify-WRITE of a security control
+    // (`providerAllowlist`), so the merge base must NOT come from the read
+    // replica. Under replica lag a disclosure-only PATCH would re-save a stale
+    // `providerAllowlist` — silently reverting a just-tightened allowlist, or
+    // widening it back to `[]` (= every provider eligible) — and
+    // ORG_CONFIG_UPDATED would then fire with the clobbered values, so the
+    // audit trail looks legitimate. The merge base is read from the WRITER
+    // (the one sanctioned exception to the read-replica rule), inside a
+    // transaction under a `pessimistic_write` row lock so a concurrent PATCH
+    // cannot interleave its own read→save between ours either.
+    //
+    // Residual: two concurrent FIRST writes for an org with no row yet have
+    // nothing to lock, so one loses the PK race and surfaces a unique-violation
+    // 500. That is loud and never silently widens the control — the opposite of
+    // the failure this fix removes.
+    const saved = await this.repo.manager.transaction(async (em) => {
+      const existing = await em.findOne(TierOrgConfig, {
+        where: { organizationId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      return em.save(TierOrgConfig, {
+        ...existing,
+        organizationId,
+        providerAllowlist: patch.providerAllowlist ?? existing?.providerAllowlist ?? [],
+        modelDisclosure: patch.modelDisclosure ?? existing?.modelDisclosure ?? false,
+        updatedByUserId: actorUserId,
+      } as TierOrgConfig);
+    });
 
     this.events.emit(TIER_CONFIG_EVENTS.ORG_CONFIG_UPDATED, {
       organizationId,

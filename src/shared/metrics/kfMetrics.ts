@@ -98,4 +98,29 @@ export const KFMetrics = {
   mcpToolNameReservationFailed: meter.createCounter('kf.mcp_tool_name.reservation_failed_total', {
     description: 'Failed writes of an auto-assigned MCP tool-name reservation',
   }),
+  // SVC-SEC-054 — every BudgetGate call that could not reach a verdict from
+  // token-svc and therefore ALLOWED the work through. The fail-open posture is
+  // deliberate (availability over enforcement, so a token-svc blip never stalls
+  // runs) and this counter does NOT change it — it makes it observable, because
+  // until now the only trace was a log line.
+  //
+  // Attributes (all bounded — never put orgId here, it is unbounded):
+  //  - `op`    — which token-svc call degraded: credit_check | credit_reserve |
+  //              credit_peg | credit_extend | credit_consume | credit_release.
+  //  - `gate`  — `enforcement` (credit_check / credit_reserve / credit_peg: a
+  //              spend cutoff, credit-exhaustion block or SUSPENDED-billing
+  //              block did NOT run) vs `settlement` (extend/consume/release: a
+  //              hold was mis-accounted, money is not at risk in the same way).
+  //  - `reason`— `timeout` (the 2s BUDGET_CHECK_TIMEOUT_MS won the race) vs
+  //              `error` (token-svc refused/5xx/network).
+  //
+  // ALERT on a sustained non-zero rate of `gate="enforcement"`: for as long as
+  // it is firing, EVERY org's hard cutoff, credit exhaustion block and
+  // SUSPENDED-billing block are simultaneously disabled platform-wide. A
+  // `reason="timeout"` burst points at token-svc latency; `reason="error"` at
+  // an outage or a bad deploy. `gate="settlement"` is a lower-urgency
+  // accounting-drift signal.
+  budgetGateFailOpen: meter.createCounter('kf.budget_gate.fail_open_total', {
+    description: 'BudgetGate checks that could not reach a token-svc verdict and allowed the work through (fail-open)',
+  }),
 };

@@ -4,6 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, Template } from '@kineticflux/shared-dto';
 import { TemplateTestRunService } from './templateTestRun.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_TEST_RUN_STARTED } from '../events/template.events.js';
 
@@ -58,8 +59,13 @@ describe('TemplateTestRunService', () => {
   let runsEnqueueService: jest.Mocked<Pick<RunsEnqueueService, 'kickoffWithinTransaction' | 'enqueueRun'>>;
   let events: { sendMessage: jest.Mock };
   let flowRead: { createQueryBuilder: jest.Mock };
+  let budgetGate: { assertCreditsAvailable: jest.Mock };
+  let templateRead: { findOne: jest.Mock };
 
   beforeEach(async () => {
+    budgetGate = { assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) };
+    templateRead = { findOne: jest.fn().mockResolvedValue({ templateId: TEMPLATE_ID }) };
+
     runsEnqueueService = {
       kickoffWithinTransaction: jest.fn().mockResolvedValue({
         run: makeFakeRun(FAKE_FLOW_ID),
@@ -101,9 +107,10 @@ describe('TemplateTestRunService', () => {
         TemplateTestRunService,
         { provide: DataSource, useValue: dataSource },
         { provide: RunsEnqueueService, useValue: runsEnqueueService },
+        { provide: BudgetGate, useValue: budgetGate },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRead },
-        { provide: getRepositoryToken(Template, 'read'), useValue: { findOne: jest.fn().mockResolvedValue({ templateId: TEMPLATE_ID }) } },
+        { provide: getRepositoryToken(Template, 'read'), useValue: templateRead },
       ],
     }).compile();
 
@@ -207,6 +214,57 @@ describe('TemplateTestRunService', () => {
       await expect(service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller)).rejects.toThrow();
 
       expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── SVC-SEC-173 — the test run is gated on credits like every other run ───
+
+  describe('kickoff() budget gate (SVC-SEC-173)', () => {
+    it('runs the credit gate for the calling org', async () => {
+      await service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller);
+
+      expect(budgetGate.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+    });
+
+    it('gates BEFORE the transaction opens — no DB round-trip while waiting on token-svc', async () => {
+      const order: string[] = [];
+      budgetGate.assertCreditsAvailable.mockImplementation(() => {
+        order.push('gate');
+        return Promise.resolve();
+      });
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        order.push('transaction');
+        const fakeEm = {
+          create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => ({ ...(data as object) })),
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => Promise.resolve({ ...(entity as object), flowId: FAKE_FLOW_ID, flowVersionId: FAKE_VERSION_ID })),
+          query: jest.fn().mockResolvedValue([{ next: 1 }]),
+        };
+        return cb(fakeEm);
+      });
+
+      await service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller);
+
+      expect(order).toEqual(['gate', 'transaction']);
+    });
+
+    it('a SUSPENDED / credit-exhausted org gets NO ephemeral rows, NO run, NO enqueue and NO event', async () => {
+      budgetGate.assertCreditsAvailable.mockRejectedValueOnce(new Error('BUDGET_EXCEEDED'));
+
+      await expect(service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller)).rejects.toThrow('BUDGET_EXCEEDED');
+
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+      expect(runsEnqueueService.kickoffWithinTransaction).not.toHaveBeenCalled();
+      expect(runsEnqueueService.enqueueRun).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('gates AFTER the template-existence check, so a bogus templateId still 404s rather than leaking budget state', async () => {
+      budgetGate.assertCreditsAvailable.mockRejectedValue(new Error('BUDGET_EXCEEDED'));
+      templateRead.findOne.mockResolvedValueOnce(null);
+
+      await expect(service.kickoff(ORG_ID, 'no-such-template', { nodes: [], edges: [] }, platformAdminCaller)).rejects.toThrow('Template not found');
+
+      expect(budgetGate.assertCreditsAvailable).not.toHaveBeenCalled();
     });
   });
 

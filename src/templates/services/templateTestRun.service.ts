@@ -6,6 +6,7 @@ import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, Template, TemplateScopeENUM, type TestRunResponseDTO } from '@kineticflux/shared-dto';
 import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_TEST_RUN_STARTED, type TemplateTestRunStartedPayload } from '../events/template.events.js';
 
@@ -41,6 +42,7 @@ export class TemplateTestRunService {
     @InjectRepository(Template, 'read') private readonly templateRead: Repository<Template>,
     private readonly runsEnqueue: RunsEnqueueService,
     private readonly events: KFEventEmitterV2,
+    private readonly budgetGate: BudgetGate,
   ) {}
 
   /**
@@ -65,6 +67,24 @@ export class TemplateTestRunService {
     if (!template) {
       throw new NotFoundException(`Template not found: ${templateId}`);
     }
+
+    // SVC-SEC-173: the template test-run is a real, billable run — it creates a
+    // FlowRun and the worker executes the graph — but it reaches
+    // `kickoffWithinTransaction` DIRECTLY, and that chokepoint carries only the
+    // KF-tier/on-prem backstop. Every other run-creation path (enqueue,
+    // enqueuePartial, the schedule poller) runs the credit gate first, so
+    // without this call a SUSPENDED or credit-exhausted org could execute
+    // cost-incurring components here with no enforcement at all: the runner's
+    // mid-run budget check is fail-open and covers a different dimension, and
+    // `assertCreditsAvailable` — the SUSPENDED-billing + credit-exhaustion
+    // gate — has no runtime counterpart.
+    //
+    // Unconditional, matching `enqueue()` since flow-compute billing (bryced
+    // ruling 2026-08-01 #3): gating on the graph containing a cost-incurring
+    // component would let a zero-balance org run pure-integration flows free.
+    // Called BEFORE the transaction opens so the token-svc round-trip never
+    // happens while holding DB locks, and so a rejected test run writes no rows.
+    await this.budgetGate.assertCreditsAvailable(orgId);
 
     const { runId, ephemeralFlowId, queueDescriptor } = await this.dataSource.transaction(async (em) => {
       // 1. Create the ephemeral Flow row.

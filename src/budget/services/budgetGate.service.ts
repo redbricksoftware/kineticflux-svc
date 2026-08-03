@@ -4,9 +4,35 @@ import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudge
 import { TokenSvcClientService, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import { platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
+
+/**
+ * SVC-SEC-054 — which token-svc round-trip degraded, and whether losing it
+ * disabled an ENFORCEMENT decision (a spend cutoff / credit-exhaustion block /
+ * SUSPENDED-billing block did not run) or only a SETTLEMENT one (a hold was
+ * mis-accounted). The distinction is what makes the counter alertable: a
+ * sustained enforcement fail-open rate means every org's hard cutoffs are off
+ * platform-wide, while settlement drift is an accounting concern.
+ */
+type FailOpenOp = 'credit_check' | 'credit_reserve' | 'credit_peg' | 'credit_extend' | 'credit_consume' | 'credit_release';
+const ENFORCEMENT_OPS = new Set<FailOpenOp>(['credit_check', 'credit_reserve', 'credit_peg']);
+
+/**
+ * Thrown by {@link BudgetGate['race']} when the 2s budget lands first. A named
+ * type (rather than string-matching the message) is what lets the fail-open
+ * counter separate `reason="timeout"` — token-svc is slow — from
+ * `reason="error"` — token-svc is refusing or unreachable. Those two point at
+ * different incidents, so the alert must be able to tell them apart.
+ */
+export class BudgetCheckTimeoutError extends Error {
+  constructor(label: string, ms: number) {
+    super(`${label} timed out after ${ms}ms`);
+    this.name = 'BudgetCheckTimeoutError';
+  }
+}
 
 /**
  * WS-D/R4 — outcome of a credit reservation. `refusedBy` exists because
@@ -37,6 +63,29 @@ export class BudgetGate {
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
 
   /**
+   * SVC-SEC-054 — the single place a fail-open is recorded.
+   *
+   * The fail-open posture itself is UNCHANGED and deliberate: a down or slow
+   * token-svc must never stall a run. What this adds is the observability the
+   * finding said was missing — before it, the only evidence that every hard
+   * cutoff, credit-exhaustion block and SUSPENDED-billing block had gone dark
+   * platform-wide was a `logger.warn`, detectable only by log scraping.
+   *
+   * Every fail-open branch in this class routes through here so the counter can
+   * never drift from the log line, and so a new degradation path cannot be
+   * added without also being counted. `orgId` is deliberately in the LOG only,
+   * never a metric attribute — it is unbounded cardinality.
+   *
+   * See `KFMetrics.budgetGateFailOpen` for the alerting contract.
+   */
+  private recordFailOpen(op: FailOpenOp, orgId: string, err: unknown, detail = ''): void {
+    const reason = err instanceof BudgetCheckTimeoutError ? 'timeout' : 'error';
+    const gate = ENFORCEMENT_OPS.has(op) ? 'enforcement' : 'settlement';
+    KFMetrics.budgetGateFailOpen.add(1, { op, gate, reason });
+    this.log.warn(`event=budget_gate_fail_open op=${op} gate=${gate} reason=${reason} orgId=${orgId}${detail} err=${String(err)} — allowing (fail-open)`);
+  }
+
+  /**
    * FLUX-UX-1 C2 — the raw read-only credit verdict, returned rather than
    * thrown, for the surfaces that report a verdict instead of enforcing one (the
    * mid-run budget-check endpoints served to the runner worker and the on-prem
@@ -54,7 +103,7 @@ export class BudgetGate {
     try {
       return await this.race(this.tokenSvc.creditCheck(orgId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/check', ac);
     } catch (err) {
-      this.log.warn(`credit-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
+      this.recordFailOpen('credit_check', orgId, err);
       return null;
     }
   }
@@ -126,7 +175,7 @@ export class BudgetGate {
     try {
       res = await this.race(this.tokenSvc.reserveCredits(orgId, amountCreditsMicro, idempotencyKey, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/reserve', ac);
     } catch (err) {
-      this.log.warn(`credit-reserve failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
+      this.recordFailOpen('credit_reserve', orgId, err);
       return { reservationId: null, refusedBy: null };
     }
 
@@ -223,7 +272,7 @@ export class BudgetGate {
       const res = await this.race(this.tokenSvc.getCreditPeg(ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/peg', ac);
       peg = this.parseNonNegativeBigInt(res?.creditValueMicroCents);
     } catch (err) {
-      this.log.warn(`credit-peg fetch failed orgId=${orgId} err=${String(err)} — no credit hold taken (fail-open)`);
+      this.recordFailOpen('credit_peg', orgId, err);
       return { reservationId: null, refusedBy: null };
     }
     if (peg === null || peg === 0n) {
@@ -255,7 +304,7 @@ export class BudgetGate {
       const res = await this.race(this.tokenSvc.extendCredits(orgId, reservationId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/extend', ac);
       return res.status;
     } catch (err) {
-      this.log.warn(`credit-extend failed orgId=${orgId} reservationId=${reservationId} err=${String(err)} — hold keeps its current expiry`);
+      this.recordFailOpen('credit_extend', orgId, err, ` reservationId=${reservationId} (hold keeps its current expiry)`);
       return 'unknown';
     }
   }
@@ -281,7 +330,7 @@ export class BudgetGate {
       }
       return res.status;
     } catch (err) {
-      this.log.warn(`credit-consume failed orgId=${orgId} reservationId=${reservationId} err=${String(err)}`);
+      this.recordFailOpen('credit_consume', orgId, err, ` reservationId=${reservationId}`);
       return 'unknown';
     }
   }
@@ -296,7 +345,7 @@ export class BudgetGate {
     try {
       await this.tokenSvc.releaseCredits(orgId, reservationId);
     } catch (err) {
-      this.log.warn(`credit-release failed orgId=${orgId} reservationId=${reservationId} err=${String(err)} — reservation will expire via TTL`);
+      this.recordFailOpen('credit_release', orgId, err, ` reservationId=${reservationId} (reservation will expire via TTL)`);
     }
   }
 
@@ -313,7 +362,7 @@ export class BudgetGate {
     const timeout = new Promise<never>((_, reject) => {
       to = setTimeout(() => {
         ac?.abort();
-        reject(new Error(`${label} timed out after ${ms}ms`));
+        reject(new BudgetCheckTimeoutError(label, ms));
       }, ms);
     });
     try {
