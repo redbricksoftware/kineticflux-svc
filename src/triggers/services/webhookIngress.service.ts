@@ -9,6 +9,7 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { awaitsVendorSecret } from './connectorWebhookTriggers.js';
+import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -357,13 +358,14 @@ export class WebhookIngressService {
         throw new UnauthorizedException({ error: 'unauthorized' });
       }
 
-      // TODO(SEC-MONDAY-AUD): `expectedAudience` is NOT passed — nothing
-      // persists it yet, so MondayJwtStrategy's `aud` check stays inert and a
-      // monday JWT minted for another endpoint of the same monday app is
-      // accepted here. Closing it needs `WebhookTriggerConfig.expectedAudience`
-      // in shared-dto, populated with this trigger's own ingress URL at row
-      // creation, then `expectedAudience: cfg.expectedAudience ?? null` below.
-      // Full plumbing note on `VerifyArgs.expectedAudience`.
+      // SEC-MONDAY-AUD: `expectedAudience` is DERIVED from this request's own
+      // route rather than read from stored config, so it is by construction the
+      // endpoint being called and can never drift from it. Rationale for
+      // deriving over persisting is on `webhookIngressUrl`.
+      //
+      // Passed unconditionally: only token-bearing strategies read it
+      // (today just MONDAY_JWT), and it is inert for the body-HMAC ones — so
+      // any future audience-bound strategy is covered without another edit here.
       const verifyResult = this.signatures.verify(cfg.signatureStrategy, {
         secret,
         rawBody: args.rawBody,
@@ -371,6 +373,7 @@ export class WebhookIngressService {
         timestampHeader: cfg.timestampHeader,
         replayWindowSeconds: cfg.replayWindowSeconds,
         signatureHeader: cfg.signatureHeader,
+        expectedAudience: webhookIngressUrl(trigger.flowId, trigger.triggerId),
       });
       if (!verifyResult.ok) {
         const result = verifyResult.reason === 'REPLAY_WINDOW_EXPIRED' ? WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED : WebhookDeliveryResultENUM.SIGNATURE_INVALID;

@@ -48,10 +48,12 @@ const MAX_AGE_ENV_VAR = 'KF_MONDAY_JWT_MAX_AGE_SECONDS';
  *      monday's only binding of a token to one endpoint; the App Signing Secret
  *      is shared by every webhook that app creates for every customer, so
  *      without `aud` a token minted for a DIFFERENT tenant's endpoint of the
- *      same app verifies here. Nothing sets `expectedAudience` yet — see the
- *      `TODO(SEC-MONDAY-AUD)` plumbing note on `VerifyArgs.expectedAudience`
- *      for exactly what has to be threaded through. Until that lands, this
- *      residual is REAL, not theoretical.
+ *      same app verifies here. SEC-MONDAY-AUD is now PLUMBED: every real
+ *      delivery arrives with `expectedAudience` set to this trigger's own
+ *      ingress URL (`WebhookIngressService` → `webhookIngressUrl`), so the
+ *      check is effectively mandatory in production. It stays
+ *      enforced-WHEN-configured at this layer only so the strategy can be
+ *      unit-tested without an ambient base URL.
  *
  * `timestampHeader`/`replayWindowSeconds` are not read as a header pair: the
  * JWT's own `iat`/`exp` are the freshness check (surfaced as

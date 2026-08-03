@@ -23,28 +23,21 @@ export interface VerifyArgs {
    * of the same vendor app verifies here.
    *
    * ENFORCED-WHEN-CONFIGURED: a non-empty string makes the audience check
-   * mandatory; `undefined`/`null`/`''` skips it (and the strategy documents the
-   * residual). It is deliberately optional rather than required because
-   * NOTHING SETS IT YET.
+   * mandatory; `undefined`/`null`/`''` skips it. The optionality is what lets a
+   * strategy be unit-tested without an ambient base URL — on the real ingress
+   * path it is ALWAYS populated.
    *
-   * TODO(SEC-MONDAY-AUD) — what must be plumbed to make this mandatory:
-   *   1. shared-dto: add `expectedAudience?: string | null` to
-   *      `WebhookTriggerConfig` (`src/triggers/webhookTriggerConfig.ts`) and
-   *      to `WebhookTriggerConfigDTO` (`@IsOptional() @IsString()`), defaulting
-   *      to `null` in `DEFAULT_WEBHOOK_TRIGGER_CONFIG`.
-   *   2. svc: populate it for `monday.monday_webhook_trigger` — monday puts the
-   *      registered webhook URL in `aud`, so the value is this trigger's own
-   *      ingress URL (`${PUBLIC_BASE_URL}/webhooks/${flowId}/${triggerId}`),
-   *      which is only known at Trigger-row creation time. That is
-   *      `buildConnectorWebhookExtraConfig` in
-   *      `src/triggers/services/connectorWebhookTriggers.ts` (owned elsewhere;
-   *      it needs the trigger id, which it does not currently receive) plus a
-   *      backfill for already-provisioned rows (see MED-4).
-   *   3. svc: `WebhookIngressService.ingress` passes `expectedAudience:
-   *      cfg.expectedAudience ?? null` into `signatures.verify(...)`.
-   * Until (1)-(3) land, monday tokens minted for a DIFFERENT endpoint of the
-   * same monday app are accepted. Tracked in the 2026-08-03 trigger-workstream
-   * security review, HIGH-2.
+   * SEC-MONDAY-AUD — PLUMBED (2026-08-03). `WebhookIngressService.ingress`
+   * passes `webhookIngressUrl(trigger.flowId, trigger.triggerId)`, i.e.
+   * `${PUBLIC_BASE_URL}/webhooks/${flowId}/${triggerId}`, on every verify.
+   *
+   * The value is DERIVED per-request, not persisted: monday's `aud` is the
+   * registered webhook URL, which is exactly the route the request arrived on,
+   * so deriving it makes drift structurally impossible and needs no shared-dto
+   * field, no `WebhookTriggerConfig` column and no backfill for
+   * already-provisioned rows. Full rationale — including why the originally
+   * sketched "persist it at row creation" route is worse — is on
+   * `src/triggers/services/webhookIngressUrl.ts`.
    */
   expectedAudience?: string | null;
   /** Time provider — injected for testability. */

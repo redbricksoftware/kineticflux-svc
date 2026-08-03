@@ -569,6 +569,108 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
   });
 });
 
+describe('WebhookIngressService — expectedAudience is derived per-request (SEC-MONDAY-AUD)', () => {
+  const ORIGINAL_BASE_URL = process.env.PUBLIC_BASE_URL;
+
+  afterEach(() => {
+    if (ORIGINAL_BASE_URL === undefined) delete process.env.PUBLIC_BASE_URL;
+    else process.env.PUBLIC_BASE_URL = ORIGINAL_BASE_URL;
+  });
+
+  function mondayTrigger() {
+    return {
+      triggerId: TRIGGER_ID,
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      enabled: true,
+      vertexId: 'v-1',
+      config: {
+        signatureStrategy: SignatureStrategyENUM.MONDAY_JWT,
+        signatureHeader: 'Authorization',
+        componentId: 'monday.monday_webhook_trigger',
+        vendor: 'monday',
+        secretProvenance: 'VENDOR_MINTED',
+        signingSecretSupplied: true,
+      },
+      signingSecretRefId: 'sr-monday',
+    };
+  }
+
+  function svcForMonday(verifyMock: jest.Mock) {
+    return makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(mondayTrigger()) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-monday', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('monday-app-signing-secret') },
+      signatures: { verify: verifyMock },
+      enqueue: { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' }) },
+    });
+  }
+
+  it('passes THIS trigger’s own ingress URL as expectedAudience — the aud check is no longer inert', async () => {
+    process.env.PUBLIC_BASE_URL = 'https://api.kineticflux.com';
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const { svc } = svcForMonday(verifyMock);
+
+    await svc.ingress(baseArgs);
+
+    expect(verifyMock).toHaveBeenCalledWith(SignatureStrategyENUM.MONDAY_JWT, expect.objectContaining({ expectedAudience: `https://api.kineticflux.com/webhooks/flow-1/${TRIGGER_ID}` }));
+  });
+
+  it('never passes an empty audience — an empty string would silently disable the check', async () => {
+    process.env.PUBLIC_BASE_URL = 'https://api.kineticflux.com';
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const { svc } = svcForMonday(verifyMock);
+
+    await svc.ingress(baseArgs);
+
+    const passed = (verifyMock.mock.calls as unknown as Array<[unknown, { expectedAudience?: string }]>)[0][1].expectedAudience;
+    expect(typeof passed).toBe('string');
+    expect(passed).not.toBe('');
+  });
+
+  it('a rejected audience surfaces as a uniform 401 + SIGNATURE_INVALID, never a bypass', async () => {
+    process.env.PUBLIC_BASE_URL = 'https://api.kineticflux.com';
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(mondayTrigger()) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-monday', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('monday-app-signing-secret') },
+      // What MondayJwtStrategy returns for a token whose aud names another endpoint.
+      signatures: { verify: jest.fn().mockReturnValue({ ok: false, reason: 'SIGNATURE_INVALID' }) },
+      delivery,
+    });
+
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect((err as UnauthorizedException).getStatus()).toBe(401);
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.SIGNATURE_INVALID }));
+  });
+
+  it('is supplied to every strategy, not special-cased to monday (a future aud-bound strategy is covered)', async () => {
+    process.env.PUBLIC_BASE_URL = 'https://api.kineticflux.com';
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const { svc } = makeSvc({
+      triggersRead: {
+        findOne: jest.fn().mockResolvedValue({
+          ...mondayTrigger(),
+          config: { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256, signatureHeader: 'X-Kf-Signature' },
+        }),
+      },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-monday', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('some-secret') },
+      signatures: { verify: verifyMock },
+      enqueue: { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' }) },
+    });
+
+    await svc.ingress(baseArgs);
+
+    const [strategy, passedArgs] = (verifyMock.mock.calls as unknown as Array<[SignatureStrategyENUM, { expectedAudience?: string }]>)[0];
+    expect(strategy).toBe(SignatureStrategyENUM.HMAC_SHA256);
+    expect(passedArgs.expectedAudience).toBe(`https://api.kineticflux.com/webhooks/flow-1/${TRIGGER_ID}`);
+  });
+});
+
 describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)', () => {
   // Use NONE strategy so tests aren't blocked by the signature-secret gate.
   // HMAC/API_KEY paths are covered by the existing strategy suites above.
