@@ -1,7 +1,20 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository, FindOptionsWhere, LessThan } from 'typeorm';
-import { CreateProServiceQuoteDTO, Flow, FlowVersion, Organization, ProServiceQuote, ProServiceQuoteRead, PreviewProServiceQuoteDTO, QuoteCloseReasonENUM, QuoteStatusENUM, UpdateProServiceQuoteDTO, User } from '@kineticflux/shared-dto';
+import {
+  CreateProServiceQuoteDTO,
+  Flow,
+  FlowVersion,
+  Organization,
+  ProServiceQuote,
+  ProServiceQuoteOrgRead,
+  ProServiceQuoteRead,
+  PreviewProServiceQuoteDTO,
+  QuoteCloseReasonENUM,
+  QuoteStatusENUM,
+  UpdateProServiceQuoteDTO,
+  User,
+} from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ActiveRequestError } from '../errors.js';
 import { assertValidTransition } from './state-machine.js';
@@ -384,6 +397,11 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     return saved;
   }
 
+  /**
+   * ADMIN-FACING projection — includes `adminNotes`. Only
+   * `pro-service-quote-admin.controller.ts` may call this. Org-facing routes
+   * MUST call `toOrgRead()` instead (DTO-SEC-038/SVC-SEC-243).
+   */
   toRead(quote: ProServiceQuote, organizationName: string | null, flowName: string | null, requesterEmail: string | null): ProServiceQuoteRead {
     return {
       id: quote.id,
@@ -412,6 +430,20 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       createdAt: quote.createdAt.toISOString(),
       updatedAt: quote.updatedAt.toISOString(),
     };
+  }
+
+  /**
+   * ORG-FACING projection — everything `toRead()` returns EXCEPT
+   * `adminNotes`. DTO-SEC-038/SVC-SEC-243: `adminNotes` is internal
+   * admin-only commentary (entity doc: "NOT returned to the requesting
+   * org") that the single shared `toRead()` mapper was disclosing to the
+   * requesting org via every org-facing read route (submit/list/get/patch).
+   * Every route in `pro-service-quote.controller.ts` (the org-scoped
+   * controller) must call this, never `toRead()`.
+   */
+  toOrgRead(quote: ProServiceQuote, organizationName: string | null, flowName: string | null, requesterEmail: string | null): ProServiceQuoteOrgRead {
+    const { adminNotes: _adminNotes, ...orgRead } = this.toRead(quote, organizationName, flowName, requesterEmail);
+    return orgRead;
   }
 
   /**

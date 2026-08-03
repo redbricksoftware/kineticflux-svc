@@ -50,7 +50,7 @@ describe('ProServiceQuoteController.patch — getOwn errors are not swallowed in
   const user = { sub: 'user-1', username: 'user-1', tokenVersion: 0, userPermissions: [], mustChangePassword: false };
 
   function buildController(getOwn: jest.Mock): ProServiceQuoteController {
-    const svc = { getOwn, patchOrg: jest.fn(), toRead: jest.fn() } as unknown as ProServiceQuoteService;
+    const svc = { getOwn, patchOrg: jest.fn(), toOrgRead: jest.fn() } as unknown as ProServiceQuoteService;
     return new ProServiceQuoteController(svc);
   }
 
@@ -72,7 +72,7 @@ describe('ProServiceQuoteController.patch — getOwn errors are not swallowed in
     const svc = {
       getOwn: jest.fn().mockResolvedValue({ requesterUserId: 'user-1' }),
       patchOrg: jest.fn().mockResolvedValue({ id: 'quote-1', status: QuoteStatusENUM.OPEN }),
-      toRead: jest.fn().mockReturnValue({ id: 'quote-1' }),
+      toOrgRead: jest.fn().mockReturnValue({ id: 'quote-1' }),
     } as unknown as ProServiceQuoteService;
     const controller = new ProServiceQuoteController(svc);
 

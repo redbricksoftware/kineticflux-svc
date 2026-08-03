@@ -566,3 +566,67 @@ describe('ProServiceQuoteService.loadFlowNodes — includes organizationId in fi
     );
   });
 });
+
+/**
+ * DTO-SEC-038/SVC-SEC-243: `adminNotes` is internal admin-only commentary
+ * ("NOT returned to the requesting org") that the single shared `toRead()`
+ * mapper was disclosing to the requesting org via every org-facing read
+ * route. `toOrgRead()` must omit it while `toRead()` (admin-facing) keeps it.
+ *
+ * `toRead`/`toOrgRead` touch no injected dependency, so the service is built
+ * via `Object.create` rather than a full `Test.createTestingModule` — this
+ * pins the mapper CONTRACT directly instead of exercising unrelated DI wiring.
+ */
+describe('ProServiceQuoteService.toRead / toOrgRead (DTO-SEC-038/SVC-SEC-243)', () => {
+  function buildSvc(): ProServiceQuoteService {
+    return Object.create(ProServiceQuoteService.prototype) as ProServiceQuoteService;
+  }
+
+  function buildQuote(): ProServiceQuote {
+    return {
+      id: 'quote-1',
+      organizationId: 'org-1',
+      flowId: 'flow-1',
+      requesterUserId: 'user-1',
+      status: QuoteStatusENUM.OPEN,
+      assignedAdminUserId: null,
+      estimatedMinutesLow: 60,
+      estimatedMinutesHigh: 120,
+      rateLowPerHour: '100.00',
+      rateHighPerHour: '150.00',
+      headlineSummary: 'headline',
+      narrative: 'narrative',
+      conversationSummary: null,
+      orgNotes: 'visible to the requesting org',
+      adminNotes: 'internal — upsell opportunity, NOT for the org',
+      submittedAt: new Date('2026-07-01T00:00:00.000Z'),
+      inProgressAt: null,
+      closedAt: null,
+      closedByUserId: null,
+      closeReason: null,
+      createdAt: new Date('2026-07-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-07-01T00:00:00.000Z'),
+    } as unknown as ProServiceQuote;
+  }
+
+  it('toRead (admin-facing) includes adminNotes', () => {
+    const out = buildSvc().toRead(buildQuote(), null, null, null);
+    expect(out.adminNotes).toBe('internal — upsell opportunity, NOT for the org');
+  });
+
+  it('toOrgRead (org-facing) omits adminNotes entirely — not present as a key, not nulled', () => {
+    const out = buildSvc().toOrgRead(buildQuote(), null, null, null);
+    expect(out).not.toHaveProperty('adminNotes');
+  });
+
+  it('toOrgRead still returns the org-visible orgNotes and other fields unchanged', () => {
+    const out = buildSvc().toOrgRead(buildQuote(), 'Acme Corp', 'My Flow', 'requester@example.com');
+    expect(out).toMatchObject({
+      id: 'quote-1',
+      organizationName: 'Acme Corp',
+      flowName: 'My Flow',
+      requesterEmail: 'requester@example.com',
+      orgNotes: 'visible to the requesting org',
+    });
+  });
+});
