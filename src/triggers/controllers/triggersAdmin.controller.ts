@@ -1,10 +1,11 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateTriggerDTO, PermissionENUM, Trigger, TriggerWithSecretDTO, UpdateTriggerDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { SetTriggerSigningSecretDTO } from '../dto/setTriggerSigningSecret.dto.js';
 import { TriggerCrudService } from '../services/triggerCrud.service.js';
 
 /**
@@ -137,6 +138,35 @@ export class TriggersAdminController {
       },
       user.sub,
     );
+  }
+
+  @Put(':triggerId/signing-secret')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Supply a vendor-minted signing secret',
+    description:
+      'Stores an operator-pasted signing secret for a connector trigger whose vendor MINTS THE SECRET ITSELF (Stripe, Shopify, Zoom, Airtable, Notion, monday) and therefore cannot accept ours. ' +
+      'This is additive: it does not change the server-minted, reveal-once contract that every generic webhook trigger keeps. ' +
+      'REJECTED with 400 for a platform-minted trigger — use the rotate endpoint there instead, so nobody can substitute a weak hand-picked secret for 32 bytes of CSPRNG output. ' +
+      'The value is write-only: it is stored in Vault via the same SecretRef path as a minted secret, never logged, and never returned by any endpoint (this route answers 204). ' +
+      'Requires FLOW_EDIT on the org — the same permission that already governs trigger create / patch / rotate / delete.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiBody({ type: SetTriggerSigningSecretDTO })
+  @ApiNoContentResponse({ description: 'Secret stored. Nothing is returned — the value is never echoed.' })
+  @ApiBadRequestResponse({ description: 'Validation failure, or the trigger is platform-minted / NONE-strategy / a SCHEDULE row.' })
+  @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
+  async setSigningSecret(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+    @Param('triggerId', ParseUUIDPipe) triggerId: string,
+    @Body() body: SetTriggerSigningSecretDTO,
+    @CurrentUser() user: RequestUser,
+  ): Promise<void> {
+    return this.crud.setSigningSecret(organizationId, flowId, triggerId, body.signingSecret, user.sub);
   }
 
   @Delete(':triggerId')

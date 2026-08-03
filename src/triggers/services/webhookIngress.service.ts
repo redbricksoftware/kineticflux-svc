@@ -8,6 +8,7 @@ import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -261,6 +262,34 @@ export class WebhookIngressService {
         errorMessage: `Body ${args.rawBody.length}B exceeds cap ${cfg.maxBodyBytes}B.`,
       });
       throw new PayloadTooLargeException({ error: 'payload_too_large' });
+    }
+
+    // HIGH-1: a VENDOR_MINTED trigger whose operator has not yet pasted the
+    // vendor's secret is NOT VERIFYING. Reject before anything else so the
+    // state is unambiguous in the delivery log (ERROR + this message) rather
+    // than surfacing as an indistinguishable SIGNATURE_INVALID — and so the
+    // rejection holds even if such a row somehow carries a NONE strategy or a
+    // stale platform-minted ref left over from before HIGH-1 landed. Never
+    // NONE, never accept-all: the unconfigured state fails CLOSED.
+    //
+    // Placed AHEAD of the NONE branch deliberately: it is the one check that
+    // must not be skippable by the strategy field.
+    if (awaitsVendorSecret(trigger.config)) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.ERROR,
+        status: 401,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Trigger awaits a vendor-minted signing secret; no signature can be verified until it is supplied.',
+      });
+      // Uniform 401, same as every other reject on this path.
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) {

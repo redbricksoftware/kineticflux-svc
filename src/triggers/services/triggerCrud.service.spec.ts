@@ -1,8 +1,9 @@
 import { NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { SecretProvenanceENUM, awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -24,6 +25,22 @@ function makeRow(overrides: Partial<Trigger> = {}): Trigger {
     pollingSecretRefId: null,
     ...overrides,
   } as unknown as Trigger;
+}
+
+/** A provisioned Stripe trigger: VENDOR_MINTED, real strategy, no secret yet. */
+function vendorMintedRow(overrides: Partial<Trigger> = {}): Trigger {
+  return makeRow({
+    config: {
+      ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+      signatureStrategy: SignatureStrategyENUM.STRIPE_V1,
+      signatureHeader: 'Stripe-Signature',
+      componentId: 'stripe.stripe_events_trigger',
+      vendor: 'stripe',
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+    } as unknown as Record<string, unknown>,
+    signingSecretRefId: null,
+    ...overrides,
+  });
 }
 
 // Repository mock typed so `mock.calls[i][j]` reads `unknown` (narrowable), not `any`.
@@ -125,6 +142,64 @@ describe('TriggerCrudService', () => {
       expect(result.signingSecret).toBeNull();
       expect(result.pollingSecret).toBeNull();
       expect(secretRefsService.create).not.toHaveBeenCalled();
+    });
+
+    // ─── HIGH-1: vendor-minted secrets are never platform-minted ───────────
+    //
+    // Stripe/Shopify/Zoom/Airtable/Notion/monday generate the signing secret
+    // themselves. Minting one here gave us two one-way generators that could
+    // never agree, so every real delivery 401'd — and the only user-reachable
+    // workaround was downgrading the strategy to NONE (MED-2).
+
+    it('mints NO signing secret for a VENDOR_MINTED trigger (the vendor owns that value)', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      const config = {
+        ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+        signatureStrategy: SignatureStrategyENUM.STRIPE_V1,
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+      } as unknown as WebhookTriggerConfig;
+
+      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+
+      expect(result.signingSecret).toBeNull();
+      expect(result.row.signingSecretRefId).toBeNull();
+      // Exactly one SecretRef, and it is the POLLING key — a platform-owned
+      // credential for the run-status API that is never sent to the vendor.
+      expect(secretRefsService.create).toHaveBeenCalledTimes(1);
+      expect(createdSecretKind(secretRefsService.create.mock.calls[0])).toBe(SecretKindENUM.POLLING_SECRET);
+      expect(result.pollingSecret).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('leaves the VENDOR_MINTED row on its real strategy — the unconfigured state is never NONE', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      const config = {
+        ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+        signatureStrategy: SignatureStrategyENUM.STRIPE_V1,
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+      } as unknown as WebhookTriggerConfig;
+
+      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+
+      const saved = result.row.config;
+      expect(saved['signatureStrategy']).toBe(SignatureStrategyENUM.STRIPE_V1);
+      expect(saved['secretProvenance']).toBe(SecretProvenanceENUM.VENDOR_MINTED);
+      // Never pre-marked as supplied — that flag is the intake path's alone.
+      expect(saved['signingSecretSupplied']).toBeUndefined();
+      expect(awaitsVendorSecret(saved)).toBe(true);
+    });
+
+    it('NEGATIVE CONTROL — a connector trigger that is NOT vendor-minted still gets a platform secret', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      const config = {
+        ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+        signatureStrategy: SignatureStrategyENUM.API_KEY,
+        signatureHeader: 'X-Gitlab-Token',
+      };
+
+      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+
+      expect(result.signingSecret).toMatch(/^[0-9a-f]{64}$/);
+      expect(result.row.signingSecretRefId).toBe('signing-ref-1');
     });
 
     it('emits trigger.created with actorUserId in payload', async () => {
@@ -258,6 +333,25 @@ describe('TriggerCrudService', () => {
       await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_rotate_none_strategy' } });
     });
 
+    it('refuses to rotate a VENDOR_MINTED signing secret (it would break a working trigger)', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow({ signingSecretRefId: 'sig-vendor' }));
+
+      await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_rotate_vendor_minted_secret' } });
+      // Guard runs BEFORE any Vault write — no orphaned SecretRef.
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+      expect(secretRefsService.softDelete).not.toHaveBeenCalled();
+    });
+
+    it('still rotates the POLLING key on a VENDOR_MINTED trigger (platform-owned credential)', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow({ signingSecretRefId: 'sig-vendor', pollingSecretRefId: 'poll-old' }));
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'poll-new' });
+
+      const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID);
+
+      expect(result.pollingSecret).toBeTruthy();
+      expect(createdSecretKind(secretRefsService.create.mock.calls[0])).toBe(SecretKindENUM.POLLING_SECRET);
+    });
+
     it('emits trigger.updated with actorUserId in payload', async () => {
       await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
 
@@ -269,6 +363,137 @@ describe('TriggerCrudService', () => {
           triggerId: TRIGGER_ID,
         }),
       );
+    });
+  });
+
+  // ─── HIGH-1: the vendor-secret intake path ───────────────────────────────
+
+  describe('setSigningSecret', () => {
+    const VENDOR_SECRET = 'whsec_9d1f4b7a2c8e6501fa3b9c7d2e4f6a80';
+
+    it('stores the operator-pasted plaintext verbatim as a WEBHOOK_SECRET SecretRef', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow());
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-vendor' });
+
+      await service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID);
+
+      expect(secretRefsService.create).toHaveBeenCalledTimes(1);
+      const dto = secretRefsService.create.mock.calls[0][1] as CreateSecretRefDTO;
+      // Verbatim: any mangling here silently breaks every delivery.
+      expect(dto.value).toBe(VENDOR_SECRET);
+      expect(dto.kind).toBe(SecretKindENUM.WEBHOOK_SECRET);
+      // Org-scoped write, same as every other tenant mutation on this service.
+      expect(secretRefsService.create.mock.calls[0][0]).toBe(ORG_ID);
+    });
+
+    it('flips the row out of the awaiting state and points it at the new ref', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow());
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-vendor' });
+
+      await service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID);
+
+      const savedRow = em.save.mock.calls[0][1] as Trigger;
+      expect(savedRow.signingSecretRefId).toBe('sig-vendor');
+      expect(awaitsVendorSecret(savedRow.config)).toBe(false);
+      // Provenance itself is table-owned and must survive untouched.
+      expect(savedRow.config['secretProvenance']).toBe(SecretProvenanceENUM.VENDOR_MINTED);
+    });
+
+    it('never returns the plaintext — the method resolves to void', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow());
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-vendor' });
+
+      await expect(service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID)).resolves.toBeUndefined();
+    });
+
+    it('emits trigger.signing_secret_set (auditable, value-free)', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow());
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-vendor' });
+
+      await service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID);
+
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.signing_secret_set', expect.objectContaining({ triggerId: TRIGGER_ID, organizationId: ORG_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID }));
+      const payload = events.sendMessage.mock.calls[0][1] as Record<string, unknown>;
+      expect(Object.values(payload)).not.toContain(VENDOR_SECRET);
+    });
+
+    it('archives a superseded ref only AFTER the trigger row has moved off it (FK RESTRICT ordering)', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow({ signingSecretRefId: 'sig-previous' }));
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-vendor' });
+
+      await service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID);
+
+      expect(secretRefsService.softDelete).toHaveBeenCalledWith(ORG_ID, 'sig-previous', ACTOR_ID);
+      expect(secretRefsService.softDelete.mock.invocationCallOrder[0]).toBeGreaterThan(em.save.mock.invocationCallOrder[0]);
+    });
+
+    it('writes the SecretRef inside the same transaction as the trigger save (no orphan on failure)', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow());
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-vendor' });
+
+      await service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID);
+
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+      const createCall = secretRefsService.create.mock.calls[0];
+      expect(createCall[createCall.length - 1]).toBe(em);
+    });
+
+    // ── The refusals that keep the generic server-minted path strong ───────
+
+    it('REFUSES a supplied secret on a PLATFORM_MINTED trigger (no weak hand-picked secret on the generic path)', async () => {
+      // makeRow()'s default config carries no `secretProvenance` — the
+      // platform-minted shape every generic webhook trigger has.
+      triggers.findOne.mockResolvedValue(makeRow());
+
+      await expect(service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, 'hunter2-hunter2-hunter2', ACTOR_ID)).rejects.toMatchObject({ response: { error: 'trigger_secret_is_platform_minted' } });
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+      expect(em.save).not.toHaveBeenCalled();
+    });
+
+    it('REFUSES a caller-asserted provenance — the flag is table-owned, not request-owned', async () => {
+      // A caller cannot smuggle `secretProvenance` in: `WebhookTriggerConfigDTO`
+      // has no such field and the global ValidationPipe runs
+      // forbidNonWhitelisted. This pins the service half of that contract:
+      // the decision is read off the PERSISTED row, never off the request.
+      triggers.findOne.mockResolvedValue(makeRow({ config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, secretProvenance: 'vendor_minted' } as unknown as Record<string, unknown> }));
+
+      await expect(service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'trigger_secret_is_platform_minted' } });
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+    });
+
+    it('REFUSES on a NONE-strategy trigger (nothing would ever verify it)', async () => {
+      triggers.findOne.mockResolvedValue(
+        vendorMintedRow({
+          config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, signatureStrategy: SignatureStrategyENUM.NONE, secretProvenance: SecretProvenanceENUM.VENDOR_MINTED } as unknown as Record<string, unknown>,
+        }),
+      );
+
+      await expect(service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_set_secret_for_none_strategy' } });
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+    });
+
+    it('REFUSES on a SCHEDULE trigger (carries no signing secret at all)', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ kind: TriggerKindENUM.SCHEDULE }));
+
+      await expect(service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_set_secret_on_schedule_trigger' } });
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+    });
+
+    it('404s without writing anything when the trigger is not in this (org, flow)', async () => {
+      triggers.findOne.mockResolvedValue(null);
+
+      await expect(service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID)).rejects.toThrow(NotFoundException);
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('scopes the lookup by organizationId AND flowId (no cross-org secret injection)', async () => {
+      triggers.findOne.mockResolvedValue(vendorMintedRow());
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-vendor' });
+
+      await service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID);
+
+      expect(triggers.findOne).toHaveBeenCalledWith({ where: { triggerId: TRIGGER_ID, organizationId: ORG_ID, flowId: FLOW_ID } });
     });
   });
 

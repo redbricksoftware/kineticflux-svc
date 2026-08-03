@@ -5,8 +5,12 @@ import {
   CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS,
   CONNECTOR_WEBHOOK_TRIGGER_INDEX,
   DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE,
+  SecretProvenanceENUM,
+  awaitsVendorSecret,
   buildConnectorWebhookExtraConfig,
+  buildConnectorWebhookSignatureConfig,
   buildConnectorWebhookTriggerIndex,
+  isVendorMintedConfig,
 } from './connectorWebhookTriggers.js';
 
 /** Minimal manifest shape the index derivation actually reads. */
@@ -123,6 +127,7 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
         signatureStrategy: SignatureStrategyENUM.AIRTABLE_HMAC_SHA256,
         signatureHeader: 'X-Airtable-Content-MAC',
         timestampHeader: null,
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
       });
     });
 
@@ -139,6 +144,7 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
         signatureStrategy: SignatureStrategyENUM.MONDAY_JWT,
         signatureHeader: 'Authorization',
         timestampHeader: null,
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
       });
     });
 
@@ -147,6 +153,7 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
         signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
         signatureHeader: 'X-Notion-Signature',
         timestampHeader: null,
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
       });
     });
 
@@ -160,11 +167,25 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     // window between the two merges. The override is simply inert until the
     // pin bumps.
     // ClickUp (T-B) is deliberately ABSENT: its webhook-create API never
-    // accepts a caller-supplied secret (always vendor-minted, revealed once)
-    // and svc's Trigger secret is likewise always server-minted with no
-    // intake path — two one-way generators can never share a secret, so a
-    // ClickUp trigger cannot verify under the current provisioning contract.
-    const EXPECTED_OVERRIDE_IDS = ['adp.adp_trigger', 'airtable.airtable_webhook_trigger', 'calendly.calendly_events_trigger', 'gitlab.gitlab_webhook_trigger', 'jira.jira_webhook_trigger', 'linear.linear_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'typeform.typeform_webhook_trigger', 'zoom.zoom_events_trigger'];
+    // accepts a caller-supplied secret (always vendor-minted, revealed once).
+    // HIGH-1 has since added the intake path that unblocks exactly this shape
+    // (`secretProvenance: VENDOR_MINTED` + `PUT …/signing-secret`), so a
+    // ClickUp trigger is now expressible — it stays out of this table only
+    // because its runner-side trigger was never shipped.
+    const EXPECTED_OVERRIDE_IDS = [
+      'adp.adp_trigger',
+      'airtable.airtable_webhook_trigger',
+      'calendly.calendly_events_trigger',
+      'gitlab.gitlab_webhook_trigger',
+      'jira.jira_webhook_trigger',
+      'linear.linear_webhook_trigger',
+      'monday.monday_webhook_trigger',
+      'notion.notion_webhook_trigger',
+      'shopify.shopify_events_trigger',
+      'stripe.stripe_events_trigger',
+      'typeform.typeform_webhook_trigger',
+      'zoom.zoom_events_trigger',
+    ];
 
     it('carries exactly the vendors whose native scheme the default cannot express', () => {
       expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()].sort()).toEqual([...EXPECTED_OVERRIDE_IDS].sort());
@@ -235,6 +256,96 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       ]);
       expect(index.get('adp.adp_trigger')?.signature.signatureStrategy).toBe(SignatureStrategyENUM.ADP_SHARED_SECRET);
       expect(index.get('other.other_trigger')?.signature.signatureStrategy).toBe(SignatureStrategyENUM.HMAC_SHA256);
+    });
+  });
+
+  // ─── HIGH-1: who mints the signing secret ───────────────────────────────
+
+  describe('secretProvenance (HIGH-1)', () => {
+    /**
+     * The six vendors that generate the signing secret themselves and expose
+     * no way for a caller to supply one. Provisioning a platform-minted secret
+     * for these produced two one-way generators that could never agree, so
+     * every legitimate delivery 401'd.
+     *
+     * Evidence per vendor is in the override entry's comment; the short form:
+     *   stripe   — `whsec_…` returned by Stripe when the endpoint is created
+     *   shopify  — the app's client secret, issued at app creation
+     *   zoom     — the app's "Secret Token", generated on the Feature page
+     *   airtable — `macSecretBase64`, returned once by the webhook-create call
+     *   notion   — `verification_token`, delivered in the handshake payload
+     *   monday   — the App Signing Secret from the monday app config
+     */
+    const VENDOR_MINTED_IDS = ['airtable.airtable_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'zoom.zoom_events_trigger'];
+
+    it('marks exactly the six vendors that mint their own secret', () => {
+      const declared = [...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.entries()].filter(([, spec]) => spec.secretProvenance === SecretProvenanceENUM.VENDOR_MINTED).map(([id]) => id);
+      expect(declared.sort()).toEqual([...VENDOR_MINTED_IDS].sort());
+    });
+
+    it('leaves the caller-supplied vendors platform-minted (adp, calendly, gitlab, jira, linear, typeform)', () => {
+      // These five accept a secret WE choose in their webhook config, so the
+      // server-minted reveal-once contract works for them unchanged. Flipping
+      // one to VENDOR_MINTED would break a working trigger, so it is asserted
+      // rather than left implicit.
+      for (const id of ['adp.adp_trigger', 'calendly.calendly_events_trigger', 'gitlab.gitlab_webhook_trigger', 'jira.jira_webhook_trigger', 'linear.linear_webhook_trigger', 'typeform.typeform_webhook_trigger']) {
+        expect({ id, provenance: CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get(id)?.secretProvenance }).toEqual({ id, provenance: undefined });
+      }
+    });
+
+    it('defaults to platform-minted — a trigger that declares nothing keeps todays behavior', () => {
+      expect(DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE.secretProvenance).toBeUndefined();
+      const spec = buildConnectorWebhookTriggerIndex([{ componentId: 'acmecorp.acme_events_trigger', vendor: 'acmecorp', webhookSignature: true }]).get('acmecorp.acme_events_trigger');
+      expect(isVendorMintedConfig(buildConnectorWebhookSignatureConfig(spec!))).toBe(false);
+    });
+
+    it('writes secretProvenance into the provisioning config for a VENDOR_MINTED vendor', () => {
+      const stripe = CONNECTOR_WEBHOOK_TRIGGER_INDEX.get('stripe.stripe_events_trigger');
+      expect(stripe).toBeDefined();
+      const cfg = buildConnectorWebhookExtraConfig(stripe!, {});
+      expect(cfg['secretProvenance']).toBe(SecretProvenanceENUM.VENDOR_MINTED);
+      // The strategy stays the vendor's real one — the unconfigured state is
+      // expressed by the ABSENT secret, never by weakening verification.
+      expect(cfg['signatureStrategy']).toBe(SignatureStrategyENUM.STRIPE_V1);
+    });
+
+    it('omits secretProvenance entirely for a platform-minted vendor (config stays byte-identical)', () => {
+      const gitlab = CONNECTOR_WEBHOOK_TRIGGER_INDEX.get('gitlab.gitlab_webhook_trigger');
+      expect(Object.keys(buildConnectorWebhookExtraConfig(gitlab!, {}))).not.toContain('secretProvenance');
+    });
+
+    it('all six VENDOR_MINTED entries keep a real verification strategy — none is NONE', () => {
+      for (const id of VENDOR_MINTED_IDS) {
+        expect({ id, strategy: CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get(id)?.signatureStrategy }).not.toEqual({ id, strategy: SignatureStrategyENUM.NONE });
+      }
+    });
+
+    describe('awaitsVendorSecret — the fail-closed predicate the UI prompts on', () => {
+      const VENDOR = { secretProvenance: SecretProvenanceENUM.VENDOR_MINTED };
+
+      it('is true for a VENDOR_MINTED trigger with no supplied secret', () => {
+        expect(awaitsVendorSecret(VENDOR)).toBe(true);
+      });
+
+      it('is false once the operator has supplied it', () => {
+        expect(awaitsVendorSecret({ ...VENDOR, signingSecretSupplied: true })).toBe(false);
+      });
+
+      it('is NOT satisfied by a truthy-but-wrong marker (string "true" from a hand-edited jsonb)', () => {
+        expect(awaitsVendorSecret({ ...VENDOR, signingSecretSupplied: 'true' })).toBe(true);
+      });
+
+      it('is false for every platform-minted shape (absent key, explicit PLATFORM_MINTED, null config)', () => {
+        expect(awaitsVendorSecret({})).toBe(false);
+        expect(awaitsVendorSecret({ secretProvenance: SecretProvenanceENUM.PLATFORM_MINTED })).toBe(false);
+        expect(awaitsVendorSecret(null)).toBe(false);
+        expect(awaitsVendorSecret(undefined)).toBe(false);
+      });
+
+      it('does not treat an arbitrary provenance string as vendor-minted', () => {
+        expect(isVendorMintedConfig({ secretProvenance: 'VENDOR' })).toBe(false);
+        expect(isVendorMintedConfig({ secretProvenance: true })).toBe(false);
+      });
     });
   });
 });

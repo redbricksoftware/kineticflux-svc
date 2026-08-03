@@ -444,6 +444,131 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
   });
 });
 
+describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fails CLOSED (HIGH-1)', () => {
+  /**
+   * The six vendors that mint their own signing secret are provisioned WITHOUT
+   * one. That unconfigured state must reject — never `NONE`, never accept-all —
+   * and must be distinguishable in the delivery log from a genuine signature
+   * mismatch so an operator can tell "nobody pasted the secret" apart from
+   * "the sender is wrong".
+   */
+  function vendorMintedTrigger(overrides: Record<string, unknown> = {}) {
+    return {
+      triggerId: TRIGGER_ID,
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      enabled: true,
+      vertexId: 'v-1',
+      config: {
+        signatureStrategy: SignatureStrategyENUM.STRIPE_V1,
+        signatureHeader: 'Stripe-Signature',
+        componentId: 'stripe.stripe_events_trigger',
+        vendor: 'stripe',
+        secretProvenance: 'VENDOR_MINTED',
+        ...overrides,
+      },
+      signingSecretRefId: null,
+    };
+  }
+
+  it('rejects with 401 and never enqueues while the vendor secret is unsupplied', async () => {
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const enqueueMock = jest.fn();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(vendorMintedTrigger()) },
+      signatures: { verify: verifyMock },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect((err as UnauthorizedException).getStatus()).toBe(401);
+    expect(verifyMock).not.toHaveBeenCalled();
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it('records the awaiting state as its own ERROR delivery message (operator-legible, not SIGNATURE_INVALID)', async () => {
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(vendorMintedTrigger()) },
+      delivery,
+    });
+    await svc.ingress(baseArgs).catch(() => {});
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 401 }));
+    const recorded = (delivery.record.mock.calls as unknown as Array<[{ errorMessage: string }]>)[0][0];
+    expect(recorded.errorMessage).toContain('awaits a vendor-minted signing secret');
+  });
+
+  it('a NONE strategy on a VENDOR_MINTED row does NOT open the accept-all path (the check precedes the NONE branch)', async () => {
+    const enqueueMock = jest.fn();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(vendorMintedTrigger({ signatureStrategy: SignatureStrategyENUM.NONE })) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it('a legacy row still holding a platform-minted ref is ALSO rejected — the ref is not proof of supply', async () => {
+    // Pre-HIGH-1 provisioning left a hex secret on these rows. It provably
+    // cannot verify a Stripe signature, so it must not read as "configured".
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue({ ...vendorMintedTrigger(), signingSecretRefId: 'stale-platform-ref' }) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'stale-platform-ref', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('deadbeef-platform-minted-hex') },
+      signatures: { verify: verifyMock },
+    });
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect(verifyMock).not.toHaveBeenCalled();
+  });
+
+  it('once the vendor secret IS supplied, the same trigger verifies normally', async () => {
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: {
+        findOne: jest.fn().mockResolvedValue({
+          ...vendorMintedTrigger({ signingSecretSupplied: true }),
+          signingSecretRefId: 'sr-vendor',
+        }),
+      },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-vendor', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('whsec_realStripeEndpointSecret') },
+      signatures: { verify: verifyMock },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const result = await svc.ingress(baseArgs);
+    expect(verifyMock).toHaveBeenCalledWith(SignatureStrategyENUM.STRIPE_V1, expect.objectContaining({ secret: 'whsec_realStripeEndpointSecret' }));
+    expect(result.status).toBe('QUEUED');
+  });
+
+  it('a PLATFORM_MINTED trigger is untouched by the gate (no provenance key at all)', async () => {
+    const verifyMock = jest.fn().mockReturnValue({ ok: true });
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: {
+        findOne: jest.fn().mockResolvedValue({
+          triggerId: TRIGGER_ID,
+          flowId: 'flow-1',
+          organizationId: 'org-1',
+          enabled: true,
+          vertexId: 'v-1',
+          config: { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256 },
+          signingSecretRefId: 'sr-ok',
+        }),
+      },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-ok', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('platform-minted-hex') },
+      signatures: { verify: verifyMock },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const result = await svc.ingress(baseArgs);
+    expect(result.status).toBe('QUEUED');
+  });
+});
+
 describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)', () => {
   // Use NONE strategy so tests aren't blocked by the signature-secret gate.
   // HMAC/API_KEY paths are covered by the existing strategy suites above.
