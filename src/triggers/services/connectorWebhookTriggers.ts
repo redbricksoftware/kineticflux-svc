@@ -308,6 +308,17 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_HEX,
       signatureHeader: 'Linear-Signature',
       timestampHeader: null,
+      // VENDOR_MINTED despite Linear's GraphQL `WebhookCreateInput.secret`
+      // being caller-suppliable (orchestrator ruling 2026-08-03). kineticflux
+      // never auto-registers vendor webhooks — an operator creates them in the
+      // vendor's own console, and Linear's Settings › API › Webhooks UI MINTS
+      // and displays the signing secret rather than accepting one. The
+      // API-created path (where the operator does choose the value) still
+      // works: they supply the value they chose. The failure modes are
+      // asymmetric — classified PLATFORM_MINTED, a UI-created webhook 401s
+      // silently and invisibly; classified VENDOR_MINTED, an API-creator
+      // pastes a secret they already hold. Fail-safe wins.
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
     },
   ],
   [

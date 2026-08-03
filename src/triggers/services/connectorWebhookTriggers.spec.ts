@@ -280,19 +280,21 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
      *   notion   — `verification_token`, delivered in the handshake payload
      *   monday   — the App Signing Secret from the monday app config
      */
-    const VENDOR_MINTED_IDS = ['airtable.airtable_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'zoom.zoom_events_trigger'];
+    const VENDOR_MINTED_IDS = ['airtable.airtable_webhook_trigger', 'linear.linear_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'zoom.zoom_events_trigger'];
 
     it('marks exactly the six vendors that mint their own secret', () => {
       const declared = [...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.entries()].filter(([, spec]) => spec.secretProvenance === SecretProvenanceENUM.VENDOR_MINTED).map(([id]) => id);
       expect(declared.sort()).toEqual([...VENDOR_MINTED_IDS].sort());
     });
 
-    it('leaves the caller-supplied vendors platform-minted (adp, calendly, gitlab, jira, linear, typeform)', () => {
+    it('leaves the caller-supplied vendors platform-minted (adp, calendly, gitlab, jira, typeform)', () => {
       // These five accept a secret WE choose in their webhook config, so the
       // server-minted reveal-once contract works for them unchanged. Flipping
       // one to VENDOR_MINTED would break a working trigger, so it is asserted
-      // rather than left implicit.
-      for (const id of ['adp.adp_trigger', 'calendly.calendly_events_trigger', 'gitlab.gitlab_webhook_trigger', 'jira.jira_webhook_trigger', 'linear.linear_webhook_trigger', 'typeform.typeform_webhook_trigger']) {
+      // rather than left implicit. NOTE: linear moved to VENDOR_MINTED
+      // (orchestrator ruling 2026-08-03) — its API accepts a secret but the
+      // console UI, which is how operators actually create these, mints one.
+      for (const id of ['adp.adp_trigger', 'calendly.calendly_events_trigger', 'gitlab.gitlab_webhook_trigger', 'jira.jira_webhook_trigger', 'typeform.typeform_webhook_trigger']) {
         expect({ id, provenance: CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get(id)?.secretProvenance }).toEqual({ id, provenance: undefined });
       }
     });
