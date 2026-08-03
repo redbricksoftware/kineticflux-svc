@@ -21,14 +21,23 @@ import type { BudgetGate as BudgetGateType, DegradedPosture } from './budgetGate
  * Two distinct jest mocks make the distinction observable, which is the whole
  * point of the telemetry half of the ruling.
  */
+type CounterAdd = jest.Mock<void, [number, Record<string, unknown>]>;
+
+// Held at module scope rather than read back off the mocked KFMetrics object:
+// pulling `.add` off its owner trips @typescript-eslint/unbound-method, and
+// these references are also what makes the two buckets independently
+// observable. (`unstable_mockModule` factories are not hoisted, so consts
+// declared above the call are in scope by the time it runs.)
+const addOpen = jestEsm.fn() as unknown as CounterAdd;
+const addClosed = jestEsm.fn() as unknown as CounterAdd;
+
 jestEsm.unstable_mockModule('../../shared/metrics/kfMetrics.js', () => ({
   KFMetrics: {
-    budgetGateFailOpen: { add: jestEsm.fn() },
-    budgetGateFailClosed: { add: jestEsm.fn() },
+    budgetGateFailOpen: { add: addOpen },
+    budgetGateFailClosed: { add: addClosed },
   },
 }));
 
-const { KFMetrics } = await import('../../shared/metrics/kfMetrics.js');
 const { BudgetGate } = await import('./budgetGate.service.js');
 type BudgetGate = BudgetGateType;
 
@@ -69,12 +78,10 @@ async function makeGate(): Promise<{ gate: BudgetGate; tokenSvc: TokenSvcStub; f
     consumeCredits: jest.fn(),
     releaseCredits: jest.fn(),
   };
-  const addOpen = KFMetrics.budgetGateFailOpen.add as unknown as jest.Mock;
-  const addClosed = KFMetrics.budgetGateFailClosed.add as unknown as jest.Mock;
-  addOpen.mockClear();
-  addClosed.mockClear();
+  addOpen.mockReset();
+  addClosed.mockReset();
   // Attribute bags only — the counter value is always 1 and asserting it adds
-  // nothing. Lazily read via getters so a row can assert AFTER the call.
+  // nothing.
   const failOpen: Array<Record<string, unknown>> = [];
   const failClosed: Array<Record<string, unknown>> = [];
   addOpen.mockImplementation((_v: number, attrs: Record<string, unknown>) => void failOpen.push(attrs ?? {}));
