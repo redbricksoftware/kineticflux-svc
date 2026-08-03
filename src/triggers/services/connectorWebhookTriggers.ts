@@ -80,6 +80,30 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       timestampHeader: null,
     },
   ],
+  [
+    'airtable.airtable_webhook_trigger',
+    {
+      // Airtable's X-Airtable-Content-MAC: hmac-sha256=<hex>, keyed by the
+      // base64-decoded MAC secret — different prefix AND keying than the
+      // HMAC_SHA256 default, so it needs its own strategy (T-C). No
+      // timestamp header exists in Airtable's scheme.
+      signatureStrategy: SignatureStrategyENUM.AIRTABLE_HMAC_SHA256,
+      signatureHeader: 'X-Airtable-Content-MAC',
+      timestampHeader: null,
+    },
+  ],
+  [
+    'monday.monday_webhook_trigger',
+    {
+      // monday.com signs an HS256 JWT into the Authorization header (not a
+      // body HMAC) — needs its own strategy (T-C). See
+      // monday-webhook.trigger.ts for the known gaps (challenge-echo
+      // handshake + the OAuth-App precondition for the JWT to ever be sent).
+      signatureStrategy: SignatureStrategyENUM.MONDAY_JWT,
+      signatureHeader: 'Authorization',
+      timestampHeader: null,
+    },
+  ],
 ]);
 
 /**
