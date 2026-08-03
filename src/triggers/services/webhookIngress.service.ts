@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
+import { challengeResponderFor, type ChallengeResponderSpec } from '@kineticflux/runner/challenges';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -38,6 +39,45 @@ export interface WebhookIngressResult {
     self: string;
     status: string;
   };
+}
+
+/**
+ * The alternative outcome of `ingress()`: a vendor endpoint-ownership challenge
+ * was recognized, so the controller answers this status/body verbatim (as
+ * `application/json`) INSTEAD of the 202 envelope, and NO run is enqueued.
+ *
+ * Modelled as a distinct result shape rather than a thrown exception because it
+ * is a success, not an error — an exception would route through
+ * `GlobalExceptionFilter` and lose the exact bytes the vendor's verifier reads.
+ */
+export interface WebhookChallengeResult {
+  challenge: { status: number; body: string };
+}
+
+/** Narrow `ingress()`'s union. The 202 path is everything this returns false for. */
+export function isWebhookChallengeResult(result: WebhookIngressResult | WebhookChallengeResult): result is WebhookChallengeResult {
+  return 'challenge' in result;
+}
+
+/**
+ * Parse a raw body for the CHALLENGE PROBE only — never for the run path.
+ *
+ * Returns `null` for anything that is not a JSON object, which makes the probe
+ * fall through to the ordinary path. Deliberately silent: a malformed body must
+ * still be rejected by the real parse block below (which writes its BAD_REQUEST
+ * delivery row and throws 400), so failing here must not pre-empt that or write
+ * a second audit row for the same request.
+ */
+function parseJsonObjectQuietly(rawBody: Buffer): Record<string, unknown> | null {
+  if (rawBody.length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed as Record<string, unknown>;
 }
 
 /**
@@ -112,7 +152,7 @@ export class WebhookIngressService {
     // to the writer.
   ) {}
 
-  async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult> {
+  async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult | WebhookChallengeResult> {
     const startedAt = Date.now();
     const bodyHash = createHash('sha256').update(args.rawBody).digest('hex');
     // W10: sigHeaderRaw is read AFTER the trigger config is assembled so the
@@ -265,6 +305,41 @@ export class WebhookIngressService {
       throw new PayloadTooLargeException({ error: 'payload_too_large' });
     }
 
+    // ── Endpoint-ownership challenge, UNSIGNED half ──────────────────────────
+    // Some vendors will not create the webhook subscription until the endpoint
+    // echoes a one-time token, and send that first request UNSIGNED — because
+    // the challenge is what BOOTSTRAPS the subscription whose secret later
+    // deliveries are signed under (monday's `create_webhook`). There is no
+    // ordering in which such a request can be signature-verified, so it is
+    // consulted here: after the trigger is proven to exist, to match the URL's
+    // flowId, to belong to a live and PUBLISHED flow, and to be within the body
+    // cap — and behind `WebhookRateLimitGuard`'s per-IP and per-trigger caps —
+    // but before any secret is resolved.
+    //
+    // SECURITY: this is the one ingress branch that answers an unauthenticated
+    // caller with bytes they supplied. It is bounded on both sides: the vendor
+    // responder decides what it will echo (see `monday-challenge.ts`, whose
+    // constraints are load-bearing), and `requiresVerifiedSignature` decides
+    // whether a vendor may use this branch at all. A responder that does NOT
+    // set it false never reaches here — Zoom's runs after verification, below.
+    //
+    // `enabled` is checked here even though the ordinary path defers it until
+    // after verification: answering a challenge would let a vendor create a
+    // live subscription against a trigger the operator has switched off. The
+    // residual disclosure — that a caller ALREADY holding both UUIDs of a
+    // published unsigned-challenge trigger can tell enabled from disabled —
+    // is the strictly smaller problem.
+    const challenger = challengeResponderFor(typeof cfg.componentId === 'string' ? cfg.componentId : null);
+    if (challenger && !challenger.requiresVerifiedSignature && trigger.enabled) {
+      const probeBody = parseJsonObjectQuietly(args.rawBody);
+      // `secret: ''` — this branch never resolves the signing secret, so it
+      // cannot leak whether one exists and cannot be used as an HMAC oracle.
+      const answered = probeBody === null ? null : challenger.respond({ raw: probeBody, headers: args.headers, secret: '' });
+      if (answered) {
+        return this.challengeResult(trigger, challenger, answered, { signatureVerified: false });
+      }
+    }
+
     // HIGH-1: a VENDOR_MINTED trigger whose operator has not yet pasted the
     // vendor's secret is NOT VERIFYING. Reject before anything else so the
     // state is unambiguous in the delivery log (ERROR + this message) rather
@@ -293,6 +368,15 @@ export class WebhookIngressService {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
+    // Hoisted out of the verify block ONLY so the signed challenge probe below
+    // can key its HMAC on the same secret this request was verified against.
+    // Stays '' on the NONE path, which is what makes a signed-challenge vendor
+    // fail closed there rather than sign with an empty key.
+    //
+    // SECURITY: never log this value and never interpolate it into a message
+    // string — `@kineticflux/logger` redacts by KEY, not by content.
+    let secret = '';
+
     if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) {
       // svc-36-F2: NoneStrategy.verify() is never reached on this path (the
       // verify block below is bypassed for NONE).  Emit the WARN directly here
@@ -304,7 +388,6 @@ export class WebhookIngressService {
         org_id: trigger.organizationId,
       });
     } else {
-      let secret = '';
       if (trigger.signingSecretRefId) {
         const ref = await this.secretRefsRead.findOne({
           where: { secretRefId: trigger.signingSecretRefId, organizationId: trigger.organizationId },
@@ -496,6 +579,27 @@ export class WebhookIngressService {
       throw new BadRequestException({ error: 'invalid_body' });
     }
 
+    // ── Endpoint-ownership challenge, SIGNED half ────────────────────────────
+    // Zoom signs `endpoint.url_validation` exactly like any other delivery, so
+    // its responder runs on the far side of every check the run path clears:
+    // the signature verified (or the trigger is explicitly NONE-strategy), the
+    // replay window held, `enabled` is true, and the body parsed to a JSON
+    // object. Nothing about verification is relaxed for it — that is precisely
+    // what `requiresVerifiedSignature: true` buys, and the strategy spec's
+    // tampered-signature test still rejects a forged validation request before
+    // this line is reached.
+    //
+    // Placed BEFORE the dedup claim on purpose: a challenge enqueues no run, so
+    // claiming `(triggerId, bodyHash)` for it would leave an ACCEPTED row with a
+    // null flowRunId and 409 any genuine delivery of the same body for the rest
+    // of the dedup window.
+    if (challenger?.requiresVerifiedSignature) {
+      const answered = challenger.respond({ raw: body, headers: args.headers, secret });
+      if (answered) {
+        return this.challengeResult(trigger, challenger, answered, { signatureVerified: true });
+      }
+    }
+
     // runner-43-F1: Strip auth-bearing headers from the seed before persisting
     // or enqueuing. In API_KEY auth mode the trigger secret IS the x-api-key
     // header value, so forwarding args.headers verbatim embeds the secret in
@@ -657,6 +761,34 @@ export class WebhookIngressService {
       enqueuedAt: enqueuedRun.enqueuedAt.toISOString(),
       links,
     };
+  }
+
+  /**
+   * Package a recognized challenge as the ingress result, and leave an operator
+   * trail for it.
+   *
+   * NO `webhook_deliveries` row is written. Every value of
+   * `WebhookDeliveryResultENUM` is a run-path outcome, and the only one that
+   * could plausibly be reused — ACCEPTED — is the key of the partial unique
+   * index `UNIQUE ("triggerId","bodyHash") WHERE result = 'ACCEPTED'`: writing
+   * it for a challenge would leave a claim with a null `flowRunId` and 409 the
+   * next genuine delivery of that body. An honest `CHALLENGE` member needs a
+   * Postgres `ALTER TYPE` migration, which is centrally allocated; until that
+   * lands, this log line is the audit trail.
+   *
+   * Logged at WARN for the unsigned case specifically because that branch
+   * answered an UNAUTHENTICATED caller — operators should be able to grep it.
+   * Nothing secret is logged: not the secret, not the echoed token, not the
+   * response body.
+   */
+  private challengeResult(trigger: Trigger, challenger: ChallengeResponderSpec, answered: { status: number; body: string }, opts: { signatureVerified: boolean }): WebhookChallengeResult {
+    const detail = { triggerId: trigger.triggerId, flowId: trigger.flowId, org_id: trigger.organizationId, component_id: challenger.componentId, status: answered.status, signature_verified: opts.signatureVerified };
+    if (opts.signatureVerified) {
+      this.logger.log('Answered vendor endpoint-ownership challenge (signature verified); no run enqueued', detail);
+    } else {
+      this.logger.warn('Answered vendor endpoint-ownership challenge on the UNSIGNED path (vendor sends no signature for this handshake); no run enqueued', detail);
+    }
+    return { challenge: answered };
   }
 
   /**

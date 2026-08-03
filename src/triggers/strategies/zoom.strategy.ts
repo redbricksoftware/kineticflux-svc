@@ -28,29 +28,25 @@ import { SignatureStrategy, VerifyArgs, VerifyResult, hasNoUsableSecret } from '
  * null) and honoured here.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * KNOWN LIMITATION — the `endpoint.url_validation` challenge is NOT answered.
+ * `endpoint.url_validation` IS answered — and this strategy is what gates it.
  * ─────────────────────────────────────────────────────────────────────────────
  * Zoom proves endpoint ownership by POSTing
  *   {"event":"endpoint.url_validation","payload":{"plainToken":"…"}}
- * and requiring a 200/204 within 3 seconds carrying
+ * and requiring a 200 within 3 seconds carrying
  *   {"plainToken":"…","encryptedToken":"<hex HMAC-SHA256(plainToken, secretToken)>"}
  *
- * That request IS signed like any other, so this strategy verifies it
- * correctly — but the generic ingress route
- * (`src/triggers/controllers/webhooks.controller.ts`) is fixed at
- * `@HttpCode(HttpStatus.ACCEPTED)` with a fixed `{flowRunId, …}` response body
- * and offers no seam to shape a per-vendor response. So the challenge verifies
- * and then gets answered 202 with the wrong body, and Zoom's "Validate" button
- * fails.
+ * That request IS signed like any other, so it flows through this strategy
+ * unchanged. Only AFTER `verify()` returns ok does `WebhookIngressService`
+ * consult `ZoomEventsTrigger.challengeResponse` (resolved by componentId
+ * through `@kineticflux/runner/challenges`, whose registry entry marks Zoom
+ * `requiresVerifiedSignature: true`) and answer with the challenge body
+ * instead of the 202 envelope.
  *
- * Two ways to close it, both architecture decisions rather than connector work:
- *   (a) a response-shaping hook on the generic ingress (a strategy-adjacent
- *       `challengeResponse(args)` returning `{status, body} | null`, consulted
- *       after verification succeeds) — keeps Archetype A for every vendor;
- *   (b) an Archetype-B controller for Zoom — ~550+ LOC and the thing the
- *       trigger workstream exists to avoid.
- * Option (a) also retires Slack's `url_verification` special case, so it is the
- * better buy. Flagged for `technical-architect`; deliberately not built here.
+ * Nothing here is relaxed for a validation request. Loosening this strategy —
+ * or moving the Zoom responder ahead of it — would turn the challenge into an
+ * unauthenticated HMAC oracle keyed on the app's Secret Token. The
+ * "verifies the challenge request like any other signed delivery" test in
+ * `zoom.strategy.spec.ts` pins that ordering.
  */
 @Injectable()
 export class ZoomSignatureStrategy implements SignatureStrategy {

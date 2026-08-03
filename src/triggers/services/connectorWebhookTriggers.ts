@@ -221,9 +221,11 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     'monday.monday_webhook_trigger',
     {
       // monday.com signs an HS256 JWT into the Authorization header (not a
-      // body HMAC) — needs its own strategy (T-C). See
-      // monday-webhook.trigger.ts for the known gaps (challenge-echo
-      // handshake + the OAuth-App precondition for the JWT to ever be sent).
+      // body HMAC) — needs its own strategy (T-C). The `create_webhook`
+      // challenge is answered ahead of this strategy by the ingress's unsigned
+      // challenge probe (monday sends it with no signature at all); see
+      // monday-webhook.trigger.ts for the remaining OAuth-App precondition
+      // before the JWT is ever sent.
       signatureStrategy: SignatureStrategyENUM.MONDAY_JWT,
       signatureHeader: 'Authorization',
       timestampHeader: null,

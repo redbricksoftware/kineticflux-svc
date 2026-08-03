@@ -1,9 +1,23 @@
-import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import type { Request } from 'express';
+import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
+import {
+  ApiAcceptedResponse,
+  ApiBadRequestResponse,
+  ApiBody,
+  ApiConflictResponse,
+  ApiForbiddenResponse,
+  ApiGoneResponse,
+  ApiHeader,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiPayloadTooLargeResponse,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from '@nestjs/swagger';
+import type { Request, Response } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
-import { WebhookIngressService } from '../services/webhookIngress.service.js';
+import { WebhookIngressService, isWebhookChallengeResult } from '../services/webhookIngress.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 interface RawBodyRequest extends Request {
@@ -22,8 +36,15 @@ interface RawBodyRequest extends Request {
  * trigger's owning organization, used solely for downstream service calls
  * (run enqueue, audit log, event emit).
  *
- * Always returns 202 on success — Phase 1 is async-only. The runner picks up
- * the FlowRun via BullMQ and executes asynchronously.
+ * Returns 202 on success — Phase 1 is async-only. The runner picks up the
+ * FlowRun via BullMQ and executes asynchronously.
+ *
+ * ONE exception: a vendor endpoint-ownership challenge (Zoom
+ * `endpoint.url_validation`, monday `create_webhook`) is answered with the
+ * vendor's required status and body and enqueues no run. That branch is opened
+ * only by a component declaring `challengeResponse`; see
+ * `WebhookIngressService` for where it is consulted relative to signature
+ * verification, which differs per vendor and is the security-relevant detail.
  */
 @ApiTags('Webhooks')
 @Controller('webhooks')
@@ -52,7 +73,9 @@ export class WebhooksController {
       '',
       'The handler reads the raw body bytes (populated by the `express.json verify` callback in `main.ts`), computes the digest, and compares in constant time. Header keys are normalized to lowercase before lookup.',
       '',
-      'Always returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 409 (a concurrent delivery of the same body is mid-enqueue — retry), 410 (trigger disabled), 413 (body exceeds the per-trigger size cap).',
+      'Returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 409 (a concurrent delivery of the same body is mid-enqueue — retry), 410 (trigger disabled), 413 (body exceeds the per-trigger size cap).',
+      '',
+      'A vendor endpoint-ownership challenge answers 200 with the vendor-specific body instead of the 202 envelope, and enqueues no run — see the 200 response below.',
       '',
       'Every hit is recorded in `webhook_deliveries` (accept or reject); only `bodyHash` is captured by default — the raw body is not persisted unless the trigger config sets `captureBody: true` (Phase 3 feature flag).',
     ].join('\n'),
@@ -98,6 +121,16 @@ export class WebhooksController {
       required: ['flowRunId', 'flowId', 'triggerId', 'organizationId', 'status', 'enqueuedAt', 'links'],
     },
   })
+  @ApiOkResponse({
+    description: [
+      'Vendor endpoint-ownership challenge answered — NO run was enqueued.',
+      '',
+      'Returned only for a trigger whose component declares `challengeResponse` (Zoom `endpoint.url_validation`, monday `create_webhook`) AND whose body matches that vendor’s challenge shape exactly. The body is the vendor-specific JSON the vendor’s verifier reads literally, e.g. `{"plainToken":"…","encryptedToken":"…"}` for Zoom or `{"challenge":"…"}` for monday.',
+      '',
+      'Zoom’s challenge is signature-verified like any other delivery before it is answered. monday sends its challenge unsigned (it is what bootstraps the subscription), so that branch runs before verification and echoes only a bounded, printable-ASCII `challenge` string.',
+    ].join('\n'),
+    schema: { type: 'object', additionalProperties: true },
+  })
   @ApiBadRequestResponse({ description: 'Body missing/malformed, or required signature/timestamp headers absent.' })
   @ApiUnauthorizedResponse({ description: 'Signature did not verify, timestamp outside the configured replay window, or no matching Trigger for the URL params (uniform response by design — the delivery log distinguishes the cases for operators).' })
   @ApiForbiddenResponse({ description: 'Reserved for vendor-specific authorization failures.' })
@@ -111,15 +144,21 @@ export class WebhooksController {
     @Param('flowId', ParseUUIDPipe) flowId: string,
     @Param('triggerId', ParseUUIDPipe) triggerId: string,
     @Req() req: RawBodyRequest,
-  ): Promise<{
-    flowRunId: string;
-    flowId: string;
-    triggerId: string;
-    organizationId: string;
-    status: RunStatusENUM;
-    enqueuedAt: string;
-    links: { self: string; status: string };
-  }> {
+    // `passthrough: true` keeps Nest's normal serialization for the 202 path
+    // (see the challenge branch below for why the raw handle is needed at all).
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<
+    | string
+    | {
+        flowRunId: string;
+        flowId: string;
+        triggerId: string;
+        organizationId: string;
+        status: RunStatusENUM;
+        enqueuedAt: string;
+        links: { self: string; status: string };
+      }
+  > {
     // Header-key normalization: Express delivers headers lowercased.
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers ?? {})) {
@@ -133,7 +172,7 @@ export class WebhooksController {
     }
     const rawBody = req.rawBody ?? Buffer.alloc(0);
 
-    return this.ingress.ingress({
+    const result = await this.ingress.ingress({
       flowId,
       triggerId,
       rawBody,
@@ -142,5 +181,27 @@ export class WebhooksController {
       sourceIp: req.ip ?? null,
       userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
     });
+
+    // Vendor endpoint-ownership challenge (Zoom `endpoint.url_validation`,
+    // monday `create_webhook`): answer the responder's exact status and bytes
+    // instead of the 202 envelope. The vendor's verifier reads the body
+    // literally, so it is sent as an already-serialized string — re-wrapping it
+    // in an object would re-encode it.
+    //
+    // `@HttpCode(202)` above is applied to the response BEFORE the handler runs
+    // (Nest sets it up front and does NOT re-apply it afterwards for a
+    // passthrough handler), so overriding the status here is what decides the
+    // wire status. Every non-challenge path leaves it untouched, which is what
+    // keeps the 202 envelope byte-identical for the other 16 webhook triggers.
+    if (isWebhookChallengeResult(result)) {
+      res.status(result.challenge.status);
+      // Explicit JSON content type: Express would otherwise infer `text/html`
+      // for a string body. Combined with the global helmet `nosniff`, that
+      // keeps the echoed bytes non-renderable in a browser.
+      res.type('application/json');
+      return result.challenge.body;
+    }
+
+    return result;
   }
 }

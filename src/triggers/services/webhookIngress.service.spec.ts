@@ -1,7 +1,8 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { createHmac } from 'node:crypto';
+import { ConflictException, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { Flow, FlowVersion, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
-import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service.js';
+import { WebhookIngressService, WebhookIngressArgs, WebhookIngressResult, isWebhookChallengeResult } from './webhookIngress.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -65,6 +66,27 @@ function makeClaimTable(): {
   };
 
   return { delivery, rows };
+}
+
+/**
+ * Call `ingress()` and narrow its union to the RUN path.
+ *
+ * `ingress()` may also return a vendor endpoint-ownership challenge
+ * (`WebhookChallengeResult`). Every test in this file except the dedicated
+ * challenge block expects the ordinary 202 path, so this helper asserts that
+ * and hands back the narrowed type. That makes each pre-existing assertion
+ * double as a negative control for the challenge seam: a responder that started
+ * firing on ordinary deliveries would fail ~60 tests here, not zero.
+ *
+ * Rejections pass through unchanged, so the `.catch(e => e)` error-path tests
+ * behave exactly as before.
+ */
+async function ingressRun(svc: WebhookIngressService, args: WebhookIngressArgs): Promise<WebhookIngressResult> {
+  const result = await svc.ingress(args);
+  if (isWebhookChallengeResult(result)) {
+    throw new Error(`expected the ordinary ingress result, got a challenge response: ${JSON.stringify(result.challenge)}`);
+  }
+  return result;
 }
 
 const baseArgs: WebhookIngressArgs = {
@@ -171,7 +193,7 @@ describe('WebhookIngressService — triggerId threading', () => {
       triggers: { update: jest.fn() },
       enqueue: { enqueue: mockEnqueue },
     });
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
     expect(mockEnqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         triggerId: TRIGGER_ID,
@@ -193,7 +215,7 @@ describe('WebhookIngressService — soft-deleted flow (uniform 401, delivery log
     });
     // W10: must be 401 (uniform) not 410 — callers must not distinguish deleted
     // flows from bad signatures or non-existent triggers.
-    await expect(svc.ingress(baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(ingressRun(svc, baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('records FLOW_DELETED result in webhook_deliveries when flow is soft-deleted', async () => {
@@ -206,7 +228,7 @@ describe('WebhookIngressService — soft-deleted flow (uniform 401, delivery log
       delivery,
       events,
     });
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.FLOW_DELETED }));
   });
 
@@ -220,7 +242,7 @@ describe('WebhookIngressService — soft-deleted flow (uniform 401, delivery log
       delivery,
       events,
     });
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ status: 410 }));
   });
 
@@ -237,7 +259,7 @@ describe('WebhookIngressService — soft-deleted flow (uniform 401, delivery log
       enqueue: { enqueue: mockEnqueue },
       triggers: { update: jest.fn() },
     });
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
     expect(result.status).toBe('QUEUED');
   });
 });
@@ -246,27 +268,27 @@ describe('WebhookIngressService — webhook ingress error response uniformity (I
   it('throws UnauthorizedException (not NotFoundException) when trigger not found', async () => {
     const { svc, triggersRead } = makeSvc();
     triggersRead.findOne.mockResolvedValueOnce(null);
-    await expect(svc.ingress(baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(ingressRun(svc, baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('returns status 401 on the thrown exception when trigger not found', async () => {
     const { svc, triggersRead } = makeSvc();
     triggersRead.findOne.mockResolvedValueOnce(null);
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect((err as UnauthorizedException).getStatus()).toBe(401);
   });
 
   it('still records NOT_FOUND result in webhook_deliveries despite the 401 HTTP response', async () => {
     const { svc, triggersRead, delivery } = makeSvc();
     triggersRead.findOne.mockResolvedValueOnce(null);
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.NOT_FOUND }));
   });
 
   it('still records NOT_FOUND with delivery-log status 404 for operator clarity', async () => {
     const { svc, triggersRead, delivery } = makeSvc();
     triggersRead.findOne.mockResolvedValueOnce(null);
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ status: 404 }));
   });
 });
@@ -278,7 +300,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
       flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: null }) },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect((err as UnauthorizedException).getStatus()).toBe(401);
   });
@@ -291,7 +313,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
       flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: null }) },
       delivery,
     });
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(
       expect.objectContaining({
         result: WebhookDeliveryResultENUM.TRIGGER_UNPUBLISHED,
@@ -310,7 +332,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
       signatures: { verify: verifyMock },
       enqueue: { enqueue: enqueueMock },
     });
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(verifyMock).not.toHaveBeenCalled();
     expect(enqueueMock).not.toHaveBeenCalled();
   });
@@ -323,7 +345,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
       // Published version contains a different vertex — the trigger is a draft-only addition.
       flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-other' }] } }) },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
   });
 
@@ -336,7 +358,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
       flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [] } }) },
       delivery,
     });
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.TRIGGER_UNPUBLISHED }));
   });
 
@@ -348,7 +370,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
       // Defaults already place 'v-1' in the published graph.
       enqueue: { enqueue: enqueueMock },
     });
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
     expect(result.status).toBe('QUEUED');
     expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
@@ -362,7 +384,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
       // rejects rather than crashing if the row is missing.
       flowVersionsRead: { findOne: jest.fn().mockResolvedValue(null) },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
   });
 });
@@ -386,7 +408,7 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
       triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger(null)) },
       signatures: { verify: verifyMock },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect((err as UnauthorizedException).getStatus()).toBe(401);
     // Critical: verification must NOT run with an empty secret.
@@ -399,7 +421,7 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
       triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger(null)) },
       delivery,
     });
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 401 }));
   });
 
@@ -410,7 +432,7 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
       secretRefsRead: { findOne: jest.fn().mockResolvedValue(null) },
       signatures: { verify: verifyMock },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect(verifyMock).not.toHaveBeenCalled();
   });
@@ -423,7 +445,7 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
       secretRefService: { resolve: jest.fn().mockResolvedValue('') },
       signatures: { verify: verifyMock },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect(verifyMock).not.toHaveBeenCalled();
   });
@@ -438,7 +460,7 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
       signatures: { verify: verifyMock },
       enqueue: { enqueue: enqueueMock },
     });
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
     expect(verifyMock).toHaveBeenCalledWith(SignatureStrategyENUM.HMAC_SHA256, expect.objectContaining({ secret: 'real-secret' }));
     expect(result.status).toBe('QUEUED');
   });
@@ -479,7 +501,7 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
       signatures: { verify: verifyMock },
       enqueue: { enqueue: enqueueMock },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect((err as UnauthorizedException).getStatus()).toBe(401);
     expect(verifyMock).not.toHaveBeenCalled();
@@ -492,7 +514,7 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
       triggersRead: { findOne: jest.fn().mockResolvedValue(vendorMintedTrigger()) },
       delivery,
     });
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 401 }));
     const recorded = (delivery.record.mock.calls as unknown as Array<[{ errorMessage: string }]>)[0][0];
     expect(recorded.errorMessage).toContain('awaits a vendor-minted signing secret');
@@ -504,7 +526,7 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
       triggersRead: { findOne: jest.fn().mockResolvedValue(vendorMintedTrigger({ signatureStrategy: SignatureStrategyENUM.NONE })) },
       enqueue: { enqueue: enqueueMock },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect(enqueueMock).not.toHaveBeenCalled();
   });
@@ -519,7 +541,7 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
       secretRefService: { resolve: jest.fn().mockResolvedValue('deadbeef-platform-minted-hex') },
       signatures: { verify: verifyMock },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect(verifyMock).not.toHaveBeenCalled();
   });
@@ -539,7 +561,7 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
       signatures: { verify: verifyMock },
       enqueue: { enqueue: enqueueMock },
     });
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
     expect(verifyMock).toHaveBeenCalledWith(SignatureStrategyENUM.STRIPE_V1, expect.objectContaining({ secret: 'whsec_realStripeEndpointSecret' }));
     expect(result.status).toBe('QUEUED');
   });
@@ -564,7 +586,7 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
       signatures: { verify: verifyMock },
       enqueue: { enqueue: enqueueMock },
     });
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
     expect(result.status).toBe('QUEUED');
   });
 });
@@ -611,7 +633,7 @@ describe('WebhookIngressService — expectedAudience is derived per-request (SEC
     const verifyMock = jest.fn().mockReturnValue({ ok: true });
     const { svc } = svcForMonday(verifyMock);
 
-    await svc.ingress(baseArgs);
+    await ingressRun(svc, baseArgs);
 
     expect(verifyMock).toHaveBeenCalledWith(SignatureStrategyENUM.MONDAY_JWT, expect.objectContaining({ expectedAudience: `https://api.kineticflux.com/webhooks/flow-1/${TRIGGER_ID}` }));
   });
@@ -621,7 +643,7 @@ describe('WebhookIngressService — expectedAudience is derived per-request (SEC
     const verifyMock = jest.fn().mockReturnValue({ ok: true });
     const { svc } = svcForMonday(verifyMock);
 
-    await svc.ingress(baseArgs);
+    await ingressRun(svc, baseArgs);
 
     const passed = (verifyMock.mock.calls as unknown as Array<[unknown, { expectedAudience?: string }]>)[0][1].expectedAudience;
     expect(typeof passed).toBe('string');
@@ -640,7 +662,7 @@ describe('WebhookIngressService — expectedAudience is derived per-request (SEC
       delivery,
     });
 
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect((err as UnauthorizedException).getStatus()).toBe(401);
@@ -663,7 +685,7 @@ describe('WebhookIngressService — expectedAudience is derived per-request (SEC
       enqueue: { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' }) },
     });
 
-    await svc.ingress(baseArgs);
+    await ingressRun(svc, baseArgs);
 
     const [strategy, passedArgs] = (verifyMock.mock.calls as unknown as Array<[SignatureStrategyENUM, { expectedAudience?: string }]>)[0];
     expect(strategy).toBe(SignatureStrategyENUM.HMAC_SHA256);
@@ -724,8 +746,8 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    const first = await svc.ingress(baseArgs);
-    const second = await svc.ingress(baseArgs);
+    const first = await ingressRun(svc, baseArgs);
+    const second = await ingressRun(svc, baseArgs);
 
     expect(enqueueMock).toHaveBeenCalledTimes(1);
     expect(first.flowRunId).toBe('run-1');
@@ -747,7 +769,7 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    const first = svc.ingress(baseArgs);
+    const first = ingressRun(svc, baseArgs);
     await started; // the first delivery is suspended INSIDE enqueue()
 
     // Negative control on the race: the first delivery must still be in flight
@@ -758,7 +780,7 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
     expect(firstSettled).toBe(false);
 
     const lost = losesClaim(delivery, 1);
-    const second = svc.ingress(baseArgs);
+    const second = ingressRun(svc, baseArgs);
     await lost; // the loser has been refused the claim and is now waiting on it
     release();
 
@@ -779,10 +801,10 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    const first = svc.ingress(baseArgs);
+    const first = ingressRun(svc, baseArgs);
     await started;
     const lost = losesClaim(delivery, 2);
-    const rest = [svc.ingress(baseArgs), svc.ingress(baseArgs)];
+    const rest = [ingressRun(svc, baseArgs), ingressRun(svc, baseArgs)];
     await lost; // both losers have been refused the claim
     release();
 
@@ -801,7 +823,7 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    const inFlight = svc.ingress(baseArgs);
+    const inFlight = ingressRun(svc, baseArgs);
     await started;
 
     expect(delivery.claimAccepted).toHaveBeenCalledTimes(1);
@@ -824,10 +846,10 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    const first = svc.ingress(baseArgs);
+    const first = ingressRun(svc, baseArgs);
     await started;
 
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect((err as ConflictException).getStatus()).toBe(409);
     expect(enqueue).toHaveBeenCalledTimes(1);
@@ -845,8 +867,8 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    await svc.ingress(baseArgs);
-    const result = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ hello: 'different' })) });
+    await ingressRun(svc, baseArgs);
+    const result = await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from(JSON.stringify({ hello: 'different' })) });
 
     expect(enqueueMock).toHaveBeenCalledTimes(2);
     expect(result.flowRunId).toBe('run-new');
@@ -864,11 +886,11 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    await svc.ingress(baseArgs);
+    await ingressRun(svc, baseArgs);
     // Age the claim past the window (default 5 minutes).
     for (const row of rows.values()) row.receivedAt = new Date(Date.now() - 10 * 60_000);
 
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
 
     expect(enqueueMock).toHaveBeenCalledTimes(2);
     expect(result.flowRunId).toBe('run-2');
@@ -885,10 +907,10 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    await expect(svc.ingress(baseArgs)).rejects.toThrow('queue unavailable');
+    await expect(ingressRun(svc, baseArgs)).rejects.toThrow('queue unavailable');
     expect(delivery.releaseClaim).toHaveBeenCalledTimes(1);
 
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
     expect(result.flowRunId).toBe('run-2');
     expect(enqueueMock).toHaveBeenCalledTimes(2);
   });
@@ -901,7 +923,7 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
 
     const [, releaseArgs] = delivery.releaseClaim.mock.calls[0] as [string, { result: WebhookDeliveryResultENUM; errorMessage?: string | null }];
     expect(releaseArgs.result).toBe(WebhookDeliveryResultENUM.ERROR);
@@ -925,8 +947,8 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    await svc.ingress(baseArgs);
-    await other.svc.ingress({ ...baseArgs, triggerId: 'trigger-2' });
+    await ingressRun(svc, baseArgs);
+    await ingressRun(other.svc, { ...baseArgs, triggerId: 'trigger-2' });
 
     expect(enqueueMock).toHaveBeenCalledTimes(2);
     const [claimA, claimB] = delivery.claimAccepted.mock.calls as Array<[ClaimAcceptedArgs]>;
@@ -947,7 +969,7 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    const result = await svc.ingress(baseArgs);
+    const result = await ingressRun(svc, baseArgs);
 
     expect(result.flowRunId).toBe('run-1');
     expect(enqueueMock).toHaveBeenCalledTimes(1);
@@ -963,7 +985,7 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       delivery,
     });
 
-    await expect(svc.ingress(baseArgs)).rejects.toThrow();
+    await expect(ingressRun(svc, baseArgs)).rejects.toThrow();
     expect(enqueueMock).not.toHaveBeenCalled();
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 500 }));
   });
@@ -991,7 +1013,7 @@ describe('WebhookIngressService — disabled trigger enumeration prevention (W10
       triggersRead: { findOne: jest.fn().mockResolvedValue(disabledTrigger()) },
       triggers: { update: jest.fn() },
     });
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect((err as UnauthorizedException).getStatus()).toBe(401);
   });
@@ -1004,7 +1026,7 @@ describe('WebhookIngressService — disabled trigger enumeration prevention (W10
       delivery,
       events,
     });
-    await svc.ingress(baseArgs).catch(() => {});
+    await ingressRun(svc, baseArgs).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.TRIGGER_DISABLED }));
   });
 
@@ -1032,7 +1054,7 @@ describe('WebhookIngressService — disabled trigger enumeration prevention (W10
     });
     // The signature check fires first and fails — so the 401 is from
     // SIGNATURE_INVALID, not from TRIGGER_DISABLED.
-    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    const err = await ingressRun(svc, baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     // verify was called — the signature gate ran before the disabled check.
     expect(verifyMock).toHaveBeenCalled();
@@ -1059,7 +1081,7 @@ describe('WebhookIngressService — non-object body rejection (W16)', () => {
       triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
     });
     const args = { ...baseArgs, rawBody: Buffer.from(JSON.stringify([1, 2, 3])) };
-    const err = await svc.ingress(args).catch((e: unknown) => e);
+    const err = await ingressRun(svc, args).catch((e: unknown) => e);
     // Re-import BadRequestException for the check.
     const { BadRequestException: Bre } = await import('@nestjs/common');
     expect(err).toBeInstanceOf(Bre);
@@ -1074,7 +1096,7 @@ describe('WebhookIngressService — non-object body rejection (W16)', () => {
       events,
     });
     const args = { ...baseArgs, rawBody: Buffer.from(JSON.stringify([1, 2, 3])) };
-    await svc.ingress(args).catch(() => {});
+    await ingressRun(svc, args).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.BAD_REQUEST }));
   });
 
@@ -1087,7 +1109,7 @@ describe('WebhookIngressService — non-object body rejection (W16)', () => {
       events,
     });
     const args = { ...baseArgs, rawBody: Buffer.from('42') };
-    await svc.ingress(args).catch(() => {});
+    await ingressRun(svc, args).catch(() => {});
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.BAD_REQUEST }));
   });
 
@@ -1098,7 +1120,7 @@ describe('WebhookIngressService — non-object body rejection (W16)', () => {
       enqueue: { enqueue: enqueueMock },
     });
     const args = { ...baseArgs, rawBody: Buffer.from(JSON.stringify({ key: 'value' })) };
-    const result = await svc.ingress(args);
+    const result = await ingressRun(svc, args);
     expect(result.status).toBe('QUEUED');
     expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
@@ -1136,7 +1158,7 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
       ...baseArgs,
       headers: { 'x-api-key': 'SUPERSECRET', 'content-type': 'application/json' },
     };
-    await svc.ingress(args);
+    await ingressRun(svc, args);
 
     const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
     const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
@@ -1153,7 +1175,7 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
       ...baseArgs,
       headers: { authorization: 'Bearer TOKEN_SECRET', 'content-type': 'application/json' },
     };
-    await svc.ingress(args);
+    await ingressRun(svc, args);
 
     const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
     const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
@@ -1170,7 +1192,7 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
       ...baseArgs,
       headers: { 'x-kf-signature': 'sha256=abc123', 'content-type': 'application/json' },
     };
-    await svc.ingress(args);
+    await ingressRun(svc, args);
 
     const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
     const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
@@ -1187,7 +1209,7 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
       ...baseArgs,
       headers: { 'x-kf-timestamp': '1717689600', 'content-type': 'application/json' },
     };
-    await svc.ingress(args);
+    await ingressRun(svc, args);
 
     const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
     const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
@@ -1211,7 +1233,7 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
         'user-agent': 'webhookbot/1.0',
       },
     };
-    await svc.ingress(args);
+    await ingressRun(svc, args);
 
     const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
     const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
@@ -1237,7 +1259,7 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
         'x-custom-app-header': 'some-value',
       },
     };
-    await svc.ingress(args);
+    await ingressRun(svc, args);
 
     const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
     const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
@@ -1245,5 +1267,228 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
     expect(forwardedHeaders).toHaveProperty('user-agent', 'webhookbot/1.0');
     expect(forwardedHeaders).toHaveProperty('x-request-id', 'req-abc123');
     expect(forwardedHeaders).toHaveProperty('x-custom-app-header', 'some-value');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Endpoint-ownership challenge seam (challengeResponse)
+// ---------------------------------------------------------------------------
+
+/**
+ * The two shipped responders are resolved by `config.componentId` through the
+ * light `@kineticflux/runner/challenges` registry — NOT mocked here. Mocking it
+ * would prove only that the wiring calls something; these tests run the real
+ * zoom/monday responders so the bytes on the wire are the bytes the vendor
+ * verifies.
+ */
+describe('WebhookIngressService — vendor endpoint-ownership challenge', () => {
+  const ZOOM_SECRET = 'zoom-secret-token';
+
+  const zoomTrigger = {
+    triggerId: TRIGGER_ID,
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    enabled: true,
+    vertexId: 'v-1',
+    config: { signatureStrategy: SignatureStrategyENUM.ZOOM_V0, componentId: 'zoom.zoom_events_trigger', signatureHeader: 'x-zm-signature', timestampHeader: 'x-zm-request-timestamp', secretProvenance: 'VENDOR_MINTED', signingSecretSupplied: true },
+    signingSecretRefId: 'ref-1',
+  };
+
+  const mondayTrigger = {
+    triggerId: TRIGGER_ID,
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    enabled: true,
+    vertexId: 'v-1',
+    // VENDOR_MINTED with NO operator-supplied secret — the real state a trigger
+    // is in when monday's create_webhook challenge arrives. The ordinary path
+    // rejects that state 401 (`awaitsVendorSecret`), which is exactly why the
+    // unsigned probe has to sit ahead of it.
+    config: { signatureStrategy: SignatureStrategyENUM.MONDAY_JWT, componentId: 'monday.monday_webhook_trigger', signatureHeader: 'Authorization', timestampHeader: null, secretProvenance: 'VENDOR_MINTED' },
+    signingSecretRefId: null,
+  };
+
+  const zoomSvc = (overrides: Record<string, unknown> = {}) =>
+    makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(zoomTrigger) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'ref-1', organizationId: 'org-1' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue(ZOOM_SECRET) },
+      ...overrides,
+    });
+
+  const zoomValidationBody = (plainToken: string): Buffer => Buffer.from(JSON.stringify({ event: 'endpoint.url_validation', payload: { plainToken } }));
+
+  // ── Zoom: signed challenge ────────────────────────────────────────────────
+
+  it('answers a verified Zoom endpoint.url_validation with the plainToken and its HMAC', async () => {
+    const enqueueMock = jest.fn();
+    const { svc } = zoomSvc({ enqueue: { enqueue: enqueueMock } });
+
+    const result = await svc.ingress({ ...baseArgs, rawBody: zoomValidationBody('qgg8vlvZRS6UYooatFL8Aw') });
+
+    expect(isWebhookChallengeResult(result)).toBe(true);
+    if (!isWebhookChallengeResult(result)) throw new Error('unreachable');
+    expect(result.challenge.status).toBe(200);
+    const body = JSON.parse(result.challenge.body) as { plainToken: string; encryptedToken: string };
+    expect(body.plainToken).toBe('qgg8vlvZRS6UYooatFL8Aw');
+    expect(body.encryptedToken).toBe(createHmac('sha256', ZOOM_SECRET).update('qgg8vlvZRS6UYooatFL8Aw', 'utf8').digest('hex'));
+    // A challenge is not a delivery: no run, and no dedup claim to strand.
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a Zoom validation request whose signature does not verify (401, no echo)', async () => {
+    const { svc } = zoomSvc({ signatures: { verify: jest.fn().mockReturnValue({ ok: false, reason: 'SIGNATURE_INVALID' }) } });
+
+    const err: unknown = await svc.ingress({ ...baseArgs, rawBody: zoomValidationBody('tok') }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('rejects a Zoom validation request outside the replay window (401, no echo)', async () => {
+    const { svc } = zoomSvc({ signatures: { verify: jest.fn().mockReturnValue({ ok: false, reason: 'REPLAY_WINDOW_EXPIRED' }) } });
+
+    const err: unknown = await svc.ingress({ ...baseArgs, rawBody: zoomValidationBody('tok') }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('consults the Zoom responder only AFTER signature verification', async () => {
+    const verify = jest.fn().mockReturnValue({ ok: true });
+    const { svc } = zoomSvc({ signatures: { verify } });
+
+    await svc.ingress({ ...baseArgs, rawBody: zoomValidationBody('tok') });
+
+    // The ordering claim, asserted rather than assumed: verification ran, and
+    // it ran against this very request's raw bytes.
+    expect(verify).toHaveBeenCalledTimes(1);
+    const [, verifyArgs] = verify.mock.calls[0] as [SignatureStrategyENUM, { rawBody: Buffer; secret: string }];
+    expect(verifyArgs.rawBody.toString('utf8')).toContain('endpoint.url_validation');
+    expect(verifyArgs.secret).toBe(ZOOM_SECRET);
+  });
+
+  it('does NOT answer an ordinary Zoom event delivery — it enqueues a run as before', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = zoomSvc({ enqueue: { enqueue: enqueueMock } });
+
+    const result = await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from(JSON.stringify({ event: 'meeting.started', payload: { object: { id: 1 } } })) });
+
+    expect(result.flowRunId).toBe('run-1');
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a Zoom validation request when the trigger is disabled (401, no echo)', async () => {
+    const { svc } = zoomSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue({ ...zoomTrigger, enabled: false }) } });
+
+    const err: unknown = await svc.ingress({ ...baseArgs, rawBody: zoomValidationBody('tok') }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(UnauthorizedException);
+  });
+
+  // ── monday: unsigned challenge ────────────────────────────────────────────
+
+  const mondaySvc = (overrides: Record<string, unknown> = {}) =>
+    makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(mondayTrigger) },
+      ...overrides,
+    });
+
+  it('echoes a monday create_webhook challenge verbatim without any signature', async () => {
+    const enqueueMock = jest.fn();
+    const verify = jest.fn();
+    const { svc } = mondaySvc({ enqueue: { enqueue: enqueueMock }, signatures: { verify } });
+
+    const result = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) });
+
+    expect(isWebhookChallengeResult(result)).toBe(true);
+    if (!isWebhookChallengeResult(result)) throw new Error('unreachable');
+    expect(result.challenge.status).toBe(200);
+    expect(result.challenge.body).toBe('{"challenge":"abc-123"}');
+    // No secret resolved, no signature attempted, no run enqueued.
+    expect(verify).not.toHaveBeenCalled();
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it('never resolves the signing secret on the unsigned challenge path', async () => {
+    const resolve = jest.fn();
+    const { svc } = mondaySvc({ secretRefService: { resolve } });
+
+    await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) });
+
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a body carrying extra fields', { challenge: 'abc', event: { type: 'create_pulse' } }],
+    ['an over-long challenge', { challenge: 'a'.repeat(513) }],
+    ['a non-string challenge', { challenge: { nested: 1 } }],
+    ['an ordinary monday delivery', { event: { type: 'create_pulse', boardId: 1 } }],
+  ])('does NOT echo %s — it falls through to the ordinary 401 path', async (_label, payload) => {
+    const { svc } = mondaySvc();
+
+    const err: unknown = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify(payload)) }).catch((e: unknown) => e);
+
+    // The trigger awaits its vendor-minted secret, so the ordinary path rejects
+    // 401 — which is the point: nothing that is not the exact challenge shape
+    // gets an answer from the unauthenticated branch.
+    expect(err).toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('does not echo for a DISABLED monday trigger', async () => {
+    const { svc } = mondaySvc({ triggersRead: { findOne: jest.fn().mockResolvedValue({ ...mondayTrigger, enabled: false }) } });
+
+    const err: unknown = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('does not echo for an UNPUBLISHED monday trigger', async () => {
+    const { svc } = mondaySvc({ flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: null }) } });
+
+    const err: unknown = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('does not echo for a body over the per-trigger size cap', async () => {
+    const { svc } = mondaySvc({ triggersRead: { findOne: jest.fn().mockResolvedValue({ ...mondayTrigger, config: { ...mondayTrigger.config, maxBodyBytes: 8 } }) } });
+
+    const err: unknown = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(PayloadTooLargeException);
+  });
+
+  // ── Negative control: every other trigger keeps the unchanged 202 ─────────
+
+  it('leaves a trigger with NO challengeResponse on the unchanged 202 envelope', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date('2026-08-03T00:00:00.000Z'), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      // A connector webhook trigger that declares no hook — the shape all 16
+      // other triggers are in. Its componentId resolves to no responder.
+      triggersRead: { findOne: jest.fn().mockResolvedValue({ ...makeHappyTrigger(), config: { signatureStrategy: SignatureStrategyENUM.NONE, componentId: 'stripe.stripe_events_trigger' } }) },
+      enqueue: { enqueue: enqueueMock },
+    });
+
+    const result = await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) });
+
+    // Even a body that WOULD be a monday challenge is enqueued as an ordinary
+    // delivery, because the responder is resolved per componentId.
+    expect(result.flowRunId).toBe('run-1');
+    expect(result.status).toBe('QUEUED');
+    expect(result.enqueuedAt).toBe('2026-08-03T00:00:00.000Z');
+    expect(result.links.self).toBe(`/webhooks/flow-1/${TRIGGER_ID}/runs/run-1`);
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a generic webhook trigger (no componentId at all) on the unchanged 202 envelope', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(makeHappyTrigger()) },
+      enqueue: { enqueue: enqueueMock },
+    });
+
+    const result = await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) });
+
+    expect(result.flowRunId).toBe('run-1');
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
 });

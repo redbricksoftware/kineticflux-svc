@@ -171,14 +171,16 @@ describe('ZoomSignatureStrategy', () => {
     });
   });
 
-  // ── The documented gap ──────────────────────────────────────────────────
+  // ── The challenge path ──────────────────────────────────────────────────
 
   describe('endpoint.url_validation challenge', () => {
     it('verifies the challenge request like any other signed delivery', () => {
-      // Zoom signs the validation POST identically, so verification is not the
-      // blocker — the blocker is that the generic ingress cannot shape the
-      // 200/{plainToken,encryptedToken} RESPONSE it requires. Documented in
-      // zoom.strategy.ts and ZoomEventsTrigger; not fixed here by design.
+      // Zoom signs the validation POST identically, and the ingress now answers
+      // it via `ZoomEventsTrigger.challengeResponse` — but ONLY on the far side
+      // of this verify(). That ordering is what keeps the challenge branch from
+      // being an unauthenticated surface for Zoom, so this test is load-bearing:
+      // it is the assertion that a validation request is authenticated exactly
+      // like every other delivery.
       const body = '{"event":"endpoint.url_validation","event_ts":1717689600000,"payload":{"plainToken":"qgg8vlvZRS6UYooatFL8Aw"}}';
       const { createHmac } = jest.requireActual<typeof import('node:crypto')>('node:crypto');
       const sig = `v0=${createHmac('sha256', SECRET).update(`v0:${TS}:${body}`).digest('hex')}`;
