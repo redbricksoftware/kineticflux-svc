@@ -100,6 +100,9 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       // timestamp header exists in Airtable's scheme.
       signatureStrategy: SignatureStrategyENUM.AIRTABLE_HMAC_SHA256,
       signatureHeader: 'X-Airtable-Content-MAC',
+      timestampHeader: null,
+    },
+  ],
   // ── Trigger batch T-A ────────────────────────────────────────────────────
   // Entries are kept alphabetical by componentId so parallel trigger batches
   // adding to this same map merge cleanly.
@@ -166,6 +169,9 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
       signatureHeader: 'X-Notion-Signature',
       timestampHeader: null,
+    },
+  ],
+  [
     'stripe.stripe_events_trigger',
     {
       // `Stripe-Signature: t=<unix-seconds>,v1=<hex hmac>[,v1=…]` over

@@ -118,10 +118,6 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
   // ─── Override table ─────────────────────────────────────────────────────
 
   describe('signature overrides', () => {
-    it('lists exactly the vendors whose native scheme differs from the default (T-C: + airtable/gitlab/monday/notion)', () => {
-      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger', 'airtable.airtable_webhook_trigger', 'gitlab.gitlab_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger']);
-    });
-
     it('airtable uses AIRTABLE_HMAC_SHA256 with its own header, no timestamp', () => {
       expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('airtable.airtable_webhook_trigger')).toEqual({
         signatureStrategy: SignatureStrategyENUM.AIRTABLE_HMAC_SHA256,
@@ -152,6 +148,8 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
         signatureHeader: 'X-Notion-Signature',
         timestampHeader: null,
       });
+    });
+
     // Kept alphabetical, one line per vendor, mirroring the map itself — a
     // parallel trigger batch adding an override adds exactly one line here.
     //
@@ -161,15 +159,26 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     // CONNECTOR_WEBHOOK_TRIGGER_INDEX" would red-build the whole repo for the
     // window between the two merges. The override is simply inert until the
     // pin bumps.
-    const EXPECTED_OVERRIDE_IDS = ['adp.adp_trigger', 'calendly.calendly_events_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'zoom.zoom_events_trigger'];
+    const EXPECTED_OVERRIDE_IDS = ['adp.adp_trigger', 'airtable.airtable_webhook_trigger', 'calendly.calendly_events_trigger', 'gitlab.gitlab_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'zoom.zoom_events_trigger'];
 
     it('carries exactly the vendors whose native scheme the default cannot express', () => {
       expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()].sort()).toEqual([...EXPECTED_OVERRIDE_IDS].sort());
     });
 
     it('never restates the platform default — an override exists only to differ from it', () => {
+      // Differ in AT LEAST ONE field: a vendor may reuse the default STRATEGY
+      // with its own header (notion reuses HMAC_SHA256 under
+      // X-Notion-Signature) — what an override may never be is byte-identical
+      // to the default trio, which would make it dead weight.
       for (const [id, spec] of CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES) {
-        expect({ id, strategy: spec.signatureStrategy }).not.toEqual({ id, strategy: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE.signatureStrategy });
+        expect({
+          id,
+          trio: {
+            signatureStrategy: spec.signatureStrategy,
+            signatureHeader: spec.signatureHeader,
+            timestampHeader: spec.timestampHeader,
+          },
+        }).not.toEqual({ id, trio: { ...DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE } });
       }
     });
 

@@ -8,13 +8,10 @@ import { AirtableHmacSha256Strategy } from '../strategies/airtableHmacSha256.str
 import { MondayJwtStrategy } from '../strategies/mondayJwt.strategy.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 
-describe('TriggerSignatureService', () => {
-  const svc = new TriggerSignatureService(new ApiKeyStrategy(), new HmacSha256Strategy(), new AdpSharedSecretStrategy(), new NoneStrategy(), new AirtableHmacSha256Strategy(), new MondayJwtStrategy());
 import { ShopifyHmacStrategy } from '../strategies/shopify.strategy.js';
 import { StripeSignatureStrategy } from '../strategies/stripe.strategy.js';
 import { ZoomSignatureStrategy } from '../strategies/zoom.strategy.js';
 import { CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES } from './connectorWebhookTriggers.js';
-import { TriggerSignatureService } from './triggerSignature.service.js';
 
 describe('TriggerSignatureService', () => {
   const svc = new TriggerSignatureService(
@@ -22,6 +19,8 @@ describe('TriggerSignatureService', () => {
     new HmacSha256Strategy(),
     new AdpSharedSecretStrategy(),
     new NoneStrategy(),
+    new AirtableHmacSha256Strategy(),
+    new MondayJwtStrategy(),
     new StripeSignatureStrategy(),
     new ShopifyHmacStrategy(),
     new CalendlySignatureStrategy(),
