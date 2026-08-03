@@ -1207,7 +1207,7 @@ describe('RunsEnqueueService', () => {
         triggeredBy: RunTriggerENUM.API,
       });
 
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
       expect(run.flowRunId).toBe('fr-1');
     });
 
@@ -1244,7 +1244,7 @@ describe('RunsEnqueueService', () => {
         triggeredBy: RunTriggerENUM.API,
       });
 
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
     });
 
     it('gates a flow containing an LLM component (enqueue)', async () => {
@@ -1256,7 +1256,7 @@ describe('RunsEnqueueService', () => {
         triggeredBy: RunTriggerENUM.API,
       });
 
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
     });
 
     it('gates an LLM-FREE enqueuePartial too — a single-vertex test run still burns compute', async () => {
@@ -1273,7 +1273,7 @@ describe('RunsEnqueueService', () => {
         targetVertexId: 'v-halt',
       });
 
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
     });
 
     it('gates an enqueuePartial flow containing an LLM component', async () => {
@@ -1290,7 +1290,7 @@ describe('RunsEnqueueService', () => {
         targetVertexId: 'v-llm',
       });
 
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
     });
   });
 

@@ -4,17 +4,17 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { BudgetGate } from './budgetGate.service.js';
 
 /**
- * SVC-SEC-054 — the budget/credit gate fails OPEN on any token-svc error or
- * >2s timeout, which simultaneously disables every org's hard spend cutoff,
- * credit-exhaustion block and SUSPENDED-billing block for as long as the
- * degradation lasts. That posture is deliberate (availability over enforcement)
- * and is NOT changed here.
+ * SVC-SEC-054 — the OBSERVABILITY contract for the fail-open path: every
+ * fail-open branch increments `kf.budget_gate.fail_open_total`, tagged with the
+ * degraded op, whether an ENFORCEMENT or a SETTLEMENT decision was lost, and
+ * whether token-svc was slow (timeout) or broken (error). Before it, a
+ * platform-wide loss of every hard cutoff was visible only as a `logger.warn`.
  *
- * What is changed is that it used to be invisible outside a `logger.warn`.
- * These tests lock in the observability contract the alert is written against:
- * every fail-open branch increments `kf.budget_gate.fail_open_total`, tagged
- * with the degraded op, whether an ENFORCEMENT or a SETTLEMENT decision was
- * lost, and whether token-svc was slow (timeout) or broken (error).
+ * Every call here passes `onDegraded: 'allow'`, so this suite continues to
+ * describe exactly the behaviour it always did. Which callers are entitled to
+ * pass `'allow'` — and which must now pass `'deny'` — is ruling #18's question
+ * and is covered in `budgetGate.onDegraded.spec.ts`, together with the
+ * fail-CLOSED counter.
  *
  * No metrics SDK is wired in unit tests, so OTEL's no-op MeterProvider hands
  * back one shared instrument — spying on `add` here captures exactly the calls

@@ -479,7 +479,7 @@ describe('ComponentAssistService', () => {
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const { svc } = creditGateSetup(source, assertCreditsAvailable);
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
-    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
   });
 
   it.each(['user', 'org'] as const)('source:%s (BYO) with exhausted credits is REFUSED before any provider call', async (source) => {
@@ -498,6 +498,27 @@ describe('ComponentAssistService', () => {
     const { svc, anth } = creditGateSetup(source, assertCreditsAvailable);
 
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
+    expect(anth.messages.stream).not.toHaveBeenCalled();
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  /**
+   * SVC-SEC-054 ruling #18 — ADMISSION on every arm. This gate exists so the
+   * popover cannot bypass a cap the panel enforces; if it vanished during a
+   * token-svc outage, the bypass would come back for the whole outage.
+   * The error is 503 + a distinct code, never the over-cap one.
+   */
+  it.each(['user', 'org', 'platform'] as const)('source:%s is REFUSED with a distinct error when the credit check is unavailable', async (source) => {
+    const { BudgetGateUnavailableException } = await import('../../budget/exceptions/budgetGateUnavailable.exception.js');
+    const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
+    const assertCreditsAvailable = jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_check'));
+    const { svc, anth } = creditGateSetup(source, assertCreditsAvailable);
+
+    const thrown = await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink()).catch((e: unknown) => e);
+
+    expect(thrown).toBeInstanceOf(BudgetGateUnavailableException);
+    expect(thrown).not.toBeInstanceOf(BudgetExceededException);
+    expect((thrown as InstanceType<typeof BudgetGateUnavailableException>).getStatus()).toBe(503);
     expect(anth.messages.stream).not.toHaveBeenCalled();
     expect(recordAssistUsage).not.toHaveBeenCalled();
   });

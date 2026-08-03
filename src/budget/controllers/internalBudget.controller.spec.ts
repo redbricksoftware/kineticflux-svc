@@ -40,7 +40,7 @@ describe('InternalBudgetController', () => {
     flowRunRead.findOne.mockResolvedValueOnce({ flowRunId: 'run-1', organizationId: 'org-1' });
     gate.creditVerdict.mockResolvedValueOnce(verdict());
     const v = await ctrl.budgetCheck('run-1');
-    expect(gate.creditVerdict).toHaveBeenCalledWith('org-1');
+    expect(gate.creditVerdict).toHaveBeenCalledWith('org-1', 'allow');
     expect(v.canProceed).toBe(true);
     expect(v.remainingCredits).toBe('750');
   });

@@ -395,7 +395,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
 
     await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
-    expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+    expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
   });
 
   it('calls budgetGate for a cost-incurring flow on the fire path', async () => {
@@ -404,7 +404,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result.fire).toBe(true);
-    expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+    expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
   });
 
   it('includes scheduledFor and timezone in the inputs payload', async () => {

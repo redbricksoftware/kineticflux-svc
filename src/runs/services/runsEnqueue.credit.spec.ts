@@ -22,6 +22,7 @@ import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 
@@ -178,7 +179,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       const run = await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
 
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledTimes(1);
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
       expect(run.flowRunId).toBe('fr-credit-1');
     });
 
@@ -194,7 +195,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
 
       await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
 
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
     });
 
     it('enqueue blocks an LLM-free flow when the org has no credits left, and creates no FlowRun row', async () => {
@@ -225,7 +226,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       await service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-llm' });
 
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledTimes(1);
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
     });
 
     it('enqueuePartial checks credits for an LLM-free flow but still skips the cents gate', async () => {
@@ -238,7 +239,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
 
       await service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-halt' });
 
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
     });
 
     /**
@@ -257,7 +258,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
 
       await service.enqueueSingleVertex({ organizationId: ORG_ID, flowId: FLOW_ID, vertexId: 'v-halt' });
 
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
     });
 
     it('enqueueSingleVertex blocks a credit-exhausted org and creates no FlowRun row', async () => {
@@ -286,6 +287,51 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       await expect(service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-llm' })).rejects.toThrow(BudgetExceededException);
 
       expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    /**
+     * SVC-SEC-054 ruling #18 — the admission sites all fail CLOSED on a degraded
+     * token-svc, and they do it with an error that is honestly distinguishable
+     * from "you're out of credits". Conflating the two would generate false
+     * credit-balance support tickets out of our own downtime.
+     */
+    describe('degraded token-svc denies admission (ruling #18)', () => {
+      beforeEach(() => {
+        budgetGateMock.assertCreditsAvailable.mockRejectedValue(new BudgetGateUnavailableException('credit_check'));
+      });
+
+      it('enqueue refuses with 503 BUDGET_CHECK_UNAVAILABLE and creates no FlowRun row', async () => {
+        const thrown = await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API }).catch((e: unknown) => e);
+
+        expect(thrown).toBeInstanceOf(BudgetGateUnavailableException);
+        // Not the over-cap exception — an instanceof branch anywhere downstream
+        // must never absorb one as the other.
+        expect(thrown).not.toBeInstanceOf(BudgetExceededException);
+        expect((thrown as BudgetGateUnavailableException).getStatus()).toBe(503);
+        expect(((thrown as BudgetGateUnavailableException).getResponse() as Record<string, unknown>).code).toBe('BUDGET_CHECK_UNAVAILABLE');
+        // The whole point of failing closed here: nothing was started.
+        expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      });
+
+      it('enqueuePartial refuses and creates no FlowRun row', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(
+          buildVersion({ data: { nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } }),
+        );
+
+        await expect(service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-halt' })).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+
+        expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      });
+
+      it('enqueueSingleVertex refuses and creates no FlowRun row', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(
+          buildVersion({ data: { nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } }),
+        );
+
+        await expect(service.enqueueSingleVertex({ organizationId: ORG_ID, flowId: FLOW_ID, vertexId: 'v-halt' })).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+
+        expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -354,7 +400,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
 
       expect(result.fire).toBe(true);
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledTimes(1);
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
     });
 
     it('checks credits for a non-cost-incurring flow', async () => {
@@ -363,7 +409,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
       expect(result.fire).toBe(true);
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
     });
 
     /**
@@ -389,5 +435,23 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
 
       expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
     });
+
+    /**
+     * SVC-SEC-054 ruling #18. The tick still skips rather than throwing — the
+     * poller must not roll back its claim transaction — but under a DIFFERENT
+     * reason. The old bare `catch` reported every refusal as OVER_BUDGET, which
+     * during a token-svc outage would have told an operator reading the logs
+     * that every org's balance was exhausted.
+     */
+    it('returns a DISTINCT reason when the credit check is unavailable — not OVER_BUDGET', async () => {
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(new BudgetGateUnavailableException('credit_check'));
+      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
+
+      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+      expect(result).toEqual({ fire: false, reason: 'BUDGET_CHECK_UNAVAILABLE' });
+      expect(result).not.toEqual({ fire: false, reason: 'OVER_BUDGET' });
+    });
   });
+
 });

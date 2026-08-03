@@ -5,6 +5,7 @@ import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, Templa
 import { TemplateTestRunService } from './templateTestRun.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_TEST_RUN_STARTED } from '../events/template.events.js';
 
@@ -223,7 +224,24 @@ describe('TemplateTestRunService', () => {
     it('runs the credit gate for the calling org', async () => {
       await service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller);
 
-      expect(budgetGate.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGate.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
+    });
+
+    /**
+     * SVC-SEC-054 ruling #18. SVC-SEC-173 exists because a run could start here
+     * with NO credit enforcement at all; leaving the gate fail-open would
+     * re-open exactly that hole for the full duration of any token-svc outage.
+     * ADMISSION → deny, and nothing is written.
+     */
+    it('refuses the test run when the credit check is unavailable, and writes no rows', async () => {
+      budgetGate.assertCreditsAvailable.mockRejectedValueOnce(new BudgetGateUnavailableException('credit_check'));
+
+      const thrown = await service.kickoff(ORG_ID, TEMPLATE_ID, { nodes: [], edges: [] }, platformAdminCaller).catch((e: unknown) => e);
+
+      expect(thrown).toBeInstanceOf(BudgetGateUnavailableException);
+      expect((thrown as BudgetGateUnavailableException).getStatus()).toBe(503);
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
     });
 
     it('gates BEFORE the transaction opens — no DB round-trip while waiting on token-svc', async () => {

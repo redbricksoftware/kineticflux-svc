@@ -1,45 +1,464 @@
+import { jest as jestEsm } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
-import { BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';
-import { BudgetGate } from './budgetGate.service.js';
+import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
+import { BUDGET_CHECK_UNAVAILABLE_CODE, BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';
+import type { BudgetGate as BudgetGateType, DegradedPosture } from './budgetGate.service.js';
 
 /**
- * NEGATIVE CONTROL for SVC-SEC-054 ruling #18.
+ * kfMetrics is mocked at MODULE level, not spied on, and that is required for
+ * this suite to mean anything.
  *
- * The call is deliberately made through an erased signature rather than the
- * real one. That is load-bearing, not sloppiness: it lets this exact test be
- * executed against PRE-fix source, where the extra argument is silently ignored
- * at runtime and the gate resolves instead of throwing. A test written against
- * the post-fix signature would fail to COMPILE on pre-fix source, which proves
- * only that the signature changed — not that the behaviour did.
+ * No metrics SDK is wired in unit tests, so OTEL's no-op MeterProvider returns
+ * THE SAME instrument object for every `createCounter` call — `budgetGateFailOpen`
+ * and `budgetGateFailClosed` are literally the same reference. Spying on
+ * `.add` therefore cannot tell the two counters apart, and every assertion that
+ * a degradation-deny is counted separately from a fail-open would pass
+ * vacuously (it did, until this mock replaced the spy: the mid-work and
+ * settlement rows below then failed for real, because their fail-OPEN
+ * increments were landing in the fail-CLOSED bucket).
  *
- * Keep the cast. It is what makes this control re-runnable against any future
- * revert of the behaviour.
+ * Two distinct jest mocks make the distinction observable, which is the whole
+ * point of the telemetry half of the ruling.
  */
-type ErasedGate = { assertCreditsAvailable(orgId: string, onDegraded: string): Promise<void> };
+jestEsm.unstable_mockModule('../../shared/metrics/kfMetrics.js', () => ({
+  KFMetrics: {
+    budgetGateFailOpen: { add: jestEsm.fn() },
+    budgetGateFailClosed: { add: jestEsm.fn() },
+  },
+}));
 
-describe('BudgetGate onDegraded — negative control (SVC-SEC-054)', () => {
-  let gate: BudgetGate;
-  let tokenSvc: { creditCheck: jest.Mock; reserveCredits: jest.Mock; getCreditPeg: jest.Mock; extendCredits: jest.Mock; consumeCredits: jest.Mock; releaseCredits: jest.Mock };
+const { KFMetrics } = await import('../../shared/metrics/kfMetrics.js');
+const { BudgetGate } = await import('./budgetGate.service.js');
+type BudgetGate = BudgetGateType;
 
-  beforeEach(async () => {
-    tokenSvc = {
-      creditCheck: jest.fn(),
-      reserveCredits: jest.fn(),
-      getCreditPeg: jest.fn(),
-      extendCredits: jest.fn(),
-      consumeCredits: jest.fn(),
-      releaseCredits: jest.fn(),
-    };
-    const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }],
-    }).compile();
-    gate = moduleRef.get(BudgetGate);
+/**
+ * SVC-SEC-054 ruling #18 (bryced, 2026-08-03) — the budget/credit gate no longer
+ * fails open everywhere. The posture is now the CALLER's, because the two
+ * classes of caller are structurally different:
+ *
+ *   ADMISSION (nothing has started) → fail CLOSED. Refusing costs a user an
+ *     error toast; allowing opens an unbounded window in which every org's hard
+ *     cutoff is off and spend proceeds unmetered.
+ *   MID-WORK (the run is already executing and already costing money) → fail
+ *     OPEN. Refusing does not recover the spend, it destroys in-flight work.
+ *
+ * This suite locks in three things: that the posture is honoured, that the
+ * argument is REQUIRED at compile time (the mechanism — see the type-level
+ * block at the bottom), and that a degradation-deny is distinguishable from an
+ * over-cap-deny in both telemetry and the user-facing error.
+ */
+
+type TokenSvcStub = {
+  creditCheck: jest.Mock;
+  reserveCredits: jest.Mock;
+  getCreditPeg: jest.Mock;
+  extendCredits: jest.Mock;
+  consumeCredits: jest.Mock;
+  releaseCredits: jest.Mock;
+};
+
+const ORG = 'org-1';
+
+async function makeGate(): Promise<{ gate: BudgetGate; tokenSvc: TokenSvcStub; failOpen: Array<Record<string, unknown>>; failClosed: Array<Record<string, unknown>> }> {
+  const tokenSvc: TokenSvcStub = {
+    creditCheck: jest.fn(),
+    reserveCredits: jest.fn(),
+    getCreditPeg: jest.fn(),
+    extendCredits: jest.fn(),
+    consumeCredits: jest.fn(),
+    releaseCredits: jest.fn(),
+  };
+  const addOpen = KFMetrics.budgetGateFailOpen.add as unknown as jest.Mock;
+  const addClosed = KFMetrics.budgetGateFailClosed.add as unknown as jest.Mock;
+  addOpen.mockClear();
+  addClosed.mockClear();
+  // Attribute bags only — the counter value is always 1 and asserting it adds
+  // nothing. Lazily read via getters so a row can assert AFTER the call.
+  const failOpen: Array<Record<string, unknown>> = [];
+  const failClosed: Array<Record<string, unknown>> = [];
+  addOpen.mockImplementation((_v: number, attrs: Record<string, unknown>) => void failOpen.push(attrs ?? {}));
+  addClosed.mockImplementation((_v: number, attrs: Record<string, unknown>) => void failClosed.push(attrs ?? {}));
+
+  const moduleRef: TestingModule = await Test.createTestingModule({
+    providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }],
+  }).compile();
+  return { gate: moduleRef.get(BudgetGate), tokenSvc, failOpen, failClosed };
+}
+
+/**
+ * The REAL call-site list, transcribed from source. Table-driven on purpose: a
+ * newly-added call site that skips classification is visible as a row nobody
+ * added, and a call site that changes posture is a one-line diff here rather
+ * than a silent behaviour change.
+ *
+ * `invoke` reproduces the exact gate call the named site makes — including which
+ * method and which posture — so the row fails if the site's posture is edited
+ * without editing this table.
+ */
+type CallSiteRow = {
+  site: string;
+  klass: 'admission' | 'mid-work';
+  posture: DegradedPosture;
+  /** Why this site is in this class — the ruling's question: has billable work already started? */
+  because: string;
+  invoke: (gate: BudgetGate) => Promise<unknown>;
+  /** Which token-svc round-trip is the first one that can degrade for this site. */
+  degrades: 'creditCheck' | 'getCreditPeg';
+  op: string;
+};
+
+const CALL_SITES: CallSiteRow[] = [
+  // ── ADMISSION → deny ───────────────────────────────────────────────────────
+  {
+    site: 'runsEnqueue.enqueue',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'no FlowRun row exists and nothing is dispatched until after this line',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'runsEnqueue.enqueuePartial',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'partial run is still a NEW run — minted after this gate',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'runsEnqueue.enqueueSingleVertex',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'the vertex has not executed; a single-vertex test run still burns compute',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'runsEnqueue.resolveScheduledKickoffInput (schedule poller)',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'the tick has minted nothing; skipping simply retries next tick',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'templateTestRun.startTestRun',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'ephemeral Flow, FlowRun and queue push all happen below this call',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'assist.service — platform-funded turn (reserve)',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'runs before compaction, system prompt and the first provider stream — no tokens burned yet',
+    invoke: (g) => g.reserveCreditsForPlatformCost(ORG, '250', 'deny'),
+    degrades: 'getCreditPeg',
+    op: 'credit_peg',
+  },
+  {
+    site: 'assist.service — platform-funded turn (read-only fallback)',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'same position in the turn; reached only when a healthy token-svc granted no hold',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'assist.service — BYO turn',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'the gate exists so a credit-less org cannot drive assistant activity with its own key; losing it restores that bypass',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'component-assist.stream$',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'runs before buildProvider and the first LLM call',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'diagnosisEligibility.reserveCreditsFor — BYO arm',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'gate 11 runs before insertUnderLock; no FlowDiagnosis row, no LLM call',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'diagnosisEligibility.reserveCreditsFor — platform arm (reserve)',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'unattended LLM spend nobody asked for at that moment — the least defensible thing to run un-gated',
+    invoke: (g) => g.reserveCreditsForPlatformCost(ORG, '250', 'deny'),
+    degrades: 'getCreditPeg',
+    op: 'credit_peg',
+  },
+  {
+    site: 'diagnosisEligibility.reserveCreditsFor — platform arm (read-only fallback)',
+    klass: 'admission',
+    posture: 'deny',
+    because: 'same position as the reserve it backs up',
+    invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+
+  // ── MID-WORK → allow ───────────────────────────────────────────────────────
+  {
+    site: 'internalBudget.controller.budgetCheck (runner worker)',
+    klass: 'mid-work',
+    posture: 'allow',
+    because: 'the queue job is claimed and vertices are building — the compute is already being spent',
+    invoke: (g) => g.creditVerdict(ORG, 'allow'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+  {
+    site: 'agentRuntime.budgetCheck (on-prem agent)',
+    klass: 'mid-work',
+    posture: 'allow',
+    because: 'polled from inside a dispatched run already executing on customer hardware',
+    invoke: (g) => g.creditVerdict(ORG, 'allow'),
+    degrades: 'creditCheck',
+    op: 'credit_check',
+  },
+];
+
+describe('BudgetGate onDegraded posture (SVC-SEC-054 ruling #18)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
   });
 
-  it('DENIES an admission caller when token-svc is unreachable (pre-fix: allows)', async () => {
-    tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
+  describe('every real call site, with token-svc degraded', () => {
+    const admission = CALL_SITES.filter((r) => r.klass === 'admission');
+    const midWork = CALL_SITES.filter((r) => r.klass === 'mid-work');
 
-    await expect((gate as unknown as ErasedGate).assertCreditsAvailable('org-1', 'deny')).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+    it('covers both classes (guards against the table silently losing an arm)', () => {
+      expect(admission.length).toBeGreaterThan(0);
+      expect(midWork.length).toBeGreaterThan(0);
+      // Every row's declared posture must match its class — the whole point of
+      // the classification. A row that says 'admission' but passes 'allow' is a
+      // hole, and a row that says 'mid-work' but passes 'deny' kills live runs.
+      for (const row of CALL_SITES) {
+        expect(row.posture).toBe(row.klass === 'admission' ? 'deny' : 'allow');
+      }
+    });
+
+    it.each(admission.map((r) => [r.site, r] as const))('ADMISSION %s DENIES — %s', async (_site, row) => {
+      const { gate, tokenSvc, failClosed, failOpen } = await makeGate();
+      tokenSvc[row.degrades].mockRejectedValue(new Error('ECONNREFUSED'));
+
+      await expect(row.invoke(gate)).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+
+      expect(failClosed).toEqual([{ op: row.op, gate: 'enforcement', reason: 'error' }]);
+      expect(failOpen).toEqual([]);
+    });
+
+    it.each(midWork.map((r) => [r.site, r] as const))('MID-WORK %s ALLOWS — %s', async (_site, row) => {
+      const { gate, tokenSvc, failClosed, failOpen } = await makeGate();
+      tokenSvc[row.degrades].mockRejectedValue(new Error('ECONNREFUSED'));
+
+      await expect(row.invoke(gate)).resolves.toBeNull();
+
+      expect(failOpen).toEqual([{ op: row.op, gate: 'enforcement', reason: 'error' }]);
+      expect(failClosed).toEqual([]);
+    });
+
+    it.each(admission.map((r) => [r.site, r] as const))('ADMISSION %s denies on a TIMEOUT too, not just an error', async (_site, row) => {
+      jest.useFakeTimers();
+      const { gate, tokenSvc, failClosed } = await makeGate();
+      tokenSvc[row.degrades].mockReturnValue(new Promise(() => {})); // never settles
+
+      const pending = row.invoke(gate);
+      const assertion = expect(pending).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+      await jest.advanceTimersByTimeAsync(2_000);
+      await assertion;
+
+      expect(failClosed).toEqual([{ op: row.op, gate: 'enforcement', reason: 'timeout' }]);
+    });
+  });
+
+  describe('degradation-deny is distinguishable from over-cap-deny', () => {
+    it('uses a DIFFERENT exception type — so no instanceof branch can absorb the other', async () => {
+      const { gate, tokenSvc } = await makeGate();
+      tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      const thrown = await gate.assertCreditsAvailable(ORG, 'deny').catch((e: unknown) => e);
+
+      expect(thrown).toBeInstanceOf(BudgetGateUnavailableException);
+      // The load-bearing half: it must NOT also be a BudgetExceededException,
+      // or `AssistService` / `DiagnosisEligibilityService` would report a
+      // billing outage as the org's own credit exhaustion.
+      expect(thrown).not.toBeInstanceOf(BudgetExceededException);
+    });
+
+    it('uses a different wire code and a 503 (retryable) rather than 422 (fix your request)', async () => {
+      const { gate, tokenSvc } = await makeGate();
+      tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      const err = (await gate.assertCreditsAvailable(ORG, 'deny').catch((e: unknown) => e)) as BudgetGateUnavailableException;
+      const body = err.getResponse() as Record<string, unknown>;
+
+      expect(err.getStatus()).toBe(503);
+      expect(body.code).toBe(BUDGET_CHECK_UNAVAILABLE_CODE);
+      expect(body.code).not.toBe('BUDGET_EXCEEDED');
+      // Honest copy: it must not tell the user anything about their balance.
+      expect(String(body.message)).toMatch(/unavailable/i);
+      expect(String(body.message)).not.toMatch(/exhaust|out of credit/i);
+    });
+
+    it('uses a different COUNTER — an over-cap denial is counted on neither', async () => {
+      const { gate, tokenSvc, failOpen, failClosed } = await makeGate();
+      tokenSvc.creditCheck.mockResolvedValue({ configured: true, canProceed: false, blockedBy: 'CREDITS', remainingCredits: '0', effectiveLimitCredits: '100' });
+
+      // A healthy gate refusing a genuinely over-cap org.
+      await expect(gate.assertCreditsAvailable(ORG, 'deny')).rejects.toBeInstanceOf(BudgetExceededException);
+
+      // Neither series moves: the dependency is fine, the gate worked. This is
+      // what lets an alert on fail_closed_total mean "billing is down" and
+      // nothing else.
+      expect(failClosed).toEqual([]);
+      expect(failOpen).toEqual([]);
+    });
+  });
+
+  describe('posture applies only to DEGRADATION, never to a healthy answer', () => {
+    it("'deny' does not block an UNCONFIGURED org — that is a healthy verdict, not an outage", async () => {
+      const { gate, tokenSvc, failClosed } = await makeGate();
+      tokenSvc.creditCheck.mockResolvedValue({ configured: false, canProceed: true, blockedBy: null, remainingCredits: '0', effectiveLimitCredits: '0' });
+
+      await expect(gate.assertCreditsAvailable(ORG, 'deny')).resolves.toBeUndefined();
+      expect(failClosed).toEqual([]);
+    });
+
+    it("'deny' does not block when a healthy token-svc grants no hold (bad peg) — the caller still falls back to the read-only gate", async () => {
+      const { gate, tokenSvc, failClosed } = await makeGate();
+      tokenSvc.getCreditPeg.mockResolvedValue({ creditValueMicroCents: '0' });
+
+      await expect(gate.reserveCreditsForPlatformCost(ORG, '250', 'deny')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      expect(failClosed).toEqual([]);
+      expect(tokenSvc.reserveCredits).not.toHaveBeenCalled();
+    });
+
+    it("'deny' does not block an unpriceable model — no round-trip is even made", async () => {
+      const { gate, tokenSvc, failClosed } = await makeGate();
+
+      await expect(gate.reserveCreditsForPlatformCost(ORG, '0', 'deny')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      expect(failClosed).toEqual([]);
+      expect(tokenSvc.getCreditPeg).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('settlement ops keep failing open with no posture to choose', () => {
+    it.each([
+      ['credit_extend', (g: BudgetGate) => g.extendCredits(ORG, 'res-1'), 'extendCredits'],
+      ['credit_consume', (g: BudgetGate) => g.consumeCredits(ORG, 'res-1'), 'consumeCredits'],
+    ] as const)('%s still allows and still counts as a SETTLEMENT fail-open', async (op, invoke, method) => {
+      const { gate, tokenSvc, failOpen, failClosed } = await makeGate();
+      (tokenSvc as unknown as Record<string, jest.Mock>)[method].mockRejectedValue(new Error('nope'));
+
+      await expect(invoke(gate)).resolves.toBe('unknown');
+
+      expect(failOpen).toEqual([{ op, gate: 'settlement', reason: 'error' }]);
+      expect(failClosed).toEqual([]);
+    });
+  });
+
+  /**
+   * NEGATIVE CONTROL.
+   *
+   * The call is deliberately made through an ERASED signature rather than the
+   * real one. That is load-bearing, not sloppiness: it lets this exact test be
+   * executed against PRE-fix source, where the extra argument is silently
+   * ignored at runtime and the gate resolves instead of throwing. A test written
+   * against the post-fix signature would fail to COMPILE on pre-fix source,
+   * which proves only that the signature moved — not that the behaviour did.
+   *
+   * Verified red before the fix:
+   *   ● DENIES an admission caller when token-svc is unreachable
+   *     expect(received).rejects.toBeInstanceOf()
+   *     Received promise resolved instead of rejected
+   *     Resolved to value: undefined
+   *
+   * Keep the cast. It is what makes this control re-runnable against any future
+   * revert of the behaviour.
+   */
+  describe('negative control', () => {
+    type ErasedGate = { assertCreditsAvailable(orgId: string, onDegraded: string): Promise<void> };
+
+    it('DENIES an admission caller when token-svc is unreachable (pre-fix: resolves)', async () => {
+      const { gate, tokenSvc } = await makeGate();
+      tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      await expect((gate as unknown as ErasedGate).assertCreditsAvailable(ORG, 'deny')).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+    });
+  });
+
+  /**
+   * COMPILE-TIME PROOF that `onDegraded` is required.
+   *
+   * This is the mechanism the whole ruling rests on: with no default, the
+   * compiler forces every author of a new call site to state whether their site
+   * is admission or mid-work. Without this pin, somebody adds
+   * `onDegraded: DegradedPosture = 'allow'` in six months, every existing call
+   * site keeps compiling, and the platform-wide fail-open quietly returns.
+   *
+   * HOW IT FAILS: `npm test` runs `tsc -p tsconfig.test.json --noEmit` over this
+   * file BEFORE jest. If the argument ever becomes optional or gains a default,
+   * each `@ts-expect-error` below stops suppressing anything and tsc raises
+   * TS2578 "Unused '@ts-expect-error' directive" — a hard, un-ignorable failure
+   * of the type-gate. The assertions are therefore in the type system; the
+   * runtime `expect` is only here so jest reports the block as a test.
+   */
+  describe('onDegraded is REQUIRED (type-level)', () => {
+    it('omitting it does not compile', () => {
+      const g = null as unknown as BudgetGate;
+      const proofs = [
+        // @ts-expect-error onDegraded is required — no default, by design (ruling #18)
+        () => g.creditVerdict(ORG),
+        // @ts-expect-error onDegraded is required — no default, by design (ruling #18)
+        () => g.assertCreditsAvailable(ORG),
+        // @ts-expect-error onDegraded is required — no default, by design (ruling #18)
+        () => g.reserveCredits(ORG, '1000'),
+        // @ts-expect-error onDegraded is required — no default, by design (ruling #18)
+        () => g.reserveCreditsForPlatformCost(ORG, '250'),
+      ];
+      expect(proofs).toHaveLength(4);
+    });
+
+    it('an idempotency key cannot be transposed into the posture slot', () => {
+      const g = null as unknown as BudgetGate;
+      const proofs = [
+        // @ts-expect-error a key string is not assignable to 'allow' | 'deny' — transposition is a compile error, not a silent posture flip
+        () => g.reserveCredits(ORG, '1000', 'idem-key-42'),
+        // @ts-expect-error same for the platform-cost bridge
+        () => g.reserveCreditsForPlatformCost(ORG, '250', 'idem-key-42'),
+      ];
+      expect(proofs).toHaveLength(2);
+    });
+
+    it('rejects any posture value outside the union', () => {
+      const g = null as unknown as BudgetGate;
+      // @ts-expect-error 'maybe' is not a posture — the union is closed so a typo cannot become a third behaviour
+      const proof = () => g.assertCreditsAvailable(ORG, 'maybe');
+      expect(typeof proof).toBe('function');
+    });
   });
 });

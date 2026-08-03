@@ -21,6 +21,7 @@ import type { AssistConversation } from '../entities/assist-conversation.entity.
 import type { AssistMessage } from '../entities/assist-message.entity.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import type { UserService } from '../../auth/services/user.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { RunsQueryService } from '../../runs/services/runsQuery.service.js';
@@ -3018,6 +3019,47 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Subscription inactive — billing period ended — assistant paused.' }]);
   });
 
+  /**
+   * SVC-SEC-054 ruling #18. A degraded token-svc now denies an Assist turn (the
+   * ruling's accepted cost), but the user must be told the TRUTH about why.
+   * Rendering this as BUDGET_EXCEEDED would tell a user with a healthy balance
+   * that their credits ran out — a false support ticket manufactured out of our
+   * own downtime.
+   */
+  it('(a3) credit check UNAVAILABLE → distinct code + honest copy, never BUDGET_EXCEEDED', async () => {
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_peg')) };
+    const svc = buildSvc(budgetGate);
+    const sink = fakeSink();
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+
+    // Same graceful in-stream UX as an over-cap block: error event, done, and a
+    // finalized (not orphaned) assistant message.
+    expect(sink.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'BUDGET_CHECK_UNAVAILABLE')).toBeDefined();
+    expect(sink.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'BUDGET_EXCEEDED')).toBeUndefined();
+    expect(anthropicMock.messages.stream).not.toHaveBeenCalled();
+    expect(sink.events.at(-1)?.type).toBe('done');
+
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_CHECK_UNAVAILABLE', message: 'Billing service is temporarily unavailable — assistant paused. Please try again in a moment.' }]);
+    // The copy must not make any claim about the org's balance.
+    const msg = (assistantMsg?.blocks as Array<{ message: string }>)[0].message;
+    expect(msg).not.toMatch(/exhaust|out of credit|cap reached/i);
+  });
+
+  it('(a4) a degraded BYO turn is denied too — the gate must not vanish on the arm an abuser would pick', async () => {
+    const budgetGate = { assertCreditsAvailable: jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_check')) };
+    const svc = buildSvc(budgetGate, {
+      resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-byo-test', baseUrl: null, source: 'org' }),
+    });
+    const sink = fakeSink();
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+
+    expect(sink.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'BUDGET_CHECK_UNAVAILABLE')).toBeDefined();
+    expect(anthropicMock.messages.stream).not.toHaveBeenCalled();
+  });
+
   it('(c) fail-open reservation (null id) → no BUDGET_EXCEEDED error, proceeds normally', async () => {
     const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }) };
     const svc = buildSvc(budgetGate);
@@ -3188,7 +3230,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, sink);
 
     expect(sink.events.at(-1)?.type).toBe('done');
-    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
     expect(reserve).not.toHaveBeenCalled();
     expect(reserveCreditsForPlatformCost).not.toHaveBeenCalled();
     // FLUX-UX-1 C3: the retired cents pair is not merely unused on this arm —
@@ -3470,7 +3512,7 @@ describe('AssistService — turn usage metering (site A)', () => {
 
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
 
-    expect(budgetGate.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+    expect(budgetGate.assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
     expect(firstCallArg(recordAssistUsage)['creditReservationId']).toBeFalsy();
   });
 

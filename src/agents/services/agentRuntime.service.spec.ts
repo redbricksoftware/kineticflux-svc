@@ -635,7 +635,7 @@ describe('AgentRuntimeService', () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
       gate.creditVerdict.mockResolvedValueOnce(null);
       await svc.budgetCheck('run-1', agentCtx);
-      expect(gate.creditVerdict).toHaveBeenCalledWith('org-1');
+      expect(gate.creditVerdict).toHaveBeenCalledWith('org-1', 'allow');
     });
 
     it('no longer consults the cents verdict', async () => {

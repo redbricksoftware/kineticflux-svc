@@ -4,6 +4,7 @@ import type { Redis } from 'ioredis';
 import { Flow, FlowDiagnosis, FlowRun, FlowRunKindENUM, FlowDiagnosisStatusENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRunVertexResult.dto';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import type { BudgetGate, CreditReservation } from '../../budget/services/budgetGate.service.js';
@@ -320,7 +321,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       await service.evaluateAndCreate(PAYLOAD);
       expect(cost.calculate).toHaveBeenCalledWith(expect.objectContaining({ modelId: MODEL_ID }));
       // Org-key default resolver → the read-only gate, not a hold.
-      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG);
+      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG, 'deny');
     });
 
     it('does not price an uncatalogued model instead of blocking the diagnosis', async () => {
@@ -328,7 +329,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       cost.isKnownModel.mockReturnValueOnce(false);
       await service.evaluateAndCreate(PAYLOAD);
       expect(cost.calculate).not.toHaveBeenCalled();
-      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG);
+      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG, 'deny');
     });
 
     it('skips BUDGET when the credit gate throws — and gives the concurrency slot back', async () => {
@@ -423,7 +424,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       const res = await service.evaluateAndCreate(PAYLOAD);
 
       // 0.03 USD → ceil to 3 cents, the estimate the credit hold is priced from.
-      expect(budget.reserveCreditsForPlatformCost).toHaveBeenCalledWith(ORG, '3');
+      expect(budget.reserveCreditsForPlatformCost).toHaveBeenCalledWith(ORG, '3', 'deny');
       expect('created' in res && res.lease.creditReservationId).toBe('cred-1');
     });
 
@@ -441,7 +442,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
       const res = await service.evaluateAndCreate(PAYLOAD);
 
-      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG);
+      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG, 'deny');
       expect(budget.reserveCreditsForPlatformCost).not.toHaveBeenCalled();
       expect('created' in res && res.lease.creditReservationId).toBeNull();
     });
@@ -454,16 +455,40 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       await expect(service.evaluateAndCreate(PAYLOAD)).resolves.toEqual({ skipped: 'BUDGET' });
     });
 
+    // ─── SVC-SEC-054 ruling #18 ────────────────────────────────────────────
+    it('a DEGRADED token-svc skips BUDGET_CHECK_UNAVAILABLE — never BUDGET', async () => {
+      const { service, assistConfig, budget } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig('platform'));
+      budget.reserveCreditsForPlatformCost.mockRejectedValue(new BudgetGateUnavailableException('credit_peg'));
+
+      const res = await service.evaluateAndCreate(PAYLOAD);
+
+      // The distinction that matters operationally: reporting this as 'BUDGET'
+      // would show a platform-wide spike of orgs "out of credits" during a
+      // billing outage, when in fact nobody's balance changed.
+      expect(res).toEqual({ skipped: 'BUDGET_CHECK_UNAVAILABLE' });
+      expect(res).not.toEqual({ skipped: 'BUDGET' });
+    });
+
+    it.each(['org', 'user'] as const)('%s key: a degraded read-only gate also skips BUDGET_CHECK_UNAVAILABLE', async (source) => {
+      const { service, assistConfig, budget } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig(source));
+      budget.assertCreditsAvailable.mockRejectedValue(new BudgetGateUnavailableException('credit_check'));
+
+      await expect(service.evaluateAndCreate(PAYLOAD)).resolves.toEqual({ skipped: 'BUDGET_CHECK_UNAVAILABLE' });
+    });
+
     it('platform key: falls back to the read-only gate when no hold was taken, so the gate never silently disappears', async () => {
       const { service, assistConfig, budget } = build();
       assistConfig.resolveForOrg.mockImplementation(okConfig('platform'));
-      // Fail-open reserve (token-svc down, unpriceable model, bad peg, or a
-      // non-financial refusal) — none of which are the org's fault.
+      // A HEALTHY token-svc that granted no hold (unpriceable model, bad peg, or
+      // a non-financial refusal) — none of which are the org's fault, and none
+      // of which are a degradation, so 'deny' does not turn them into a skip.
       budget.reserveCreditsForPlatformCost.mockResolvedValue({ reservationId: null, refusedBy: null });
 
       const res = await service.evaluateAndCreate(PAYLOAD);
 
-      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG);
+      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG, 'deny');
       expect('created' in res && res.lease.creditReservationId).toBeNull();
     });
 
