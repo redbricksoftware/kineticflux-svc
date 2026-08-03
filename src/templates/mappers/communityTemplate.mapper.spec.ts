@@ -62,6 +62,7 @@ function makeFullCommunityTemplate(overrides: Partial<Template> = {}): Template 
     pendingNodes: null,
     pendingEdges: null,
     pendingScanVerdict: null,
+    pendingMetadata: null,
     pendingReviewStatus: null,
     approvedAt: new Date('2026-01-03T00:00:00.000Z'),
     ...overrides,

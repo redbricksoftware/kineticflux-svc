@@ -1081,6 +1081,27 @@ export class MutationAuditConsumer {
     });
   }
 
+  /**
+   * SVC-SEC-094 — the org's personal-BYO-key policy flipped. Audited in its own
+   * right rather than folded into `assist.org_config.updated`: turning it OFF
+   * re-enables every user's personal Assist key for the org, which is a
+   * governance loosening an auditor must be able to find on its own.
+   */
+  @OnEvent('assist.byo_policy.changed')
+  async onAssistByoPolicyChanged(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    const orgId = asStringOrNull(p['organizationId']) ?? asStringOrNull(p['orgId']);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'assist.byo_policy.changed',
+      targetOrgId: orgId,
+      targetResourceType: 'organization',
+      targetResourceId: orgId,
+      metadata: { from: p['from'] ?? null, to: p['to'] ?? null },
+    });
+  }
+
   // ─── mcp.tool.invoked ───────────────────────────────────────────────────────
 
   @OnEvent('mcp.tool.invoked')

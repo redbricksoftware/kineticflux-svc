@@ -45,6 +45,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     pendingNodes: null,
     pendingEdges: null,
     pendingScanVerdict: null,
+    pendingMetadata: null,
     pendingReviewStatus: null,
     approvedAt: null,
     ...overrides,

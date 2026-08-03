@@ -8,6 +8,7 @@ import { TemplateReviewStatusENUM } from '@kineticflux/shared-dto/enums/template
 import type { TemplateScanVerdict } from '@kineticflux/shared-dto/templates/templateScanVerdict';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_SCAN_COMPLETED } from '../events/template.events.js';
+import { promoteTemplateMetadataSet } from './pendingTemplateMetadata.js';
 import { runDeterministicScan, SCANNER_VERSION } from './communityTemplateScan.rules.js';
 import { CommunityTemplateLlmScreen } from './communityTemplateLlmScreen.service.js';
 
@@ -68,8 +69,17 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
       const nodes = pendingMode ? (row.pendingNodes ?? []) : row.nodes;
       const edges = pendingMode ? (row.pendingEdges ?? []) : row.edges;
 
+      // SVC-SEC-242: screen the metadata that is actually UNDER REVIEW. On the
+      // pending-update path the live `row.name`/`row.description` are now the
+      // OLD, already-approved ones — the publisher's proposed text sits in
+      // `pendingMetadata`. Screening the live pair here would hand every update
+      // a guaranteed-clean verdict on text nobody looked at, which is the
+      // finding this change exists to close. Falls back to the live pair when
+      // nothing is staged (a row staged before this column existed).
+      const screened = pendingMode && row.pendingMetadata ? { name: row.pendingMetadata.name, description: row.pendingMetadata.description } : { name: row.name, description: row.description };
+
       const findings = await runDeterministicScan(nodes, edges);
-      const llm = await this.llmScreen.screen({ nodes, edges }, { name: row.name, description: row.description }, row.organizationId!);
+      const llm = await this.llmScreen.screen({ nodes, edges }, screened, row.organizationId!);
       findings.push(...llm.findings);
 
       const verdict: TemplateScanVerdict = {
@@ -82,8 +92,14 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
 
       const set = pendingMode
         ? clean
-          ? { nodes, edges, scanVerdict: verdict, approvedAt: new Date(), pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null }
-          : { pendingScanVerdict: verdict, pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW }
+          ? // SVC-SEC-242: the staged metadata is promoted in the SAME guarded
+            // UPDATE as the staged graph — a scan-clean update goes live as one
+            // unit, and the pendingMetadata slot is released with the rest.
+            { nodes, edges, scanVerdict: verdict, approvedAt: new Date(), pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null, ...promoteTemplateMetadataSet(row.pendingMetadata) }
+          : // FLAGGED: the staged metadata STAYS staged (not promoted, not
+            // discarded) — the moderator needs it to make the call, and it must
+            // not reach the catalog in the meantime.
+            { pendingScanVerdict: verdict, pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW }
         : clean
           ? { reviewStatus: TemplateReviewStatusENUM.LIVE, scanVerdict: verdict, approvedAt: new Date() }
           : { reviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW, scanVerdict: verdict };

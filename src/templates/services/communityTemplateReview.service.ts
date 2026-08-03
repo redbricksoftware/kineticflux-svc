@@ -6,6 +6,7 @@ import { AdminCommunityTemplateRowDTO, Organization, Template, TemplateReport, T
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_APPROVED, TEMPLATE_REINSTATED, TEMPLATE_REJECTED, TEMPLATE_SUSPENDED, type TemplateApprovedPayload, type TemplateReinstatedPayload, type TemplateRejectedPayload, type TemplateSuspendedPayload } from '../events/template.events.js';
 import { toAdminCommunityTemplateRowDTO, toTemplateReportRowDTO } from '../mappers/communityTemplate.mapper.js';
+import { promoteTemplateMetadataSet } from './pendingTemplateMetadata.js';
 
 /** Raw row shape from listQueue's addSelect() aliases. */
 interface AdminQueueRawRow {
@@ -88,7 +89,9 @@ export class CommunityTemplateReviewService {
   /**
    * pending-update mode (a LIVE row's staged update cleared scan and is
    * awaiting review): promotes pendingNodes/pendingEdges/pendingScanVerdict
-   * onto the live columns, stamps approvedAt, clears every pending column.
+   * AND pendingMetadata (SVC-SEC-242 — the publisher's proposed catalog text
+   * goes live HERE, on approval, not at publish time) onto the live columns,
+   * stamps approvedAt, clears every pending column.
    * `reviewStatus` itself is untouched — it was already LIVE (`publishUpdate`
    * only stages a `pendingReviewStatus` onto an already-LIVE row).
    *
@@ -126,6 +129,9 @@ export class CommunityTemplateReviewService {
             pendingEdges: null,
             pendingScanVerdict: null,
             pendingReviewStatus: null,
+            // SVC-SEC-242 — promoted in the same guarded UPDATE as the graph so
+            // an approved update lands as one unit (and clears pendingMetadata).
+            ...promoteTemplateMetadataSet(row.pendingMetadata),
           } as unknown as QueryDeepPartialEntity<Template>)
           .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
           .execute()
@@ -175,7 +181,13 @@ export class CommunityTemplateReviewService {
           .createQueryBuilder()
           .comment('@cross-org: platform-admin community review reject (pending-update discard)')
           .update(Template)
-          .set({ pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null, reviewNote: reason })
+          // SVC-SEC-242: `pendingMetadata: null` is what makes "reject" mean
+          // reject. Before it, the publisher's name/description had already
+          // gone live at publish time and this discard cleared only the graph
+          // columns — so a moderator could reject an update and the text they
+          // rejected stayed in the cross-org catalog, removable only by
+          // suspending the whole template.
+          .set({ pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null, pendingMetadata: null, reviewNote: reason })
           .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
           .execute()
       : await this.templateWrite

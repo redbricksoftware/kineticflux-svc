@@ -40,6 +40,24 @@ export class AssistUserConfigService {
         return { status: 'DISABLED' };
       }
 
+      // SVC-SEC-094: the org-governance override. DISABLED (above) was
+      // previously the ONLY thing an org could do about personal BYO keys —
+      // all-or-nothing — so an org that wanted its own key enforced had to turn
+      // Assist off entirely. With this flag set, the user branch is skipped and
+      // resolution falls through to the org/platform config: Assist stays on,
+      // but org flow/graph context can no longer be routed to a user-chosen
+      // endpoint (a keyless Ollama at an arbitrary baseUrl is the sharp case)
+      // outside the org's model governance and cost metering.
+      //
+      // Deliberately placed BEFORE the vault read, so a disallowed personal key
+      // is never even decrypted. The user's stored config is left intact — this
+      // is a policy override, not a deletion, and clearing the flag must restore
+      // the user's own config rather than silently having discarded it.
+      if (org?.assistDisallowUserByoKey) {
+        this.logger.log(`resolveForUser: org=${orgId} disallows user BYO Assist keys — ignoring user=${userId} personal config and resolving against the org/platform key`);
+        return this.assistConfig.resolveForOrg(orgId);
+      }
+
       if (cfg.provider === AssistProviderENUM.OLLAMA) {
         const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
         // Strict public-URL check in prod/staging; dev-carve-out permits a local

@@ -45,6 +45,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     pendingNodes: null,
     pendingEdges: null,
     pendingScanVerdict: null,
+    pendingMetadata: null,
     pendingReviewStatus: null,
     approvedAt: null,
     ...overrides,
@@ -113,6 +114,12 @@ interface SetCallShape {
   pendingNodes?: unknown;
   pendingEdges?: unknown;
   pendingScanVerdict?: unknown;
+  pendingMetadata?: unknown;
+  name?: string;
+  description?: string | null;
+  icon?: string | null;
+  gradient?: string | null;
+  attribution?: string;
   status?: TemplateReportStatusENUM;
   resolvedByUserId?: string | null;
   reportCount?: number;
@@ -290,6 +297,52 @@ describe('CommunityTemplateReviewService', () => {
       expect(whereArg(qb)).toContain(`"pendingReviewStatus" = 'PENDING_REVIEW'`);
     });
 
+    // ─── SVC-SEC-242 ────────────────────────────────────────────────────────
+
+    it('pending-update mode: promotes the staged METADATA in the same guarded write and releases the slot', async () => {
+      const row = makeTemplate({
+        reviewStatus: TemplateReviewStatusENUM.LIVE,
+        pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW,
+        pendingNodes: [{ id: 'new-node' }] as never,
+        pendingEdges: [] as never,
+        name: 'Approved Name',
+        pendingMetadata: { name: 'Proposed Name', description: 'proposed desc', icon: 'new-icon', gradient: '2', attribution: TemplateAttributionENUM.ORG_NAME },
+      });
+      templateWrite.findOne.mockResolvedValueOnce(row).mockResolvedValueOnce(row);
+      const qb = makeUpdateQb({ affected: 1 });
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
+
+      await service.approve(TPL_ID, ADMIN_ID);
+
+      const set = setArg(qb);
+      expect(set.name).toBe('Proposed Name');
+      expect(set.description).toBe('proposed desc');
+      expect(set.icon).toBe('new-icon');
+      expect(set.gradient).toBe('2');
+      expect(set.attribution).toBe(TemplateAttributionENUM.ORG_NAME);
+      expect(set.pendingMetadata).toBeNull();
+    });
+
+    it('pending-update mode with NO staged metadata: never writes name/description (absent staging ≠ blank the catalog entry)', async () => {
+      const row = makeTemplate({
+        reviewStatus: TemplateReviewStatusENUM.LIVE,
+        pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW,
+        pendingNodes: [{ id: 'new-node' }] as never,
+        pendingEdges: [] as never,
+        pendingMetadata: null,
+      });
+      templateWrite.findOne.mockResolvedValueOnce(row).mockResolvedValueOnce(row);
+      const qb = makeUpdateQb({ affected: 1 });
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
+
+      await service.approve(TPL_ID, ADMIN_ID);
+
+      const set = setArg(qb);
+      expect('name' in set).toBe(false);
+      expect('description' in set).toBe(false);
+      expect(set.pendingMetadata).toBeNull();
+    });
+
     it('409 when neither reviewStatus=PENDING_REVIEW nor pending-mode', async () => {
       const row = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null });
       templateWrite.findOne.mockResolvedValue(row);
@@ -388,6 +441,35 @@ describe('CommunityTemplateReviewService', () => {
       expect(set.reviewStatus).toBeUndefined();
       expect(whereArg(qb)).toContain(`"reviewStatus" = 'LIVE'`);
       expect(whereArg(qb)).toContain(`"pendingReviewStatus" = 'PENDING_REVIEW'`);
+    });
+
+    /**
+     * SVC-SEC-242 — the finding in one test. A moderator rejects an update
+     * whose proposed name is abusive; before the fix that text had ALREADY been
+     * published to the cross-org catalog at publish time and the discard
+     * cleared only the graph columns, so "reject" left it live and the only
+     * remedy was suspending the whole template.
+     */
+    it('pending-update mode: DISCARDS the staged metadata, and the live catalog text is never overwritten by it', async () => {
+      const row = makeTemplate({
+        reviewStatus: TemplateReviewStatusENUM.LIVE,
+        pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW,
+        pendingNodes: [{ id: 'staged' }] as never,
+        pendingEdges: [] as never,
+        name: 'Legitimate Template',
+        pendingMetadata: { name: 'CLICK HERE FREE MONEY evil.example', description: 'phish', icon: null, gradient: null, attribution: TemplateAttributionENUM.ORG_NAME },
+      });
+      templateWrite.findOne.mockResolvedValueOnce(row).mockResolvedValueOnce(row);
+      const qb = makeUpdateQb({ affected: 1 });
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
+
+      await service.reject(TPL_ID, ADMIN_ID, 'abusive title');
+
+      const set = setArg(qb);
+      expect(set.pendingMetadata).toBeNull();
+      // The hostile text is discarded, never promoted onto the live columns.
+      expect('name' in set).toBe(false);
+      expect('description' in set).toBe(false);
     });
 
     it('409 when neither reviewStatus=PENDING_REVIEW nor pending-mode', async () => {

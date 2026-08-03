@@ -30,6 +30,12 @@ interface SetCallShape {
   scanVerdict?: { llm: string };
   nodes?: unknown;
   pendingNodes?: unknown;
+  name?: string;
+  description?: string | null;
+  icon?: string | null;
+  gradient?: string | null;
+  attribution?: string;
+  pendingMetadata?: unknown;
 }
 
 function setArg(qb: { set: jest.Mock }): SetCallShape {
@@ -70,8 +76,24 @@ const base = {
   edges: [],
   pendingNodes: null,
   pendingEdges: null,
+  pendingMetadata: null,
   reviewStatus: TemplateReviewStatusENUM.SCANNING,
   pendingReviewStatus: null,
+};
+
+/** A LIVE row carrying a staged update, metadata included (SVC-SEC-242). */
+const STAGED_METADATA = { name: 'Proposed Name', description: 'proposed desc', icon: 'new-icon', gradient: '2', attribution: 'ORG' };
+const pendingUpdateRow = {
+  ...base,
+  name: 'Approved Name',
+  description: 'approved desc',
+  icon: 'old-icon',
+  gradient: '1',
+  reviewStatus: TemplateReviewStatusENUM.LIVE,
+  pendingReviewStatus: TemplateReviewStatusENUM.SCANNING,
+  pendingNodes: [{ id: 'new' }],
+  pendingEdges: [],
+  pendingMetadata: STAGED_METADATA,
 };
 
 describe('CommunityTemplateScanService.scan', () => {
@@ -113,6 +135,60 @@ describe('CommunityTemplateScanService.scan', () => {
     expect(set.nodes).toEqual([{ id: 'new' }]);
     expect(set.pendingNodes).toBeNull();
     expect(set.pendingReviewStatus).toBeNull();
+  });
+
+  // ─── SVC-SEC-242 — staged metadata is screened, then promoted or held ─────
+
+  it('screens the STAGED metadata on the update path, not the already-approved live text', async () => {
+    const { svc, screen } = makeSvc({ ...pendingUpdateRow });
+    await svc.scan('t1');
+
+    // The whole point: an update's proposed name/description must reach the
+    // LLM screen. Screening the live pair would hand every update a
+    // guaranteed-clean verdict on text nobody reviewed.
+    expect(screen.screen).toHaveBeenCalledWith(expect.anything(), { name: 'Proposed Name', description: 'proposed desc' }, 'org1');
+  });
+
+  it('falls back to the live metadata when nothing is staged (row staged before the column existed)', async () => {
+    const { svc, screen } = makeSvc({ ...pendingUpdateRow, pendingMetadata: null });
+    await svc.scan('t1');
+
+    expect(screen.screen).toHaveBeenCalledWith(expect.anything(), { name: 'Approved Name', description: 'approved desc' }, 'org1');
+  });
+
+  it('pending-update clean scan → promotes the staged metadata alongside the graph and releases the slot', async () => {
+    const { svc, qb } = makeSvc({ ...pendingUpdateRow });
+    await svc.scan('t1');
+    const set = setArg(qb);
+
+    expect(set.name).toBe('Proposed Name');
+    expect(set.description).toBe('proposed desc');
+    expect(set.icon).toBe('new-icon');
+    expect(set.gradient).toBe('2');
+    expect(set.attribution).toBe('ORG');
+    expect(set.pendingMetadata).toBeNull();
+  });
+
+  it('a clean update with NO staged metadata never writes name/description — absent staging means "live is already correct", not "blank it"', async () => {
+    const { svc, qb } = makeSvc({ ...pendingUpdateRow, pendingMetadata: null });
+    await svc.scan('t1');
+    const set = setArg(qb);
+
+    expect('name' in set).toBe(false);
+    expect('description' in set).toBe(false);
+    expect(set.pendingMetadata).toBeNull();
+  });
+
+  it('pending-update FLAGGED scan → staged metadata stays staged and never touches the live catalog text', async () => {
+    const { svc, qb } = makeSvc({ ...pendingUpdateRow }, { outcome: 'FLAGGED', findings: [{ code: 'llm_flag', detail: 'abusive' }] });
+    await svc.scan('t1');
+    const set = setArg(qb);
+
+    expect(set.pendingReviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+    // Not promoted...
+    expect('name' in set).toBe(false);
+    // ...and not discarded either — the moderator still needs to see it.
+    expect('pendingMetadata' in set).toBe(false);
   });
 
   it('pending-update flagged scan → pendingReviewStatus=PENDING_REVIEW, live graph untouched', async () => {

@@ -100,6 +100,11 @@ export function toAdminCommunityTemplateRowDTO(t: Template, extras: AdminCommuni
     pendingReviewStatus: t.pendingReviewStatus,
     scanVerdict: t.scanVerdict,
     pendingScanVerdict: t.pendingScanVerdict,
+    // SVC-SEC-242: since the update path no longer publishes metadata ahead of
+    // the scan, `name`/`description` above are the CURRENT LIVE text. The
+    // proposed text a moderator is actually ruling on lives here. Admin-only,
+    // like the verdicts — the consumer mapper must never carry it.
+    pendingMetadata: t.pendingMetadata,
     reviewNote: t.reviewNote,
     installCount: t.installCount,
     reportCount: t.reportCount,

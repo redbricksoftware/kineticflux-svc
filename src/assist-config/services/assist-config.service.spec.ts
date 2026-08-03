@@ -367,9 +367,19 @@ describe('AssistConfigService.updateOrgConfig', () => {
   const orgId = 'org-1';
   const actorUserId = 'user-1';
 
-  function buildSvc({ currentMode, existingOrgConfig, existingSecretRef }: { currentMode: AssistModeENUM; existingOrgConfig: AssistOrgConfig | null; existingSecretRef: { secretRefId: string; vaultPath: string } | null }) {
+  function buildSvc({
+    currentMode,
+    existingOrgConfig,
+    existingSecretRef,
+    currentDisallowUserByoKey = false,
+  }: {
+    currentMode: AssistModeENUM;
+    existingOrgConfig: AssistOrgConfig | null;
+    existingSecretRef: { secretRefId: string; vaultPath: string } | null;
+    currentDisallowUserByoKey?: boolean;
+  }) {
     const organizationRepo: { findOne: jest.Mock; save: jest.Mock } = {
-      findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: currentMode }),
+      findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: currentMode, assistDisallowUserByoKey: currentDisallowUserByoKey }),
       save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
     };
     // orgRepoRead: read replica for AssistOrgConfig pre-write reads (AS1 W10).
@@ -535,6 +545,65 @@ describe('AssistConfigService.updateOrgConfig', () => {
     // AssistOrgConfig row already exist?" read (before the transaction). It must
     // NOT be called a second time for the autonomy-patch row-lookup (svc-03-F2).
     expect(orgRepoRead.findOne).toHaveBeenCalledTimes(1);
+  });
+
+  // ─── SVC-SEC-094 — disallowUserByoKey is mode-independent ─────────────────
+
+  describe('disallowUserByoKey', () => {
+    it('persists a standalone flip on a PLATFORM_KEY org (no mode change, no ORG_KEY transaction) and audits it', async () => {
+      // The regression this guards: the org row was only ever saved when
+      // `modeChanged`, so a policy-only PATCH would have been silently dropped
+      // for every org not on ORG_KEY.
+      const { svc, organizationRepo, events, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+
+      await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { disallowUserByoKey: true });
+
+      expect(organizationRepo.save).toHaveBeenCalledWith(expect.objectContaining({ assistDisallowUserByoKey: true }));
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith('assist.byo_policy.changed', expect.objectContaining({ organizationId: orgId, from: false, to: true, actorUserId }));
+    });
+
+    it('persists inside the ORG_KEY transaction when the same PATCH also configures an org key', async () => {
+      const { svc, emSave, events } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig: null, existingSecretRef: null });
+
+      await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+        provider: AssistProviderENUM.ANTHROPIC,
+        modelId: 'claude-opus-4-7',
+        apiKey: 'sk-ant-1',
+        disallowUserByoKey: true,
+      });
+
+      // The org row rides the same transaction as the config write, so a
+      // rollback reverts the policy along with everything else.
+      expect(emSave).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ assistDisallowUserByoKey: true }));
+      expect(events.emit).toHaveBeenCalledWith('assist.byo_policy.changed', expect.objectContaining({ from: false, to: true }));
+    });
+
+    it('turning it OFF is audited too — it re-enables every user personal key in the org', async () => {
+      const { svc, events } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null, currentDisallowUserByoKey: true });
+
+      await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { disallowUserByoKey: false });
+
+      expect(events.emit).toHaveBeenCalledWith('assist.byo_policy.changed', expect.objectContaining({ from: true, to: false }));
+    });
+
+    it('a no-op PATCH (same value) neither saves nor emits', async () => {
+      const { svc, organizationRepo, events } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null, currentDisallowUserByoKey: true });
+
+      await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { disallowUserByoKey: true });
+
+      expect(organizationRepo.save).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalledWith('assist.byo_policy.changed', expect.anything());
+    });
+
+    it('an omitted field leaves the policy alone (undefined ≠ false)', async () => {
+      const { svc, organizationRepo, events } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null, currentDisallowUserByoKey: true });
+
+      await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {});
+
+      expect(organizationRepo.save).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalledWith('assist.byo_policy.changed', expect.anything());
+    });
   });
 });
 

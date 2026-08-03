@@ -673,6 +673,27 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  describe('assist.byo_policy.changed (SVC-SEC-094)', () => {
+    it('captures the from/to flip against the organization, so a loosening is findable on its own', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onAssistByoPolicyChanged({ organizationId: ORG_A, from: true, to: false, actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('assist.byo_policy.changed');
+      expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.targetResourceType).toBe('organization');
+      expect(row.targetResourceId).toBe(ORG_A);
+      expect(row.metadata).toMatchObject({ from: true, to: false });
+    });
+
+    it('coerces a non-string org id to null rather than pushing it at a UUID column (same guard as SVC-BUG-012)', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onAssistByoPolicyChanged({ organizationId: 12345, from: false, to: true, actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.targetOrgId).toBeNull();
+      expect(row.targetResourceId).toBeNull();
+    });
+  });
+
   describe('assist.mode.changed', () => {
     it('captures from/to in metadata, reads orgId from orgId field', async () => {
       const { consumer, auditWrite } = build();

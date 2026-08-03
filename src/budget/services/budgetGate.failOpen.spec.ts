@@ -44,7 +44,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
 
     addCalls = [];
     jest.spyOn(KFMetrics.budgetGateFailOpen, 'add').mockImplementation((value, attrs) => {
-      addCalls.push([value, (attrs ?? {}) as Record<string, unknown>]);
+      addCalls.push([value, attrs ?? {}]);
     });
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -130,7 +130,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('does NOT count an explicit REFUSAL — a working gate that blocked is not a fail-open', async () => {
     tokenSvc.creditCheck.mockResolvedValue({ configured: true, canProceed: false, blockedBy: 'CREDITS', remainingCredits: '0', effectiveLimitCredits: '100' });
 
-    await expect(gate.assertCreditsAvailable('org-1')).rejects.toMatchObject({ message: expect.stringContaining('Credit balance exhausted') as unknown as string });
+    await expect(gate.assertCreditsAvailable('org-1')).rejects.toThrow('Credit balance exhausted');
 
     expect(addCalls).toEqual([]);
   });

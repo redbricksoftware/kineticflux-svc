@@ -133,6 +133,10 @@ export class AssistConfigService {
       baseUrl: cfg?.baseUrl ?? null,
       autonomyMaxSelfDrivenRuns: cfg?.autonomyMaxSelfDrivenRuns ?? null,
       autonomyMaxLoopWallClockMs: cfg?.autonomyMaxLoopWallClockMs ?? null,
+      // SVC-SEC-094: read off `Organization`, not the config row — a
+      // PLATFORM_KEY org has no `assist_org_configs` row but can still set the
+      // policy, which is exactly why the column lives where it does.
+      disallowUserByoKey: org.assistDisallowUserByoKey,
     };
   }
 
@@ -280,6 +284,21 @@ export class AssistConfigService {
       modeChanged = true;
     }
 
+    // SVC-SEC-094: the personal-BYO-key policy is mode-INDEPENDENT — an org on
+    // PLATFORM_KEY has the same reason to forbid personal keys as one on
+    // ORG_KEY — so it cannot ride on `modeChanged`. Staged the same way (the
+    // write is deferred to the save sites below) so a rolled-back transaction
+    // reverts the policy along with everything else.
+    let byoPolicyChanged = false;
+    let byoPolicyFrom = false;
+    if (body.disallowUserByoKey !== undefined && body.disallowUserByoKey !== org.assistDisallowUserByoKey) {
+      byoPolicyFrom = org.assistDisallowUserByoKey;
+      org.assistDisallowUserByoKey = body.disallowUserByoKey;
+      byoPolicyChanged = true;
+    }
+    // Either staged change means the `organizations` row must be persisted.
+    const orgRowChanged = modeChanged || byoPolicyChanged;
+
     // Org-key write path (only meaningful when target mode is ORG_KEY).
     let orgConfig: AssistOrgConfig | null = null;
     if (targetMode === AssistModeENUM.ORG_KEY) {
@@ -325,7 +344,7 @@ export class AssistConfigService {
       // leave assistMode=ORG_KEY with no AssistOrgConfig row (Assist silently
       // broken). Vault write stays OUTSIDE (external service, cannot roll back).
       const pendingOrg = org;
-      const pendingModeChanged = modeChanged;
+      const pendingModeChanged = orgRowChanged;
       const pendingSecretRef = secretRef;
       const pendingExisting = existing;
       const pendingSecretRefIsNew = secretRefIsNew;
@@ -376,10 +395,11 @@ export class AssistConfigService {
       });
     }
 
-    if (modeChanged && targetMode !== AssistModeENUM.ORG_KEY) {
+    if (orgRowChanged && targetMode !== AssistModeENUM.ORG_KEY) {
       // ORG_KEY path already saves org inside the transaction above.
-      // For all other mode changes (e.g. PLATFORM_KEY → DISABLED) there is no
-      // OrgConfig transaction, so we save the mode change here standalone.
+      // For all other mode changes (e.g. PLATFORM_KEY → DISABLED) — and for a
+      // standalone SVC-SEC-094 policy flip on any non-ORG_KEY org — there is no
+      // OrgConfig transaction, so the org row is saved here standalone.
       await this.organizationRepo.save(org);
     }
 
@@ -388,6 +408,18 @@ export class AssistConfigService {
         orgId: organizationId,
         from,
         to: org.assistMode,
+        actorUserId,
+      });
+    }
+
+    // SVC-SEC-094: audit the policy flip in its own right. Turning it OFF
+    // re-enables every user's personal key for this org, so it must be visible
+    // as a discrete event rather than folded into a config-updated blob.
+    if (byoPolicyChanged) {
+      this.events.emit(ASSIST_CONFIG_EVENTS.BYO_POLICY_CHANGED, {
+        organizationId,
+        from: byoPolicyFrom,
+        to: org.assistDisallowUserByoKey,
         actorUserId,
       });
     }

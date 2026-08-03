@@ -56,6 +56,8 @@ function buildSvc({
   secretRefUpdate = jest.fn().mockResolvedValue(undefined),
   assistConfigResolveForOrg = jest.fn().mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' }),
   orgAssistMode = AssistModeENUM.ORG_KEY,
+  // SVC-SEC-094 — the org policy that ignores personal BYO keys.
+  orgDisallowUserByoKey = false,
 }: {
   userConfig?: AssistUserConfig | null;
   secretRef?: { secretRefId: string; vaultPath: string; organizationId: string; isActive: boolean } | null;
@@ -67,6 +69,7 @@ function buildSvc({
   secretRefUpdate?: jest.Mock;
   assistConfigResolveForOrg?: jest.Mock;
   orgAssistMode?: AssistModeENUM | null;
+  orgDisallowUserByoKey?: boolean;
 } = {}) {
   const repoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(userConfig) };
   const repo: { delete: jest.Mock; save: jest.Mock } = {
@@ -97,7 +100,7 @@ function buildSvc({
     transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
   };
   const organizationRepoRead: { findOne: jest.Mock } = {
-    findOne: jest.fn().mockResolvedValue(orgAssistMode !== null ? ({ assistMode: orgAssistMode } as Partial<Organization>) : null),
+    findOne: jest.fn().mockResolvedValue(orgAssistMode !== null ? ({ assistMode: orgAssistMode, assistDisallowUserByoKey: orgDisallowUserByoKey } as Partial<Organization>) : null),
   };
   const events: { emit: jest.Mock } = { emit: jest.fn() };
 
@@ -280,6 +283,71 @@ describe('AssistUserConfigService.resolveForUser', () => {
     expect(result).toEqual({ status: 'DISABLED' });
     // SecretRefService.resolve must NOT be called — the key must never be read when the org is DISABLED
     expect(secretRefResolve).not.toHaveBeenCalled();
+  });
+
+  // ─── SVC-SEC-094 — org policy: ignore personal BYO keys ───────────────────
+
+  describe('disallowUserByoKey', () => {
+    it('falls through to the ORG config when the org disallows personal BYO keys, even though the user config is complete', async () => {
+      const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+      const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
+      const secretRefResolve = jest.fn().mockResolvedValue('user-plaintext-key');
+      const assistConfigResolveForOrg = jest.fn().mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' });
+      const { svc } = buildSvc({ userConfig, secretRef, secretRefResolve, assistConfigResolveForOrg, orgDisallowUserByoKey: true });
+
+      const result = await svc.resolveForUser(orgId, userId);
+
+      expect(result).toMatchObject({ apiKey: 'org-key', source: 'org' });
+      expect(assistConfigResolveForOrg).toHaveBeenCalledWith(orgId);
+      // The personal key is never even decrypted.
+      expect(secretRefResolve).not.toHaveBeenCalled();
+    });
+
+    it('closes the keyless-Ollama hole: a user-chosen baseUrl is not contacted and no user-sourced config is returned', async () => {
+      // The sharp case from the finding — provider+modelId alone make an Ollama
+      // config "complete", so a non-admin could route org flow/graph context to
+      // any host they liked and it won unconditionally.
+      const userConfig = makeConfig({ provider: AssistProviderENUM.OLLAMA, apiKeySecretRefId: null, baseUrl: 'http://attacker.example:11434' });
+      const assistConfigResolveForOrg = jest.fn().mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' });
+      const { svc } = buildSvc({ userConfig, assistConfigResolveForOrg, orgDisallowUserByoKey: true });
+
+      const result = await svc.resolveForUser(orgId, userId);
+
+      expect(result).toMatchObject({ source: 'org' });
+      expect(result).not.toMatchObject({ baseUrl: 'http://attacker.example:11434' });
+      // The user baseUrl is never even validated, because it is never used.
+      expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+    });
+
+    it('DISABLED still wins over the flag — the kill switch is checked first and returns DISABLED, not an org fallback', async () => {
+      const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+      const assistConfigResolveForOrg = jest.fn();
+      const { svc } = buildSvc({ userConfig, assistConfigResolveForOrg, orgAssistMode: AssistModeENUM.DISABLED, orgDisallowUserByoKey: true });
+
+      await expect(svc.resolveForUser(orgId, userId)).resolves.toEqual({ status: 'DISABLED' });
+      expect(assistConfigResolveForOrg).not.toHaveBeenCalled();
+    });
+
+    // Negative control: the flag must not be load-bearing when it is OFF, or
+    // the tests above would pass for the wrong reason.
+    it('default (flag off) leaves the deliberate user-first precedence intact', async () => {
+      const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+      const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
+      const secretRefResolve = jest.fn().mockResolvedValue('user-plaintext-key');
+      const { svc } = buildSvc({ userConfig, secretRef, secretRefResolve, orgDisallowUserByoKey: false });
+
+      await expect(svc.resolveForUser(orgId, userId)).resolves.toMatchObject({ apiKey: 'user-plaintext-key', source: 'user' });
+    });
+
+    it('does NOT delete the user config — it is a policy override, so clearing the flag restores the user key', async () => {
+      const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+      const { svc, repo } = buildSvc({ userConfig, orgDisallowUserByoKey: true });
+
+      await svc.resolveForUser(orgId, userId);
+
+      expect(repo.delete).not.toHaveBeenCalled();
+      expect(repo.save).not.toHaveBeenCalled();
+    });
   });
 });
 

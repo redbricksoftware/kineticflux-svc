@@ -11,6 +11,7 @@ import {
   FlowVersion,
   MyCommunityTemplateRowDTO,
   Organization,
+  type PendingTemplateMetadata,
   PublishCommunityTemplateDTO,
   Template,
   TemplateRating,
@@ -23,6 +24,7 @@ import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldC
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED, type CommunityTemplatePublishedPayload } from '../events/template.events.js';
 import { toCommunityTemplateDetailDTO, toCommunityTemplateRowDTO } from '../mappers/communityTemplate.mapper.js';
+import { applyTemplateMetadata } from './pendingTemplateMetadata.js';
 import { applyBlanking } from './templateBlanking.js';
 import { loadOrgFlowGraph } from './templateGraphSource.js';
 import { rethrowIfNameCollision } from './templateNameCollision.js';
@@ -129,11 +131,23 @@ export class CommunityTemplateService {
    * Publisher-initiated update to an existing community template.
    *
    * - LIVE row: stages the new (blanked) graph on `pendingNodes`/`pendingEdges`
-   *   and sets `pendingReviewStatus=SCANNING` — the old graph stays LIVE and
-   *   visible in the catalog until the new one clears scan/review (spec §4,
-   *   "publisher update path"). Metadata (name/description/icon/gradient) and
-   *   categories/attribution — none of which need re-scanning — apply
-   *   immediately; there is no staging column for them.
+   *   AND the new metadata on `pendingMetadata`, then sets
+   *   `pendingReviewStatus=SCANNING` — the old graph AND the old catalog text
+   *   stay LIVE until the new ones clear scan/review (spec §4, "publisher
+   *   update path").
+   *
+   *   SVC-SEC-242: metadata used to apply immediately on this path, on the
+   *   reasoning that it "does not need re-scanning". It does. `name` and
+   *   `description` are free prose shown CROSS-ORG in the community catalog and
+   *   are screened by the LLM on initial publish — but on the update path they
+   *   went live ahead of the async scan, and a later FLAG or moderator REJECT
+   *   cleared only the pending GRAPH columns, so unreviewed text survived a
+   *   "rejected" update and could only be removed by suspending the template
+   *   outright. They are now staged and promoted with the graph, as one unit.
+   *
+   *   `categories` still applies immediately, deliberately: it is a controlled
+   *   vocabulary of existing Category rows chosen from a fixed list, not
+   *   publisher-authored prose, so there is nothing for the screen to catch.
    * - REJECTED row: no live graph to protect, so this is a full in-place
    *   republish — the PRIMARY nodes/edges/metadata are replaced directly and
    *   the row re-enters SCANNING with reviewNote/scanVerdict cleared.
@@ -172,17 +186,25 @@ export class CommunityTemplateService {
     // (mirrors TemplateService.updateFromSource's identical guard).
     const categories = dto.categoryIds !== undefined ? await this.loadCategories(dto.categoryIds) : template.categories;
 
-    template.name = dto.name;
-    template.description = dto.description ?? null;
-    template.icon = dto.icon ?? null;
-    template.gradient = dto.gradient ?? null;
+    // Controlled vocabulary, not prose — applies on both paths (see the doc comment).
     template.categories = categories;
-    template.attribution = dto.attribution;
     template.updatedBy = userId;
+
+    const proposedMetadata: PendingTemplateMetadata = {
+      name: dto.name,
+      description: dto.description ?? null,
+      icon: dto.icon ?? null,
+      gradient: dto.gradient ?? null,
+      attribution: dto.attribution,
+    };
 
     const mode: CommunityTemplatePublishedPayload['mode'] = isRejected ? 'INITIAL' : 'UPDATE';
     if (isRejected) {
-      // Full republish in place: no live graph to protect.
+      // Full republish in place: nothing of this template is live (reviewStatus
+      // is REJECTED), so there is no live graph OR live catalog text to protect
+      // — the metadata is applied directly and the whole row re-enters SCANNING,
+      // which screens it exactly like an initial publish.
+      applyTemplateMetadata(template, proposedMetadata);
       template.nodes = blanked;
       template.edges = edges;
       template.sourceFlowId = dto.sourceFlowId;
@@ -190,9 +212,11 @@ export class CommunityTemplateService {
       template.reviewNote = null;
       template.scanVerdict = null;
     } else {
-      // LIVE: stage the update; the old graph stays live until the new one clears scan/review.
+      // LIVE: stage the update; the old graph AND the old metadata stay live
+      // until the new ones clear scan/review (SVC-SEC-242).
       template.pendingNodes = blanked;
       template.pendingEdges = edges;
+      template.pendingMetadata = proposedMetadata;
       template.pendingReviewStatus = TemplateReviewStatusENUM.SCANNING;
       template.pendingScanVerdict = null;
     }

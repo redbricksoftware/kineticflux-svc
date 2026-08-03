@@ -60,6 +60,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     pendingNodes: null,
     pendingEdges: null,
     pendingScanVerdict: null,
+    pendingMetadata: null,
     pendingReviewStatus: null,
     approvedAt: null,
     ...overrides,
@@ -313,8 +314,15 @@ describe('CommunityTemplateService', () => {
       );
     });
 
-    it('LIVE row: stages blanked pendingNodes/pendingEdges, pendingReviewStatus=SCANNING, pendingScanVerdict=null; applies metadata immediately; emits {mode: UPDATE}', async () => {
-      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, name: 'Old Name' });
+    /**
+     * SVC-SEC-242: this test previously asserted `result.name === 'Updated
+     * Name'` — i.e. it LOCKED IN the vulnerability, that a publisher's new
+     * cross-org catalog text went live immediately, ahead of the async scan.
+     * It now asserts the opposite: the live text is untouched and the proposal
+     * is staged, exactly like the graph beside it.
+     */
+    it('LIVE row: stages blanked pendingNodes/pendingEdges AND pendingMetadata, pendingReviewStatus=SCANNING; live metadata UNTOUCHED pre-scan; emits {mode: UPDATE}', async () => {
+      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, name: 'Old Name', description: 'old desc', icon: 'old-icon', gradient: '1' });
       templateWrite.findOne.mockResolvedValue(live);
       const sourceNodes = [{ id: 'n2', type: 'component', position: { x: 0, y: 0 }, data: {} }];
       flowVersionRead.findOne.mockResolvedValue(makeFlowVersion({ nodes: sourceNodes, edges: [{ id: 'e1' }] as never, viewport: { x: 0, y: 0, zoom: 1 } }));
@@ -328,10 +336,22 @@ describe('CommunityTemplateService', () => {
       expect(result.pendingEdges).toEqual([{ id: 'e1' }]);
       expect(result.pendingReviewStatus).toBe(TemplateReviewStatusENUM.SCANNING);
       expect(result.pendingScanVerdict).toBeNull();
-      expect(result.name).toBe('Updated Name');
-      expect(result.description).toBe('new desc');
-      expect(result.icon).toBe('new-icon');
-      expect(result.gradient).toBe('2');
+
+      // The proposal is STAGED, not published.
+      expect(result.pendingMetadata).toEqual({
+        name: 'Updated Name',
+        description: 'new desc',
+        icon: 'new-icon',
+        gradient: '2',
+        attribution: dto.attribution,
+      });
+
+      // The cross-org catalog still shows the previously-approved text.
+      expect(result.name).toBe('Old Name');
+      expect(result.description).toBe('old desc');
+      expect(result.icon).toBe('old-icon');
+      expect(result.gradient).toBe('1');
+
       // Old primary graph/status untouched while the pending update is SCANNING.
       expect(result.reviewStatus).toBe(TemplateReviewStatusENUM.LIVE);
       expect(result.nodes).toEqual(live.nodes);
