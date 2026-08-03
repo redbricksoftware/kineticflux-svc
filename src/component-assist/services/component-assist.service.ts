@@ -7,6 +7,7 @@ import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
+import { componentAssistUsageKey } from '../../assist/services/assistUsageIdempotencyKey.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool.js';
 import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.template.js';
@@ -399,7 +400,7 @@ export class ComponentAssistService {
       await this.usageRecorder.recordAssistUsage({
         organizationId: orgId,
         eventName: 'component_assist',
-        idempotencyKey: messageId,
+        idempotencyKey: componentAssistUsageKey(messageId),
         source: resolved.source,
         provider: resolved.provider,
         modelId: resolved.modelId,

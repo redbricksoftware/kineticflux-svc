@@ -55,6 +55,7 @@ import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mut
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
 import { AssistUsageRecorder } from './assistUsageRecorder.service.js';
+import { assistTurnUsageKey } from './assistUsageIdempotencyKey.js';
 import { OrgConversationTitleService } from './org-conversation-title.service.js';
 // Message-repair passes (tool_use<->tool_result pairing) moved into AnthropicProvider.
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
@@ -1348,7 +1349,7 @@ export class AssistService {
     await this.usageRecorder.recordAssistUsage({
       organizationId: orgId,
       eventName: 'assist_turn',
-      idempotencyKey: assistantMessageId,
+      idempotencyKey: assistTurnUsageKey(assistantMessageId),
       source: resolved.source,
       provider: resolved.provider,
       modelId: resolved.modelId,

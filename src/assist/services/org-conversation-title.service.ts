@@ -8,6 +8,7 @@ import { ASSIST_EVENTS } from '../events/assist.events.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { CostCalculatorService } from './cost-calculator.service.js';
 import { AssistUsageRecorder } from './assistUsageRecorder.service.js';
+import { assistTitleUsageKey } from './assistUsageIdempotencyKey.js';
 import type { SseSink } from './assist-stream.service.js';
 
 const TITLE_SYSTEM_PROMPT = 'Generate a short conversation title (at most 8 words) for a chat that opens with the following user message. Reply with the title only — no quotes, no trailing punctuation, same language as the message.';
@@ -100,7 +101,7 @@ export class OrgConversationTitleService {
       await this.usageRecorder.recordAssistUsage({
         organizationId: params.orgId,
         eventName: 'assist_title',
-        idempotencyKey: `assist-title:${params.conversationId}`,
+        idempotencyKey: assistTitleUsageKey(params.conversationId),
         source: params.source,
         provider: params.provider,
         modelId: params.modelId,
