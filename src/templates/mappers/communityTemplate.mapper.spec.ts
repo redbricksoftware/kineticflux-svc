@@ -62,7 +62,11 @@ function makeFullCommunityTemplate(overrides: Partial<Template> = {}): Template 
     pendingNodes: null,
     pendingEdges: null,
     pendingScanVerdict: null,
-    pendingMetadata: null,
+    // SVC-SEC-242: staged metadata is UNSCREENED publisher prose awaiting scan
+    // — the one thing this whole change exists to keep out of the cross-org
+    // catalog. Populated (not null) so the key-absence assertions below have
+    // teeth, exactly like the scanVerdict sentinel above.
+    pendingMetadata: { name: 'staged-name-must-never-leak-cross-org', description: 'staged-desc-must-never-leak-cross-org', icon: null, gradient: null, attribution: TemplateAttributionENUM.ORG_NAME },
     pendingReviewStatus: null,
     approvedAt: new Date('2026-01-03T00:00:00.000Z'),
     ...overrides,
@@ -96,6 +100,8 @@ describe('toCommunityTemplateRowDTO', () => {
     expect(json).not.toContain(SOURCE_FLOW_ID);
     expect(json).not.toContain('scanVerdict');
     expect(json).not.toContain('scan-detail-must-never-leak-cross-org');
+    expect(json).not.toContain('staged-name-must-never-leak-cross-org');
+    expect(json).not.toContain('staged-desc-must-never-leak-cross-org');
     expect(json).not.toContain(ORG_NAME);
   });
 
@@ -109,6 +115,8 @@ describe('toCommunityTemplateRowDTO', () => {
     expect(json).not.toContain(SOURCE_FLOW_ID);
     expect(json).not.toContain('scanVerdict');
     expect(json).not.toContain('scan-detail-must-never-leak-cross-org');
+    expect(json).not.toContain('staged-name-must-never-leak-cross-org');
+    expect(json).not.toContain('staged-desc-must-never-leak-cross-org');
     // The display name is the ONE legitimate exception for ORG_NAME attribution.
     expect(json).toContain(ORG_NAME);
   });
