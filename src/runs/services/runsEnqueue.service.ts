@@ -10,6 +10,7 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
@@ -382,9 +383,15 @@ export class RunsEnqueueService {
     // for free forever.
     //
     // Check-then-act, no reservation (ruled): overshoot is bounded at roughly
-    // one credit per concurrent run. Fail-open + bounded-overshoot semantics
-    // live entirely in BudgetGate.assertCreditsAvailable — not re-wrapped here.
-    await this.budgetGate.assertCreditsAvailable(input.organizationId);
+    // one credit per concurrent run. Bounded-overshoot semantics live entirely
+    // in BudgetGate.assertCreditsAvailable — not re-wrapped here.
+    //
+    // ADMISSION → 'deny' (SVC-SEC-054 ruling #18). No run row exists yet and
+    // nothing has been dispatched, so the answer to "has billable work already
+    // started?" is no. A token-svc outage therefore refuses the enqueue with a
+    // 503 rather than starting an unmeterable, uncappable run. This is the
+    // ruling's accepted cost: a token-svc outage IS a run-enqueue outage.
+    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     // KF-tier / on-prem guardrail: fail fast, before any transaction opens, so
     // a rejected enqueue never touches the DB. kickoffWithinTransaction below
@@ -576,8 +583,9 @@ export class RunsEnqueueService {
     }
 
     // Unconditional credits gate — see enqueue() for why it does not ask
-    // whether the graph is cost-incurring.
-    await this.budgetGate.assertCreditsAvailable(input.organizationId);
+    // whether the graph is cost-incurring, and for why a degraded token-svc
+    // denies (ADMISSION: no run row yet, nothing dispatched).
+    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     // KF-tier / on-prem guardrail: see enqueue() for rationale.
     if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
@@ -743,8 +751,9 @@ export class RunsEnqueueService {
     };
 
     // The credits gate is graph-independent — a single-vertex test run still
-    // consumes compute time.
-    await this.budgetGate.assertCreditsAvailable(input.organizationId);
+    // consumes compute time. ADMISSION → 'deny', same as enqueue(): the vertex
+    // has not executed yet.
+    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, singleVertexGraph)) {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
@@ -1014,9 +1023,22 @@ export class RunsEnqueueService {
     // Same unconditional credits gate as enqueue(), but a scheduled tick reports
     // rather than throws: an exhausted balance skips this fire and lets the next
     // tick try again.
+    //
+    // ADMISSION → 'deny' (SVC-SEC-054 ruling #18): the tick has minted nothing
+    // yet. Skipping a tick is the mildest possible expression of the ruling —
+    // the schedule simply retries on its next tick, with no user-visible error
+    // at all.
+    //
+    // The two denials get DISTINCT reasons on purpose. The old bare `catch`
+    // reported every refusal as OVER_BUDGET, which would have told an operator
+    // reading the logs during a token-svc outage that customers' balances were
+    // exhausted. BUDGET_CHECK_UNAVAILABLE says what actually happened, and the
+    // poller escalates it to a WARN because — unlike every other skip reason
+    // here — it is not a state anybody chose.
     try {
-      await this.budgetGate.assertCreditsAvailable(organizationId);
-    } catch {
+      await this.budgetGate.assertCreditsAvailable(organizationId, 'deny');
+    } catch (err) {
+      if (err instanceof BudgetGateUnavailableException) return { fire: false, reason: 'BUDGET_CHECK_UNAVAILABLE' };
       return { fire: false, reason: 'OVER_BUDGET' };
     }
 

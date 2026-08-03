@@ -51,7 +51,7 @@ describe('BudgetGate credit reservation lifecycle', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue(GRANTED);
 
-      await expect(gate.reserveCredits(ORG, '60000000')).resolves.toEqual({ reservationId: RES_ID, refusedBy: null });
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: RES_ID, refusedBy: null });
       expect(tokenSvc.reserveCredits).toHaveBeenCalledWith(ORG, '60000000', undefined, expect.anything());
     });
 
@@ -59,7 +59,7 @@ describe('BudgetGate credit reservation lifecycle', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue(GRANTED);
 
-      await gate.reserveCredits(ORG, '60000000', 'diag-42');
+      await gate.reserveCredits(ORG, '60000000', 'allow', 'diag-42');
       expect(tokenSvc.reserveCredits).toHaveBeenCalledWith(ORG, '60000000', 'diag-42', expect.anything());
     });
 
@@ -67,14 +67,14 @@ describe('BudgetGate credit reservation lifecycle', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue({ ...GRANTED, configured: false, reservationId: null });
 
-      await expect(gate.reserveCredits(ORG, '60000000')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
     });
 
     it('FAILS OPEN when token-svc is down — availability is not gated on the credit service', async () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockRejectedValue(new Error('ECONNREFUSED'));
 
-      await expect(gate.reserveCredits(ORG, '60000000')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
     });
   });
 
@@ -83,17 +83,17 @@ describe('BudgetGate credit reservation lifecycle', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue(refused(blocker));
 
-      await expect(gate.reserveCredits(ORG, '60000000')).rejects.toBeInstanceOf(BudgetExceededException);
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).rejects.toBeInstanceOf(BudgetExceededException);
     });
 
     it('BILLING carries the subscription-inactive copy, CREDITS the exhaustion copy', async () => {
       const { gate: g1, tokenSvc: t1 } = makeGate();
       t1.reserveCredits.mockResolvedValue(refused(CreditReserveBlockerENUM.BILLING));
-      await expect(g1.reserveCredits(ORG, '1')).rejects.toMatchObject({ response: { blockedBy: TokenBudgetBlockerENUM.BILLING, message: 'Subscription inactive — billing period ended', currency: 'CREDITS' } });
+      await expect(g1.reserveCredits(ORG, '1', 'allow')).rejects.toMatchObject({ response: { blockedBy: TokenBudgetBlockerENUM.BILLING, message: 'Subscription inactive — billing period ended', currency: 'CREDITS' } });
 
       const { gate: g2, tokenSvc: t2 } = makeGate();
       t2.reserveCredits.mockResolvedValue(refused(CreditReserveBlockerENUM.CREDITS));
-      await expect(g2.reserveCredits(ORG, '1')).rejects.toMatchObject({ response: { blockedBy: TokenBudgetBlockerENUM.CREDITS, message: 'Credit balance exhausted' } });
+      await expect(g2.reserveCredits(ORG, '1', 'allow')).rejects.toMatchObject({ response: { blockedBy: TokenBudgetBlockerENUM.CREDITS, message: 'Credit balance exhausted' } });
     });
 
     it.each([
@@ -107,7 +107,7 @@ describe('BudgetGate credit reservation lifecycle', () => {
       // The org has done nothing wrong on any of these three; blocking a
       // customer on an idempotency-key defect or a stalled reaper would be a
       // self-inflicted outage. Proceed with NO hold and make it loud.
-      await expect(gate.reserveCredits(ORG, '60000000', 'dup-key')).resolves.toEqual({ reservationId: null, refusedBy: blocker });
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow', 'dup-key')).resolves.toEqual({ reservationId: null, refusedBy: blocker });
       expect(String(blocker)).toBeTruthy();
     });
 
@@ -115,7 +115,7 @@ describe('BudgetGate credit reservation lifecycle', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue(refused(CreditReserveBlockerENUM.IDEMPOTENCY_REPLAYED));
 
-      await gate.reserveCredits(ORG, '60000000', 'dup-key');
+      await gate.reserveCredits(ORG, '60000000', 'allow', 'dup-key');
       expect(tokenSvc.reserveCredits).toHaveBeenCalledTimes(1);
     });
 
@@ -123,14 +123,14 @@ describe('BudgetGate credit reservation lifecycle', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue(refused('SOME_FUTURE_BLOCKER'));
 
-      await expect(gate.reserveCredits(ORG, '60000000')).rejects.toBeInstanceOf(BudgetExceededException);
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).rejects.toBeInstanceOf(BudgetExceededException);
     });
 
     it('treats a null blocker on canProceed:false as a credit refusal', async () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue(refused(null));
 
-      await expect(gate.reserveCredits(ORG, '60000000')).rejects.toMatchObject({ response: { blockedBy: TokenBudgetBlockerENUM.CREDITS } });
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).rejects.toMatchObject({ response: { blockedBy: TokenBudgetBlockerENUM.CREDITS } });
     });
   });
 

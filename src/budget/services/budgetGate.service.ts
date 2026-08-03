@@ -6,8 +6,41 @@ import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import { platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';
 
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
+
+/**
+ * SVC-SEC-054 ruling #18 (bryced, 2026-08-03) — what this caller wants done when
+ * the gate cannot reach a token-svc verdict at all.
+ *
+ * ── The rule for choosing ─────────────────────────────────────────────────────
+ * Ask ONE question: **has billable work already started when this check runs?**
+ *
+ *  - No  → ADMISSION → `'deny'`. Nothing is in flight. Refusing costs a user an
+ *    error toast and a retry, and it keeps the hard cutoffs real: without it, a
+ *    token-svc outage is an unbounded window in which every org's credit
+ *    exhaustion block and SUSPENDED-billing block are off platform-wide and
+ *    spend proceeds unmetered.
+ *  - Yes → MID-WORK → `'allow'`. The run is already executing and already
+ *    costing money. Refusing does not save the spend — it kills work that has
+ *    been paid for, and turns a billing blip into destroyed customer runs.
+ *
+ * ── Why this argument is REQUIRED and has NO default ─────────────────────────
+ * This is the mechanism, not a style choice. A default would let a new call site
+ * silently inherit whichever posture happened to be the default — which is
+ * exactly how the platform-wide fail-open this ruling corrects came to exist.
+ * With no default, the compiler makes every author of a new call site state
+ * which class their site is in. Do not add one back; a type-level test
+ * (`budgetGate.onDegraded.spec.ts`) pins this and will fail if you do.
+ *
+ * ── Accepted cost, stated at ruling time ─────────────────────────────────────
+ * A token-svc outage becomes a run-enqueue and Assist outage. That is the
+ * intended trade. Do NOT hedge it with a circuit breaker or a grace window — a
+ * bounded circuit breaker was considered and deliberately held as a FUTURE
+ * hedge, so adding one here implements the rejected option.
+ */
+export type DegradedPosture = 'allow' | 'deny';
 
 /**
  * SVC-SEC-054 — which token-svc round-trip degraded, and whether losing it
@@ -63,24 +96,37 @@ export class BudgetGate {
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
 
   /**
-   * SVC-SEC-054 — the single place a fail-open is recorded.
+   * SVC-SEC-054 — the single place a degradation is recorded, and (ruling #18)
+   * the single place the caller's posture is applied.
    *
-   * The fail-open posture itself is UNCHANGED and deliberate: a down or slow
-   * token-svc must never stall a run. What this adds is the observability the
-   * finding said was missing — before it, the only evidence that every hard
-   * cutoff, credit-exhaustion block and SUSPENDED-billing block had gone dark
-   * platform-wide was a `logger.warn`, detectable only by log scraping.
+   * Every degradation branch in this class routes through here so the counters
+   * can never drift from the log line, so a new degradation path cannot be added
+   * without also being counted, and so allow-vs-deny can never be decided in two
+   * places that disagree. `orgId` is deliberately in the LOG only, never a
+   * metric attribute — it is unbounded cardinality.
    *
-   * Every fail-open branch in this class routes through here so the counter can
-   * never drift from the log line, and so a new degradation path cannot be
-   * added without also being counted. `orgId` is deliberately in the LOG only,
-   * never a metric attribute — it is unbounded cardinality.
+   * Returns on `'allow'` (the caller then substitutes its own allow-verdict);
+   * THROWS {@link BudgetGateUnavailableException} on `'deny'`. The throw is the
+   * whole point of routing the posture through here rather than leaving it to
+   * each branch: a branch cannot forget to honour it.
    *
-   * See `KFMetrics.budgetGateFailOpen` for the alerting contract.
+   * Was `recordFailOpen`. Renamed because it now records both outcomes — leaving
+   * the old name on a method that can fail CLOSED would be actively misleading
+   * to the next reader.
+   *
+   * See `KFMetrics.budgetGateFailOpen` / `budgetGateFailClosed` for the alerting
+   * contract and for why the two are separate instruments.
    */
-  private recordFailOpen(op: FailOpenOp, orgId: string, err: unknown, detail = ''): void {
+  private recordDegraded(op: FailOpenOp, orgId: string, err: unknown, onDegraded: DegradedPosture, detail = ''): void {
     const reason = err instanceof BudgetCheckTimeoutError ? 'timeout' : 'error';
     const gate = ENFORCEMENT_OPS.has(op) ? 'enforcement' : 'settlement';
+
+    if (onDegraded === 'deny') {
+      KFMetrics.budgetGateFailClosed.add(1, { op, gate, reason });
+      this.log.warn(`event=budget_gate_fail_closed op=${op} gate=${gate} reason=${reason} orgId=${orgId}${detail} err=${String(err)} — refusing admission (fail-closed)`);
+      throw new BudgetGateUnavailableException(op);
+    }
+
     KFMetrics.budgetGateFailOpen.add(1, { op, gate, reason });
     this.log.warn(`event=budget_gate_fail_open op=${op} gate=${gate} reason=${reason} orgId=${orgId}${detail} err=${String(err)} — allowing (fail-open)`);
   }
@@ -91,19 +137,22 @@ export class BudgetGate {
    * mid-run budget-check endpoints served to the runner worker and the on-prem
    * agent).
    *
-   * Fail-open: a down or slow token-svc yields `null`, and the caller
-   * substitutes its own allow-verdict. Mid-run checks in particular must never
-   * turn a token-svc outage into a stalled run.
+   * On degradation the posture is the caller's ({@link DegradedPosture}):
+   * `'allow'` yields `null` and the caller substitutes its own allow-verdict;
+   * `'deny'` throws {@link BudgetGateUnavailableException}.
+   *
+   * Both surfaces that call this directly are MID-RUN and pass `'allow'` — a
+   * token-svc outage must not stall a run that is already executing.
    *
    * The verdict carries `boundWindow` (T2), which names WHICH window bound a
    * refusal — DAY/WEEK velocity cap vs the billing PERIOD allotment.
    */
-  async creditVerdict(orgId: string): Promise<CreditVerdictDTO | null> {
+  async creditVerdict(orgId: string, onDegraded: DegradedPosture): Promise<CreditVerdictDTO | null> {
     const ac = new AbortController();
     try {
       return await this.race(this.tokenSvc.creditCheck(orgId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/check', ac);
     } catch (err) {
-      this.recordFailOpen('credit_check', orgId, err);
+      this.recordDegraded('credit_check', orgId, err, onDegraded);
       return null;
     }
   }
@@ -112,15 +161,22 @@ export class BudgetGate {
    * Flux D Task 8 — the enforcing read-only gate: the only gate the enqueue path
    * runs, now that the cents dimension is retired (FLUX-UX-1 C3).
    * Read-only (no reservation): races `TokenSvcClientService.creditCheck`
-   * against the same 2s timeout and fails open on error/timeout/unconfigured
-   * org. Throws {@link BudgetExceededException} on an explicit `canProceed=false`
-   * verdict from a healthy token-svc, with `blockedBy=CREDITS` for ordinary
-   * credit exhaustion OR `blockedBy=BILLING` (F2) when token-svc's verdict
-   * reports the org's subscription itself is inactive (SUSPENDED, or CANCELED
-   * past currentPeriodEnd) — propagated as-is from `CreditVerdictDTO.blockedBy`.
+   * against the same 2s timeout. Throws {@link BudgetExceededException} on an
+   * explicit `canProceed=false` verdict from a healthy token-svc, with
+   * `blockedBy=CREDITS` for ordinary credit exhaustion OR `blockedBy=BILLING`
+   * (F2) when token-svc's verdict reports the org's subscription itself is
+   * inactive (SUSPENDED, or CANCELED past currentPeriodEnd) — propagated as-is
+   * from `CreditVerdictDTO.blockedBy`.
+   *
+   * An UNCONFIGURED org still passes: that is a healthy verdict saying there is
+   * no policy to enforce, not a degradation, so `onDegraded` never applies to it.
+   *
+   * When token-svc cannot be reached at all, `onDegraded` decides — and note the
+   * two throws are deliberately DIFFERENT types, so no caller can accidentally
+   * report a billing outage as the org's own credit exhaustion.
    */
-  async assertCreditsAvailable(orgId: string): Promise<void> {
-    const v = await this.creditVerdict(orgId);
+  async assertCreditsAvailable(orgId: string, onDegraded: DegradedPosture): Promise<void> {
+    const v = await this.creditVerdict(orgId, onDegraded);
     if (!v) return;
     if (!v.configured || v.canProceed) return;
     // F2: token-svc's credit/check verdict carries blockedBy=BILLING for
@@ -154,8 +210,22 @@ export class BudgetGate {
    * allotment for the current billing period, closing the check-then-act race
    * that {@link assertCreditsAvailable} cannot.
    *
-   * Same fail-open posture as every other method here: a down or slow token-svc
-   * yields `{ reservationId: null }` and the work proceeds unheld.
+   * When token-svc cannot be reached, `onDegraded` decides: `'allow'` yields
+   * `{ reservationId: null }` and the work proceeds unheld; `'deny'` throws
+   * {@link BudgetGateUnavailableException}.
+   *
+   * That is ONLY for a degraded call. The other ways to come back without a hold
+   * — an unpriceable model, a bad peg, a replayed/mismatched key, a stalled
+   * reaper — come from a HEALTHY token-svc and are unaffected by `onDegraded`;
+   * they still return a null id so the caller can fall back to the read-only
+   * gate. See {@link handleCreditRefusal}.
+   *
+   * `onDegraded` sits BEFORE `idempotencyKey` because a required parameter
+   * cannot follow an optional one, and required is the point (see
+   * {@link DegradedPosture}). The literal union also makes the two impossible to
+   * transpose: an idempotency key is not assignable to `'allow' | 'deny'`, so
+   * passing a key into this slot is a compile error rather than a silent posture
+   * flip.
    *
    * `idempotencyKey`, when supplied, must be unique per LOGICAL UNIT OF WORK and
    * stable across retries of it — token-svc scopes it to (orgId, key) and
@@ -169,13 +239,13 @@ export class BudgetGate {
    * the duration of the work, heartbeat the hold via `CreditHoldHeartbeat` —
    * otherwise token-svc's absolute max-hold TTL reclaims it underneath you.
    */
-  async reserveCredits(orgId: string, amountCreditsMicro: string, idempotencyKey?: string): Promise<CreditReservation> {
+  async reserveCredits(orgId: string, amountCreditsMicro: string, onDegraded: DegradedPosture, idempotencyKey?: string): Promise<CreditReservation> {
     const ac = new AbortController();
     let res: ReserveCreditResponse;
     try {
       res = await this.race(this.tokenSvc.reserveCredits(orgId, amountCreditsMicro, idempotencyKey, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/reserve', ac);
     } catch (err) {
-      this.recordFailOpen('credit_reserve', orgId, err);
+      this.recordDegraded('credit_reserve', orgId, err, onDegraded);
       return { reservationId: null, refusedBy: null };
     }
 
@@ -253,13 +323,18 @@ export class BudgetGate {
    *    not have, matching the existing posture that an unpriceable model is not
    *    a reason to refuse work;
    *  - the peg is missing, non-positive or unreadable — that is a token-svc
-   *    misconfiguration or outage, never the org's fault.
+   *    misconfiguration, never the org's fault.
    *
    * In both cases the caller gets `{ reservationId: null, refusedBy: null }` and
    * should fall back to the read-only credit gate so the gate itself is not lost
    * along with the hold. A genuine over-allotment still throws.
+   *
+   * Neither of those is a DEGRADATION — both are answers from a reachable
+   * token-svc — so `onDegraded` does not apply to them and they stay
+   * non-blocking under `'deny'`. It applies only to the two round-trips here
+   * that can fail to answer at all: the peg fetch, and the reserve itself.
    */
-  async reserveCreditsForPlatformCost(orgId: string, estimatedCostCents: string, idempotencyKey?: string): Promise<CreditReservation> {
+  async reserveCreditsForPlatformCost(orgId: string, estimatedCostCents: string, onDegraded: DegradedPosture, idempotencyKey?: string): Promise<CreditReservation> {
     const costCents = this.parseNonNegativeBigInt(estimatedCostCents);
     if (costCents === null || costCents === 0n) {
       this.log.debug(`credit-reserve skipped orgId=${orgId} — no usable cost estimate (${estimatedCostCents}); no hold taken`);
@@ -272,7 +347,7 @@ export class BudgetGate {
       const res = await this.race(this.tokenSvc.getCreditPeg(ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/peg', ac);
       peg = this.parseNonNegativeBigInt(res?.creditValueMicroCents);
     } catch (err) {
-      this.recordFailOpen('credit_peg', orgId, err);
+      this.recordDegraded('credit_peg', orgId, err, onDegraded);
       return { reservationId: null, refusedBy: null };
     }
     if (peg === null || peg === 0n) {
@@ -280,7 +355,7 @@ export class BudgetGate {
       return { reservationId: null, refusedBy: null };
     }
 
-    return this.reserveCredits(orgId, platformCreditsMicroForCostCents(costCents, peg).toString(), idempotencyKey);
+    return this.reserveCredits(orgId, platformCreditsMicroForCostCents(costCents, peg).toString(), onDegraded, idempotencyKey);
   }
 
   /** Integer-string → bigint, or null for anything that is not a non-negative integer. */
@@ -288,6 +363,23 @@ export class BudgetGate {
     if (!raw || !/^\d+$/.test(raw)) return null;
     return BigInt(raw);
   }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // SETTLEMENT — extend / consume / release.
+  //
+  // These take NO `onDegraded` argument, deliberately, and it is not an
+  // oversight of ruling #18. The ruling's question is "has billable work already
+  // started?" — for all three the answer is not merely yes but *the hold already
+  // exists*: they run against a reservation that was granted, for work that is
+  // in flight or already done. There is no admission left to refuse, so `'deny'`
+  // would have no meaning to give them. Throwing would only convert an
+  // accounting round-trip failure into a failed run, which is strictly worse
+  // than the mis-accounting itself (bounded, and reaped by token-svc's TTL).
+  //
+  // They still route through `recordDegraded` with a hard-coded `'allow'`, so
+  // they remain counted on `kf.budget_gate.fail_open_total` under
+  // `gate="settlement"` exactly as before.
+  // ───────────────────────────────────────────────────────────────────────────
 
   /**
    * WS-D/R4 — one heartbeat tick against a live credit hold, sliding its expiry
@@ -304,7 +396,7 @@ export class BudgetGate {
       const res = await this.race(this.tokenSvc.extendCredits(orgId, reservationId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/extend', ac);
       return res.status;
     } catch (err) {
-      this.recordFailOpen('credit_extend', orgId, err, ` reservationId=${reservationId} (hold keeps its current expiry)`);
+      this.recordDegraded('credit_extend', orgId, err, 'allow', ` reservationId=${reservationId} (hold keeps its current expiry)`);
       return 'unknown';
     }
   }
@@ -330,7 +422,7 @@ export class BudgetGate {
       }
       return res.status;
     } catch (err) {
-      this.recordFailOpen('credit_consume', orgId, err, ` reservationId=${reservationId}`);
+      this.recordDegraded('credit_consume', orgId, err, 'allow', ` reservationId=${reservationId}`);
       return 'unknown';
     }
   }
@@ -345,7 +437,7 @@ export class BudgetGate {
     try {
       await this.tokenSvc.releaseCredits(orgId, reservationId);
     } catch (err) {
-      this.recordFailOpen('credit_release', orgId, err, ` reservationId=${reservationId} (reservation will expire via TTL)`);
+      this.recordDegraded('credit_release', orgId, err, 'allow', ` reservationId=${reservationId} (reservation will expire via TTL)`);
     }
   }
 

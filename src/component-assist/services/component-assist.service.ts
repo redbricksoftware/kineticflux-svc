@@ -192,10 +192,16 @@ export class ComponentAssistService {
     // credit-less org must not be able to drive assistant activity simply by
     // supplying its own key. Read-only, never a hold: holds are for
     // platform-funded spend that gets settled against a charge, and this path
-    // takes none. Fails OPEN on a token-svc outage by design (see
-    // BudgetGate.assertCreditsAvailable). Reference posture:
+    // takes none. Reference posture:
     // `DiagnosisEligibilityService.reserveCreditsFor`.
-    await this.budgetGate.assertCreditsAvailable(orgId);
+    //
+    // ADMISSION → 'deny' (SVC-SEC-054 ruling #18). This runs before
+    // `buildProvider` and before the first LLM call, so no provider tokens have
+    // been burned yet. A token-svc outage refuses the popover request — the
+    // ruling's accepted cost, and the same posture the panel Assist path takes,
+    // which matters here because this call site exists specifically so the
+    // popover cannot be used to bypass a cap the panel enforces.
+    await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
 
     const provider = await this.buildProvider(resolved);
     // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,

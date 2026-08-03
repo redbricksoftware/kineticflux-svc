@@ -527,7 +527,12 @@ export class AgentRuntimeService {
    */
   async budgetCheck(flowRunId: string, agent: AgentContext): Promise<CreditVerdictDTO> {
     const orgId = await this.resolveRunOrg(flowRunId, agent);
-    return (await this.gate.creditVerdict(orgId)) ?? AGENT_BUDGET_ALLOW;
+    // MID-WORK → 'allow' (SVC-SEC-054 ruling #18) — the on-prem twin of
+    // `InternalBudgetController.budgetCheck`. The agent polls this from inside a
+    // dispatched run it is already executing on the customer's own hardware. A
+    // deny here would kill live work without recovering a cent, and on-prem it
+    // would do so for a run whose compute we are not even paying for.
+    return (await this.gate.creditVerdict(orgId, 'allow')) ?? AGENT_BUDGET_ALLOW;
   }
 
   // ---------------------------------------------------------------------------

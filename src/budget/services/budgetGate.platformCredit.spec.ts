@@ -43,7 +43,7 @@ describe('BudgetGate.reserveCreditsForPlatformCost', () => {
     const { gate, tokenSvc } = makeGate();
 
     // peg 1_000_000 micro-cents = 1 credit per cent, so 25 cents = 25 credits.
-    await expect(gate.reserveCreditsForPlatformCost(ORG, '25')).resolves.toEqual({ reservationId: RES_ID, refusedBy: null });
+    await expect(gate.reserveCreditsForPlatformCost(ORG, '25', 'allow')).resolves.toEqual({ reservationId: RES_ID, refusedBy: null });
     expect(tokenSvc.reserveCredits).toHaveBeenCalledWith(ORG, '25000000', undefined, expect.anything());
   });
 
@@ -51,13 +51,13 @@ describe('BudgetGate.reserveCreditsForPlatformCost', () => {
     const { gate, tokenSvc } = makeGate();
     tokenSvc.getCreditPeg.mockResolvedValue({ creditValueMicroCents: '10000000' }); // 1 credit = 10 cents
 
-    await gate.reserveCreditsForPlatformCost(ORG, '25');
+    await gate.reserveCreditsForPlatformCost(ORG, '25', 'allow');
     expect(tokenSvc.reserveCredits).toHaveBeenCalledWith(ORG, '2500000', undefined, expect.anything());
   });
 
   it('forwards an idempotency key when given one', async () => {
     const { gate, tokenSvc } = makeGate();
-    await gate.reserveCreditsForPlatformCost(ORG, '25', 'key-1');
+    await gate.reserveCreditsForPlatformCost(ORG, '25', 'allow', 'key-1');
     expect(tokenSvc.reserveCredits).toHaveBeenCalledWith(ORG, '25000000', 'key-1', expect.anything());
   });
 
@@ -65,14 +65,14 @@ describe('BudgetGate.reserveCreditsForPlatformCost', () => {
     const { gate, tokenSvc } = makeGate();
     tokenSvc.reserveCredits.mockResolvedValue({ ...GRANTED, canProceed: false, reservationId: null, blockedBy: CreditReserveBlockerENUM.CREDITS, remainingCredits: '0' });
 
-    await expect(gate.reserveCreditsForPlatformCost(ORG, '25')).rejects.toBeInstanceOf(BudgetExceededException);
+    await expect(gate.reserveCreditsForPlatformCost(ORG, '25', 'allow')).rejects.toBeInstanceOf(BudgetExceededException);
   });
 
   it('passes a non-financial refusal through unchanged (no hold, no block)', async () => {
     const { gate, tokenSvc } = makeGate();
     tokenSvc.reserveCredits.mockResolvedValue({ ...GRANTED, canProceed: false, reservationId: null, blockedBy: CreditReserveBlockerENUM.STALE_PERIOD });
 
-    await expect(gate.reserveCreditsForPlatformCost(ORG, '25')).resolves.toEqual({ reservationId: null, refusedBy: CreditReserveBlockerENUM.STALE_PERIOD });
+    await expect(gate.reserveCreditsForPlatformCost(ORG, '25', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: CreditReserveBlockerENUM.STALE_PERIOD });
   });
 
   describe('cannot price it → take no hold, and never block', () => {
@@ -84,7 +84,7 @@ describe('BudgetGate.reserveCreditsForPlatformCost', () => {
     ])('takes no hold for %s and does not call token-svc at all', async (_label, estimate) => {
       const { gate, tokenSvc } = makeGate();
 
-      await expect(gate.reserveCreditsForPlatformCost(ORG, estimate)).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCreditsForPlatformCost(ORG, estimate, 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
       expect(tokenSvc.reserveCredits).not.toHaveBeenCalled();
       expect(tokenSvc.getCreditPeg).not.toHaveBeenCalled();
     });
@@ -98,7 +98,7 @@ describe('BudgetGate.reserveCreditsForPlatformCost', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.getCreditPeg.mockResolvedValue(peg);
 
-      await expect(gate.reserveCreditsForPlatformCost(ORG, '25')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCreditsForPlatformCost(ORG, '25', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
       expect(tokenSvc.reserveCredits).not.toHaveBeenCalled();
     });
 
@@ -106,7 +106,7 @@ describe('BudgetGate.reserveCreditsForPlatformCost', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.getCreditPeg.mockRejectedValue(new Error('502'));
 
-      await expect(gate.reserveCreditsForPlatformCost(ORG, '25')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCreditsForPlatformCost(ORG, '25', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
       expect(tokenSvc.reserveCredits).not.toHaveBeenCalled();
     });
   });

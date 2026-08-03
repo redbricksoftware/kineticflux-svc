@@ -40,6 +40,7 @@ import { AssistUserConfigService } from '../../assist-config/services/assist-use
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { CreditHoldHeartbeat, type CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BUDGET_CHECK_UNAVAILABLE_CODE, BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -893,9 +894,14 @@ export class AssistService {
       // own formula — and settled by being named on the usage POST when the turn
       // completes.
       try {
+        // ADMISSION → 'deny' on all three calls below (SVC-SEC-054 ruling #18).
+        // This block runs BEFORE compaction, before the system prompt is built
+        // and before the first provider stream, so no tokens have been burned:
+        // the turn has not started costing money yet. The ruling's accepted
+        // cost is explicit here — a token-svc outage is an Assist outage.
         if (platformFunded) {
           const estimatedCostCents = this.estimateTurnCostCents(resolved.modelId);
-          const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents);
+          const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents, 'deny');
           holds.creditReservationId = credit.reservationId;
           if (credit.reservationId) {
             // The hold outlives a single request only as long as this process
@@ -911,7 +917,10 @@ export class AssistService {
             // or unreadable peg, a replayed key) — never the org's. Fall back to
             // the read-only gate so the credits CHECK does not silently disappear
             // along with the hold. A genuine over-allotment still throws.
-            await this.budgetGate.assertCreditsAvailable(orgId);
+            //
+            // Reachable only when token-svc ANSWERED without granting a hold —
+            // a degraded reserve above already threw under 'deny'.
+            await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
           }
         } else {
           // BYO: read-only credit check, no holds. `credit/check` evaluates the
@@ -919,25 +928,30 @@ export class AssistService {
           // with the same CREDITS/BILLING blockers, so a credit-less or
           // billing-blocked org is refused here exactly as it would be on the
           // platform arm — it just leaves nothing held, because there is nothing
-          // to settle. Deliberately fails OPEN on a token-svc outage (see
-          // BudgetGate.assertCreditsAvailable): a degraded meter must not take
-          // the assistant down for orgs paying their own provider bill.
-          await this.budgetGate.assertCreditsAvailable(orgId);
+          // to settle.
+          //
+          // 'deny' on the BYO arm too, despite the org paying its own provider
+          // bill. The gate exists here precisely so a credit-less org cannot
+          // drive assistant activity just by supplying a key; letting the check
+          // vanish during an outage would restore exactly that bypass, and it
+          // is the arm an abuser would pick.
+          await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
         }
       } catch (e) {
-        if (e instanceof BudgetExceededException) {
-          // Graceful in-stream budget block (preserves the prior SSE UX): emit the
-          // error, persist an error block + finalize so the placeholder assistant
-          // message isn't left empty/orphaned. (F7)
-          const errBody = e.getResponse() as { blockedBy?: string; message?: string };
-          // F2 review: the raw blockedBy enum reads poorly for BILLING
-          // ("BILLING cap reached — assistant paused."). Prefer the richer
-          // human message BudgetGate already built (e.g. "Subscription
-          // inactive — billing period ended"), falling back to the old
-          // enum-based template only if the exception body carries no message.
-          const budgetMsg = errBody.message ? `${errBody.message} — assistant paused.` : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
-          this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
-          blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
+        // Both arms below take the SAME graceful in-stream exit (emit the error,
+        // persist an error block + finalize so the placeholder assistant message
+        // isn't left empty/orphaned — F7) but under DIFFERENT codes and copy.
+        //
+        // SVC-SEC-054 ruling #18: conflating them would tell a user whose org
+        // has plenty of credits that their balance is exhausted, every time
+        // token-svc hiccups — a false credit-balance support ticket generated by
+        // our own downtime. One says "buy credits / wait for the period to
+        // roll", the other says "try again in a moment"; they are not
+        // interchangeable.
+        const denial = this.budgetDenialFor(e);
+        if (denial) {
+          this.stream.emitError(sink, assistantMsg.id, denial.code, denial.message);
+          blocks.push({ kind: 'error', code: denial.code, message: denial.message });
           // Token counters are all still at their zero seed here (the turn
           // never reached the provider, and compaction has not run), so there
           // is nothing to meter — the enclosing finally releases the hold if one
@@ -2040,6 +2054,37 @@ export class AssistService {
       source,
     });
     this.stream.emitDone(sink, messageId);
+  }
+
+  /**
+   * SVC-SEC-054 ruling #18 — classify a pre-turn gate throw into the in-stream
+   * error the user actually sees, or `null` for anything that is not a budget
+   * denial (which the caller rethrows).
+   *
+   * The two codes are the user-facing half of "degradation-deny must be
+   * distinguishable from over-cap-deny". `BUDGET_EXCEEDED` means the org's
+   * money ran out and the user must do something about it; `BUDGET_CHECK_UNAVAILABLE`
+   * means OUR billing dependency is down and the user should just retry. Web
+   * renders each from the code, so the code — not the prose — is the contract.
+   *
+   * The ordering is load-bearing: `BudgetGateUnavailableException` is checked
+   * first and is deliberately not a subclass of `BudgetExceededException`, so
+   * neither can ever be silently absorbed by the other's branch.
+   */
+  private budgetDenialFor(e: unknown): { code: string; message: string } | null {
+    if (e instanceof BudgetGateUnavailableException) {
+      return { code: BUDGET_CHECK_UNAVAILABLE_CODE, message: 'Billing service is temporarily unavailable — assistant paused. Please try again in a moment.' };
+    }
+    if (e instanceof BudgetExceededException) {
+      const errBody = e.getResponse() as { blockedBy?: string; message?: string };
+      // F2 review: the raw blockedBy enum reads poorly for BILLING
+      // ("BILLING cap reached — assistant paused."). Prefer the richer human
+      // message BudgetGate already built (e.g. "Subscription inactive — billing
+      // period ended"), falling back to the old enum-based template only if the
+      // exception body carries no message.
+      return { code: 'BUDGET_EXCEEDED', message: errBody.message ? `${errBody.message} — assistant paused.` : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.` };
+    }
+    return null;
   }
 
   /**

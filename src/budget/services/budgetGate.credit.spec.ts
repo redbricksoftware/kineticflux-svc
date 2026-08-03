@@ -60,7 +60,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
 
     let thrown: unknown;
     try {
-      await gate.assertCreditsAvailable('org-1');
+      await gate.assertCreditsAvailable('org-1', 'allow');
     } catch (e) {
       thrown = e;
     }
@@ -82,13 +82,13 @@ describe('BudgetGate.assertCreditsAvailable', () => {
       }),
     );
 
-    await expect(gate.assertCreditsAvailable('org-1')).resolves.toBeUndefined();
+    await expect(gate.assertCreditsAvailable('org-1', 'allow')).resolves.toBeUndefined();
   });
 
   it('fail-opens (allows) when token-svc throws/times out', async () => {
     tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
 
-    await expect(gate.assertCreditsAvailable('org-1')).resolves.toBeUndefined();
+    await expect(gate.assertCreditsAvailable('org-1', 'allow')).resolves.toBeUndefined();
   });
 
   it('allows when unconfigured (configured=false)', async () => {
@@ -100,7 +100,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
       }),
     );
 
-    await expect(gate.assertCreditsAvailable('org-1')).resolves.toBeUndefined();
+    await expect(gate.assertCreditsAvailable('org-1', 'allow')).resolves.toBeUndefined();
   });
 
   it('fail-opens (allows) when token-svc credit/check times out (>2s)', async () => {
@@ -111,7 +111,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
           /* never resolves */
         }),
     );
-    const promise = gate.assertCreditsAvailable('org-1');
+    const promise = gate.assertCreditsAvailable('org-1', 'allow');
     jest.advanceTimersByTime(2_100);
     await expect(promise).resolves.toBeUndefined();
     jest.useRealTimers();
@@ -119,7 +119,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
 
   it('passes an AbortSignal to tokenSvc.creditCheck', async () => {
     tokenSvc.creditCheck.mockResolvedValue(makeCreditVerdict());
-    await gate.assertCreditsAvailable('org-1');
+    await gate.assertCreditsAvailable('org-1', 'allow');
     expect(tokenSvc.creditCheck).toHaveBeenCalledWith('org-1', expect.any(AbortSignal));
   });
 
@@ -140,7 +140,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
 
     let thrown: unknown;
     try {
-      await gate.assertCreditsAvailable('org-1');
+      await gate.assertCreditsAvailable('org-1', 'allow');
     } catch (e) {
       thrown = e;
     }
@@ -167,7 +167,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
 
     let thrown: unknown;
     try {
-      await gate.assertCreditsAvailable('org-1');
+      await gate.assertCreditsAvailable('org-1', 'allow');
     } catch (e) {
       thrown = e;
     }
@@ -183,14 +183,14 @@ describe('BudgetGate.assertCreditsAvailable', () => {
   describe('creditVerdict', () => {
     it('returns the verdict verbatim, including the bounding window', async () => {
       tokenSvc.creditCheck.mockResolvedValue(makeCreditVerdict({ canProceed: false, blockedBy: 'CREDITS', boundWindow: 'DAY' }));
-      const v = await gate.creditVerdict('org-1');
+      const v = await gate.creditVerdict('org-1', 'allow');
       expect(v).toMatchObject({ canProceed: false, blockedBy: 'CREDITS', boundWindow: 'DAY' });
       expect(tokenSvc.creditCheck).toHaveBeenCalledWith('org-1', expect.any(AbortSignal));
     });
 
     it('returns null (fail-open) when token-svc throws — it never rethrows', async () => {
       tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
-      await expect(gate.creditVerdict('org-1')).resolves.toBeNull();
+      await expect(gate.creditVerdict('org-1', 'allow')).resolves.toBeNull();
     });
 
     it('returns null (fail-open) when token-svc exceeds the 2s budget', async () => {
@@ -201,7 +201,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
             /* never resolves */
           }),
       );
-      const promise = gate.creditVerdict('org-1');
+      const promise = gate.creditVerdict('org-1', 'allow');
       jest.advanceTimersByTime(2_100);
       await expect(promise).resolves.toBeNull();
       jest.useRealTimers();
@@ -212,7 +212,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
       // "refused". If creditVerdict ever swallowed refusals the endpoints would
       // substitute their ALLOW constant and silently stop enforcing credits.
       tokenSvc.creditCheck.mockResolvedValue(makeCreditVerdict({ canProceed: false, blockedBy: 'CREDITS' }));
-      await expect(gate.creditVerdict('org-1')).resolves.not.toBeNull();
+      await expect(gate.creditVerdict('org-1', 'allow')).resolves.not.toBeNull();
     });
   });
 
@@ -229,7 +229,7 @@ describe('BudgetGate.assertCreditsAvailable', () => {
 
     let thrown: unknown;
     try {
-      await gate.assertCreditsAvailable('org-1');
+      await gate.assertCreditsAvailable('org-1', 'allow');
     } catch (e) {
       thrown = e;
     }

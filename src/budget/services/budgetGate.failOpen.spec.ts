@@ -63,7 +63,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('counts a credit_check error as an ENFORCEMENT fail-open and still allows the work', async () => {
     tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
 
-    await expect(gate.assertCreditsAvailable('org-1')).resolves.toBeUndefined();
+    await expect(gate.assertCreditsAvailable('org-1', 'allow')).resolves.toBeUndefined();
 
     expect(addCalls).toEqual([[1, { op: 'credit_check', gate: 'enforcement', reason: 'error' }]]);
   });
@@ -72,7 +72,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
     jest.useFakeTimers();
     tokenSvc.creditCheck.mockReturnValue(new Promise(() => {})); // never settles
 
-    const pending = gate.assertCreditsAvailable('org-1');
+    const pending = gate.assertCreditsAvailable('org-1', 'allow');
     await jest.advanceTimersByTimeAsync(2_000);
     await expect(pending).resolves.toBeUndefined();
 
@@ -82,7 +82,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('counts a credit_reserve failure as an ENFORCEMENT fail-open and proceeds unheld', async () => {
     tokenSvc.reserveCredits.mockRejectedValue(new Error('503'));
 
-    await expect(gate.reserveCredits('org-1', '1000')).resolves.toEqual({ reservationId: null, refusedBy: null });
+    await expect(gate.reserveCredits('org-1', '1000', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
 
     expect(addCalls).toEqual([[1, { op: 'credit_reserve', gate: 'enforcement', reason: 'error' }]]);
   });
@@ -90,7 +90,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('counts a credit_peg fetch failure as an ENFORCEMENT fail-open (no hold priced, no reserve attempted)', async () => {
     tokenSvc.getCreditPeg.mockRejectedValue(new Error('boom'));
 
-    await expect(gate.reserveCreditsForPlatformCost('org-1', '250')).resolves.toEqual({ reservationId: null, refusedBy: null });
+    await expect(gate.reserveCreditsForPlatformCost('org-1', '250', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
 
     expect(addCalls).toEqual([[1, { op: 'credit_peg', gate: 'enforcement', reason: 'error' }]]);
     expect(tokenSvc.reserveCredits).not.toHaveBeenCalled();
@@ -122,7 +122,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('does NOT count a healthy allow verdict', async () => {
     tokenSvc.creditCheck.mockResolvedValue({ configured: true, canProceed: true, blockedBy: null, remainingCredits: '60', effectiveLimitCredits: '100' });
 
-    await gate.assertCreditsAvailable('org-1');
+    await gate.assertCreditsAvailable('org-1', 'allow');
 
     expect(addCalls).toEqual([]);
   });
@@ -130,7 +130,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('does NOT count an explicit REFUSAL — a working gate that blocked is not a fail-open', async () => {
     tokenSvc.creditCheck.mockResolvedValue({ configured: true, canProceed: false, blockedBy: 'CREDITS', remainingCredits: '0', effectiveLimitCredits: '100' });
 
-    await expect(gate.assertCreditsAvailable('org-1')).rejects.toThrow('Credit balance exhausted');
+    await expect(gate.assertCreditsAvailable('org-1', 'allow')).rejects.toThrow('Credit balance exhausted');
 
     expect(addCalls).toEqual([]);
   });
@@ -145,7 +145,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('never puts orgId on the metric — it is unbounded cardinality and belongs in the log only', async () => {
     tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
 
-    await gate.assertCreditsAvailable('org-does-not-belong-in-a-label');
+    await gate.assertCreditsAvailable('org-does-not-belong-in-a-label', 'allow');
 
     for (const [, attrs] of addCalls) {
       expect(Object.values(attrs)).not.toContain('org-does-not-belong-in-a-label');

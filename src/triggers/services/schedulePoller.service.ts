@@ -164,6 +164,20 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
             triggerId: row.triggerId,
             reason: resolution.reason,
           });
+        } else if (resolution.reason === 'BUDGET_CHECK_UNAVAILABLE') {
+          // SVC-SEC-054 ruling #18. The other exception to the "somebody chose
+          // this" rule above: token-svc could not be reached, so the tick was
+          // skipped rather than fired unmetered. Deliberately NOT logged as
+          // OVER_BUDGET — during an outage that would read as every org
+          // simultaneously running out of credits. Counted on
+          // `kf.budget_gate.fail_closed_total` inside BudgetGate; the WARN is
+          // what ties a silent schedule to the incident in the logs.
+          this.log.warn(`schedule fire skipped: credit check unavailable (token-svc degraded) — the next tick will retry`, {
+            organizationId: row.organizationId,
+            flowId: row.flowId,
+            triggerId: row.triggerId,
+            reason: resolution.reason,
+          });
         } else {
           this.log.log(`schedule fire skipped: trigger=${row.triggerId} reason=${resolution.reason}`);
         }

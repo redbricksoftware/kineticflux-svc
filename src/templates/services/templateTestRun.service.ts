@@ -84,7 +84,14 @@ export class TemplateTestRunService {
     // component would let a zero-balance org run pure-integration flows free.
     // Called BEFORE the transaction opens so the token-svc round-trip never
     // happens while holding DB locks, and so a rejected test run writes no rows.
-    await this.budgetGate.assertCreditsAvailable(orgId);
+    //
+    // ADMISSION → 'deny' (SVC-SEC-054 ruling #18). The ephemeral Flow, the
+    // FlowRun and the queue push all happen below this line, so nothing is in
+    // flight. The finding this call site was created for (SVC-SEC-173) was
+    // precisely that a run could start here with no enforcement — leaving it
+    // fail-open would re-open that hole for the whole duration of any token-svc
+    // outage.
+    await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
 
     const { runId, ephemeralFlowId, queueDescriptor } = await this.dataSource.transaction(async (em) => {
       // 1. Create the ephemeral Flow row.

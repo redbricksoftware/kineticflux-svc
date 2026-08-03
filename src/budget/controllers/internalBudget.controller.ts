@@ -57,6 +57,12 @@ export class InternalBudgetController {
       comment: '@cross-org: bootstrap lookup of org from runId (budget-check)',
     });
     if (!run) throw new NotFoundException('flow run not found');
-    return (await this.gate.creditVerdict(run.organizationId)) ?? ALLOW;
+    // MID-WORK → 'allow' (SVC-SEC-054 ruling #18). The runner worker only calls
+    // this from inside a run that is already executing: the queue job was
+    // claimed, vertices are building, and the compute is already being spent.
+    // Denying here would not save that money — it would destroy in-flight work
+    // and leave a half-executed run, which is why the ruling splits admission
+    // from mid-work rather than failing closed everywhere.
+    return (await this.gate.creditVerdict(run.organizationId, 'allow')) ?? ALLOW;
   }
 }

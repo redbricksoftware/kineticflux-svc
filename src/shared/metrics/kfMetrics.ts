@@ -99,10 +99,14 @@ export const KFMetrics = {
     description: 'Failed writes of an auto-assigned MCP tool-name reservation',
   }),
   // SVC-SEC-054 — every BudgetGate call that could not reach a verdict from
-  // token-svc and therefore ALLOWED the work through. The fail-open posture is
-  // deliberate (availability over enforcement, so a token-svc blip never stalls
-  // runs) and this counter does NOT change it — it makes it observable, because
-  // until now the only trace was a log line.
+  // token-svc and therefore ALLOWED the work through.
+  //
+  // Since ruling #18 (2026-08-03) fail-open is no longer the universal posture:
+  // this counter is now the MID-WORK half of the split (plus settlement), and
+  // its fail-closed sibling below is the admission half. The two are separate
+  // instruments rather than one counter with a posture label because they are
+  // different operational events with different owners and different urgency —
+  // see `budgetGateFailClosed`.
   //
   // Attributes (all bounded — never put orgId here, it is unbounded):
   //  - `op`    — which token-svc call degraded: credit_check | credit_reserve |
@@ -115,12 +119,36 @@ export const KFMetrics = {
   //              `error` (token-svc refused/5xx/network).
   //
   // ALERT on a sustained non-zero rate of `gate="enforcement"`: for as long as
-  // it is firing, EVERY org's hard cutoff, credit exhaustion block and
-  // SUSPENDED-billing block are simultaneously disabled platform-wide. A
+  // it is firing, in-flight runs are spending unmetered and uncapped. A
   // `reason="timeout"` burst points at token-svc latency; `reason="error"` at
   // an outage or a bad deploy. `gate="settlement"` is a lower-urgency
   // accounting-drift signal.
   budgetGateFailOpen: meter.createCounter('kf.budget_gate.fail_open_total', {
     description: 'BudgetGate checks that could not reach a token-svc verdict and allowed the work through (fail-open)',
+  }),
+  // SVC-SEC-054 ruling #18 — the admission half: a BudgetGate check that could
+  // not reach a verdict and therefore REFUSED to admit new work.
+  //
+  // Same `op` / `gate` / `reason` attributes as `budgetGateFailOpen`, so the two
+  // are directly comparable and a single degradation event can be read from both
+  // sides.
+  //
+  // WHY A SEPARATE INSTRUMENT rather than a `posture` label on the fail-open
+  // counter: these are different incidents. Fail-open means money is leaving
+  // ungated. Fail-closed means CUSTOMERS ARE BEING TURNED AWAY — run enqueues
+  // and Assist turns are refused — which is the user-visible outage the ruling
+  // accepted as the price of enforcement. Alerts, dashboards and pager routing
+  // differ, and folding them into one series means every existing fail-open
+  // alert silently starts firing on user-facing refusals too.
+  //
+  // Just as important: this counter is what separates "denied because billing is
+  // down" from "denied because the org is genuinely out of credits". The latter
+  // is a HEALTHY gate doing its job and is deliberately counted NOWHERE here, so
+  // a non-zero rate on this series always means a dependency problem.
+  //
+  // ALERT on any sustained non-zero rate — it is a direct measure of refused
+  // customer work.
+  budgetGateFailClosed: meter.createCounter('kf.budget_gate.fail_closed_total', {
+    description: 'BudgetGate checks that could not reach a token-svc verdict and refused to admit the work (fail-closed)',
   }),
 };

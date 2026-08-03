@@ -5,6 +5,7 @@ import { DataSource, Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
 import { Flow, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, FlowRunKindENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
@@ -79,7 +80,26 @@ export interface DiagnosisLease {
  * the only "work happened" signal.
  */
 export type DiagnosisSkipReason =
-  'KILL_SWITCH' | 'FLOW_NOT_FOUND' | 'DISABLED' | 'NOT_FULL_RUN' | 'RUN_NOT_FOUND' | 'PLATFORM_INCIDENT' | 'NO_ERROR_CONTEXT' | 'SAME_ERROR' | 'COOLDOWN' | 'ASSIST_NOT_CONFIGURED' | 'CONCURRENCY_LIMIT' | 'BUDGET' | 'LOCK_BUSY';
+  | 'KILL_SWITCH'
+  | 'FLOW_NOT_FOUND'
+  | 'DISABLED'
+  | 'NOT_FULL_RUN'
+  | 'RUN_NOT_FOUND'
+  | 'PLATFORM_INCIDENT'
+  | 'NO_ERROR_CONTEXT'
+  | 'SAME_ERROR'
+  | 'COOLDOWN'
+  | 'ASSIST_NOT_CONFIGURED'
+  | 'CONCURRENCY_LIMIT'
+  | 'BUDGET'
+  // SVC-SEC-054 ruling #18 — gate 11 could not reach a credit verdict, so the
+  // diagnosis was not admitted. Kept SEPARATE from 'BUDGET' because they mean
+  // opposite things to whoever reads the skip: 'BUDGET' says the org is out of
+  // credits (their problem, their action), this says token-svc was unreachable
+  // (our problem, no action). Folding them together would show operators a
+  // platform-wide spike of orgs "out of credits" during a billing outage.
+  | 'BUDGET_CHECK_UNAVAILABLE'
+  | 'LOCK_BUSY';
 
 export type EvaluateAndCreateResult = { created: FlowDiagnosis; lease: DiagnosisLease } | { skipped: DiagnosisSkipReason };
 
@@ -224,13 +244,19 @@ export class DiagnosisEligibilityService {
       // read-only verdict is check-then-act with no hold, so every member of a
       // burst passes the same pre-burst balance snapshot and the org overshoots by
       // the whole burst; token-svc decrements the reservation atomically, so the
-      // Nth concurrent caller sees the first N-1 holds. It still fails OPEN inside
-      // BudgetGate on a token-svc outage; only an explicit
-      // BudgetExceededException skips.
+      // Nth concurrent caller sees the first N-1 holds.
+      //
+      // SVC-SEC-054 ruling #18: a token-svc outage now SKIPS here rather than
+      // proceeding unmetered — an auto-diagnosis is an unattended, LLM-driven
+      // spend nobody asked for at that moment, which makes it the least
+      // defensible thing to let run un-gated during a billing outage. Skipping
+      // is also the cheapest possible failure: the run is already over, and the
+      // next failing run re-evaluates.
       try {
         const estimatedCostCents = this.estimateDiagnosisCostCents(assist.modelId);
         await this.reserveCreditsFor(organizationId, assist.source, estimatedCostCents, lease);
       } catch (err) {
+        if (err instanceof BudgetGateUnavailableException) return { skipped: 'BUDGET_CHECK_UNAVAILABLE' };
         if (err instanceof BudgetExceededException) return { skipped: 'BUDGET' };
         throw err;
       }
@@ -293,16 +319,25 @@ export class DiagnosisEligibilityService {
    * unconsumed. Charged-but-not-held (we saw org, the job resolves platform):
    * the charge lands without netting, which is exactly the pre-R4b behaviour,
    * and the org still passed the read-only credits gate on the way in.
+   *
+   * ── Degraded token-svc ────────────────────────────────────────────────────
+   * All three calls are ADMISSION → `'deny'` (SVC-SEC-054 ruling #18). They run
+   * before `insertUnderLock`, so no FlowDiagnosis row exists and no LLM call has
+   * been made; the caller turns the resulting
+   * {@link BudgetGateUnavailableException} into a `BUDGET_CHECK_UNAVAILABLE`
+   * skip. Note that the third call still runs when the reserve came back
+   * without a hold for a NON-degraded reason (bad peg, replayed key) — in that
+   * case token-svc is healthy and the read-only gate gets a real verdict.
    */
   private async reserveCreditsFor(organizationId: string, source: 'user' | 'org' | 'platform', estimatedCostCents: string, lease: DiagnosisLease): Promise<void> {
     if (source !== 'platform') {
-      await this.budget.assertCreditsAvailable(organizationId);
+      await this.budget.assertCreditsAvailable(organizationId, 'deny');
       return;
     }
 
-    const credit = await this.budget.reserveCreditsForPlatformCost(organizationId, estimatedCostCents);
+    const credit = await this.budget.reserveCreditsForPlatformCost(organizationId, estimatedCostCents, 'deny');
     lease.creditReservationId = credit.reservationId;
-    if (!credit.reservationId) await this.budget.assertCreditsAvailable(organizationId);
+    if (!credit.reservationId) await this.budget.assertCreditsAvailable(organizationId, 'deny');
   }
 
   /**
