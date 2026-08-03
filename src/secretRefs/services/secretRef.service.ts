@@ -681,7 +681,11 @@ export class SecretRefService {
       // audit sink change the outcome — the refusal below throws regardless.
       this.logger.error('SecretAccessLog vault-locked refusal insert failed — audit entry dropped', {
         message: (auditErr as Error)?.message,
-        secretRefId,
+        // WS-4b: `refId`, not `secretRefId` — the latter is close enough to
+        // KFLogger's redaction key patterns to risk being scrubbed (or to
+        // create the false impression this non-secret id is protected). The
+        // value is a SecretRef row id, never the plaintext secret.
+        refId: secretRefId,
         organizationId,
       });
     }
@@ -705,7 +709,8 @@ export class SecretRefService {
       // resolve outcome must not hinge on the audit sink's availability.
       this.logger.error('SecretAccessLog DEK_UNWRAP insert failed — audit entry dropped', {
         message: (auditErr as Error)?.message,
-        secretRefId,
+        // WS-4b: see recordVaultLockedRefusalAudit above — `refId`, not `secretRefId`.
+        refId: secretRefId,
         organizationId,
         succeeded,
       });

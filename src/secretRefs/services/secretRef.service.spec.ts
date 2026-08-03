@@ -1026,7 +1026,11 @@ describe('SecretRefService', () => {
       await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe(plaintext);
 
       // No silent drop — the audit failure was surfaced at ERROR with structured fields.
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('DEK_UNWRAP insert failed'), expect.objectContaining({ succeeded: true }));
+      // WS-4b: the id key is `refId`, not `secretRefId` — the latter is close
+      // enough to KFLogger's redaction key patterns to risk being scrubbed.
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('DEK_UNWRAP insert failed'), expect.objectContaining({ succeeded: true, refId: SECRET_REF_ID }));
+      const [, meta] = errorSpy.mock.calls[0] as [string, Record<string, unknown>];
+      expect(meta).not.toHaveProperty('secretRefId');
       errorSpy.mockRestore();
     });
 
@@ -1203,6 +1207,24 @@ describe('SecretRefService', () => {
           errorReason: 'vault-locked-on-resolve',
         }),
       );
+    });
+
+    it('a failed vault-locked-refusal audit write is logged at ERROR with `refId`, not `secretRefId` (WS-4b)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
+      h.repos.secretAccessLogWrite.save.mockRejectedValueOnce(new Error('audit db unreachable'));
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      // The refusal itself must still throw regardless of the audit sink's health.
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID, 'runner-credential-resolver')).rejects.toThrow(/VAULT_LOCKED/i);
+
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('vault-locked refusal insert failed'),
+        expect.objectContaining({ refId: SECRET_REF_ID, organizationId: ORG_ID }),
+      );
+      const [, meta] = errorSpy.mock.calls[0] as [string, Record<string, unknown>];
+      expect(meta).not.toHaveProperty('secretRefId');
+      errorSpy.mockRestore();
     });
 
     it('still resolves on every non-LOCKED status (regression — the gate must be LOCKED-only)', async () => {

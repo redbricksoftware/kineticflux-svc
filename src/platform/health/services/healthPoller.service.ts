@@ -73,8 +73,19 @@ export class HealthPollerService implements OnApplicationShutdown {
 
     const now = new Date();
     for (const [probe, res] of results) {
-      const transition = await this.state.recordProbe(probe.id, res, now);
-      if (transition) await this.writer.write(transition);
+      // WS-H fast-follow (SVC-BUG-228 minor): the probe-collection loop above
+      // is guarded (withTimeout+.catch), but this record/write loop was not —
+      // a reject here (e.g. a HEALTH_REDIS commandTimeout inside recordProbe)
+      // propagated out of runOnce() and into the @Cron handler instead of
+      // being skipped like every other failure mode in this tick. Restore
+      // symmetry: log and move on to the next probe rather than aborting the
+      // whole tick (and losing transitions already computed for other probes).
+      try {
+        const transition = await this.state.recordProbe(probe.id, res, now);
+        if (transition) await this.writer.write(transition);
+      } catch (err) {
+        this.log.error('kf_health_record_failed', { entityId: probe.id, message: (err as Error)?.message });
+      }
     }
   }
 }

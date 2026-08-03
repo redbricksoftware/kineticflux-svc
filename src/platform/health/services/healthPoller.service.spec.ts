@@ -119,6 +119,36 @@ describe('HealthPollerService', () => {
     jest.useRealTimers();
   });
 
+  it('does not let a throw in recordProbe/writer.write kill the tick or skip the remaining probes (SVC-BUG-228 WS-H fast-follow)', async () => {
+    const lock = makeLeaderLock(true);
+    const failing = fakeProbe('fails', 'up');
+    const ok = fakeProbe('ok', 'up');
+    const registry = new HealthProbeRegistry([failing, ok]);
+
+    // First probe's record path rejects (e.g. a HEALTH_REDIS commandTimeout);
+    // second probe's record path resolves with a transition to write.
+    state.recordProbe.mockRejectedValueOnce(new Error('HEALTH_REDIS commandTimeout')).mockResolvedValueOnce({
+      entityId: 'ok',
+      fromStatus: 'unknown',
+      toStatus: 'up',
+      atTs: new Date(),
+      errorSummary: null,
+    });
+
+    const svc = new HealthPollerService(registry, state as unknown as HealthStateService, writer as unknown as HealthTransitionWriterService, lock as unknown as RedisLeaderLockService);
+
+    // Before the fix this rejection propagated out of runOnce() into the @Cron
+    // handler instead of being caught and skipped like every other failure
+    // mode in this tick.
+    await expect(svc.runOnce()).resolves.toBeUndefined();
+
+    // The failing probe's rejection must not stop the loop — the second
+    // probe's transition is still recorded and written.
+    expect(state.recordProbe).toHaveBeenCalledTimes(2);
+    expect(writer.write).toHaveBeenCalledTimes(1);
+    expect(writer.write).toHaveBeenCalledWith(expect.objectContaining({ entityId: 'ok' }));
+  });
+
   it('skips the cycle without throwing when the leader lock rejects (Redis outage — svc-26-F1)', async () => {
     // acquireOrRenew() rejects — must be caught and treated as "not leader"
     // (skip tick), not as an unhandled rejection that could crash the process.
