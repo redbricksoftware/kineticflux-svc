@@ -23,7 +23,8 @@ const B64_DIGEST_TYPEFORM = 'CsfTcrplRSZ9JMM2/SA2bw9thO/dxQN9/opIvhlatLg=';
 /** `randomBytes(32).toString('hex')` — the platform-minted signing secret. */
 const PLATFORM_SECRET = '61b05fb68927ca70a33ed5a18d468ff1519777c95475b90ac462e8d8749c6f9e';
 /** A real HS256 JWT (base64url, no padding, three segments). */
-const MONDAY_JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhY2NvdW50SWQiOjEsImF1ZCI6Imh0dHBzOi8va2YuZXhhbXBsZS93ZWJob29rcy9mL3QiLCJpYXQiOjE3MTc2ODk2MDAsImV4cCI6MTcxNzY4OTkwMH0.4Wm0GJ1s0zvGDcqiG9pTz2NNoJfF7XQvVZyq6C2m0Yc';
+const MONDAY_JWT_SIGNATURE = '4Wm0GJ1s0zvGDcqiG9pTz2NNoJfF7XQvVZyq6C2m0Yc';
+const MONDAY_JWT = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhY2NvdW50SWQiOjEsImF1ZCI6Imh0dHBzOi8va2YuZXhhbXBsZS93ZWJob29rcy9mL3QiLCJpYXQiOjE3MTc2ODk2MDAsImV4cCI6MTcxNzY4OTkwMH0.${MONDAY_JWT_SIGNATURE}`;
 
 const FINGERPRINT = /…[0-9a-f]{8}$/;
 
@@ -40,8 +41,8 @@ const VENDOR_HEADERS: ReadonlyArray<readonly [string, string, string, string]> =
   ['airtable X-Airtable-Content-MAC (hmac-sha256=<hex>)', `hmac-sha256=${HEX_DIGEST}`, HEX_DIGEST, 'hmac-sha256='],
   ['calendly Calendly-Webhook-Signature (t=…,v1=<hex>)', `t=1717689600,v1=${HEX_DIGEST}`, HEX_DIGEST, 't='],
   ['gitlab   X-Gitlab-Token (the secret ITSELF, bare hex)', PLATFORM_SECRET, PLATFORM_SECRET, ''],
-  ['monday   Authorization: <HS256 JWT>', MONDAY_JWT, MONDAY_JWT.split('.')[2] as string, ''],
-  ['monday   Authorization: Bearer <HS256 JWT>', `Bearer ${MONDAY_JWT}`, MONDAY_JWT.split('.')[2] as string, ''],
+  ['monday   Authorization: <HS256 JWT>', MONDAY_JWT, MONDAY_JWT_SIGNATURE, ''],
+  ['monday   Authorization: Bearer <HS256 JWT>', `Bearer ${MONDAY_JWT}`, MONDAY_JWT_SIGNATURE, ''],
   ['notion   X-Notion-Signature (sha256=<hex>)', `sha256=${HEX_DIGEST}`, HEX_DIGEST, 'sha256='],
   ['stripe   Stripe-Signature (t=…,v1=<hex>,v1=<hex> rotation overlap)', `t=1717689600,v1=${HEX_DIGEST},v1=${HEX_DIGEST_2}`, HEX_DIGEST, 't='],
   ['zoom     x-zm-signature (v0=<hex>)', `v0=${HEX_DIGEST}`, HEX_DIGEST, 'v0='],

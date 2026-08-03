@@ -179,17 +179,15 @@ describe('WebhookDeliveryProcessor', () => {
   it('records ACCEPTED with a REDACTED signature header on a 2xx response', async () => {
     mockSecretRefService.resolve.mockResolvedValueOnce('topsecret');
     await processor.process(makeJob({ webhookSecretRefId: 'sr-1' }));
-    expect(mockDeliveryRepo.save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        result: WebhookDeliveryResultENUM.ACCEPTED,
-        // `sha256=<algorithm label>` + `…` + an 8-hex-char non-reversible
-        // correlation fingerprint (MED-1); the digest itself never lands here.
-        sigHeader: expect.stringMatching(/^sha256=…[0-9a-f]{8}$/) as unknown as string,
-        direction: 'outbound',
-      }),
-    );
-    const saved = mockDeliveryRepo.save.mock.calls.find(([row]: [Record<string, unknown>]) => row['result'] === WebhookDeliveryResultENUM.ACCEPTED)?.[0] as Record<string, unknown>;
-    expect(saved['sigHeader']).not.toContain('deadbeef');
+    expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ACCEPTED, direction: 'outbound' }));
+
+    const savedRows = mockDeliveryRepo.save.mock.calls as unknown as Array<[Record<string, unknown>]>;
+    const accepted = savedRows.map(([row]) => row).find((row) => row['result'] === WebhookDeliveryResultENUM.ACCEPTED);
+    // `sha256=` (the public algorithm label) + `…` + an 8-hex-char
+    // non-reversible correlation fingerprint (MED-1). The signed digest
+    // ('sha256=deadbeef', see the signWebhookBody mock) must NOT survive.
+    expect(accepted?.['sigHeader']).toMatch(/^sha256=…[0-9a-f]{8}$/);
+    expect(accepted?.['sigHeader']).not.toContain('deadbeef');
   });
 
   it('records latencyMs as a number (not null) on successful delivery', async () => {
