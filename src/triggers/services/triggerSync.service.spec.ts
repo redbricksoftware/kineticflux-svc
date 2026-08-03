@@ -403,6 +403,27 @@ describe('TriggerSyncService', () => {
       expect((config as Record<string, unknown>)['signatureStrategy']).not.toBe(SignatureStrategyENUM.HMAC_SHA256);
     });
 
+    // Exact-shape pin. The per-vendor `if (componentId === 'adp.adp_trigger')`
+    // arm was replaced by a manifest-driven derivation; this asserts the config
+    // it produces is byte-identical to what that arm produced, key for key.
+    it('produces the exact same connector config the hand-written ADP arm did', async () => {
+      const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger', extraData: { eventTypes: ['New Hire'] } }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+      const config = crud.createForVertex.mock.calls[0][5] as unknown as Record<string, unknown>;
+      expect(config).toEqual({
+        ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+        signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET,
+        signatureHeader: 'X-Adp-Signature',
+        timestampHeader: null,
+        vendor: 'adp',
+        eventTypes: ['New Hire'],
+        componentId: 'adp.adp_trigger',
+      });
+      // Array-shaped filter only — the single-value key must not appear.
+      expect(Object.keys(config)).not.toContain('eventType');
+    });
+
     it('handles adp_trigger alongside a generic webhook in the same graph', async () => {
       const graph = graphWith([
         { id: 'wh1', componentId: 'generic.webhook_trigger' },
@@ -415,6 +436,86 @@ describe('TriggerSyncService', () => {
       // Generic trigger uses API_KEY; ADP uses ADP_SHARED_SECRET.
       expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'wh1', ACTOR_ID, expect.objectContaining({ signatureStrategy: SignatureStrategyENUM.API_KEY }));
       expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'adp1', ACTOR_ID, expect.objectContaining({ signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET }));
+    });
+  });
+
+  // ─── Slack trigger provisioning (behaviour pin for the manifest-driven refactor)
+
+  describe('slack_events_trigger connector webhook provisioning', () => {
+    it('provisions with the default HMAC scheme — no override entry needed', async () => {
+      const graph = graphWith([{ id: 'sl1', componentId: 'slack.slack_events_trigger' }]);
+      const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+      expect(res).toHaveLength(1);
+      expect(res[0].vertexId).toBe('sl1');
+      expect(res[0].signingSecret).toMatch(/^[0-9a-f]{64}$/);
+      expect(crud.createForVertex).toHaveBeenCalledWith(
+        em,
+        ORG_A,
+        FLOW_ID,
+        'sl1',
+        ACTOR_ID,
+        expect.objectContaining({
+          signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+          signatureHeader: 'X-Kf-Signature',
+          timestampHeader: 'X-Kf-Timestamp',
+          componentId: 'slack.slack_events_trigger',
+        }),
+      );
+    });
+
+    it('preserves eventTypes from node data', async () => {
+      const graph = graphWith([{ id: 'sl1', componentId: 'slack.slack_events_trigger', extraData: { eventTypes: ['app_mention'] } }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+      expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'sl1', ACTOR_ID, expect.objectContaining({ eventTypes: ['app_mention'] }));
+    });
+
+    it('defaults eventTypes to [] when absent from node data', async () => {
+      const graph = graphWith([{ id: 'sl1', componentId: 'slack.slack_events_trigger' }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+      expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'sl1', ACTOR_ID, expect.objectContaining({ eventTypes: [] }));
+    });
+
+    // Exact-shape pin, same as the ADP one above.
+    //
+    // ONE INTENTIONAL DELTA vs the pre-refactor hand-written arm: `vendor` is now
+    // derived from the manifest, so newly-provisioned Slack rows carry
+    // `vendor: 'slack'` where they previously inherited `'generic'` from
+    // DEFAULT_WEBHOOK_TRIGGER_CONFIG. `WebhookTriggerConfig.vendor` is documented
+    // as the vendor tag for exactly this purpose, and its only WEBHOOK-kind
+    // consumer is the flow-deleted audit line (triggers/eventControllers/
+    // flow-deleted.consumer.ts:107), where 'slack' is the correct attribution and
+    // 'generic' suppressed the "manual revoke needed at vendor" operator note.
+    // Signature verification, ingress routing and run enqueue never read it.
+    // Existing rows are untouched — this arm only runs on row creation.
+    it('produces the exact connector config, with vendor now derived from the manifest', async () => {
+      const graph = graphWith([{ id: 'sl1', componentId: 'slack.slack_events_trigger', extraData: { eventTypes: ['message'] } }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+      const config = crud.createForVertex.mock.calls[0][5] as unknown as Record<string, unknown>;
+      expect(config).toEqual({
+        ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+        signatureHeader: 'X-Kf-Signature',
+        timestampHeader: 'X-Kf-Timestamp',
+        vendor: 'slack',
+        eventTypes: ['message'],
+        componentId: 'slack.slack_events_trigger',
+      });
+      expect(Object.keys(config)).not.toContain('eventType');
+    });
+
+    it('is idempotent and soft-deletes on vertex removal', async () => {
+      const graph = graphWith([{ id: 'sl1', componentId: 'slack.slack_events_trigger' }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      const second = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      expect(second).toEqual([]);
+      expect(crud.createForVertex).toHaveBeenCalledTimes(1);
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+      expect(emMock.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'sl1', enabled: false }));
     });
   });
 

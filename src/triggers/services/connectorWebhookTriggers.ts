@@ -1,0 +1,174 @@
+import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+
+/**
+ * Manifest-driven registry of connector-scoped webhook triggers.
+ *
+ * WHY THIS FILE EXISTS
+ * --------------------
+ * `TriggerSyncService.extractConnectorWebhookVertices` used to carry one
+ * hand-written `if (componentId === '<vendor>.<trigger>')` arm per vendor. With
+ * ~15 new typed webhook triggers landing in parallel batches, that made a single
+ * ~40-line method the contention point for every trigger agent, and made
+ * "did you remember to add your arm?" a review item rather than a mechanical
+ * guarantee.
+ *
+ * Everything that method needed is derivable:
+ *   - WHICH vertices are connector webhook triggers → `webhookSignature === true`
+ *     on the manifest (already the derivation for
+ *     `CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS`).
+ *   - The `vendor` tag stored on the trigger config → `manifest.vendor`.
+ *   - The signature strategy → the shared default, unless the vendor signs
+ *     natively in some other way, which is the ONLY thing left below.
+ *
+ * Net effect: a new webhook trigger that verifies with the default HMAC scheme
+ * needs ZERO edits here and zero edits in `triggerSync.service.ts` — it lights
+ * up the moment svc's runner pin carries its manifest.
+ *
+ * WHY THE STRATEGY TABLE IS NOT ON THE MANIFEST
+ * --------------------------------------------
+ * Putting `signatureStrategy` on the runner manifest was considered and
+ * rejected: a novel strategy needs an svc `SignatureStrategy` class and a
+ * `triggers.module.ts` provider regardless, so moving the *declaration* to the
+ * runner would not make it a zero-svc-change path — it would only add a
+ * three-repo change (shared-dto enum → runner manifest field → svc pin bump) to
+ * every strategy addition, and couple the headless engine manifest to an
+ * svc-internal implementation choice. One line in the table below is cheaper and
+ * keeps svc independent of which vendors currently carry the flag.
+ */
+
+/** The subset of `WebhookTriggerConfig` that describes how a request is verified. */
+export interface ConnectorWebhookSignatureSpec {
+  signatureStrategy: SignatureStrategyENUM;
+  signatureHeader: string;
+  timestampHeader: string | null;
+}
+
+/**
+ * Applied to every connector webhook trigger that does not appear in
+ * {@link CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES}.
+ *
+ * MUST stay identical to what `configFromToggle(true)` produces in
+ * `triggerSync.service.ts` — connector triggers are always signature-required,
+ * and the two paths are expected to agree. Pinned by a unit test.
+ */
+export const DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE: ConnectorWebhookSignatureSpec = {
+  signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+  signatureHeader: 'X-Kf-Signature',
+  timestampHeader: 'X-Kf-Timestamp',
+};
+
+/**
+ * Per-componentId signature overrides. **Add an entry here ONLY when the vendor
+ * signs its webhooks in a way the default HMAC scheme cannot express** — i.e.
+ * when you are also adding a new `SignatureStrategyENUM` member and a matching
+ * `SignatureStrategy` class under `src/triggers/strategies/`.
+ *
+ * Everything else about a new trigger (its id, its vendor tag, its event
+ * filters) is derived from the manifest and needs no edit anywhere in svc.
+ */
+export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, ConnectorWebhookSignatureSpec> = new Map<string, ConnectorWebhookSignatureSpec>([
+  [
+    'adp.adp_trigger',
+    {
+      // ADP signs with a Bearer token OR an HMAC over the shared secret, and
+      // uses its own header. timestampHeader is null in v1: ADP's public docs
+      // carry no standard timestamp header, so the replayWindowSeconds check
+      // stays inert until they add one.
+      signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET,
+      signatureHeader: 'X-Adp-Signature',
+      timestampHeader: null,
+    },
+  ],
+]);
+
+/**
+ * Canvas-authored keys copied verbatim from `node.data` into the trigger config.
+ *
+ * These are the filter fields the runner Trigger classes declare in their
+ * `configSchema` — `eventTypes` (array; Slack, ADP, Slack chat) and `eventType`
+ * (single; GitHub, Zendesk, whose ingress controllers read `config.eventType`).
+ * Copying by KEY rather than by vendor is what keeps this vendor-agnostic: a new
+ * trigger using either shape is carried through with no edit here.
+ */
+const EVENT_TYPES_KEY = 'eventTypes';
+const EVENT_TYPE_KEY = 'eventType';
+
+/** Everything `TriggerSyncService` needs to provision one connector webhook trigger. */
+export interface ConnectorWebhookTriggerSpec {
+  componentId: string;
+  /** Stored on `WebhookTriggerConfig.vendor`; drives operator-facing attribution. */
+  vendor: string;
+  signature: ConnectorWebhookSignatureSpec;
+}
+
+/** Excluded: the generic webhook trigger uses the separate `requireSignature` toggle path. */
+const GENERIC_WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
+
+/**
+ * Pure derivation, exported so it can be exercised against fabricated manifests
+ * — the only honest way to prove a trigger that does not exist yet needs no
+ * code change.
+ */
+export function buildConnectorWebhookTriggerIndex(manifests: ReadonlyArray<{ componentId: string; vendor: string; webhookSignature?: boolean }>): ReadonlyMap<string, ConnectorWebhookTriggerSpec> {
+  const index = new Map<string, ConnectorWebhookTriggerSpec>();
+  for (const m of manifests) {
+    if (m.webhookSignature !== true) continue;
+    if (m.componentId === GENERIC_WEBHOOK_TRIGGER_COMPONENT_ID) continue;
+    index.set(m.componentId, {
+      componentId: m.componentId,
+      vendor: m.vendor,
+      signature: CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get(m.componentId) ?? DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE,
+    });
+  }
+  return index;
+}
+
+/**
+ * The live index, derived from the pinned runner's manifests.
+ *
+ * A stale runner pin shrinks this map and silently stops provisioning connector
+ * signing secrets — guarded by a unit test that names ADP and Slack explicitly.
+ */
+export const CONNECTOR_WEBHOOK_TRIGGER_INDEX: ReadonlyMap<string, ConnectorWebhookTriggerSpec> = buildConnectorWebhookTriggerIndex(ALL_MANIFESTS);
+
+/**
+ * Component ids of connector-specific webhook triggers that require a Trigger
+ * row with a server-side `signingSecretRefId`.
+ *
+ * Kept as a named export (and re-exported from `triggerSync.service.ts`) because
+ * it is the established public surface; it is now a projection of
+ * {@link CONNECTOR_WEBHOOK_TRIGGER_INDEX} rather than an independent derivation,
+ * so the two can no longer drift.
+ *
+ * Spec: 2026-06-28-connector-webhook-signing-secret-reveal-design.md
+ */
+export const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(CONNECTOR_WEBHOOK_TRIGGER_INDEX.keys());
+
+/**
+ * Build the connector-specific slice of `WebhookTriggerConfig` for one vertex.
+ *
+ * Deliberately takes the raw node data rather than a typed shape: the canvas
+ * writes trigger filters as loose keys on `node.data`, and this function is the
+ * single place that decides which of them are trusted into the stored config.
+ */
+export function buildConnectorWebhookExtraConfig(spec: ConnectorWebhookTriggerSpec, nodeData: Record<string, unknown>): Record<string, unknown> {
+  const extraConfig: Record<string, unknown> = {
+    signatureStrategy: spec.signature.signatureStrategy,
+    signatureHeader: spec.signature.signatureHeader,
+    timestampHeader: spec.signature.timestampHeader,
+    vendor: spec.vendor,
+    // Empty array means "all events" — the same default the hand-written Slack
+    // and ADP arms applied.
+    [EVENT_TYPES_KEY]: Array.isArray(nodeData[EVENT_TYPES_KEY]) ? nodeData[EVENT_TYPES_KEY] : [],
+  };
+
+  // Single-event filter: only written when the canvas actually authored one, so
+  // triggers using the array shape keep a config byte-identical to before.
+  const single = nodeData[EVENT_TYPE_KEY];
+  if (typeof single === 'string' && single.length > 0) {
+    extraConfig[EVENT_TYPE_KEY] = single;
+  }
+
+  return extraConfig;
+}

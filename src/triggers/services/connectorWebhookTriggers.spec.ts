@@ -1,0 +1,145 @@
+import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import {
+  CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES,
+  CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS,
+  CONNECTOR_WEBHOOK_TRIGGER_INDEX,
+  DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE,
+  buildConnectorWebhookExtraConfig,
+  buildConnectorWebhookTriggerIndex,
+} from './connectorWebhookTriggers.js';
+
+/** Minimal manifest shape the index derivation actually reads. */
+type ManifestLike = { componentId: string; vendor: string; webhookSignature?: boolean };
+
+describe('connectorWebhookTriggers — manifest-driven index', () => {
+  // ─── Live derivation against the pinned runner ──────────────────────────
+
+  describe('live index (pinned runner manifests)', () => {
+    it('includes ADP and Slack event triggers (catches a stale runner pin)', () => {
+      expect(CONNECTOR_WEBHOOK_TRIGGER_INDEX.has('adp.adp_trigger')).toBe(true);
+      expect(CONNECTOR_WEBHOOK_TRIGGER_INDEX.has('slack.slack_events_trigger')).toBe(true);
+    });
+
+    it('excludes the generic webhook trigger (it uses the requireSignature toggle path)', () => {
+      expect(CONNECTOR_WEBHOOK_TRIGGER_INDEX.has('generic.webhook_trigger')).toBe(false);
+    });
+
+    it('every member declares webhookSignature in its manifest', () => {
+      for (const id of CONNECTOR_WEBHOOK_TRIGGER_INDEX.keys()) {
+        expect(ALL_MANIFESTS.find((m) => m.componentId === id)?.webhookSignature).toBe(true);
+      }
+    });
+
+    it('CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS is exactly the index key set (cannot drift)', () => {
+      expect([...CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS].sort()).toEqual([...CONNECTOR_WEBHOOK_TRIGGER_INDEX.keys()].sort());
+    });
+  });
+
+  // ─── Zero-edit extensibility, proven on a manifest that does not exist ───
+  //
+  // The whole point of the refactor: a webhook trigger nobody has written yet
+  // must provision correctly with no change to this file, to
+  // triggerSync.service.ts, or to any per-vendor table. The only honest way to
+  // assert that is to feed the derivation a manifest that is not in the repo.
+
+  describe('a hypothetical new webhook trigger needs zero code edits', () => {
+    const FABRICATED: ManifestLike = {
+      componentId: 'acmecorp.acme_events_trigger',
+      vendor: 'acmecorp',
+      webhookSignature: true,
+    };
+
+    it('is picked up by the index with the default signature scheme', () => {
+      const index = buildConnectorWebhookTriggerIndex([FABRICATED]);
+
+      expect(index.get('acmecorp.acme_events_trigger')).toEqual({
+        componentId: 'acmecorp.acme_events_trigger',
+        vendor: 'acmecorp',
+        signature: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE,
+      });
+    });
+
+    it('produces a complete provisioning config from its manifest alone', () => {
+      const spec = buildConnectorWebhookTriggerIndex([FABRICATED]).get('acmecorp.acme_events_trigger');
+      expect(spec).toBeDefined();
+
+      expect(buildConnectorWebhookExtraConfig(spec!, {})).toEqual({
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+        signatureHeader: 'X-Kf-Signature',
+        timestampHeader: 'X-Kf-Timestamp',
+        vendor: 'acmecorp',
+        eventTypes: [],
+      });
+    });
+
+    it('carries its canvas event filters through — array shape', () => {
+      const spec = buildConnectorWebhookTriggerIndex([FABRICATED]).get('acmecorp.acme_events_trigger');
+      const cfg = buildConnectorWebhookExtraConfig(spec!, { eventTypes: ['thing.created', 'thing.updated'] });
+      expect(cfg['eventTypes']).toEqual(['thing.created', 'thing.updated']);
+    });
+
+    it('carries its canvas event filter through — single-value shape (GitHub/Zendesk config style)', () => {
+      const spec = buildConnectorWebhookTriggerIndex([FABRICATED]).get('acmecorp.acme_events_trigger');
+      const cfg = buildConnectorWebhookExtraConfig(spec!, { eventType: 'thing.created' });
+      expect(cfg['eventType']).toBe('thing.created');
+    });
+
+    it('omits eventType entirely when the canvas authored none', () => {
+      const spec = buildConnectorWebhookTriggerIndex([FABRICATED]).get('acmecorp.acme_events_trigger');
+      // Not `undefined` — absent. Array-shaped triggers must keep a config
+      // byte-identical to the pre-refactor hand-written arms.
+      expect(Object.keys(buildConnectorWebhookExtraConfig(spec!, {}))).not.toContain('eventType');
+      expect(Object.keys(buildConnectorWebhookExtraConfig(spec!, { eventType: '' }))).not.toContain('eventType');
+      expect(Object.keys(buildConnectorWebhookExtraConfig(spec!, { eventType: 42 }))).not.toContain('eventType');
+    });
+
+    it('is NOT picked up when the manifest omits webhookSignature (the GitHub/Zendesk bug)', () => {
+      const unflagged: ManifestLike = { componentId: 'acmecorp.acme_events_trigger', vendor: 'acmecorp' };
+      expect(buildConnectorWebhookTriggerIndex([unflagged]).size).toBe(0);
+    });
+
+    it('honours a novel signature scheme via one override entry — the only per-vendor edit left', () => {
+      // Mirrors what a Stripe/Shopify-style strategy addition looks like: an
+      // entry in CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES, nothing else.
+      const spec = {
+        componentId: 'acmecorp.acme_events_trigger',
+        vendor: 'acmecorp',
+        signature: { signatureStrategy: SignatureStrategyENUM.API_KEY, signatureHeader: 'X-Acme-Token', timestampHeader: null },
+      };
+      expect(buildConnectorWebhookExtraConfig(spec, {})).toMatchObject({
+        signatureStrategy: SignatureStrategyENUM.API_KEY,
+        signatureHeader: 'X-Acme-Token',
+        timestampHeader: null,
+      });
+    });
+  });
+
+  // ─── Override table ─────────────────────────────────────────────────────
+
+  describe('signature overrides', () => {
+    it('ADP is the only vendor that needs one today', () => {
+      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger']);
+    });
+
+    it('the default scheme matches the generic requireSignature=true toggle', () => {
+      // configFromToggle(true) in triggerSync.service.ts produces exactly this.
+      // If someone changes one and not the other, connector triggers and generic
+      // signed webhooks silently diverge.
+      expect(DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE).toEqual({
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+        signatureHeader: 'X-Kf-Signature',
+        timestampHeader: 'X-Kf-Timestamp',
+      });
+    });
+
+    it('an override wins over the default for its component id only', () => {
+      const index = buildConnectorWebhookTriggerIndex([
+        { componentId: 'adp.adp_trigger', vendor: 'adp', webhookSignature: true },
+        { componentId: 'other.other_trigger', vendor: 'other', webhookSignature: true },
+      ]);
+      expect(index.get('adp.adp_trigger')?.signature.signatureStrategy).toBe(SignatureStrategyENUM.ADP_SHARED_SECRET);
+      expect(index.get('other.other_trigger')?.signature.signatureStrategy).toBe(SignatureStrategyENUM.HMAC_SHA256);
+    });
+  });
+});

@@ -2,9 +2,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, Organization, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
+import { CONNECTOR_WEBHOOK_TRIGGER_INDEX, buildConnectorWebhookExtraConfig } from './connectorWebhookTriggers.js';
 
 const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
 const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';
@@ -12,14 +12,12 @@ const SCHEDULE_TRIGGER_COMPONENT_ID = 'generic.schedule_trigger';
 
 /**
  * Component IDs for connector-specific webhook triggers that require a Trigger
- * row with a server-side signingSecretRefId. Derived from the component
- * manifests (single source of truth): every trigger that declares
- * `webhookSignature: true`, minus the generic webhook trigger (which uses the
- * separate `requireSignature` toggle path). A stale runner pin would empty this
- * set and silently stop provisioning connector secrets — guarded by a unit test.
- * Spec: 2026-06-28-connector-webhook-signing-secret-reveal-design.md
+ * row with a server-side signingSecretRefId.
+ *
+ * Re-exported from `./connectorWebhookTriggers.js`, which owns the manifest
+ * derivation. Kept on this module because it is the established import path.
  */
-export const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(ALL_MANIFESTS.filter((m) => m.webhookSignature === true && m.componentId !== WEBHOOK_TRIGGER_COMPONENT_ID).map((m) => m.componentId));
+export { CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS } from './connectorWebhookTriggers.js';
 
 /**
  * Derive the auth-related slice of WebhookTriggerConfig from the canvas
@@ -260,8 +258,15 @@ export class TriggerSyncService {
 
   /**
    * Extract connector-specific webhook trigger vertices (e.g. slack.slack_events_trigger).
-   * These vertices always require HMAC signature verification and carry optional
+   * These vertices always require signature verification and carry optional
    * connector-specific config fields.
+   *
+   * MANIFEST-DRIVEN — there is deliberately no per-vendor branch here. Both the
+   * membership test and the config it produces come from
+   * `CONNECTOR_WEBHOOK_TRIGGER_INDEX`, so a new webhook trigger appears the
+   * moment svc's runner pin carries its manifest. The only reason to touch svc
+   * for a new trigger is a genuinely novel signature scheme, which is declared
+   * once in `connectorWebhookTriggers.ts` — never here.
    */
   private extractConnectorWebhookVertices(graph: FlowGraph): Array<{
     vertexId: string;
@@ -273,36 +278,16 @@ export class TriggerSyncService {
       if (node.type !== COMPONENT_NODE_TYPE) continue;
       const data = node.data as ComponentNodeData;
       const componentId = data?.componentId;
-      if (!componentId || !CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS.has(componentId)) continue;
+      if (!componentId) continue;
 
-      // Extract connector-specific config from node data.
-      // For slack.slack_events_trigger, eventTypes is an optional filter array.
-      const raw = data as Record<string, unknown>;
-      const extraConfig: Record<string, unknown> = {};
+      const spec = CONNECTOR_WEBHOOK_TRIGGER_INDEX.get(componentId);
+      if (!spec) continue;
 
-      if (componentId === 'slack.slack_events_trigger') {
-        // eventTypes: string[] — canvas filter. Defaults to [] (all events).
-        const eventTypes = Array.isArray(raw['eventTypes']) ? raw['eventTypes'] : [];
-        extraConfig['eventTypes'] = eventTypes;
-      }
-
-      if (componentId === 'adp.adp_trigger') {
-        // ADP uses its own signature strategy (Bearer-token OR HMAC over the
-        // shared secret) and the ADP-specific signature header. Override the
-        // HMAC_SHA256 default that configFromToggle(true) would otherwise apply.
-        // timestampHeader is null in v1 (ADP's public docs don't carry a standard
-        // timestamp header; replay protection via the 5-min replayWindowSeconds
-        // applies if ADP ever starts sending one).
-        extraConfig['signatureStrategy'] = SignatureStrategyENUM.ADP_SHARED_SECRET;
-        extraConfig['signatureHeader'] = 'X-Adp-Signature';
-        extraConfig['timestampHeader'] = null;
-        extraConfig['vendor'] = 'adp';
-        // eventTypes: string[] — canvas filter. Defaults to [] (all events).
-        const eventTypes = Array.isArray(raw['eventTypes']) ? raw['eventTypes'] : [];
-        extraConfig['eventTypes'] = eventTypes;
-      }
-
-      vertices.push({ vertexId: node.id, componentId, extraConfig });
+      vertices.push({
+        vertexId: node.id,
+        componentId,
+        extraConfig: buildConnectorWebhookExtraConfig(spec, data),
+      });
     }
     return vertices;
   }
