@@ -196,6 +196,20 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       timestampHeader: 'x-zm-request-timestamp',
     },
   ],
+    'jira.jira_webhook_trigger',
+    {
+      // Jira Cloud admin-registered webhooks (System > WebHooks, secret added
+      // Feb 2024): `X-Hub-Signature: sha256=<hex hmacSha256(rawBody)>`, no
+      // timestamp header. Byte-identical to the existing HMAC_SHA256 default
+      // shape (hex, `sha256=` prefix) — only the header name and the absence
+      // of a timestamp differ, so this reuses HMAC_SHA256 rather than a new
+      // strategy class. Verified against developer.atlassian.com +
+      // community.atlassian.com, 2026-08-02.
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+      signatureHeader: 'X-Hub-Signature',
+      timestampHeader: null,
+    },
+  ],
 ]);
 
 /**
