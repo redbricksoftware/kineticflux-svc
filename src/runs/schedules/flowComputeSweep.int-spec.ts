@@ -88,8 +88,32 @@ async function pickCandidates(limit = SWEEP_BATCH_SIZE): Promise<string[]> {
 }
 
 /** Every relation (parent or partition) carrying the sweep's partial index. */
+/**
+ * Tables carrying the sweep index — the PARENT plus every partition it recursed into.
+ *
+ * This must walk `pg_inherits`, NOT match on index NAME. Postgres names a
+ * partition's child index by its own convention (`flow_runs_default_finishedAt_idx`),
+ * never by inheriting the parent's name, so a `indexname LIKE 'idx_flow_runs_…%'`
+ * filter matches the parent only and reports a working migration as broken.
+ */
 async function tablesWithSweepIndex(): Promise<string[]> {
-  const rows: Array<{ tablename: string }> = await ds.query(`SELECT tablename FROM pg_indexes WHERE indexname LIKE $1 ORDER BY tablename`, [`${INDEX_NAME}%`]);
+  const rows: Array<{ tablename: string }> = await ds.query(
+    `SELECT c.relname AS tablename
+       FROM pg_class p
+       JOIN pg_index ix ON ix.indexrelid = p.oid
+       JOIN pg_class c ON c.oid = ix.indrelid
+      WHERE p.relname = $1
+      UNION
+     SELECT childtab.relname AS tablename
+       FROM pg_inherits i
+       JOIN pg_class parent ON parent.oid = i.inhparent
+       JOIN pg_class child ON child.oid = i.inhrelid
+       JOIN pg_index cix ON cix.indexrelid = child.oid
+       JOIN pg_class childtab ON childtab.oid = cix.indrelid
+      WHERE parent.relname = $1
+      ORDER BY tablename`,
+    [INDEX_NAME],
+  );
   return rows.map((r) => r.tablename);
 }
 
@@ -213,8 +237,11 @@ describe('UNCHARGED_TERMINAL_RUNS_SQL against real Postgres', () => {
 
   it('caps the batch and resumes from where it stopped on the next pass', async () => {
     const ids: string[] = [];
+    // i counts DOWN from 5, so finishedAt goes 50→10 minutes ago: `ids` is already
+    // oldest-first. Reversing it here asserted the NEWEST two, which is the opposite
+    // of the documented drain order the sibling test pins.
     for (let i = 5; i >= 1; i--) ids.push(await insertRun({ status: 'SUCCEEDED', startedAt: minutesAgo(i * 20), finishedAt: minutesAgo(i * 10) }));
-    const oldestFirst = [...ids].reverse();
+    const oldestFirst = ids;
 
     const firstPass = await pickCandidates(2);
     expect(firstPass).toEqual(oldestFirst.slice(0, 2));

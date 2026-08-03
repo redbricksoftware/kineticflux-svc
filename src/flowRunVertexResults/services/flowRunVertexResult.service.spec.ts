@@ -841,6 +841,29 @@ describe('FlowRunVertexResultService', () => {
       expect(vertexRowLockKey('run-1', 'v1', '0.1')).toBe(vertexRowLockKey('run-1', 'v1', '0.1'));
     });
 
+    // SVC-BUG-NUL regression guard. The key is passed as a query PARAMETER to
+    // pg_advisory_xact_lock, and Postgres rejects 0x00 in text params with
+    // 'invalid byte sequence for encoding "UTF8": 0x00'. The original separator
+    // was a LITERAL NUL, so every upsertWithCost threw against a real database —
+    // invisible to this file's mocked `query`, and only caught once the
+    // testcontainers int-specs were finally executed. Assert on the produced
+    // STRING, not on the DB, so the unit tier can hold the invariant.
+    it('SVC-BUG-NUL: the lock key contains no NUL byte (Postgres rejects 0x00 in text params)', () => {
+      const keys = [
+        vertexRowLockKey('run-1', 'v1', '0.1'),
+        vertexRowLockKey('run-1', 'v1', null),
+        vertexRowLockKey('run-1', 'v1', ''),
+      ];
+      for (const k of keys) {
+        expect(k).not.toContain('\u0000');
+        expect(k.split('\u001F')).toHaveLength(4); // separator still delimits all 4 parts
+      }
+      // The distinctness the separator exists to guarantee still holds.
+      expect(vertexRowLockKey('a', 'b', null)).not.toBe(vertexRowLockKey('a\u001Fb', '', null));
+      // NULL and empty-string paths intentionally collapse to one key.
+      expect(vertexRowLockKey('r', 'v', null)).toBe(vertexRowLockKey('r', 'v', ''));
+    });
+
     it('locks the same key a non-loop consumer row uses (NULL path === no path)', async () => {
       writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
 

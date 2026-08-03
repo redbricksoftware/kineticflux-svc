@@ -521,14 +521,19 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
 export const VERTEX_ROW_ADVISORY_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))`;
 
 /**
- * The advisory-lock key text for one upsert key. The ` ` separator cannot
- * occur in a uuid, a vertex id, or a dot-separated loop path, so distinct keys
- * cannot alias each other by concatenation (a NULL path and an empty-string path
+ * The advisory-lock key text for one upsert key. The `\u001F` (Unit Separator)
+ * separator cannot occur in a uuid, a vertex id, or a dot-separated loop path, so
+ * distinct keys cannot alias each other by concatenation (a NULL path and an
+ * empty-string path
  * still map to the same key, which is correct — both mean "not a loop iteration"
  * and must serialize together).
  */
 export function vertexRowLockKey(flowRunId: string, vertexId: string, loopIterationPath: string | null): string {
-  return `frvr ${flowRunId} ${vertexId} ${loopIterationPath ?? ''}`;
+  // SVC-BUG-NUL: the separator MUST be an escape, never a literal control byte.
+  // This value is passed as a query PARAMETER to pg_advisory_xact_lock, and
+  // Postgres rejects 0x00 in text params ('invalid byte sequence for encoding
+  // "UTF8": 0x00'), so a literal NUL made every upsertWithCost throw.
+  return `frvr\u001F${flowRunId}\u001F${vertexId}\u001F${loopIterationPath ?? ''}`;
 }
 
 export const VERTEX_PAYLOAD_READ_ROW_SQL = `SELECT "flowRunVertexResultId", "inputPayload", "outputPayload", "payloadPurgedAt"

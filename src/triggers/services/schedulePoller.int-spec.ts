@@ -227,7 +227,11 @@ describe('SchedulePollerService — exactly-once integration', () => {
 
     // The gate split reached the scheduled path end-to-end: this cost-free flow
     // cleared the credits gate (and, per the stub, never touched the cents one).
-    expect(budgetGateStub.assertCreditsAvailable).toHaveBeenCalledWith(orgId);
+    // SVC-SEC-054 ruling #18: the gate now takes a REQUIRED `onDegraded` posture.
+    // The schedule poller is an ADMISSION caller — nothing has been minted yet, so
+    // a token-svc outage must refuse rather than let the tick run unmetered. This
+    // assertion pins that classification, not just that the gate was consulted.
+    expect(budgetGateStub.assertCreditsAvailable).toHaveBeenCalledWith(orgId, 'deny');
     expect(await countRuns()).toBe(1);
     const run = await runRepo.findOneOrFail({ where: { triggerId, organizationId: orgId } });
     expect(run.triggeredBy).toBe(RunTriggerENUM.SCHEDULE);
