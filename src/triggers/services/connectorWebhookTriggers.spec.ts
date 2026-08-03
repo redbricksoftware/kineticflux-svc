@@ -118,8 +118,40 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
   // ─── Override table ─────────────────────────────────────────────────────
 
   describe('signature overrides', () => {
-    it('ADP is the only vendor that needs one today', () => {
-      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger']);
+    it('lists exactly the vendors whose native scheme differs from the default (T-C: + airtable/gitlab/monday/notion)', () => {
+      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger', 'airtable.airtable_webhook_trigger', 'gitlab.gitlab_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger']);
+    });
+
+    it('airtable uses AIRTABLE_HMAC_SHA256 with its own header, no timestamp', () => {
+      expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('airtable.airtable_webhook_trigger')).toEqual({
+        signatureStrategy: SignatureStrategyENUM.AIRTABLE_HMAC_SHA256,
+        signatureHeader: 'X-Airtable-Content-MAC',
+        timestampHeader: null,
+      });
+    });
+
+    it('gitlab reuses API_KEY with its own header, no timestamp', () => {
+      expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('gitlab.gitlab_webhook_trigger')).toEqual({
+        signatureStrategy: SignatureStrategyENUM.API_KEY,
+        signatureHeader: 'X-Gitlab-Token',
+        timestampHeader: null,
+      });
+    });
+
+    it('monday uses MONDAY_JWT over the Authorization header, no timestamp', () => {
+      expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('monday.monday_webhook_trigger')).toEqual({
+        signatureStrategy: SignatureStrategyENUM.MONDAY_JWT,
+        signatureHeader: 'Authorization',
+        timestampHeader: null,
+      });
+    });
+
+    it('notion reuses HMAC_SHA256 with its own header, no timestamp', () => {
+      expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('notion.notion_webhook_trigger')).toEqual({
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+        signatureHeader: 'X-Notion-Signature',
+        timestampHeader: null,
+      });
     });
 
     it('the default scheme matches the generic requireSignature=true toggle', () => {

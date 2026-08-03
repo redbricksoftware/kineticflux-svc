@@ -93,6 +93,17 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     },
   ],
   [
+    'gitlab.gitlab_webhook_trigger',
+    {
+      // GitLab's X-Gitlab-Token is a PLAIN shared-secret compare (no HMAC) —
+      // fits the existing API_KEY strategy as-is; only the header name
+      // differs from the API_KEY default (X-Api-Key). No timestamp header.
+      signatureStrategy: SignatureStrategyENUM.API_KEY,
+      signatureHeader: 'X-Gitlab-Token',
+      timestampHeader: null,
+    },
+  ],
+  [
     'monday.monday_webhook_trigger',
     {
       // monday.com signs an HS256 JWT into the Authorization header (not a
@@ -101,6 +112,18 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       // handshake + the OAuth-App precondition for the JWT to ever be sent).
       signatureStrategy: SignatureStrategyENUM.MONDAY_JWT,
       signatureHeader: 'Authorization',
+      timestampHeader: null,
+    },
+  ],
+  [
+    'notion.notion_webhook_trigger',
+    {
+      // Notion's X-Notion-Signature: sha256=<hex> HMAC-SHA256 over the raw
+      // body with no timestamp concatenation is byte-identical to the
+      // HMAC_SHA256 default's behavior when timestampHeader is unset — only
+      // the header name differs from the default (X-Kf-Signature).
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+      signatureHeader: 'X-Notion-Signature',
       timestampHeader: null,
     },
   ],
