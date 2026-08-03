@@ -57,6 +57,7 @@ import type { ResolvedZendeskApiTokenCredentials, ResolvedZendeskOAuth2Credentia
 import type { ResolvedZohoCredentials } from './vendors/zoho.credentials.js';
 import type { ResolvedZoomOAuth2Credentials } from './vendors/zoom.credentials.js';
 import type { ResolvedZoominfoPkiCredentials } from './vendors/zoominfo.credentials.js';
+import type { ResolvedYotpoApiKeyCredentials } from './vendors/yotpo.credentials.js';
 
 /**
  * Discriminated payload for the runner-facing
@@ -359,7 +360,14 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Access tokens expire ~24 hours. Every API call also requires ?apikey={clientId}
   // (clientId stored non-secret on metadata, read by runner from the resolved envelope's metadata).
   | { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2; creds: ResolvedAdrollOAuth2Credentials }
-  | { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2; creds: ResolvedOneloginOAuth2Credentials };
+  | { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2; creds: ResolvedOneloginOAuth2Credentials }
+  // Yotpo (class-1 async-mint, connector depth campaign): two-field API_KEY
+  // (appKey from metadata + secretKey from Vault) PLUS a JIT-minted accessToken.
+  // Vendor arm intercepts before the generic API_KEY fallthrough. UNLIKE the
+  // cvent/domo/zoominfo JIT-mint arms above, secretKey is INTENTIONALLY still
+  // forwarded — legacy-compat for the three existing typed yotpo components
+  // that mint their own bearer client-side (see yotpo.credentials.ts doc).
+  | { vendor: 'yotpo'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedYotpoApiKeyCredentials };
 
 /**
  * Auth-types this endpoint will serve. Any other auth-type results in a

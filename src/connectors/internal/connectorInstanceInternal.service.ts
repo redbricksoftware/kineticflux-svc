@@ -24,6 +24,7 @@ import { QuickbooksTokenService } from '../services/quickbooksToken.service.js';
 import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
+import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { SUPPORTED_AUTH_TYPES, type ResolvedConnectorCredentialsEnvelope } from './credentials/envelope.js';
 import { readMetadataString } from './credentials/helpers.js';
 import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
@@ -98,6 +99,7 @@ export class ConnectorInstanceInternalService {
     private readonly zoomToken: ZoomTokenService,
     private readonly xeroToken: XeroTokenService,
     private readonly zohoToken: ZohoTokenService,
+    private readonly yotpoToken: YotpoTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
     private readonly ssrfGuard: CredentialSsrfGuardService,
@@ -125,6 +127,7 @@ export class ConnectorInstanceInternalService {
       zoomToken,
       xeroToken,
       zohoToken,
+      yotpoToken,
     };
   }
 

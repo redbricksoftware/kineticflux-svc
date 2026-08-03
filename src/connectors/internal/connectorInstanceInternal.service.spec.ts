@@ -26,6 +26,7 @@ import { QuickbooksTokenService } from '../services/quickbooksToken.service.js';
 import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
+import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
@@ -307,6 +308,11 @@ function build(
   // ZohoTokenService.mintAndCache is exercised by the zoho-crm/books/desk API_KEY arms.
   const zohoMintFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-zoho-token', apiDomain: 'https://www.zohoapis.com' });
   const zohoToken = { mintAndCache: zohoMintFn } as unknown as ZohoTokenService;
+  // YotpoTokenService.mintToken is exercised by the yotpo API_KEY vendor arm
+  // (class-1 async-mint). Default mock returns a fresh token; the dedicated
+  // yotpo.credentials.spec.ts covers the materialiser's own logic in depth.
+  const yotpoMintFn = jest.fn().mockResolvedValue('fresh-yotpo-token');
+  const yotpoToken = { mintToken: yotpoMintFn } as unknown as YotpoTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
   // CONNSAVE-SSRF: the egress-time SSRF gate. Mocked at the service boundary so
@@ -341,6 +347,7 @@ function build(
     zoomToken,
     xeroToken,
     zohoToken,
+    yotpoToken,
     flowRunRead,
     ssrfGuard,
   );
@@ -365,6 +372,7 @@ function build(
     zoomRefreshFn,
     xeroRefreshFn,
     zohoMintFn,
+    yotpoMintFn,
   };
 }
 
@@ -2281,6 +2289,81 @@ describe('ConnectorInstanceInternalService', () => {
 
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
+  });
+
+  // ─── Yotpo — appKey (metadata) + secretKey (Vault) + JIT-minted accessToken
+  //     (class-1 async-mint, connector depth campaign). UNLIKE the cvent/domo/
+  //     zoominfo JIT-mint arms, secretKey is deliberately still forwarded —
+  //     legacy-compat for the three existing typed yotpo components. Full
+  //     materialiser-logic coverage lives in yotpo.credentials.spec.ts; this
+  //     block covers dispatch through the real service end-to-end. ───────────
+  describe('resolveCredentialsEnvelope (Yotpo — vendor-arm API_KEY intercept, class-1 async-mint)', () => {
+    function buildYotpoInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'yotpo-connector-id',
+        name: 'My Yotpo Store',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {
+          appKey: 'yotpo-app-key-123',
+        },
+        connector: connectorStub('yotpo', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('returns an API_KEY envelope with appKey (metadata) + secretKey (Vault, forwarded) + minted accessToken', async () => {
+      const instance = buildYotpoInstance();
+      const vaultValue = JSON.stringify({ secretKey: 'yotpo-secret-key-xyz' });
+      const { svc, yotpoMintFn } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe('API_KEY');
+      const creds = result.creds as { appKey: string; secretKey: string; accessToken: string };
+      expect(creds.appKey).toBe('yotpo-app-key-123');
+      expect(creds.secretKey).toBe('yotpo-secret-key-xyz');
+      expect(creds.accessToken).toBe('fresh-yotpo-token');
+      expect(yotpoMintFn).toHaveBeenCalledWith('yotpo-app-key-123', 'yotpo-secret-key-xyz');
+    });
+
+    it('does NOT fall through to the generic API_KEY arm — accessToken is present in creds', async () => {
+      // Without the vendor-arm intercept the generic arm would forward
+      // { appKey, secretKey } verbatim with no mint and no accessToken.
+      const instance = buildYotpoInstance();
+      const vaultValue = JSON.stringify({ secretKey: 'yotpo-secret-key-xyz' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect((result.creds as Record<string, unknown>)['accessToken']).toBe('fresh-yotpo-token');
+    });
+
+    it('throws BadRequestException when appKey is missing from metadata', async () => {
+      const instance = buildYotpoInstance({ metadata: {} });
+      const vaultValue = JSON.stringify({ secretKey: 'yotpo-secret-key-xyz' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when secretKey is missing from Vault', async () => {
+      const instance = buildYotpoInstance();
+      const vaultValue = JSON.stringify({});
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    // Mint-failure / timeout-classification coverage (never a silent envelope
+    // without accessToken; transient vs genuine-credential classification)
+    // lives in yotpo.credentials.spec.ts, which mocks deps.yotpoToken directly —
+    // this file's shared `build()` helper has no seam for overriding an
+    // individual token service's return value per-test.
   });
 
   // ─── D2: Copper — apiKey (Vault) + email (metadata) ─────────────────────────
