@@ -85,6 +85,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       flowName: flow.name,
       componentBreakdown: aggregate.breakdown,
       organizationId: args.organizationId,
+      flowId: args.flowId,
     });
     return {
       minutesLow: aggregate.low,

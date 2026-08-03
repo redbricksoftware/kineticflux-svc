@@ -1,7 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { AssistProviderENUM } from '@kineticflux/shared-dto';
+import { AssistProviderENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
+import type { LlmProvider, LlmUsage } from '../../assist/llm/types.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
 import { ProServiceLLMProvider, QuoteText, QuoteTextInput } from './pro-service-llm-provider.interface.js';
 
 const CANNED_FALLBACK: QuoteText = {
@@ -23,22 +25,39 @@ const SYSTEM_PROMPT =
 export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider {
   private readonly logger = new Logger(AssistConfigProServiceLLMProvider.name);
 
-  constructor(private readonly assistConfig: AssistConfigService) {}
+  constructor(
+    private readonly assistConfig: AssistConfigService,
+    private readonly usageRecorder: AssistUsageRecorder,
+  ) {}
+
+  /**
+   * Test seam — overridden by direct property assignment in unit tests, matching
+   * `CommunityTemplateLlmScreenService.buildProvider`. Without it a spec would
+   * have to reach the real factory, which resolves and pins the target host and
+   * so needs live DNS (the hermeticity bug fixed for AssistService at b26950a9).
+   */
+  protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> => buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) });
 
   async generateQuoteText(input: QuoteTextInput): Promise<QuoteText> {
     if (!input.organizationId) {
       this.logger.warn('generateQuoteText: no organizationId — returning canned fallback');
       return CANNED_FALLBACK;
     }
+    const organizationId = input.organizationId;
 
-    let resolved: { provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null };
+    // SVC-ARCH-023: `source` is retained (it used to be dropped here) because it
+    // IS the billing decision. This draft runs on whatever key `resolveForOrg`
+    // hands back, and for a platform-funded org that is the PLATFORM key — the
+    // same spend the panel and popover now meter. Dropping `source` is what let
+    // this call site burn platform tokens with no ledger row.
+    let resolved: { provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
     try {
-      const r = await this.assistConfig.resolveForOrg(input.organizationId);
+      const r = await this.assistConfig.resolveForOrg(organizationId);
       if (r.status !== 'OK') {
         this.logger.warn(`generateQuoteText: resolveForOrg status=${r.status} — returning canned fallback`);
         return CANNED_FALLBACK;
       }
-      resolved = { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null };
+      resolved = { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null, source: r.source };
     } catch (err) {
       this.logger.warn(`generateQuoteText: config resolution error — returning canned fallback: ${(err as Error).message}`);
       return CANNED_FALLBACK;
@@ -47,11 +66,22 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
     const breakdownText = input.componentBreakdown.map((c) => `- ${c.type}: ${c.minutesLow}-${c.minutesHigh} min`).join('\n');
     const userPrompt = `Flow: ${input.flowName}\nBreakdown:\n${breakdownText}`;
 
+    // Minted before the call and shared by everything below, so the meter keys on
+    // one value per unit of work. Not a durable row id — a preview persists
+    // nothing (the quote row is only written by submit()) — which is the same
+    // situation the popover is in, and it takes the same answer.
+    const requestId = uuidv7();
+
+    // Set the moment the provider returns: from then on the tokens are spent and
+    // owed to token-svc, whatever the draft turns out to be worth. Held outside
+    // the try so an unparseable reply — which returns CANNED_FALLBACK rather than
+    // throwing — cannot skip the meter.
+    let usage: LlmUsage | null = null;
     try {
       // Select the org's configured provider (Anthropic / OpenAI / Ollama) via the
       // shared factory, so an OpenAI-configured org drafts quotes on OpenAI. The
       // adapter applies prompt caching on non-Ollama providers (cacheable flag).
-      const provider = await buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
+      const provider = await this.buildProvider(resolved);
 
       const response = await provider.complete(
         {
@@ -66,11 +96,56 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
         // carries an SDK-level timeout as a second layer.)
         AbortSignal.timeout(QUOTE_LLM_TIMEOUT_MS),
       );
+      usage = response.usage;
 
       return this.parseAndValidate(response.text);
     } catch (err) {
       this.logger.warn(`generateQuoteText: LLM call failed — returning canned fallback: ${(err as Error).message}`);
       return CANNED_FALLBACK;
+    } finally {
+      // A throw out of `complete` leaves `usage` null and there is nothing to
+      // bill; every other exit burned real tokens and gets metered.
+      if (usage) await this.meterQuoteSpend({ organizationId, flowId: input.flowId, requestId, resolved }, usage);
+    }
+  }
+
+  /**
+   * Meter one quote draft's spend on token-svc.
+   *
+   * Guarded and never rethrown: this runs in the request's `finally`, so a throw
+   * here would replace the real outcome with a billing failure — and a quote
+   * preview must not fail because the meter is down. `recordAssistUsage` already
+   * promises not to throw; this exists so a regression in that promise degrades
+   * to an unbilled draft.
+   *
+   * No credit GATE accompanies this (unlike the panel turn and the popover, which
+   * both call `assertCreditsAvailable`). SVC-ARCH-023 is an *attribution* finding
+   * — gating a quote preview on credits would refuse work that is allowed today,
+   * which is a product decision, not a gap closure. Flagged for a ruling.
+   */
+  private async meterQuoteSpend(ctx: { organizationId: string; flowId?: string; requestId: string; resolved: { provider: AssistProviderENUM; modelId: string; source: 'user' | 'org' | 'platform' } }, usage: LlmUsage): Promise<void> {
+    // A provider that reported nothing has nothing to bill; a zero-token event is
+    // ledger noise.
+    if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
+    try {
+      await this.usageRecorder.recordAssistUsage({
+        organizationId: ctx.organizationId,
+        eventName: 'pro_service_quote',
+        idempotencyKey: ctx.requestId,
+        source: ctx.resolved.source,
+        provider: ctx.resolved.provider,
+        modelId: ctx.resolved.modelId,
+        usage: {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheCreationTokens: usage.cacheCreationTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+        },
+        occurredAt: new Date(),
+        metadata: ctx.flowId ? { flowId: ctx.flowId } : {},
+      });
+    } catch (e) {
+      this.logger.warn(`pro-service-quote usage metering threw for request=${ctx.requestId}: ${(e as Error).message} — the quote stands, the spend is unbilled`);
     }
   }
 

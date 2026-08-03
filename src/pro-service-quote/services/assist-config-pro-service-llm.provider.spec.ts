@@ -1,0 +1,155 @@
+/**
+ * SVC-ARCH-023: the pro-service quote draft was the last svc call site that
+ * spent tokens on an org's resolved Assist config and posted nothing to
+ * token-svc. These pin the metering contract it now honours.
+ */
+import { AssistProviderENUM } from '@kineticflux/shared-dto';
+import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import type { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
+import type { LlmProvider, LlmUsage } from '../../assist/llm/types.js';
+import { AssistConfigProServiceLLMProvider } from './assist-config-pro-service-llm.provider.js';
+import type { QuoteTextInput } from './pro-service-llm-provider.interface.js';
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001';
+const FLOW_ID = '00000000-0000-4000-8000-000000000002';
+
+const GOOD_JSON = JSON.stringify({
+  headlineSummary: 'A quote.',
+  narrative: 'Para one.\n\nPara two.\n\nPara three.',
+  conversationSummary: null,
+});
+
+function usage(over: Partial<LlmUsage> = {}): LlmUsage {
+  return { inputTokens: 900, outputTokens: 120, cacheReadTokens: 64, cacheCreationTokens: 32, reasoningTokens: 0, ...over };
+}
+
+function input(over: Partial<QuoteTextInput> = {}): QuoteTextInput {
+  return {
+    flowName: 'Nightly sync',
+    componentBreakdown: [{ type: 'HttpRequest', minutesLow: 10, minutesHigh: 20 }],
+    organizationId: ORG_ID,
+    flowId: FLOW_ID,
+    ...over,
+  };
+}
+
+/**
+ * Subclass rather than a cast: `buildProvider` is protected, and overriding it
+ * here is what keeps the spec hermetic — the real factory resolves and pins the
+ * target host, so touching it would need live DNS.
+ */
+class TestProvider extends AssistConfigProServiceLLMProvider {
+  setLlm(llm: LlmProvider | Error): void {
+    this.buildProvider = (): Promise<LlmProvider> => (llm instanceof Error ? Promise.reject(llm) : Promise.resolve(llm));
+  }
+}
+
+describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023)', () => {
+  let recordAssistUsage: jest.Mock;
+  let recorder: AssistUsageRecorder;
+  let resolveForOrg: jest.Mock;
+  let assistConfig: AssistConfigService;
+  let complete: jest.Mock;
+  let svc: TestProvider;
+
+  function resolvedOk(source: 'user' | 'org' | 'platform'): void {
+    resolveForOrg.mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-test', baseUrl: null, source });
+  }
+
+  function firstPost(): Record<string, unknown> {
+    return (recordAssistUsage.mock.calls as unknown[][])[0][0] as Record<string, unknown>;
+  }
+
+  beforeEach(() => {
+    recordAssistUsage = jest.fn().mockResolvedValue('posted');
+    recorder = { recordAssistUsage } as unknown as AssistUsageRecorder;
+    resolveForOrg = jest.fn();
+    assistConfig = { resolveForOrg } as unknown as AssistConfigService;
+    complete = jest.fn().mockResolvedValue({ text: GOOD_JSON, usage: usage(), toolCalls: [] });
+    svc = new TestProvider(assistConfig, recorder);
+    svc.setLlm({ complete, streamTurn: jest.fn() });
+    jest.spyOn(svc['logger'], 'warn').mockImplementation(() => undefined);
+  });
+
+  it('meters an org-BYO draft as BYO, keyed once per request, with all four counters', async () => {
+    resolvedOk('org');
+
+    const out = await svc.generateQuoteText(input());
+
+    expect(out.headlineSummary).toBe('A quote.');
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(firstPost()).toMatchObject({
+      organizationId: ORG_ID,
+      eventName: 'pro_service_quote',
+      source: 'org',
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-sonnet-4-6',
+      usage: { inputTokens: 900, outputTokens: 120, cacheCreationTokens: 32, cacheReadTokens: 64 },
+      metadata: { flowId: FLOW_ID },
+    });
+    // The whole point of the finding: the funding source reaches the recorder.
+    // A key that is absent/undefined would silently bill as BYO.
+    expect(firstPost().idempotencyKey).toEqual(expect.any(String));
+  });
+
+  it('meters a platform-funded draft with source=platform — the spend the finding said left no trace', async () => {
+    resolvedOk('platform');
+
+    await svc.generateQuoteText(input());
+
+    expect(firstPost()).toMatchObject({ source: 'platform', eventName: 'pro_service_quote' });
+  });
+
+  it('still meters when the reply is unparseable — the tokens burned either way', async () => {
+    resolvedOk('platform');
+    complete.mockResolvedValue({ text: 'not json at all', usage: usage(), toolCalls: [] });
+
+    const out = await svc.generateQuoteText(input());
+
+    expect(out.narrative).toContain('placeholder');
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('does NOT meter when the provider throws — nothing was spent', async () => {
+    resolvedOk('platform');
+    complete.mockRejectedValue(new Error('provider exploded'));
+
+    const out = await svc.generateQuoteText(input());
+
+    expect(out).toMatchObject({ headlineSummary: 'Pro-service estimate (preview).' });
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('does NOT meter a zero-token reply — a zero-token event is ledger noise', async () => {
+    resolvedOk('org');
+    complete.mockResolvedValue({ text: GOOD_JSON, usage: usage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }), toolCalls: [] });
+
+    await svc.generateQuoteText(input());
+
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('does NOT meter when config resolution never yields a key', async () => {
+    resolveForOrg.mockResolvedValue({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' });
+
+    await svc.generateQuoteText(input());
+
+    expect(complete).not.toHaveBeenCalled();
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('returns the quote even when metering rejects — billing must never break a preview', async () => {
+    resolvedOk('platform');
+    recordAssistUsage.mockRejectedValue(new Error('token-svc exploded'));
+
+    await expect(svc.generateQuoteText(input())).resolves.toMatchObject({ headlineSummary: 'A quote.' });
+  });
+
+  it('omits flowId metadata when the caller did not supply one', async () => {
+    resolvedOk('org');
+
+    await svc.generateQuoteText(input({ flowId: undefined }));
+
+    expect(firstPost().metadata).toEqual({});
+  });
+});

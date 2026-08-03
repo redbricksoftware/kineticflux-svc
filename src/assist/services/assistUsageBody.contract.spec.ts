@@ -100,4 +100,14 @@ describe('svc → token-svc assist usage body ⟷ PostAdminUsageWithHoldsDTO con
   it.each(['user', 'org'] as const)('maps source=%s → BYO (recorded, credits waived by token-svc)', (source) => {
     expect(buildAssistUsageBody(input({ source })).providerSource).toBe('BYO');
   });
+
+  // Every call site's label rides the same `name` field, which token-svc validates
+  // as @IsNotEmpty @IsString @MaxLength(200). A label that failed validation would
+  // 400 the whole post and silently drop that site's spend, so each one is pinned
+  // against the real DTO rather than assumed safe because it "looks like a string".
+  it.each(['assist_turn', 'assist_title', 'component_assist', 'pro_service_quote'] as const)('event name %s validates on the wire', (eventName) => {
+    const body = buildAssistUsageBody(input({ eventName }));
+    expect(body.name).toBe(eventName);
+    expect(validateSync(plainToInstance(PostAdminUsageWithHoldsDTO, body), VALIDATION_OPTS)).toHaveLength(0);
+  });
 });

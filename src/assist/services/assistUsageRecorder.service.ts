@@ -18,7 +18,14 @@ export type AssistUsageEventName =
   /** Org-conversation title generation (one short `complete` call per lazily-created conversation). */
   | 'assist_title'
   /** The per-component config-proposal popover (`component-assist`). */
-  | 'component_assist';
+  | 'component_assist'
+  /**
+   * The pro-service quote draft (`pro-service-quote`). Not an Assist *surface* —
+   * the user never sees an assistant — but it drafts on the org's resolved Assist
+   * config, so a platform-funded org spends the platform key here exactly as it
+   * does on a panel turn, and the spend belongs on the same ledger.
+   */
+  | 'pro_service_quote';
 
 export interface AssistUsageInput {
   organizationId: string;
