@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPi
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiConflictResponse,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -14,7 +15,7 @@ import {
   ApiUnauthorizedResponse,
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
-import { CreateFlowDTO, Flow, FlowRowDTO, PermissionENUM, UpdateFlowDTO, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowRowDTO, FlowVersionConflictDTO, PermissionENUM, UpdateFlowDTO, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -101,6 +102,12 @@ export class FlowController {
   @ApiOkResponse({ type: FlowWithTriggerSecretsDTO, description: 'The updated flow. `triggerSecrets` is omitted when no new webhook trigger vertices were introduced by this save.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
+  @ApiConflictResponse({
+    description:
+      'Two distinct conflicts, discriminated by the `code` field. `FLOW_LOCKED` — another user holds the advisory edit lock; body carries `lockedByUserId`/`lockedAt`. ' +
+      '`FLOW_VERSION_STALE` — the `expectedVersionId` sent with a graph patch no longer matches the server, i.e. someone else saved in between; body is FlowVersionConflictDTO, whose `currentVersionId` is both the version to display and the token to re-send in order to overwrite. Only raised when `data` is present and a token was supplied.',
+    type: FlowVersionConflictDTO,
+  })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async patch(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: UpdateFlowDTO, @CurrentUser() user: RequestUser): Promise<FlowWithTriggerSecretsDTO> {
     const { flow, triggerSecrets } = await this.flowService.update(organizationId, flowId, body, user.sub);

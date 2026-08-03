@@ -523,6 +523,174 @@ describe('FlowService.update with data patch', () => {
   });
 });
 
+// ─── FlowService.update — optimistic concurrency (W9.4 / WEB-BUG-004) ────────
+
+/**
+ * Overrides em.findOne so a FlowVersion lookup resolves to `version` while the
+ * Flow lookup still resolves to `flow`. The shared makeDataSource mock returns
+ * the same savedEntity for every findOne, which is fine for the existing suites
+ * but useless here — the whole point is asserting the conflict payload built
+ * FROM the version row.
+ */
+function withVersionLookup(em: MockEntityManager, flow: Flow, version: FlowVersion): void {
+  (em.findOne as jest.Mock).mockImplementation((cls: unknown) => Promise.resolve(cls === FlowVersion ? version : flow));
+}
+
+/**
+ * Awaits a call expected to reject with ConflictException and returns it, typed.
+ * Fails loudly if the call RESOLVES — otherwise a regression that stops throwing
+ * would surface as a confusing "cannot read getResponse of undefined" instead of
+ * "this no longer rejects".
+ */
+async function conflictFrom(call: Promise<unknown>): Promise<ConflictException> {
+  try {
+    await call;
+  } catch (e) {
+    return e as ConflictException;
+  }
+  throw new Error('expected the update to reject with ConflictException, but it resolved');
+}
+
+describe('FlowService.update — expectedVersionId optimistic lock', () => {
+  it('throws 409 FLOW_VERSION_STALE when the token does not match the current draft', async () => {
+    const flow = buildFlow();
+    const { sut, em, flowVersionService } = build(flow);
+    withVersionLookup(em, flow, buildVersion({ versionNumber: 7, createdByUserId: OTHER_USER }));
+
+    await expect(sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR)).rejects.toBeInstanceOf(ConflictException);
+
+    // The rejected save must not have written anything.
+    expect(flowVersionService.createNewVersion).not.toHaveBeenCalled();
+  });
+
+  it('the 409 payload carries what the client needs to reconcile without a second call', async () => {
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+    const createdDate = new Date('2026-08-03T12:00:00.000Z');
+    withVersionLookup(em, flow, buildVersion({ versionNumber: 7, createdByUserId: OTHER_USER, standardFields: { createdDate } } as Partial<FlowVersion>));
+
+    const err = await conflictFrom(sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR));
+
+    // currentVersionId is load-bearing twice over: it identifies the version to
+    // show the user AND is the token they re-send to overwrite.
+    expect(err.getResponse()).toMatchObject({
+      code: 'FLOW_VERSION_STALE',
+      currentVersionId: DRAFT_VERSION_ID,
+      currentVersionNumber: 7,
+      updatedByUserId: OTHER_USER,
+      updatedAt: createdDate,
+    });
+  });
+
+  it('uses FLOW_VERSION_STALE, never FLOW_VERSION_CONFLICT', async () => {
+    // FLOW_VERSION_CONFLICT is already thrown by FlowVersionService.createNewVersion()
+    // for a (flowId, versionNumber) unique-violation — an unrelated retryable
+    // condition. If these ever collide the editor pops a concurrent-editor dialog
+    // for a version-number collision.
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+    withVersionLookup(em, flow, buildVersion());
+
+    const err = await conflictFrom(sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR));
+
+    expect((err.getResponse() as { code: string }).code).toBe('FLOW_VERSION_STALE');
+  });
+
+  it('NEGATIVE CONTROL: a save carrying the CORRECT token still succeeds', async () => {
+    const flow = buildFlow();
+    const { sut, flowVersionService } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: DRAFT_VERSION_ID }, ACTOR);
+
+    expect(flowVersionService.createNewVersion).toHaveBeenCalled();
+  });
+
+  it('falls back to publishedVersionId when the flow has no draft', async () => {
+    // Matches resolveFlowGraph's precedence in the editor: a flow rendering its
+    // published graph must be able to save using the published id as its token.
+    const flow = buildFlow({ draftVersionId: null });
+    const { sut, flowVersionService } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR);
+
+    expect(flowVersionService.createNewVersion).toHaveBeenCalled();
+  });
+
+  it('skips the check when no token is supplied (Assist / programmatic path)', async () => {
+    // FlowService.updateData()'s callers hold a working graph across a conversation
+    // and have no token. Absent must mean "no check", not "reject".
+    const flow = buildFlow();
+    const { sut, flowVersionService } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
+
+    expect(flowVersionService.createNewVersion).toHaveBeenCalled();
+  });
+
+  it('skips the check when the flow has no version pointers at all', async () => {
+    const flow = buildFlow({ draftVersionId: null, publishedVersionId: null });
+    const { sut, flowVersionService } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR);
+
+    expect(flowVersionService.createNewVersion).toHaveBeenCalled();
+  });
+
+  it('a SCALAR-only patch with a stale token still succeeds', async () => {
+    // The check is gated on patch.data — renames and settings edits never create a
+    // version and must not be rejected for a stale GRAPH token.
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'Renamed', expectedVersionId: PUB_VERSION_ID }, ACTOR);
+
+    expect(em.save).toHaveBeenCalled();
+  });
+
+  it('reports FLOW_LOCKED, not FLOW_VERSION_STALE, when both conditions hold', async () => {
+    // Ordering: the lock is the stronger, more actionable signal. Telling a user
+    // their token is stale when the real problem is that someone holds the lock
+    // sends them to the wrong remedy.
+    const flow = buildFlow({ isLocked: true, lockedByUserId: OTHER_USER, lockedAt: new Date() });
+    const { sut } = build(flow);
+
+    const err = await conflictFrom(sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR));
+
+    expect((err.getResponse() as { code: string }).code).toBe('FLOW_LOCKED');
+  });
+
+  it('rejects a stale token BEFORE validating the graph', async () => {
+    // No point spending graph validation on a save we are about to reject.
+    const flow = buildFlow();
+    const { sut, em, validator } = build(flow);
+    withVersionLookup(em, flow, buildVersion());
+
+    await expect(sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH, expectedVersionId: PUB_VERSION_ID }, ACTOR)).rejects.toBeInstanceOf(ConflictException);
+
+    expect(validator.validateStructure).not.toHaveBeenCalled();
+  });
+
+  it('costs no extra query on the happy path', async () => {
+    // The comparison reads draftVersionId off the flow row we already hold under
+    // FOR UPDATE; only the throw path enriches the payload. Guards against a
+    // refactor that hoists the version lookup and taxes every save.
+    //
+    // Calibrated against the no-token save rather than a hardcoded count, so the
+    // test keeps meaning if update()'s other version lookups change.
+    const countVersionLookups = async (patch: Parameters<typeof sut.update>[2]): Promise<number> => {
+      const { sut: s, em } = build(buildFlow());
+      await s.update(ORG, FLOW_ID, patch, ACTOR);
+      return (em.findOne as jest.Mock).mock.calls.filter(([cls]) => cls === FlowVersion).length;
+    };
+    const { sut } = build(buildFlow());
+
+    const withoutToken = await countVersionLookups({ data: EMPTY_GRAPH });
+    const withToken = await countVersionLookups({ data: EMPTY_GRAPH, expectedVersionId: DRAFT_VERSION_ID });
+
+    expect(withToken).toBe(withoutToken);
+  });
+});
+
 // ─── FlowService.update (scalar only) ────────────────────────────────────────
 
 describe('FlowService.update scalar-only patch', () => {

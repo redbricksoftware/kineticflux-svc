@@ -485,12 +485,46 @@ export class FlowService {
           });
         }
 
+        // W9.4 / WEB-BUG-004 — optimistic concurrency. The token is the version the
+        // client last observed: draftVersionId, falling back to publishedVersionId,
+        // the same precedence the editor uses to decide which graph to render. This
+        // is safe to compare here because we hold a pessimistic_write lock on the flow
+        // row, so a concurrent PATCH is serialized behind us and reads the pointer we
+        // are about to move.
+        //
+        // Gated on `patch.data !== undefined` (we are inside that branch): only a graph
+        // save is the read-modify-write that can silently clobber another editor. Scalar
+        // patches take the `else` branch below, never create a version, and so must never
+        // be rejected for a stale graph token.
+        //
+        // An ABSENT token skips the check — the programmatic callers of updateData()
+        // (Assist publish-flow tool, assist-undo, assist.service) hold a working graph
+        // across a conversation and have none to send. Team-lead ruling 2026-08-03.
+        const currentVersionId = flow.draftVersionId ?? flow.publishedVersionId;
+        if (patch.expectedVersionId !== undefined && currentVersionId !== null && patch.expectedVersionId !== currentVersionId) {
+          // Enrich the payload only on the throw path: the comparison itself needs
+          // nothing but the flow row we already hold, so a successful save — and a
+          // save that fails validation below — costs no extra query.
+          const conflictingVersion = await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } });
+          // NOT 'FLOW_VERSION_CONFLICT' — FlowVersionService.createNewVersion() already
+          // throws that for a (flowId, versionNumber) unique-violation, which is an
+          // unrelated retryable condition. Reusing it would make the editor surface a
+          // concurrent-editor dialog for a version-number collision.
+          throw new ConflictException({
+            code: 'FLOW_VERSION_STALE',
+            currentVersionId,
+            currentVersionNumber: conflictingVersion?.versionNumber ?? null,
+            updatedByUserId: conflictingVersion?.createdByUserId ?? null,
+            updatedAt: conflictingVersion?.standardFields?.createdDate ?? null,
+          });
+        }
+
         await this.validateGraphStructure(patch.data, organizationId, em);
 
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
         // would fail. Order: actor → lock holder → existing version's author.
-        const fallbackVersionId = flow.draftVersionId ?? flow.publishedVersionId;
+        const fallbackVersionId = currentVersionId;
         // SECURITY (audit 2026-05-21 svc-Vuln-2): scope FlowVersion lookup by organizationId.
         // FlowVersion is not in TENANT_SCOPED_TABLES, so installMissingOrgFilterGuard does not
         // catch a missing predicate here. Same anti-pattern the org-filter-guard memo flags.
