@@ -22,7 +22,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { cronNext, validateScheduleFloor } from './scheduleCron.util.js';
-import { CONNECTOR_MANAGED_SIGNATURE_KEYS, CONNECTOR_WEBHOOK_TRIGGER_INDEX, SIGNING_SECRET_SUPPLIED_KEY, buildConnectorWebhookSignatureConfig, isVendorMintedConfig } from './connectorWebhookTriggers.js';
+import { CONNECTOR_MANAGED_SIGNATURE_KEYS, CONNECTOR_WEBHOOK_TRIGGER_INDEX, SIGNING_SECRET_SUPPLIED_KEY, buildConnectorWebhookSignatureConfig, isVendorMintedConfig, resolveConnectorManagedValue } from './connectorWebhookTriggers.js';
 
 const SECRET_BYTES = 32;
 
@@ -678,7 +678,11 @@ export class TriggerCrudService {
     const rejected = CONNECTOR_MANAGED_SIGNATURE_KEYS.filter((key) => {
       if (patch[key] === undefined) return false; // not supplied
       if (!authoritative) return true; // no authority → refuse every signature edit
-      return patch[key] !== authoritative[key]; // an actual change, not an echo
+      // `resolveConnectorManagedValue`, not a bare table lookup: a vendor the
+      // table is silent about inherits the PLATFORM default (ADP's 300s
+      // replayWindowSeconds), which every provisioned row actually carries. A
+      // bare lookup would reject a client echoing that value back.
+      return patch[key] !== resolveConnectorManagedValue(authoritative, key); // an actual change, not an echo
     });
 
     if (rejected.length > 0) {

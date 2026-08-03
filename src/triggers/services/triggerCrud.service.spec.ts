@@ -427,6 +427,15 @@ describe('TriggerCrudService', () => {
         expect(result.config['signatureStrategy']).toBe(SignatureStrategyENUM.API_KEY);
       });
 
+      it('resolves an unstated key to the PLATFORM default — echoing 300s on a vendor the table is silent about is not a change', async () => {
+        // ADP declares no replayWindowSeconds, so the authoritative value is the
+        // platform default that every provisioned row actually carries. A bare
+        // table lookup would have rejected this legitimate echo.
+        triggers.findOne.mockResolvedValue(connectorRow());
+
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { replayWindowSeconds: DEFAULT_WEBHOOK_TRIGGER_CONFIG.replayWindowSeconds } }, ACTOR_ID)).resolves.toBeDefined();
+      });
+
       it('fails CLOSED for a componentId the current runner pin no longer carries (no authority to compare against)', async () => {
         triggers.findOne.mockResolvedValue(connectorRow({ componentId: 'retired.retired_trigger' }));
 

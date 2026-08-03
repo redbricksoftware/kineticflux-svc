@@ -1,4 +1,4 @@
-import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 
 /**
@@ -432,11 +432,16 @@ export const CONNECTOR_MANAGED_SIGNATURE_KEYS = ['signatureStrategy', 'signature
 /**
  * The authoritative signature slice for one connector trigger.
  *
- * A key that is ABSENT from the returned object means "must be absent from the
- * stored config" (it takes the platform default) — the reconcile deletes it if
- * present. That keeps a platform-default trigger's persisted config
- * byte-identical to what it produced before `replayWindowSeconds` /
- * `secretProvenance` existed.
+ * A key ABSENT from the returned object means "this vendor does not override
+ * the platform default" — NOT "the key must be absent from the stored config".
+ * Resolve it with {@link resolveConnectorManagedValue} before comparing:
+ * `createForVertex` spreads `DEFAULT_WEBHOOK_TRIGGER_CONFIG` into every
+ * persisted config, so `replayWindowSeconds: 300` legitimately sits on every
+ * connector row even though no table entry declares it.
+ *
+ * Omitting keys here (rather than restating the defaults) is what keeps a
+ * platform-default trigger's provisioning config byte-identical to what it
+ * produced before `replayWindowSeconds` / `secretProvenance` existed.
  */
 export function buildConnectorWebhookSignatureConfig(spec: ConnectorWebhookTriggerSpec): Record<string, unknown> {
   return {
@@ -450,6 +455,25 @@ export function buildConnectorWebhookSignatureConfig(spec: ConnectorWebhookTrigg
     // Same rule: PLATFORM_MINTED is the default and is left implicit.
     ...(spec.signature.secretProvenance === SecretProvenanceENUM.VENDOR_MINTED ? { [SECRET_PROVENANCE_KEY]: SecretProvenanceENUM.VENDOR_MINTED } : {}),
   };
+}
+
+/**
+ * The value a connector-managed key must hold on a provisioned trigger.
+ *
+ * Three-way resolution, and getting it wrong in either direction is a real bug:
+ *  1. the table declares it        → that value wins;
+ *  2. the table is silent but the platform has a default for the key
+ *     (`replayWindowSeconds`, which `createForVertex` spreads onto every row)
+ *     → the platform default is the authoritative value, NOT "absent";
+ *  3. neither declares it (`secretProvenance` on a platform-minted vendor)
+ *     → `undefined`, meaning the key must genuinely be absent.
+ *
+ * Shared by the MED-2 patch guard and the MED-4 reconcile so the two can never
+ * disagree about what "in sync with the table" means.
+ */
+export function resolveConnectorManagedValue(desiredSignature: Record<string, unknown>, key: string): unknown {
+  if (key in desiredSignature) return desiredSignature[key];
+  return (DEFAULT_WEBHOOK_TRIGGER_CONFIG as unknown as Record<string, unknown>)[key];
 }
 
 /**

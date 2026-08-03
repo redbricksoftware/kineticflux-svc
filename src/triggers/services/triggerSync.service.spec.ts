@@ -439,6 +439,161 @@ describe('TriggerSyncService', () => {
     });
   });
 
+  // ─── MED-4: override-table drift reaches already-provisioned rows ────────
+
+  describe('connector signature reconcile on rebuild (MED-4)', () => {
+    /**
+     * `buildConnectorWebhookExtraConfig` used to run only on row CREATION, so a
+     * corrected override entry never reached a trigger provisioned before the
+     * correction — a shipped signature-verification bug could not be remediated
+     * by a code fix alone. This is also what made MED-2's `NONE` downgrade
+     * permanent.
+     */
+    function seedConnectorRow(vertexId: string, componentId: string, configOverrides: Record<string, unknown>): Trigger {
+      const row = makeRow({
+        vertexId,
+        config: {
+          ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+          vendor: 'adp',
+          componentId,
+          eventTypes: ['New Hire'],
+          ...configOverrides,
+        },
+      });
+      existingRows.push(row);
+      return row;
+    }
+
+    it('restores a strategy that drifted away from the table (undoes the MED-2 downgrade on next save)', async () => {
+      const row = seedConnectorRow('adp1', 'adp.adp_trigger', { signatureStrategy: SignatureStrategyENUM.NONE, signatureHeader: 'X-Adp-Signature', timestampHeader: null });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]), ACTOR_ID);
+
+      expect(emMock.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'adp1' }));
+      expect(row.config['signatureStrategy']).toBe(SignatureStrategyENUM.ADP_SHARED_SECRET);
+    });
+
+    it('corrects a stale signatureHeader / timestampHeader', async () => {
+      const row = seedConnectorRow('adp1', 'adp.adp_trigger', { signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET, signatureHeader: 'X-Wrong-Header', timestampHeader: 'X-Unsigned-Ts' });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]), ACTOR_ID);
+
+      expect(row.config['signatureHeader']).toBe('X-Adp-Signature');
+      expect(row.config['timestampHeader']).toBeNull();
+    });
+
+    it('applies a newly-declared secretProvenance to a row provisioned before HIGH-1 landed', async () => {
+      // This is the migration path: no data migration, no schema change — the
+      // next flow save carries the corrected table entry onto the row.
+      const row = seedConnectorRow('st1', 'stripe.stripe_events_trigger', {
+        signatureStrategy: SignatureStrategyENUM.STRIPE_V1,
+        signatureHeader: 'Stripe-Signature',
+        timestampHeader: null,
+        vendor: 'stripe',
+      });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'st1', componentId: 'stripe.stripe_events_trigger' }]), ACTOR_ID);
+
+      expect(row.config['secretProvenance']).toBe('VENDOR_MINTED');
+    });
+
+    it('NEVER rotates or clears the stored secret ref — a working trigger must not break', async () => {
+      const row = seedConnectorRow('st1', 'stripe.stripe_events_trigger', {
+        signatureStrategy: SignatureStrategyENUM.NONE,
+        vendor: 'stripe',
+        signingSecretSupplied: true,
+      });
+      row.signingSecretRefId = 'sref-vendor-supplied';
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'st1', componentId: 'stripe.stripe_events_trigger' }]), ACTOR_ID);
+
+      expect(row.signingSecretRefId).toBe('sref-vendor-supplied');
+      // The supplied-marker is NOT a table-owned key, so the reconcile leaves it
+      // alone — the trigger keeps verifying with the vendor's secret.
+      expect(row.config['signingSecretSupplied']).toBe(true);
+      expect(crud.createForVertex).not.toHaveBeenCalled();
+    });
+
+    it('NEVER clobbers user-authored eventTypes', async () => {
+      const row = seedConnectorRow('adp1', 'adp.adp_trigger', { signatureStrategy: SignatureStrategyENUM.NONE });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]), ACTOR_ID);
+
+      expect(row.config['eventTypes']).toEqual(['New Hire']);
+    });
+
+    it('resets a widened replay window to the PLATFORM DEFAULT for a vendor the table is silent about', async () => {
+      // ADP declares no window, so the authoritative value is the platform
+      // default (300) — the value `createForVertex` actually persists. Deleting
+      // the key instead would be wrong; leaving 86400 would silently widen the
+      // window against the table's intent.
+      const row = seedConnectorRow('adp1', 'adp.adp_trigger', {
+        signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET,
+        signatureHeader: 'X-Adp-Signature',
+        timestampHeader: null,
+        replayWindowSeconds: 86400,
+      });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]), ACTOR_ID);
+
+      expect(row.config['replayWindowSeconds']).toBe(DEFAULT_WEBHOOK_TRIGGER_CONFIG.replayWindowSeconds);
+    });
+
+    it('DELETES a key neither the table nor the platform declares (provenance flipped back to platform-minted)', async () => {
+      // The only genuinely must-be-absent managed key. A row carrying a stale
+      // VENDOR_MINTED tag for a vendor no longer classified that way would keep
+      // failing closed forever if the reconcile could not remove it.
+      const row = seedConnectorRow('adp1', 'adp.adp_trigger', {
+        signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET,
+        signatureHeader: 'X-Adp-Signature',
+        timestampHeader: null,
+        secretProvenance: 'VENDOR_MINTED',
+      });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]), ACTOR_ID);
+
+      expect(Object.keys(row.config)).not.toContain('secretProvenance');
+    });
+
+    it('writes a vendor-specific replay window onto a row that predates it (Calendly 180s)', async () => {
+      const row = seedConnectorRow('cal1', 'calendly.calendly_events_trigger', {
+        signatureStrategy: SignatureStrategyENUM.CALENDLY_V1,
+        signatureHeader: 'Calendly-Webhook-Signature',
+        timestampHeader: null,
+        vendor: 'calendly',
+      });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'cal1', componentId: 'calendly.calendly_events_trigger' }]), ACTOR_ID);
+
+      expect(row.config['replayWindowSeconds']).toBe(180);
+    });
+
+    it('NEGATIVE CONTROL — an in-sync row is not re-saved (the reconcile is drift-only, not a write amplifier)', async () => {
+      seedConnectorRow('adp1', 'adp.adp_trigger', {
+        signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET,
+        signatureHeader: 'X-Adp-Signature',
+        timestampHeader: null,
+        vendor: 'adp',
+      });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]), ACTOR_ID);
+
+      expect(emMock.save).not.toHaveBeenCalled();
+    });
+
+    it('reconcile survives a full provision → drift → re-save cycle', async () => {
+      const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      // Simulate the MED-2 PATCH landing on the provisioned row.
+      const provisioned = existingRows.find((r) => r.vertexId === 'adp1')!;
+      provisioned.config = { ...provisioned.config, signatureStrategy: SignatureStrategyENUM.NONE };
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+      expect(provisioned.config['signatureStrategy']).toBe(SignatureStrategyENUM.ADP_SHARED_SECRET);
+    });
+  });
+
   // ─── Slack trigger provisioning (behaviour pin for the manifest-driven refactor)
 
   describe('slack_events_trigger connector webhook provisioning', () => {

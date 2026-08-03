@@ -4,7 +4,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, Organization, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
-import { CONNECTOR_WEBHOOK_TRIGGER_INDEX, buildConnectorWebhookExtraConfig } from './connectorWebhookTriggers.js';
+import { CONNECTOR_MANAGED_SIGNATURE_KEYS, CONNECTOR_WEBHOOK_TRIGGER_INDEX, buildConnectorWebhookExtraConfig, buildConnectorWebhookSignatureConfig, resolveConnectorManagedValue } from './connectorWebhookTriggers.js';
 
 const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
 const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';
@@ -105,7 +105,7 @@ export class TriggerSyncService {
     // Insert a new Trigger row if missing. Connector triggers are always
     // signature-required. The signingSecretRefId is set by createForVertex.
     // The trigger config carries connector-specific fields (e.g. eventTypes).
-    for (const { vertexId, componentId, extraConfig } of connectorWebhookVertices) {
+    for (const { vertexId, componentId, extraConfig, desiredSignature } of connectorWebhookVertices) {
       const existing = existingByVertex.get(vertexId);
       if (!existing) {
         // Always use HMAC_SHA256 strategy for connector webhook triggers.
@@ -123,9 +123,54 @@ export class TriggerSyncService {
         if (signingSecret) entry.signingSecret = signingSecret;
         if (pollingSecret) entry.pollingSecret = pollingSecret;
         result.push(entry);
+        continue;
       }
-      // Existing connector trigger rows are left intact (no auto-reconcile of
-      // eventTypes — those are changed via a dedicated update path).
+
+      // MED-4: reconcile the SIGNATURE slice from the override table.
+      //
+      // `buildConnectorWebhookExtraConfig` used to run only on row creation, so
+      // a corrected override entry — wrong header name, wrong strategy, a
+      // tightened replayWindowSeconds, a newly-declared secretProvenance — never
+      // reached rows provisioned before the correction. A shipped
+      // signature-verification bug could not be remediated by a code fix alone.
+      // This also un-sticks the MED-2 downgrade: the strategy is restored on the
+      // next flow save, mirroring what the generic arm above already does.
+      //
+      // What is NOT reconciled, deliberately:
+      //  - `signingSecretRefId` and `signingSecretSupplied` — rewriting either
+      //    would rotate or invalidate the secret of a WORKING trigger. A row
+      //    whose provenance flips to VENDOR_MINTED therefore keeps its stale
+      //    ref and simply reads as "awaiting", which ingress fails closed on.
+      //  - `eventTypes` / `eventType` — user-authored filters with their own
+      //    update path; clobbering them here would silently widen a filter.
+      const currentCfg = existing.config ?? {};
+      const nextCfg: Record<string, unknown> = { ...currentCfg };
+      let signatureDrifted = false;
+      for (const key of CONNECTOR_MANAGED_SIGNATURE_KEYS) {
+        const desired = resolveConnectorManagedValue(desiredSignature, key);
+        if (desired === undefined) {
+          // Neither the table nor the platform declares this key, so it must
+          // genuinely be absent — `secretProvenance` on a platform-minted
+          // vendor is the only case today.
+          if (currentCfg[key] !== undefined) {
+            delete nextCfg[key];
+            signatureDrifted = true;
+          }
+        } else if (currentCfg[key] !== desired) {
+          nextCfg[key] = desired;
+          signatureDrifted = true;
+        }
+      }
+      if (signatureDrifted) {
+        this.logger.log('Reconciled connector trigger signature config from the override table', {
+          trigger_id: existing.triggerId,
+          flow_id: flowId,
+          org_id: organizationId,
+          component_id: componentId,
+        });
+        existing.config = nextCfg;
+        await em.save(Trigger, existing);
+      }
     }
 
     // For each generic schedule_trigger vertex: insert a new row if missing, or
@@ -272,8 +317,9 @@ export class TriggerSyncService {
     vertexId: string;
     componentId: string;
     extraConfig: Record<string, unknown>;
+    desiredSignature: Record<string, unknown>;
   }> {
-    const vertices: Array<{ vertexId: string; componentId: string; extraConfig: Record<string, unknown> }> = [];
+    const vertices: Array<{ vertexId: string; componentId: string; extraConfig: Record<string, unknown>; desiredSignature: Record<string, unknown> }> = [];
     for (const node of graph.nodes ?? []) {
       if (node.type !== COMPONENT_NODE_TYPE) continue;
       const data = node.data as ComponentNodeData;
@@ -287,6 +333,10 @@ export class TriggerSyncService {
         vertexId: node.id,
         componentId,
         extraConfig: buildConnectorWebhookExtraConfig(spec, data),
+        // MED-4: the same authority the create path uses, carried separately so
+        // the reconcile can compare against it WITHOUT the canvas-authored
+        // event filters that ride along in `extraConfig`.
+        desiredSignature: buildConnectorWebhookSignatureConfig(spec),
       });
     }
     return vertices;
