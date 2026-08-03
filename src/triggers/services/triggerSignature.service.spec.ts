@@ -3,6 +3,8 @@ import { AdpSharedSecretStrategy } from '../strategies/adpSharedSecret.strategy.
 import { ApiKeyStrategy } from '../strategies/apiKey.strategy.js';
 import { CalendlySignatureStrategy } from '../strategies/calendly.strategy.js';
 import { HmacSha256Strategy } from '../strategies/hmacSha256.strategy.js';
+import { HmacSha256Base64Strategy } from '../strategies/hmacSha256Base64.strategy.js';
+import { HmacSha256HexStrategy } from '../strategies/hmacSha256Hex.strategy.js';
 import { NoneStrategy } from '../strategies/none.strategy.js';
 import { AirtableHmacSha256Strategy } from '../strategies/airtableHmacSha256.strategy.js';
 import { MondayJwtStrategy } from '../strategies/mondayJwt.strategy.js';
@@ -25,6 +27,10 @@ describe('TriggerSignatureService', () => {
     new ShopifyHmacStrategy(),
     new CalendlySignatureStrategy(),
     new ZoomSignatureStrategy(),
+    new HmacSha256Base64Strategy(),
+    new HmacSha256HexStrategy(),
+    new AdpSharedSecretStrategy(),
+    new NoneStrategy(),
   );
   const baseArgs = {
     secret: 'x',
@@ -73,6 +79,13 @@ describe('TriggerSignatureService', () => {
       signatureHeader: 'Authorization',
       headers: { authorization: 'not-a-jwt' },
     });
+  it('routes HMAC_SHA256_BASE64 to HmacSha256Base64Strategy', () => {
+    const result = svc.verify(SignatureStrategyENUM.HMAC_SHA256_BASE64, baseArgs);
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('routes HMAC_SHA256_HEX to HmacSha256HexStrategy', () => {
+    const result = svc.verify(SignatureStrategyENUM.HMAC_SHA256_HEX, baseArgs);
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 

@@ -30,6 +30,8 @@ import { AdpSharedSecretStrategy } from './strategies/adpSharedSecret.strategy.j
 import { ApiKeyStrategy } from './strategies/apiKey.strategy.js';
 import { CalendlySignatureStrategy } from './strategies/calendly.strategy.js';
 import { HmacSha256Strategy } from './strategies/hmacSha256.strategy.js';
+import { HmacSha256Base64Strategy } from './strategies/hmacSha256Base64.strategy.js';
+import { HmacSha256HexStrategy } from './strategies/hmacSha256Hex.strategy.js';
 import { NoneStrategy } from './strategies/none.strategy.js';
 import { AirtableHmacSha256Strategy } from './strategies/airtableHmacSha256.strategy.js';
 import { MondayJwtStrategy } from './strategies/mondayJwt.strategy.js';
@@ -60,6 +62,8 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
   providers: [
     ApiKeyStrategy,
     HmacSha256Strategy,
+    HmacSha256Base64Strategy,
+    HmacSha256HexStrategy,
     AdpSharedSecretStrategy,
     NoneStrategy,
     AirtableHmacSha256Strategy,

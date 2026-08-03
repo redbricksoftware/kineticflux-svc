@@ -4,6 +4,8 @@ import { AdpSharedSecretStrategy } from '../strategies/adpSharedSecret.strategy.
 import { ApiKeyStrategy } from '../strategies/apiKey.strategy.js';
 import { CalendlySignatureStrategy } from '../strategies/calendly.strategy.js';
 import { HmacSha256Strategy } from '../strategies/hmacSha256.strategy.js';
+import { HmacSha256Base64Strategy } from '../strategies/hmacSha256Base64.strategy.js';
+import { HmacSha256HexStrategy } from '../strategies/hmacSha256Hex.strategy.js';
 import { NoneStrategy } from '../strategies/none.strategy.js';
 import { AirtableHmacSha256Strategy } from '../strategies/airtableHmacSha256.strategy.js';
 import { MondayJwtStrategy } from '../strategies/mondayJwt.strategy.js';
@@ -30,6 +32,8 @@ export class TriggerSignatureService {
   constructor(
     private readonly apiKey: ApiKeyStrategy,
     private readonly hmac: HmacSha256Strategy,
+    private readonly hmacBase64: HmacSha256Base64Strategy,
+    private readonly hmacHex: HmacSha256HexStrategy,
     private readonly adp: AdpSharedSecretStrategy,
     private readonly none: NoneStrategy,
     private readonly airtableHmac: AirtableHmacSha256Strategy,
@@ -42,6 +46,8 @@ export class TriggerSignatureService {
     this.byId = new Map<SignatureStrategyENUM, SignatureStrategy>([
       [apiKey.id, apiKey],
       [hmac.id, hmac],
+      [hmacBase64.id, hmacBase64],
+      [hmacHex.id, hmacHex],
       [adp.id, adp],
       [none.id, none],
       [airtableHmac.id, airtableHmac],
