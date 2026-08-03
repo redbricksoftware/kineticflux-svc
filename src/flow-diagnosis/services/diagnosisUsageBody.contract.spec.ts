@@ -3,17 +3,28 @@
  * reservation handles (WS-D/R4 item 3).
  *
  * `DiagnosisJobService.recordUsage` builds a body that may include
- * `budgetReservationId` / `creditReservationId`. token-svc validates the
- * incoming body under `{ whitelist, forbidNonWhitelisted }` against its OWN
- * `PostAdminUsageDto` subclass — which declares those two fields — NOT against
- * shared-dto's bare `PostAdminUsageDTO`, which does not.
+ * `creditReservationId`. token-svc validates the incoming body under
+ * `{ whitelist, forbidNonWhitelisted }` against its OWN `PostAdminUsageDto`
+ * subclass — which declares that field (TOK-BUG-039) — NOT against shared-dto's
+ * bare `PostAdminUsageDTO`, which does not.
+ *
+ * (Its cents twin `budgetReservationId` was retired on BOTH sides by FLUX-UX-1
+ * C3: token-svc stopped declaring it and svc stopped sending it. Re-adding it
+ * here would now fail `forbidNonWhitelisted` on the wire.)
  *
  * That distinction is the whole reason `PostAdminUsageWithHoldsDTO` exists, and
- * the second test below pins it: validating the same body against the bare
- * shared DTO must FAIL. If someone ever "simplifies" the mirror away, that test
- * goes green in the wrong direction and this comment explains why it mattered —
+ * the LAST test below pins it: validating the same body against the bare shared
+ * DTO must FAIL. If someone ever "simplifies" the mirror away, that test goes
+ * green in the wrong direction and this comment explains why it mattered —
  * sending an undeclared key to token-svc 400s the entire post, so the spend
  * silently fails to bill.
+ *
+ * NOTE what this file can and cannot prove. Both DTOs here are svc-local, so
+ * these tests pin svc's MIRROR, never the real receiver. If token-svc ever
+ * rolled back its subclass, every assertion here would stay green while
+ * production 400s. The guard for that direction has to live in token-svc, and
+ * does: `usage/dto/postAdminUsageDto.wireContract.spec.ts` runs the real
+ * ValidationPipe over the exact body shape svc emits.
  *
  * Sibling of `runEvents/services/runEventsConsumer.usageBody.contract.spec.ts`,
  * which pins the flow-run ingress body against the bare DTO.
