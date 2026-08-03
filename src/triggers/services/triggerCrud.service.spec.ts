@@ -352,6 +352,122 @@ describe('TriggerCrudService', () => {
       expect(createdSecretKind(secretRefsService.create.mock.calls[0])).toBe(SecretKindENUM.POLLING_SECRET);
     });
 
+    // ─── MED-2: the connector signature config is table-owned ─────────────
+
+    describe('connector-managed signature config (MED-2)', () => {
+      /** A GitLab connector row exactly as TriggerSyncService provisions it. */
+      function connectorRow(overrides: Record<string, unknown> = {}): Trigger {
+        return makeRow({
+          config: {
+            ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+            signatureStrategy: SignatureStrategyENUM.API_KEY,
+            signatureHeader: 'X-Gitlab-Token',
+            timestampHeader: null,
+            vendor: 'gitlab',
+            componentId: 'gitlab.gitlab_webhook_trigger',
+            ...overrides,
+          } as unknown as Record<string, unknown>,
+        });
+      }
+
+      it('REFUSES the downgrade to NONE — the escape hatch that turned a verified endpoint into unauthenticated invocation', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow());
+
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.NONE } }, ACTOR_ID)).rejects.toMatchObject({
+          response: { error: 'connector_trigger_signature_is_managed', fields: ['signatureStrategy'] },
+        });
+        // Nothing persisted, nothing emitted — the row is untouched.
+        expect(em.save).not.toHaveBeenCalled();
+        expect(events.sendMessage).not.toHaveBeenCalled();
+      });
+
+      it('REFUSES any other strategy substitution, not just NONE', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow());
+
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256 } }, ACTOR_ID)).rejects.toMatchObject({
+          response: { error: 'connector_trigger_signature_is_managed' },
+        });
+      });
+
+      it('REFUSES a header swap that would make verification read an attacker-chosen header', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow());
+
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureHeader: 'X-Attacker' } }, ACTOR_ID)).rejects.toMatchObject({
+          response: { error: 'connector_trigger_signature_is_managed', fields: ['signatureHeader'] },
+        });
+      });
+
+      it('REFUSES an unsigned timestampHeader being introduced, and a widened replay window, and a vendor retag', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow());
+        for (const patch of [{ timestampHeader: 'X-Fake-Ts' }, { replayWindowSeconds: 86400 }, { vendor: 'not-gitlab' }]) {
+          await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: patch }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'connector_trigger_signature_is_managed' } });
+        }
+      });
+
+      it('reports every offending field at once', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow());
+
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.NONE, signatureHeader: 'X-Attacker' } }, ACTOR_ID)).rejects.toMatchObject({
+          response: { fields: ['signatureStrategy', 'signatureHeader'] },
+        });
+      });
+
+      it('ALLOWS a patch that restates the authoritative values (an idempotent client echo is not a change)', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow());
+
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.API_KEY, signatureHeader: 'X-Gitlab-Token', timestampHeader: null, vendor: 'gitlab' } }, ACTOR_ID)).resolves.toBeDefined();
+      });
+
+      it('ALLOWS non-signature config fields (eventTypes, maxBodyBytes, captureBody) on a connector row', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow());
+
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { eventTypes: ['push'], maxBodyBytes: 2048, captureBody: true } }, ACTOR_ID);
+
+        expect(result.config['eventTypes']).toEqual(['push']);
+        expect(result.config['signatureStrategy']).toBe(SignatureStrategyENUM.API_KEY);
+      });
+
+      it('fails CLOSED for a componentId the current runner pin no longer carries (no authority to compare against)', async () => {
+        triggers.findOne.mockResolvedValue(connectorRow({ componentId: 'retired.retired_trigger' }));
+
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.NONE } }, ACTOR_ID)).rejects.toMatchObject({
+          response: { error: 'connector_trigger_signature_is_managed' },
+        });
+      });
+
+      it('NEGATIVE CONTROL — a GENERIC webhook row (no componentId) may still change its strategy', async () => {
+        // Generic rows derive their strategy from the canvas requireSignature
+        // toggle and are reconciled on every flow save; locking them here would
+        // break that path.
+        triggers.findOne.mockResolvedValue(makeRow());
+
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: SignatureStrategyENUM.NONE } }, ACTOR_ID);
+
+        expect(result.config['signatureStrategy']).toBe(SignatureStrategyENUM.NONE);
+      });
+
+      it('uses the LIVE override table as the authority, not a hardcoded copy (calendly keeps its 180s window)', async () => {
+        triggers.findOne.mockResolvedValue(
+          makeRow({
+            config: {
+              ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+              signatureStrategy: SignatureStrategyENUM.CALENDLY_V1,
+              signatureHeader: 'Calendly-Webhook-Signature',
+              timestampHeader: null,
+              replayWindowSeconds: 180,
+              vendor: 'calendly',
+              componentId: 'calendly.calendly_events_trigger',
+            } as unknown as Record<string, unknown>,
+          }),
+        );
+
+        // 300 is the platform default and would be a widening — refused.
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { replayWindowSeconds: 300 } }, ACTOR_ID)).rejects.toMatchObject({ response: { fields: ['replayWindowSeconds'] } });
+        // The table's own 180 is an echo — allowed.
+        await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { replayWindowSeconds: 180 } }, ACTOR_ID)).resolves.toBeDefined();
+      });
+    });
+
     it('emits trigger.updated with actorUserId in payload', async () => {
       await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
 

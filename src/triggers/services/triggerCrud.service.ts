@@ -22,7 +22,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { cronNext, validateScheduleFloor } from './scheduleCron.util.js';
-import { SIGNING_SECRET_SUPPLIED_KEY, isVendorMintedConfig } from './connectorWebhookTriggers.js';
+import { CONNECTOR_MANAGED_SIGNATURE_KEYS, CONNECTOR_WEBHOOK_TRIGGER_INDEX, SIGNING_SECRET_SUPPLIED_KEY, buildConnectorWebhookSignatureConfig, isVendorMintedConfig } from './connectorWebhookTriggers.js';
 
 const SECRET_BYTES = 32;
 
@@ -367,6 +367,9 @@ export class TriggerCrudService {
     // edits flow through the graph re-save (TriggerSyncService reconcile), never
     // this webhook-config patch — so ignore dto.config for SCHEDULE rows.
     if (dto.config && row.kind !== TriggerKindENUM.SCHEDULE) {
+      // MED-2: the override table is the authority for a connector row's
+      // verification config, not the client.
+      this.assertConnectorSignatureNotClientEdited(row, dto.config as unknown as Record<string, unknown>);
       row.config = {
         ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
         ...row.config,
@@ -638,6 +641,60 @@ export class TriggerCrudService {
       flowId,
       actorUserId,
     });
+  }
+
+  /**
+   * MED-2 — a connector trigger's verification config is table-owned.
+   *
+   * `PATCH …/triggers/:id` is `FLOW_EDIT`, and `WebhookTriggerConfigDTO`
+   * exposes `signatureStrategy` as a bare `@IsEnum`. Any org member with
+   * `FLOW_EDIT` could therefore PATCH a signature-verified, internet-facing
+   * connector webhook down to `signatureStrategy: NONE` — accepted
+   * unauthenticated, one WARN line, run enqueued. Worse, the downgrade was
+   * STICKY: the connector arm of `TriggerSyncService` never reconciled these
+   * rows, so re-saving the flow did not restore it (that half is MED-4).
+   *
+   * The rule: for a row provisioned from `CONNECTOR_WEBHOOK_TRIGGER_INDEX`,
+   * the table decides {@link CONNECTOR_MANAGED_SIGNATURE_KEYS}. A patch that
+   * would CHANGE any of them is rejected outright — a 400 the caller can see,
+   * rather than silent stripping that would leave them believing it applied.
+   *
+   * A patch that restates the authoritative value is a no-op and allowed, so
+   * a client echoing back the config it just read is not gratuitously broken.
+   *
+   * Fail-closed on an unknown componentId: a row tagged with a componentId the
+   * current runner pin no longer carries has no authority to compare against,
+   * so NO signature edit is accepted for it. (Generic webhook rows carry no
+   * `componentId` at all and are unaffected — their strategy still comes from
+   * the canvas `requireSignature` toggle.)
+   */
+  private assertConnectorSignatureNotClientEdited(row: Trigger, patch: Record<string, unknown>): void {
+    const componentId = (row.config as Record<string, unknown> | null)?.['componentId'];
+    if (typeof componentId !== 'string' || componentId.length === 0) return; // generic webhook row
+
+    const spec = CONNECTOR_WEBHOOK_TRIGGER_INDEX.get(componentId);
+    const authoritative = spec ? buildConnectorWebhookSignatureConfig(spec) : null;
+
+    const rejected = CONNECTOR_MANAGED_SIGNATURE_KEYS.filter((key) => {
+      if (patch[key] === undefined) return false; // not supplied
+      if (!authoritative) return true; // no authority → refuse every signature edit
+      return patch[key] !== authoritative[key]; // an actual change, not an echo
+    });
+
+    if (rejected.length > 0) {
+      this.logger.warn('Rejected a client-driven signature-config edit on a connector-managed trigger', {
+        trigger_id: row.triggerId,
+        org_id: row.organizationId,
+        flow_id: row.flowId,
+        component_id: componentId,
+        fields: rejected,
+      });
+      throw new BadRequestException({
+        error: 'connector_trigger_signature_is_managed',
+        message: `Fields [${rejected.join(', ')}] are derived from the ${componentId} connector definition and cannot be set per-trigger.`,
+        fields: rejected,
+      });
+    }
   }
 
   private toResponse(row: Trigger, signingSecret: string | null, pollingSecret: string | null = null): TriggerWithSecretDTO {
