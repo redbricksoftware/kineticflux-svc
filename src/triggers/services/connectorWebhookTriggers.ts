@@ -332,8 +332,54 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
  * Copying by KEY rather than by vendor is what keeps this vendor-agnostic: a new
  * trigger using either shape is carried through with no edit here.
  */
-const EVENT_TYPES_KEY = 'eventTypes';
-const EVENT_TYPE_KEY = 'eventType';
+export const EVENT_TYPES_KEY = 'eventTypes';
+export const EVENT_TYPE_KEY = 'eventType';
+
+/**
+ * Bounds on the canvas-authored event filters (LOW-1).
+ *
+ * The flow-save path writes `node.data` straight into the `Trigger.config`
+ * jsonb without ever passing through class-validator, so the PATCH path's
+ * `@IsArray() @IsString({ each: true })` was no protection here — the two
+ * write paths disagreed and only the PATCH one was guarded. The runner walks
+ * this array with `selected.includes(...)` on EVERY delivery, so an unbounded
+ * array is both storage bloat and per-delivery CPU.
+ *
+ * 200 filters is well past any vendor's event catalogue (an empty array already
+ * means "all events", so nobody enumerates one). 128 chars comfortably clears
+ * the longest real event name (`payment_intent.amount_capturable_updated`).
+ */
+export const MAX_EVENT_TYPES = 200;
+export const MAX_EVENT_TYPE_LENGTH = 128;
+
+/**
+ * LOW-1: coerce a canvas-authored `eventTypes` value into a bounded string
+ * array. Non-arrays become `[]` ("all events"); non-string, empty and
+ * over-long elements are DROPPED rather than rejected, because a bad filter
+ * must never abort a flow save — the same posture the malformed-schedule arm
+ * in TriggerSyncService already takes.
+ *
+ * Exported so the PATCH path applies the identical normalization: the finding
+ * is precisely that the two write paths must agree.
+ */
+export function normalizeEventTypes(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== 'string') continue;
+    if (value.length === 0 || value.length > MAX_EVENT_TYPE_LENGTH) continue;
+    out.push(value);
+    if (out.length >= MAX_EVENT_TYPES) break;
+  }
+  return out;
+}
+
+/** LOW-1: single-value counterpart of {@link normalizeEventTypes}. `null` means "absent". */
+export function normalizeEventType(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_EVENT_TYPE_LENGTH) return null;
+  return raw;
+}
 
 /** Everything `TriggerSyncService` needs to provision one connector webhook trigger. */
 export interface ConnectorWebhookTriggerSpec {
@@ -397,14 +443,15 @@ export function buildConnectorWebhookExtraConfig(spec: ConnectorWebhookTriggerSp
   const extraConfig: Record<string, unknown> = {
     ...buildConnectorWebhookSignatureConfig(spec),
     // Empty array means "all events" — the same default the hand-written Slack
-    // and ADP arms applied.
-    [EVENT_TYPES_KEY]: Array.isArray(nodeData[EVENT_TYPES_KEY]) ? nodeData[EVENT_TYPES_KEY] : [],
+    // and ADP arms applied. LOW-1: element-type-checked and length-capped so
+    // this path agrees with the class-validated PATCH path.
+    [EVENT_TYPES_KEY]: normalizeEventTypes(nodeData[EVENT_TYPES_KEY]),
   };
 
   // Single-event filter: only written when the canvas actually authored one, so
   // triggers using the array shape keep a config byte-identical to before.
-  const single = nodeData[EVENT_TYPE_KEY];
-  if (typeof single === 'string' && single.length > 0) {
+  const single = normalizeEventType(nodeData[EVENT_TYPE_KEY]);
+  if (single !== null) {
     extraConfig[EVENT_TYPE_KEY] = single;
   }
 

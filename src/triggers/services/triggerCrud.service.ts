@@ -22,7 +22,16 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { cronNext, validateScheduleFloor } from './scheduleCron.util.js';
-import { CONNECTOR_MANAGED_SIGNATURE_KEYS, CONNECTOR_WEBHOOK_TRIGGER_INDEX, SIGNING_SECRET_SUPPLIED_KEY, buildConnectorWebhookSignatureConfig, isVendorMintedConfig, resolveConnectorManagedValue } from './connectorWebhookTriggers.js';
+import {
+  CONNECTOR_MANAGED_SIGNATURE_KEYS,
+  CONNECTOR_WEBHOOK_TRIGGER_INDEX,
+  EVENT_TYPES_KEY,
+  SIGNING_SECRET_SUPPLIED_KEY,
+  buildConnectorWebhookSignatureConfig,
+  isVendorMintedConfig,
+  normalizeEventTypes,
+  resolveConnectorManagedValue,
+} from './connectorWebhookTriggers.js';
 
 const SECRET_BYTES = 32;
 
@@ -375,6 +384,13 @@ export class TriggerCrudService {
         ...row.config,
         ...dto.config,
       };
+      // LOW-1: `@IsArray() @IsString({ each: true })` on the DTO gives no length
+      // cap, and the flow-save path bypasses class-validator entirely. Apply the
+      // SAME normalizer both write paths use so the two cannot disagree about
+      // what lands in the jsonb the runner walks on every delivery.
+      if (dto.config.eventTypes !== undefined) {
+        row.config[EVENT_TYPES_KEY] = normalizeEventTypes(row.config[EVENT_TYPES_KEY]);
+      }
     }
 
     // SECURITY (E2 P1): SCHEDULE triggers carry no secret. A SCHEDULE config has

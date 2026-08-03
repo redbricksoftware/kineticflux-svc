@@ -3,7 +3,7 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { SecretProvenanceENUM, awaitsVendorSecret } from './connectorWebhookTriggers.js';
+import { MAX_EVENT_TYPES, MAX_EVENT_TYPE_LENGTH, SecretProvenanceENUM, awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -474,6 +474,42 @@ describe('TriggerCrudService', () => {
         await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { replayWindowSeconds: 300 } }, ACTOR_ID)).rejects.toMatchObject({ response: { fields: ['replayWindowSeconds'] } });
         // The table's own 180 is an echo — allowed.
         await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { replayWindowSeconds: 180 } }, ACTOR_ID)).resolves.toBeDefined();
+      });
+    });
+
+    // ─── LOW-1: both write paths bound eventTypes identically ─────────────
+
+    describe('eventTypes bounds on the PATCH path (LOW-1)', () => {
+      it('caps an over-long eventTypes array (the DTO has no @ArrayMaxSize)', async () => {
+        triggers.findOne.mockResolvedValue(makeRow());
+
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { eventTypes: Array.from({ length: 5000 }, (_, i) => `evt.${i}`) } }, ACTOR_ID);
+
+        expect(result.config['eventTypes']).toHaveLength(MAX_EVENT_TYPES);
+      });
+
+      it('drops over-long elements', async () => {
+        triggers.findOne.mockResolvedValue(makeRow());
+
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { eventTypes: ['push', 'z'.repeat(MAX_EVENT_TYPE_LENGTH + 1)] } }, ACTOR_ID);
+
+        expect(result.config['eventTypes']).toEqual(['push']);
+      });
+
+      it('REGRESSION — an ordinary filter list survives the patch unchanged', async () => {
+        triggers.findOne.mockResolvedValue(makeRow());
+
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { eventTypes: ['push', 'issue'] } }, ACTOR_ID);
+
+        expect(result.config['eventTypes']).toEqual(['push', 'issue']);
+      });
+
+      it('leaves a stored eventTypes alone when the patch does not mention it', async () => {
+        triggers.findOne.mockResolvedValue(makeRow({ config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, eventTypes: ['push'] } as unknown as Record<string, unknown> }));
+
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { maxBodyBytes: 2048 } }, ACTOR_ID);
+
+        expect(result.config['eventTypes']).toEqual(['push']);
       });
     });
 

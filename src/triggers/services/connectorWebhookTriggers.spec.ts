@@ -5,12 +5,16 @@ import {
   CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS,
   CONNECTOR_WEBHOOK_TRIGGER_INDEX,
   DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE,
+  MAX_EVENT_TYPES,
+  MAX_EVENT_TYPE_LENGTH,
   SecretProvenanceENUM,
   awaitsVendorSecret,
   buildConnectorWebhookExtraConfig,
   buildConnectorWebhookSignatureConfig,
   buildConnectorWebhookTriggerIndex,
   isVendorMintedConfig,
+  normalizeEventType,
+  normalizeEventTypes,
 } from './connectorWebhookTriggers.js';
 
 /** Minimal manifest shape the index derivation actually reads. */
@@ -346,6 +350,51 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
         expect(isVendorMintedConfig({ secretProvenance: 'VENDOR' })).toBe(false);
         expect(isVendorMintedConfig({ secretProvenance: true })).toBe(false);
       });
+    });
+  });
+
+  // ─── LOW-1: bounded, type-checked canvas event filters ──────────────────
+
+  describe('event-filter normalization (LOW-1)', () => {
+    const spec = { componentId: 'acmecorp.acme_events_trigger', vendor: 'acmecorp', signature: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE };
+
+    it('drops non-string elements — only Array.isArray was checked before', () => {
+      expect(normalizeEventTypes(['ok', 42, null, undefined, { a: 1 }, ['nested'], true, 'fine'])).toEqual(['ok', 'fine']);
+    });
+
+    it('caps the array length', () => {
+      const huge = Array.from({ length: MAX_EVENT_TYPES + 500 }, (_, i) => `evt.${i}`);
+      expect(normalizeEventTypes(huge)).toHaveLength(MAX_EVENT_TYPES);
+    });
+
+    it('drops empty and over-long elements', () => {
+      expect(normalizeEventTypes(['', 'a'.repeat(MAX_EVENT_TYPE_LENGTH), 'b'.repeat(MAX_EVENT_TYPE_LENGTH + 1)])).toEqual(['a'.repeat(MAX_EVENT_TYPE_LENGTH)]);
+    });
+
+    it('treats a non-array as "all events" rather than throwing', () => {
+      for (const raw of [undefined, null, 'push', 42, { 0: 'push', length: 1 }]) {
+        expect(normalizeEventTypes(raw)).toEqual([]);
+      }
+    });
+
+    it('the flow-save path applies the cap and the type check (this is the path that bypassed class-validator)', () => {
+      const cfg = buildConnectorWebhookExtraConfig(spec, {
+        eventTypes: [...Array.from({ length: MAX_EVENT_TYPES + 10 }, (_, i) => `evt.${i}`), 99, null],
+      });
+      const stored = cfg['eventTypes'] as unknown[];
+      expect(stored).toHaveLength(MAX_EVENT_TYPES);
+      expect(stored.every((v) => typeof v === 'string')).toBe(true);
+    });
+
+    it('the single-value eventType is capped too', () => {
+      expect(normalizeEventType('a'.repeat(MAX_EVENT_TYPE_LENGTH))).toBe('a'.repeat(MAX_EVENT_TYPE_LENGTH));
+      expect(normalizeEventType('a'.repeat(MAX_EVENT_TYPE_LENGTH + 1))).toBeNull();
+      expect(Object.keys(buildConnectorWebhookExtraConfig(spec, { eventType: 'x'.repeat(MAX_EVENT_TYPE_LENGTH + 1) }))).not.toContain('eventType');
+    });
+
+    it('REGRESSION — an ordinary filter list is carried through untouched', () => {
+      expect(normalizeEventTypes(['push', 'merge_request', 'issue'])).toEqual(['push', 'merge_request', 'issue']);
+      expect(buildConnectorWebhookExtraConfig(spec, { eventTypes: ['push'] })['eventTypes']).toEqual(['push']);
     });
   });
 });
