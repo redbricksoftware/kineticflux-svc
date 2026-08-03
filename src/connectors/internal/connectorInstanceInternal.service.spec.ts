@@ -1714,9 +1714,11 @@ describe('ConnectorInstanceInternalService', () => {
         clientSecret: 'jira-client-secret',
         refreshToken: 'old-jira-rt',
       });
-      expect(result).toMatchObject({
+      // W9.6: the rotated refreshToken is persisted to Vault (asserted below) but is
+      // NOT forwarded to the runner — `toEqual` pins the whole creds set.
+      expect(result).toEqual({
         authType: ConnectorAuthTypeENUM.JIRA_OAUTH2,
-        creds: { cloudId: CLOUD_ID, accessToken: 'fresh-jira-token', refreshToken: 'rotated-jira-rt' },
+        creds: { cloudId: CLOUD_ID, accessToken: 'fresh-jira-token' },
       });
 
       // Phase-aware writeback (W0.12): new tokens + expiry persisted via secretRefService.update().
@@ -1815,9 +1817,11 @@ describe('ConnectorInstanceInternalService', () => {
         clientSecret: 'qbo-client-secret',
         refreshToken: 'old-qbo-rt',
       });
-      expect(result).toMatchObject({
+      // W9.6: the rotated refreshToken is persisted to Vault (asserted below) but is
+      // NOT forwarded to the runner — `toEqual` pins the whole creds set.
+      expect(result).toEqual({
         authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
-        creds: { realmId: REALM_ID, accessToken: 'fresh-qbo-token', refreshToken: 'rotated-qbo-rt' },
+        creds: { realmId: REALM_ID, accessToken: 'fresh-qbo-token' },
       });
 
       expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
@@ -1905,7 +1909,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       expect(result).toMatchObject({
         authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2,
-        creds: { userId: ZOOM_USER_ID, accountId: ZOOM_ACCOUNT_ID, accessToken: 'fresh-zoom-token', refreshToken: 'rotated-zoom-rt' },
+        creds: { userId: ZOOM_USER_ID, accountId: ZOOM_ACCOUNT_ID, accessToken: 'fresh-zoom-token' },
       });
 
       expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
@@ -1992,7 +1996,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
       expect(result).toMatchObject({
         authType: ConnectorAuthTypeENUM.XERO_OAUTH2,
-        creds: { tenantId: XERO_TENANT_ID, accessToken: 'fresh-xero-token', refreshToken: 'rotated-xero-rt' },
+        creds: { tenantId: XERO_TENANT_ID, accessToken: 'fresh-xero-token' },
       });
 
       expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);

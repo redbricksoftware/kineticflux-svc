@@ -4,19 +4,24 @@ import type { ConnectorInstance } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from '../context.js';
 
 /**
- * RingCentral OAuth2 (authType=RINGCENTRAL_OAUTH2). Five-field envelope:
+ * RingCentral OAuth2 (authType=RINGCENTRAL_OAUTH2). Four-field envelope:
  * environment ('sandbox'|'production'), accountId, and extensionId are non-secret
  * (live on instance.metadata, discovered via /restapi/v1.0/account/~/extension/~
- * immediately after the OAuth callback); accessToken and refreshToken live in Vault
- * via SecretRef. Access tokens expire in ~1 hour; refresh tokens are ~7 days (rolling).
+ * immediately after the OAuth callback); accessToken lives in Vault via SecretRef.
+ * Access tokens expire in ~1 hour.
  * v1 deferred-refresh: stale token forces re-connect via the OAuth modal.
+ *
+ * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
+ * on-prem agents. Under v1 deferred-refresh NOTHING consumes it (neither svc nor the
+ * runner), so forwarding a ~7-day rolling credential was pure exposure
+ * (SVC-SEC-190 / RUN-SEC-071). It remains Vault-side for the v2 refresh path. Same
+ * withhold bar as AdRoll (the matched deferred-refresh control).
  */
 export interface ResolvedRingcentralOAuth2Credentials {
   readonly environment: 'sandbox' | 'production';
   readonly accountId: string;
   readonly extensionId: string;
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 /**
@@ -47,6 +52,9 @@ function materialiseRingcentralOAuth2(connectorInstanceId: string, instance: Con
   if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
     throw new BadRequestException(`RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
+  // Validate the refresh token is present (confirms a complete OAuth handshake was
+  // persisted) but do NOT forward it to the runner — see the withhold note on
+  // ResolvedRingcentralOAuth2Credentials. It stays Vault-side for v2 refresh.
   if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
     throw new BadRequestException(`RingCentral OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
   }
@@ -56,7 +64,6 @@ function materialiseRingcentralOAuth2(connectorInstanceId: string, instance: Con
     accountId: merged.accountId,
     extensionId: merged.extensionId,
     accessToken: merged.accessToken,
-    refreshToken: merged.refreshToken,
   };
 }
 

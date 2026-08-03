@@ -4,9 +4,9 @@ import type { ConnectorInstance } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from '../context.js';
 
 /**
- * Pinterest OAuth2 credentials (authType=PINTEREST_OAUTH2). Three-field envelope:
+ * Pinterest OAuth2 credentials (authType=PINTEREST_OAUTH2). Two-field envelope:
  * username is non-secret (discovered via GET /v5/user_account post-token-exchange,
- * stored on instance.metadata). accessToken and refreshToken live in Vault via SecretRef.
+ * stored on instance.metadata). accessToken lives in Vault via SecretRef.
  *
  * QUIRK: Pinterest does NOT expose a stable numeric user id. `username` is the
  * only identifier and CAN CHANGE if the user renames their account. Treat it as
@@ -14,11 +14,16 @@ import type { MaterialiserEntry } from '../context.js';
  *
  * Access tokens: ~30 days. Refresh tokens: ~1 year (rolling) with continuous_refresh=true.
  * v1 deferred-refresh: stale tokens force re-connect via modal.
+ *
+ * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
+ * on-prem agents. Under v1 deferred-refresh NOTHING consumes it (neither svc nor the
+ * runner), so forwarding a ~1-year credential was pure exposure (SVC-SEC-190 /
+ * RUN-SEC-071). It remains Vault-side for the v2 refresh path. Same withhold bar as
+ * AdRoll (the matched deferred-refresh control).
  */
 export interface ResolvedPinterestOAuth2Credentials {
   readonly username: string;
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 /**
@@ -43,6 +48,9 @@ function materialisePinterestOAuth2(connectorInstanceId: string, instance: Conne
   if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
     throw new BadRequestException(`Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
+  // Validate the refresh token is present (confirms a complete OAuth handshake was
+  // persisted) but do NOT forward it to the runner — see the withhold note on
+  // ResolvedPinterestOAuth2Credentials. It stays Vault-side for v2 refresh.
   if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
     throw new BadRequestException(`Pinterest OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
   }
@@ -50,7 +58,6 @@ function materialisePinterestOAuth2(connectorInstanceId: string, instance: Conne
   return {
     username: merged.username,
     accessToken: merged.accessToken,
-    refreshToken: merged.refreshToken,
   };
 }
 

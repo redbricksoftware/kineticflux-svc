@@ -4,16 +4,21 @@ import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
 
 /**
- * Xero OAuth2 credentials (authType=XERO_OAUTH2). Three-field envelope:
+ * Xero OAuth2 credentials (authType=XERO_OAUTH2). Two-field envelope:
  * tenantId is non-secret (UUID, lives on instance.metadata from the /connections
- * endpoint post-token-exchange); accessToken and refreshToken are the OAuth2
- * handshake tokens (live in Vault via SecretRef).
+ * endpoint post-token-exchange); accessToken is the short-lived (~30 min) OAuth2
+ * bearer token svc refreshes JIT at resolve time.
+ *
+ * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
+ * on-prem agents. It is a 60-day rolling credential that svc alone consumes (and
+ * rotates) in `materialiseXeroOAuth2`; the runner reads only `accessToken`, so
+ * forwarding it only widened the blast radius of a runner memory disclosure
+ * (SVC-SEC-190 / RUN-SEC-043). Same withhold bar as AdRoll / Microsoft / Zoho.
  * Mirrors XeroOAuth2CredentialsDTO in shared-dto.
  */
 export interface ResolvedXeroOAuth2Credentials {
   readonly tenantId: string;
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 /**
@@ -37,6 +42,9 @@ async function materialiseXeroOAuth2(connectorInstanceId: string, instance: Conn
   if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
     throw new BadRequestException(`Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
+  // Validate the refresh token is present (confirms a complete OAuth handshake was
+  // persisted, and it is the input to the refresh below) but do NOT forward it to
+  // the runner — see the withhold note on ResolvedXeroOAuth2Credentials.
   if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
     throw new BadRequestException(`Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
   }
@@ -46,7 +54,7 @@ async function materialiseXeroOAuth2(connectorInstanceId: string, instance: Conn
 
   if (!clientId || !clientSecret) {
     deps.logger.warn(`Xero token refresh skipped for ConnectorInstance ${connectorInstanceId}: XERO_OAUTH_CLIENT_ID/XERO_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
-    return { tenantId: merged.tenantId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+    return { tenantId: merged.tenantId, accessToken: merged.accessToken };
   }
 
   const refreshed = await deps.xeroToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
@@ -65,7 +73,9 @@ async function materialiseXeroOAuth2(connectorInstanceId: string, instance: Conn
     deps.logger.warn(`Xero token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
   }
 
-  return { tenantId: merged.tenantId, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken };
+  // The rotated refreshToken is persisted to Vault above; only the short-lived
+  // accessToken crosses the runner boundary.
+  return { tenantId: merged.tenantId, accessToken: refreshed.accessToken };
 }
 
 export const xeroEntries: MaterialiserEntry[] = [

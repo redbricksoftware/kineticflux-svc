@@ -13,14 +13,19 @@ export interface ResolvedAirtablePatCredentials {
 }
 
 /**
- * Airtable OAuth2 credentials (authType=AIRTABLE_OAUTH2). Two-field Vault
- * shape — both accessToken and refreshToken are produced by the PKCE OAuth2
- * handshake and stored encrypted via SecretRef. Airtable rotates the refresh
- * token on each use. Mirrors AirtableOAuth2CredentialsDTO in shared-dto.
+ * Airtable OAuth2 credentials (authType=AIRTABLE_OAUTH2). Single-field runner-facing
+ * envelope — the accessToken produced by the PKCE OAuth2 handshake and stored
+ * encrypted via SecretRef.
+ *
+ * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
+ * on-prem agents. Airtable rotates it on each use, but NOTHING consumes it today
+ * (neither svc nor the runner — see SVC-BUG-247 for the missing-refresh gap), so
+ * forwarding a rotating credential was strictly worse than AdRoll's strip-and-defer
+ * model (SVC-SEC-190 / SVC-BUG-247). It remains Vault-side for the v2 refresh path.
+ * Mirrors AirtableOAuth2CredentialsDTO in shared-dto.
  */
 export interface ResolvedAirtableOAuth2Credentials {
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 function materialiseAirtablePat(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedAirtablePatCredentials {
@@ -38,10 +43,13 @@ function materialiseAirtableOAuth2(connectorInstanceId: string, parsed: Record<s
   if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
     throw new BadRequestException(`Airtable OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
+  // Validate the refresh token is present (confirms a complete OAuth handshake was
+  // persisted) but do NOT forward it to the runner — see the withhold note on
+  // ResolvedAirtableOAuth2Credentials. It stays Vault-side for v2 refresh.
   if (typeof parsed.refreshToken !== 'string' || !parsed.refreshToken) {
     throw new BadRequestException(`Airtable OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
   }
-  return { accessToken: parsed.accessToken, refreshToken: parsed.refreshToken };
+  return { accessToken: parsed.accessToken };
 }
 
 export const airtableEntries: MaterialiserEntry[] = [

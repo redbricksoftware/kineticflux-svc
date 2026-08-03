@@ -17,16 +17,21 @@ export interface ResolvedJiraApiTokenCredentials {
 }
 
 /**
- * Jira OAuth2 credentials (authType=JIRA_OAUTH2). Three-field envelope:
+ * Jira OAuth2 credentials (authType=JIRA_OAUTH2). Two-field envelope:
  * cloudId is non-secret (UUID, lives on instance.metadata from the
- * accessible-resources endpoint); accessToken and refreshToken are the
- * OAuth2 handshake tokens (live in Vault via SecretRef).
+ * accessible-resources endpoint); accessToken is the short-lived (~1 hour)
+ * OAuth2 bearer token svc refreshes JIT at resolve time.
+ *
+ * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
+ * on-prem agents. It is a long-lived rolling credential that svc alone consumes
+ * (and rotates) in `materialiseJiraOAuth2`; the runner reads only `accessToken`,
+ * so forwarding it only widened the blast radius of a runner memory disclosure
+ * (SVC-SEC-190 / RUN-SEC-071). Same withhold bar as AdRoll / Microsoft / Zoho.
  * Mirrors JiraOAuth2CredentialsDTO in shared-dto.
  */
 export interface ResolvedJiraOAuth2Credentials {
   readonly cloudId: string;
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 function materialiseJiraApiToken(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, deps: MaterialiserDeps): ResolvedJiraApiTokenCredentials {
@@ -77,6 +82,9 @@ async function materialiseJiraOAuth2(connectorInstanceId: string, instance: Conn
   if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
     throw new BadRequestException(`Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
+  // Validate the refresh token is present (confirms a complete OAuth handshake was
+  // persisted, and it is the input to the refresh below) but do NOT forward it to
+  // the runner — see the withhold note on ResolvedJiraOAuth2Credentials.
   if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
     throw new BadRequestException(`Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
   }
@@ -89,7 +97,7 @@ async function materialiseJiraOAuth2(connectorInstanceId: string, instance: Conn
     // the stored tokens as-is (backward-compatible for deployments that use a
     // different OAuth app model or have not yet set the env vars).
     deps.logger.warn(`Jira token refresh skipped for ConnectorInstance ${connectorInstanceId}: JIRA_OAUTH_CLIENT_ID/JIRA_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
-    return { cloudId: merged.cloudId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+    return { cloudId: merged.cloudId, accessToken: merged.accessToken };
   }
 
   const refreshed = await deps.jiraToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
@@ -113,7 +121,9 @@ async function materialiseJiraOAuth2(connectorInstanceId: string, instance: Conn
     deps.logger.warn(`Jira token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
   }
 
-  return { cloudId: merged.cloudId, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken };
+  // The rotated refreshToken is persisted to Vault above; only the short-lived
+  // accessToken crosses the runner boundary.
+  return { cloudId: merged.cloudId, accessToken: refreshed.accessToken };
 }
 
 export const jiraEntries: MaterialiserEntry[] = [

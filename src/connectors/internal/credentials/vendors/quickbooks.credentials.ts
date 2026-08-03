@@ -4,17 +4,21 @@ import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
 
 /**
- * QuickBooks Online OAuth2 credentials (authType=QUICKBOOKS_OAUTH2). Three-field envelope:
+ * QuickBooks Online OAuth2 credentials (authType=QUICKBOOKS_OAUTH2). Two-field envelope:
  * realmId is non-secret (Intuit company ID, 6–20 digits, lives on instance.metadata
- * from the OAuth callback query param); accessToken and refreshToken are the OAuth2
- * handshake tokens (live in Vault via SecretRef). Access tokens expire in ~1 hour;
- * refresh tokens are ~100-day rolling (each use issues a new refresh token).
+ * from the OAuth callback query param); accessToken is the short-lived (~1 hour)
+ * OAuth2 bearer token svc refreshes JIT at resolve time.
+ *
+ * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
+ * on-prem agents. It is a ~100-day rolling credential that svc alone consumes (and
+ * rotates) in `materialiseQuickbooksOAuth2`; the runner reads only `accessToken`, so
+ * forwarding it only widened the blast radius of a runner memory disclosure
+ * (SVC-SEC-190 / RUN-SEC-043). Same withhold bar as AdRoll / Microsoft / Zoho.
  * Mirrors QuickbooksOAuth2CredentialsDTO in shared-dto.
  */
 export interface ResolvedQuickbooksOAuth2Credentials {
   readonly realmId: string;
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 /**
@@ -39,6 +43,9 @@ async function materialiseQuickbooksOAuth2(connectorInstanceId: string, instance
   if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
     throw new BadRequestException(`QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
+  // Validate the refresh token is present (confirms a complete OAuth handshake was
+  // persisted, and it is the input to the refresh below) but do NOT forward it to
+  // the runner — see the withhold note on ResolvedQuickbooksOAuth2Credentials.
   if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
     throw new BadRequestException(`QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
   }
@@ -48,7 +55,7 @@ async function materialiseQuickbooksOAuth2(connectorInstanceId: string, instance
 
   if (!clientId || !clientSecret) {
     deps.logger.warn(`QuickBooks token refresh skipped for ConnectorInstance ${connectorInstanceId}: QUICKBOOKS_OAUTH_CLIENT_ID/QUICKBOOKS_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
-    return { realmId: merged.realmId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+    return { realmId: merged.realmId, accessToken: merged.accessToken };
   }
 
   const refreshed = await deps.quickbooksToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
@@ -67,7 +74,9 @@ async function materialiseQuickbooksOAuth2(connectorInstanceId: string, instance
     deps.logger.warn(`QuickBooks token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
   }
 
-  return { realmId: merged.realmId, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken };
+  // The rotated refreshToken is persisted to Vault above; only the short-lived
+  // accessToken crosses the runner boundary.
+  return { realmId: merged.realmId, accessToken: refreshed.accessToken };
 }
 
 export const quickbooksEntries: MaterialiserEntry[] = [

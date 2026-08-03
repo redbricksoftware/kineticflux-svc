@@ -4,19 +4,23 @@ import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
 
 /**
- * Zoom OAuth2 credentials (authType=ZOOM_OAUTH2). Four-field envelope:
+ * Zoom OAuth2 credentials (authType=ZOOM_OAUTH2). Three-field envelope:
  * userId (Zoom user UUID, ~22 chars) and accountId are non-secret (live on
  * instance.metadata from the /v2/users/me endpoint post-token-exchange);
- * accessToken and refreshToken are the OAuth2 handshake tokens (live in Vault
- * via SecretRef). Access tokens expire in 1 hour; refresh tokens are 90-day
- * rolling and single-use.
- * Mirrors ZoomOAuth2CredentialsDTO in shared-dto.
+ * accessToken is the short-lived (1 hour) OAuth2 bearer token svc refreshes
+ * JIT at resolve time.
+ *
+ * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
+ * on-prem agents. It is a 90-day rolling, single-use credential that svc alone
+ * consumes (and rotates) in `materialiseZoomOAuth2`; the runner reads only
+ * `accessToken`, so forwarding it only widened the blast radius of a runner memory
+ * disclosure (SVC-SEC-190 / RUN-SEC-071). Same withhold bar as AdRoll / Microsoft /
+ * Zoho. Mirrors ZoomOAuth2CredentialsDTO in shared-dto.
  */
 export interface ResolvedZoomOAuth2Credentials {
   readonly userId: string;
   readonly accountId: string;
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 /**
@@ -43,6 +47,9 @@ async function materialiseZoomOAuth2(connectorInstanceId: string, instance: Conn
   if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
     throw new BadRequestException(`Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
+  // Validate the refresh token is present (confirms a complete OAuth handshake was
+  // persisted, and it is the input to the refresh below) but do NOT forward it to
+  // the runner — see the withhold note on ResolvedZoomOAuth2Credentials.
   if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
     throw new BadRequestException(`Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
   }
@@ -56,7 +63,6 @@ async function materialiseZoomOAuth2(connectorInstanceId: string, instance: Conn
       userId: merged.userId,
       accountId: merged.accountId,
       accessToken: merged.accessToken,
-      refreshToken: merged.refreshToken,
     };
   }
 
@@ -76,11 +82,12 @@ async function materialiseZoomOAuth2(connectorInstanceId: string, instance: Conn
     deps.logger.warn(`Zoom token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
   }
 
+  // The rotated refreshToken is persisted to Vault above; only the short-lived
+  // accessToken crosses the runner boundary.
   return {
     userId: merged.userId,
     accountId: merged.accountId,
     accessToken: refreshed.accessToken,
-    refreshToken: refreshed.refreshToken,
   };
 }
 

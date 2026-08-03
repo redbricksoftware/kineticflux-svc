@@ -13,14 +13,19 @@ export interface ResolvedLinearApiKeyCredentials {
 }
 
 /**
- * Linear OAuth2 credentials (authType=LINEAR_OAUTH2). Two-field Vault envelope —
- * both accessToken and refreshToken are produced by the OAuth2 handshake and
- * stored encrypted via SecretRef. Access tokens expire (~10 min); refresh tokens
- * are long-lived. Mirrors LinearOAuth2CredentialsDTO in shared-dto.
+ * Linear OAuth2 credentials (authType=LINEAR_OAUTH2). Single-field runner-facing
+ * envelope — the accessToken produced by the OAuth2 handshake and stored encrypted
+ * via SecretRef.
+ *
+ * `refreshToken` STAYS IN SVC (Vault) — it is never forwarded to the runner or to
+ * on-prem agents. Under v1 deferred-refresh NOTHING consumes it (neither svc nor the
+ * runner), so forwarding a long-lived credential was pure exposure (SVC-SEC-190 /
+ * RUN-SEC-071). It remains Vault-side for the v2 refresh path. Same withhold bar as
+ * AdRoll (the matched deferred-refresh control).
+ * Mirrors LinearOAuth2CredentialsDTO in shared-dto.
  */
 export interface ResolvedLinearOAuth2Credentials {
   readonly accessToken: string;
-  readonly refreshToken: string;
 }
 
 function materialiseLinearApiKey(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedLinearApiKeyCredentials {
@@ -39,10 +44,13 @@ function materialiseLinearOAuth2(connectorInstanceId: string, parsed: Record<str
   if (typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
     throw new BadRequestException(`Linear OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
   }
+  // Validate the refresh token is present (confirms a complete OAuth handshake was
+  // persisted) but do NOT forward it to the runner — see the withhold note on
+  // ResolvedLinearOAuth2Credentials. It stays Vault-side for v2 refresh.
   if (typeof parsed.refreshToken !== 'string' || !parsed.refreshToken) {
     throw new BadRequestException(`Linear OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
   }
-  return { accessToken: parsed.accessToken, refreshToken: parsed.refreshToken };
+  return { accessToken: parsed.accessToken };
 }
 
 export const linearEntries: MaterialiserEntry[] = [
