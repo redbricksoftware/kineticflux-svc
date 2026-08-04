@@ -3,6 +3,7 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService as AssistConfigServiceType } from './assist-config.service.js';
+import type { AssistModelRegistryService } from './assist-model-registry.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultOperationError, type VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -61,6 +62,7 @@ describe('AssistConfigService.validateModeTransition', () => {
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
     );
   });
 
@@ -140,6 +142,7 @@ describe('AssistConfigService.resolveForOrg', () => {
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       secretRefService,
+      null as unknown as AssistModelRegistryService,
     );
     (svc as unknown as { secretRefRepoRead: unknown }).secretRefRepoRead = secretRepoRead;
     return svc;
@@ -308,6 +311,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
         null as unknown as Repository<Organization>,
         null as unknown as DataSource,
         null as unknown as SecretRefService,
+        null as unknown as AssistModelRegistryService,
       ),
       events,
       vault,
@@ -413,6 +417,11 @@ describe('AssistConfigService.updateOrgConfig', () => {
       create: secretRefCreateFn,
       update: secretRefUpdateFn,
     };
+    // Defaults to "every modelId is known" so the many pre-existing tests in
+    // this describe block (which use real historical model ids like
+    // 'claude-opus-4-7') don't need to know about the registry at all. The two
+    // modelId-validation tests below override isKnown explicitly.
+    const modelRegistry: { isKnown: jest.Mock } = { isKnown: jest.fn().mockReturnValue(true) };
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
       null as unknown as Repository<AssistPlatformConfig>,
@@ -426,9 +435,10 @@ describe('AssistConfigService.updateOrgConfig', () => {
       null as unknown as Repository<Organization>,
       dataSource as unknown as import('typeorm').DataSource,
       secretRefService as unknown as SecretRefService,
+      modelRegistry as unknown as AssistModelRegistryService,
     );
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
-    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource, secretRefCreateFn, secretRefUpdateFn };
+    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource, secretRefCreateFn, secretRefUpdateFn, modelRegistry };
   }
 
   it('descent transition (PLATFORM_KEY → DISABLED) is allowed for org admin and emits mode.changed', async () => {
@@ -477,6 +487,58 @@ describe('AssistConfigService.updateOrgConfig', () => {
     expect(orgRepoRead.findOne).toHaveBeenCalled();
     // No existing config → secretRefRepoRead not called (no existing secretRefId).
     expect(secretRefRepoRead.findOne).not.toHaveBeenCalled();
+  });
+
+  // ─── modelId validation (previously accepted unvalidated) ─────────────────
+  describe('modelId validation via AssistModelRegistryService.isKnown', () => {
+    it('rejects an unknown modelId with a 400 before any write', async () => {
+      const { svc, modelRegistry, dataSource, vault } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+      modelRegistry.isKnown.mockReturnValue(false);
+
+      await expect(
+        svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+          mode: AssistModeENUM.ORG_KEY,
+          provider: AssistProviderENUM.ANTHROPIC,
+          modelId: 'made-up-model',
+          apiKey: 'sk-ant-1',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(modelRegistry.isKnown).toHaveBeenCalledWith('made-up-model');
+      // Rejected before any write — no vault write, no transaction.
+      expect(vault.write).not.toHaveBeenCalled();
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    // Negative control for the test above: the SAME body shape with a KNOWN
+    // modelId must NOT throw — proves the rejection is really about the
+    // registry check and not some other field (provider, apiKey) in the body.
+    it('accepts a known modelId (negative control for the rejection above)', async () => {
+      const { svc, modelRegistry, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+      modelRegistry.isKnown.mockReturnValue(true);
+
+      await expect(
+        svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+          mode: AssistModeENUM.ORG_KEY,
+          provider: AssistProviderENUM.ANTHROPIC,
+          modelId: 'claude-opus-4-7',
+          apiKey: 'sk-ant-1',
+        }),
+      ).resolves.toBeDefined();
+
+      expect(modelRegistry.isKnown).toHaveBeenCalledWith('claude-opus-4-7');
+      expect(dataSource.transaction).toHaveBeenCalled();
+    });
+
+    it('does not consult the registry at all when the body has no modelId (e.g. an apiKey-only rotation)', async () => {
+      const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
+      const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
+      const { svc, modelRegistry } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+
+      await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-2' });
+
+      expect(modelRegistry.isKnown).not.toHaveBeenCalled();
+    });
   });
 
   it('rotation: Phase-aware update (secretRefService.update) — no new SecretRef row (W0.12)', async () => {
@@ -647,6 +709,10 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
       null as unknown as Repository<Organization>,
       dataSource as unknown as import('typeorm').DataSource,
       null as unknown as SecretRefService,
+      // Not exercising modelId validation in this describe block — every
+      // modelId is "known" so the autonomy-override behavior under test is
+      // unaffected.
+      { isKnown: () => true } as unknown as AssistModelRegistryService,
     );
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
     return { svc, orgConfigRepo, orgRepoRead, events };
@@ -742,6 +808,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
     );
     (svc as unknown as { secretRefRepoRead: unknown }).secretRefRepoRead = { findOne: jest.fn() };
     return { svc, vault };
@@ -788,6 +855,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
         null as unknown as Repository<Organization>,
         null as unknown as DataSource,
         null as unknown as SecretRefService,
+        null as unknown as AssistModelRegistryService,
       );
       await expect(svc.resolveForOrg(orgId)).rejects.toThrow(/host not allowed/i);
       expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
@@ -814,6 +882,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
     );
     const result = await svc.resolveForOrg(orgId);
     expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
@@ -836,6 +905,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
     );
     const result = await svc.resolveForOrg(orgId);
     expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
@@ -872,6 +942,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
     );
     const result = await svc.resolveForOrg('00000000-0000-0000-0000-000000000001');
     expect(result).toMatchObject({ status: 'OK', provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama' });
@@ -906,6 +977,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
     );
     await svc.updatePlatformConfig(actorUserId, actorPerms, {
       provider: AssistProviderENUM.OLLAMA,
@@ -945,6 +1017,7 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
     );
   }
 

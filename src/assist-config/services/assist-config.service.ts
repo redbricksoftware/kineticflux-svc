@@ -25,6 +25,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { fetchPinned } from '../../shared/network/fetchPinned.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
+import { AssistModelRegistryService } from './assist-model-registry.service.js';
 
 export type ResolvedAssistConfig =
   { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
@@ -52,6 +53,7 @@ export class AssistConfigService {
     @InjectRepository(Organization) private organizationRepo: Repository<Organization>,
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly secretRefService: SecretRefService,
+    private readonly modelRegistry: AssistModelRegistryService,
   ) {}
 
   validateModeTransition(actorPermissions: PermissionENUM[], from: AssistModeENUM, to: AssistModeENUM): void {
@@ -272,6 +274,16 @@ export class AssistConfigService {
     }
     if (targetMode !== AssistModeENUM.ORG_KEY && (body.provider || body.modelId || body.apiKey)) {
       throw new BadRequestException('provider/modelId/apiKey only accepted when target mode is ORG_KEY');
+    }
+
+    // assist_org_configs.modelId was previously accepted unvalidated — an org
+    // could save any string and it would silently price at $0 forever (an
+    // uncatalogued model never appears in PricingCacheService's snapshot).
+    // For a PLATFORM-funded turn that also means estimateTurnCostCents takes NO
+    // credit hold, so this closes an enforcement-adjacent gap, not just a
+    // display one.
+    if (body.modelId && !this.modelRegistry.isKnown(body.modelId)) {
+      throw new BadRequestException(`Unknown Assist modelId '${body.modelId}' — not present in the pricing catalog`);
     }
 
     // Track the mode change intent — the actual DB write is deferred into the
