@@ -17,6 +17,8 @@ import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVerte
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isPermanentTokenSvcError, tokenSvcStatus } from '../../token-svc/tokenSvcErrorClass.js';
 import { eventSeqToken, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
@@ -31,6 +33,27 @@ const READ_BATCH_SIZE = 100;
 const REAPER_INTERVAL_MS = 60_000;
 const PENDING_IDLE_THRESHOLD_MS = 5 * 60 * 1_000; // 5 minutes
 const MAX_REAPER_RETRIES = 3;
+
+/**
+ * BUG-QA-5: how long ONE stream entry may take before it is logged as slow.
+ *
+ * A healthy entry is a few milliseconds — one upsert transaction, occasionally a
+ * token-svc post. 5s is far outside that band while staying well under the
+ * transaction budget in `flowRunVertexResult.service.ts`
+ * (`VERTEX_UPSERT_STATEMENT_TIMEOUT_MS`), so a genuinely stuck entry gets warned
+ * about BEFORE Postgres cancels it — the warning and the eventual failure are
+ * two separate signals, and the first is the one that explains the second.
+ *
+ * Override with `RUN_EVENT_SLOW_ENTRY_WARN_MS`.
+ */
+const RUN_EVENT_SLOW_ENTRY_WARN_MS = requirePosIntEnv('RUN_EVENT_SLOW_ENTRY_WARN_MS', process.env.RUN_EVENT_SLOW_ENTRY_WARN_MS, 5_000);
+
+/**
+ * How one entry ended. `dropped` = ACKed without a DB write (malformed,
+ * unparseable, or a content-category event); `failed` = left un-ACKed for the
+ * reaper. A metric attribute, so the value set must stay small and closed.
+ */
+type EntryOutcome = 'ok' | 'dropped' | 'failed';
 
 /**
  * `XREADGROUP`-driven persistence consumer. Reads the shared
@@ -167,117 +190,159 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    * Parse a single stream entry, attempt the upsert, ACK on success.
    * Failed entries are intentionally NOT ACKed — the reaper will retry them
    * after PENDING_IDLE_THRESHOLD_MS.
+   *
+   * BUG-QA-5: the whole body is timed and the duration recorded in a `finally`,
+   * so an entry that throws is measured too — a slow FAILURE is exactly as
+   * damaging to the entries queued behind it as a slow success, and previously
+   * neither was observable at all.
    */
   async processEntry(id: string, fields: string[]): Promise<void> {
-    const eventIdx = fields.indexOf('event');
-    if (eventIdx === -1) {
-      // Malformed entry — ACK to drop it (no useful retry) and log.
-      this.logger.warn(`entry ${id} missing 'event' field; ACKing to drop`);
-      await this.ack(id);
-      return;
-    }
-    const payload = fields[eventIdx + 1];
-    let event: RunEvent;
+    const startedAtMs = Date.now();
+    // Defaults describe the un-parseable case; every branch below narrows them.
+    let eventType = 'unknown';
+    let outcome: EntryOutcome = 'dropped';
     try {
-      event = JSON.parse(payload) as RunEvent;
-    } catch (err) {
-      this.logger.warn(`entry ${id} JSON parse failed: ${(err as Error).message}; ACKing`);
-      await this.ack(id);
-      return;
-    }
+      const eventIdx = fields.indexOf('event');
+      if (eventIdx === -1) {
+        // Malformed entry — ACK to drop it (no useful retry) and log.
+        this.logger.warn(`entry ${id} missing 'event' field; ACKing to drop`);
+        await this.ack(id);
+        return;
+      }
+      const payload = fields[eventIdx + 1];
+      let event: RunEvent;
+      try {
+        event = JSON.parse(payload) as RunEvent;
+      } catch (err) {
+        this.logger.warn(`entry ${id} JSON parse failed: ${(err as Error).message}; ACKing`);
+        await this.ack(id);
+        return;
+      }
+      eventType = event.type ?? 'unknown';
 
-    // Content-category events (vertex-content-block) fan out to SSE clients
-    // automatically via the shared Redis stream XREAD. No per-event DB write.
-    // ACK immediately so they don't build up on the pending list.
-    if (event.category === 'content') {
-      await this.ack(id);
-      return;
-    }
-
-    try {
-      const eventSeq = parseEventSeqFromStreamId(id);
-      // Branch on whether the event carries LLM usage data. Supported on
-      // vertex-built, vertex-failed, and vertex-failed-handled (spec §6.4 +
-      // 42-F1). `usage` is a LIST — one record per distinct billable
-      // provider/model call on the vertex (e.g. RAG: an embedding model then a
-      // chat model). Each record bills as its own token-svc line item; the
-      // persisted per-vertex row stores the aggregate. The handled-error path
-      // (vertex-failed-handled) is metered identically so tokens spent by a
-      // vertex whose error was caught by an error-edge are not billed to nobody.
-      const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO[]; vertexId?: string };
-      const usageRecords = usageEvent.usage;
-      const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && Array.isArray(usageRecords) && usageRecords.length > 0 && this.isCostTrackingEnabled();
-
-      let usageResult: UsageResultInput | undefined;
-      if (hasUsage && usageRecords && usageEvent.vertexId) {
-        // Resolve orgId from the snapshot cache (same lookup upsertFromEvent
-        // will do internally). Pre-resolving here lets us pass it to token-svc.
-        const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
-        if (orgId) {
-          const perRecord: UsageResultInput[] = [];
-          for (let i = 0; i < usageRecords.length; i++) {
-            perRecord.push(await this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, eventSeq, i, orgId, event.ts));
-          }
-          usageResult = aggregateUsageResults(perRecord);
-        }
+      // Content-category events (vertex-content-block) fan out to SSE clients
+      // automatically via the shared Redis stream XREAD. No per-event DB write.
+      // ACK immediately so they don't build up on the pending list.
+      if (event.category === 'content') {
+        await this.ack(id);
+        return;
       }
 
-      await this.results.upsertFromEvent(event, eventSeq, usageResult);
+      try {
+        const eventSeq = parseEventSeqFromStreamId(id);
+        // Branch on whether the event carries LLM usage data. Supported on
+        // vertex-built, vertex-failed, and vertex-failed-handled (spec §6.4 +
+        // 42-F1). `usage` is a LIST — one record per distinct billable
+        // provider/model call on the vertex (e.g. RAG: an embedding model then a
+        // chat model). Each record bills as its own token-svc line item; the
+        // persisted per-vertex row stores the aggregate. The handled-error path
+        // (vertex-failed-handled) is metered identically so tokens spent by a
+        // vertex whose error was caught by an error-edge are not billed to nobody.
+        const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO[]; vertexId?: string };
+        const usageRecords = usageEvent.usage;
+        const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && Array.isArray(usageRecords) && usageRecords.length > 0 && this.isCostTrackingEnabled();
 
-      // Forward connector API call records to token-svc for usage tracking.
-      const connectorEvent = event as RunEvent & { connectorApiCalls?: ConnectorApiCallWireDTO[] };
-      if (connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0) {
-        const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
-        if (orgId) {
-          await this.resolveConnectorUsage(connectorEvent.connectorApiCalls, orgId, event.runId);
-        }
-      }
-
-      // Persist any billable LLM calls the runner couldn't emit for want of
-      // provider/model (spec 2026-07-10-metering-silent-drop-observability).
-      // Same terminal-event set as the usage branch above. Deliberately NOT
-      // gated on isCostTrackingEnabled() (unlike the usage branch above) —
-      // dropped-usage persistence is diagnostic observability, independent of
-      // whether billing forwarding is on. Do not add the gate here.
-      const droppedEvent = event as RunEvent & { droppedUsage?: DroppedLlmUsageWireDTO[] };
-      if ((event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && droppedEvent.droppedUsage && droppedEvent.droppedUsage.length > 0) {
-        const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
-        if (orgId) {
-          try {
-            await this.droppedUsage.insertMany(orgId, event.runId, droppedEvent.droppedUsage);
-          } catch (err) {
-            // Never block the run-event ACK on a drop-persist failure; the record
-            // will re-arrive on redelivery and dedupe on the unique constraint.
-            this.logger.warn(`dropped-usage persist failed run=${event.runId}: ${(err as Error).message}`);
+        let usageResult: UsageResultInput | undefined;
+        if (hasUsage && usageRecords && usageEvent.vertexId) {
+          // Resolve orgId from the snapshot cache (same lookup upsertFromEvent
+          // will do internally). Pre-resolving here lets us pass it to token-svc.
+          const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+          if (orgId) {
+            const perRecord: UsageResultInput[] = [];
+            for (let i = 0; i < usageRecords.length; i++) {
+              perRecord.push(await this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, eventSeq, i, orgId, event.ts));
+            }
+            usageResult = aggregateUsageResults(perRecord);
           }
         }
-      }
 
-      // On run-finished: flush content-block events to S3 JSONL artifact.
-      // Flush failure is non-fatal — log and continue so the run-finished ACK
-      // still happens. Idempotency guard inside flushIfPresent handles replays.
-      if (event.type === 'run-finished') {
-        const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
-        if (orgId) {
-          const flowId = await this.stepTraceFlush.resolveFlowId(orgId, event.runId);
-          await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '').catch((err) => {
-            this.logger.warn(`step-trace flush failed for run ${event.runId}: ${(err as Error).message}`);
-          });
+        await this.results.upsertFromEvent(event, eventSeq, usageResult);
+
+        // Forward connector API call records to token-svc for usage tracking.
+        const connectorEvent = event as RunEvent & { connectorApiCalls?: ConnectorApiCallWireDTO[] };
+        if (connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0) {
+          const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+          if (orgId) {
+            await this.resolveConnectorUsage(connectorEvent.connectorApiCalls, orgId, event.runId);
+          }
         }
-      }
 
-      await this.ack(id);
-      // Clear persisted retry count on success so a future idle entry for
-      // the same id starts from zero.
-      await this.redis.hdel(this.reaperRetriesKey, id).catch(() => undefined);
-    } catch (err) {
-      const e = err as Error;
-      this.logger.warn(`upsert failed for entry ${id}: ${e.message}`);
-      // Stack is important for diagnosis of intermittent failures. Keep it
-      // out of the warn-line headline so log search stays simple, but emit
-      // the full stack as a separate debug line.
-      this.logger.debug?.(`upsert failure stack for ${id}:\n${e.stack ?? '(no stack)'}`);
-      // Leave on pending list; reaper will retry.
+        // Persist any billable LLM calls the runner couldn't emit for want of
+        // provider/model (spec 2026-07-10-metering-silent-drop-observability).
+        // Same terminal-event set as the usage branch above. Deliberately NOT
+        // gated on isCostTrackingEnabled() (unlike the usage branch above) —
+        // dropped-usage persistence is diagnostic observability, independent of
+        // whether billing forwarding is on. Do not add the gate here.
+        const droppedEvent = event as RunEvent & { droppedUsage?: DroppedLlmUsageWireDTO[] };
+        if ((event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && droppedEvent.droppedUsage && droppedEvent.droppedUsage.length > 0) {
+          const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+          if (orgId) {
+            try {
+              await this.droppedUsage.insertMany(orgId, event.runId, droppedEvent.droppedUsage);
+            } catch (err) {
+              // Never block the run-event ACK on a drop-persist failure; the record
+              // will re-arrive on redelivery and dedupe on the unique constraint.
+              this.logger.warn(`dropped-usage persist failed run=${event.runId}: ${(err as Error).message}`);
+            }
+          }
+        }
+
+        // On run-finished: flush content-block events to S3 JSONL artifact.
+        // Flush failure is non-fatal — log and continue so the run-finished ACK
+        // still happens. Idempotency guard inside flushIfPresent handles replays.
+        if (event.type === 'run-finished') {
+          const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+          if (orgId) {
+            const flowId = await this.stepTraceFlush.resolveFlowId(orgId, event.runId);
+            await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '').catch((err) => {
+              this.logger.warn(`step-trace flush failed for run ${event.runId}: ${(err as Error).message}`);
+            });
+          }
+        }
+
+        await this.ack(id);
+        outcome = 'ok';
+        // Clear persisted retry count on success so a future idle entry for
+        // the same id starts from zero.
+        await this.redis.hdel(this.reaperRetriesKey, id).catch(() => undefined);
+      } catch (err) {
+        outcome = 'failed';
+        const e = err as Error;
+        this.logger.warn(`upsert failed for entry ${id}: ${e.message}`);
+        // Stack is important for diagnosis of intermittent failures. Keep it
+        // out of the warn-line headline so log search stays simple, but emit
+        // the full stack as a separate debug line.
+        this.logger.debug?.(`upsert failure stack for ${id}:\n${e.stack ?? '(no stack)'}`);
+        // Leave on pending list; reaper will retry. A DB timeout (BUG-QA-5) lands
+        // here like any other failure, which is the point: bounding the waits
+        // hands a stalled entry to the retry path instead of blocking the loop.
+      }
+    } finally {
+      this.recordEntryDuration(id, eventType, outcome, Date.now() - startedAtMs);
+    }
+  }
+
+  /**
+   * BUG-QA-5: record one entry's processing time and shout about it when it is
+   * slow enough to be holding up the queue.
+   *
+   * The WARN is the half that pages a human. The consumer is serial, so a single
+   * slow entry delays EVERY later event — and before this, an 80s stall produced
+   * no log line whatsoever; the only symptom was a run inspector showing stale,
+   * misleading state. Anything over the threshold is worth a line with the entry
+   * id in it so the specific event can be pulled from the stream.
+   *
+   * Never throws: instrumentation must not be able to fail an entry that
+   * otherwise succeeded, nor mask the original error on the failure path.
+   */
+  private recordEntryDuration(id: string, eventType: string, outcome: EntryOutcome, durationMs: number): void {
+    try {
+      KFMetrics.runEventEntryDuration.record(durationMs, { event_type: eventType, outcome });
+      if (durationMs >= RUN_EVENT_SLOW_ENTRY_WARN_MS) {
+        this.logger.warn(`slow run-event entry ${id} type=${eventType} outcome=${outcome} durationMs=${durationMs} (threshold ${RUN_EVENT_SLOW_ENTRY_WARN_MS}ms) — the consumer is serial, so every later entry waited on this`);
+      }
+    } catch {
+      // Metrics/logging must never break event processing.
     }
   }
 

@@ -151,4 +151,29 @@ export const KFMetrics = {
   budgetGateFailClosed: meter.createCounter('kf.budget_gate.fail_closed_total', {
     description: 'BudgetGate checks that could not reach a token-svc verdict and refused to admit the work (fail-closed)',
   }),
+  // BUG-QA-5 — wall-clock time RunEventsConsumerService spends on ONE stream
+  // entry, from parse through ACK.
+  //
+  // The consumer processes entries STRICTLY SERIALLY, so this is not an ordinary
+  // latency series: it is head-of-line blocking time for every event behind the
+  // slow one, across every run in the deployment. An entry that took ~80s
+  // (unbounded pool-acquire + advisory-lock wait) delayed the terminal status of
+  // a run that had already finished, and emitted NOT ONE log line — the stall
+  // was only visible as "the UI is wrong", which is why this instrument exists.
+  //
+  // Watch p99 and max, not the mean; a handful of slow entries is the whole
+  // failure mode and averages hide them. Pair with the `slow run-event entry`
+  // WARN, which fires per occurrence with the entry id.
+  //
+  // Attributes (bounded — never add runId/vertexId/orgId, they are unbounded):
+  //  - `event_type` — the RunEvent discriminator, or `unknown` when the entry was
+  //    unparseable/malformed.
+  //  - `outcome`    — `ok` (upserted + ACKed) | `dropped` (ACKed without a DB
+  //                   write: malformed, unparseable, or content-category) |
+  //                   `failed` (left un-ACKed for the reaper to redeliver).
+  runEventEntryDuration: meter.createHistogram('kf.run_events.entry_duration_ms', {
+    description: 'Wall-clock time to process one kf:run-events stream entry; the consumer is serial, so this is head-of-line blocking time',
+    unit: 'ms',
+    valueType: ValueType.INT,
+  }),
 };

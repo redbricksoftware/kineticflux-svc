@@ -1,6 +1,7 @@
 import { BadRequestException, Controller, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { FlowRunVertexResultDTO, LOOP_ITERATION_PATH_PATTERN, PermissionENUM } from '@kineticflux/shared-dto';
+import { LOOP_ITERATION_PATH_PATTERN, PermissionENUM } from '@kineticflux/shared-dto';
+import { FlowRunVertexResultResponseDTO } from '../dto/flowRunVertexResultResponse.dto.js';
 import type { DroppedLlmUsageRecordDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -35,12 +36,16 @@ export class FlowRunVertexResultsController {
   ) {}
 
   @ApiOperation({ summary: 'List durable per-vertex execution metadata for a run' })
-  @ApiResponse({ status: 200, type: [FlowRunVertexResultDTO], description: 'Array of FlowRunVertexResultDTO ordered by eventSeq ASC.' })
+  @ApiResponse({
+    status: 200,
+    type: [FlowRunVertexResultResponseDTO],
+    description: 'Array of FlowRunVertexResultResponseDTO ordered by eventSeq ASC. Rows with pendingEventSync=true carry placeholder status/timings — see the DTO.',
+  })
   @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=15')
   @Get('vertex-results')
-  list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
+  list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRunVertexResultResponseDTO[]> {
     return this.svc.findByRunId(orgId, flowRunId);
   }
 

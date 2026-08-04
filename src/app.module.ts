@@ -70,32 +70,10 @@ import { RateLimitsModule } from './rateLimits/rateLimits.module.js';
 import { TiersModule } from './tiers/tiers.module.js';
 import { SharedModule } from './shared/shared.module.js';
 import { ThrottlerRedisStorage } from './shared/throttlerRedisStorage.js';
+import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, poolConnectionTimeoutMs, poolMax, poolMin } from './shared/config/dbPoolConfig.js';
 
 // Re-export ENTITIES so existing code that imports from app.module.ts continues to work.
 export { ENTITIES } from './entities.js';
-
-/**
- * Connection-pool sizing for the writer + read-replica DataSources.
- *
- * The original hard-coded `max: 5` was too small for production concurrency:
- * a single svc instance serves API requests AND the event-emitter consumers
- * (run-status/usage writeback) off the same writer pool, while read-heavy
- * platform/list endpoints contend on the read pool. Five connections starves
- * under modest load. Defaults are raised to 10/10 and every value is
- * env-overridable per deployment (size against Postgres `max_connections`
- * divided across svc replicas + the runner workers).
- *
- * A malformed env value (NaN / < floor) falls back to the default rather than
- * silently producing a `max: NaN` pool that never opens a connection.
- */
-function poolMax(raw: string | undefined, fallback: number): number {
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
-}
-function poolMin(raw: string | undefined, fallback: number): number {
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
-}
 
 @Module({
   imports: [
@@ -158,6 +136,7 @@ function poolMin(raw: string | undefined, fallback: number): number {
       extra: {
         min: poolMin(process.env.DB_POOL_MIN, 2),
         max: poolMax(process.env.DB_POOL_MAX, 10),
+        connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
       },
     }),
     TypeOrmModule.forRoot({
@@ -184,6 +163,7 @@ function poolMin(raw: string | undefined, fallback: number): number {
       extra: {
         min: poolMin(process.env.DB_READ_POOL_MIN ?? process.env.DB_POOL_MIN, 2),
         max: poolMax(process.env.DB_READ_POOL_MAX ?? process.env.DB_POOL_MAX, 10),
+        connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_READ_POOL_CONNECTION_TIMEOUT_MS ?? process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
       },
     }),
     BullModule.forRootAsync({

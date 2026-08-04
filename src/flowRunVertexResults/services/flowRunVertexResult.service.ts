@@ -2,22 +2,11 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
-import {
-  FlowRun,
-  FlowRunVertexResult,
-  FlowRunVertexResultDTO,
-  LOOP_ITERATION_PATH_MAX_LENGTH,
-  LOOP_ITERATION_PATH_PATTERN,
-  type LoopIterationFields,
-  RunEvent,
-  VertexErrorPayload,
-  VertexIOSummary,
-  VertexResultStatusENUM,
-  VertexSkipReason,
-} from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, LOOP_ITERATION_PATH_MAX_LENGTH, LOOP_ITERATION_PATH_PATTERN, type LoopIterationFields, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { FlowRunVertexResultResponseDTO } from '../dto/flowRunVertexResultResponse.dto.js';
 
 /**
  * SVC-PERF-015: `findByRunId` lists every row for a run, and rows key on
@@ -536,6 +525,105 @@ export function vertexRowLockKey(flowRunId: string, vertexId: string, loopIterat
   return `frvr\u001F${flowRunId}\u001F${vertexId}\u001F${loopIterationPath ?? ''}`;
 }
 
+/**
+ * BUG-QA-5: transaction-scoped `lock_timeout` + `statement_timeout` for BOTH
+ * writers of a vertex-result row.
+ *
+ * `pg_advisory_xact_lock` BLOCKS FOREVER by default, and so does every statement
+ * behind it. The two writers contend on the same key — svc's run-events consumer
+ * (`upsertWithCost`) and the runner's payload POST (`upsertPayload`) — so
+ * whichever one is slow pins the other for as long as it runs. In production
+ * that produced an ~80s stall per entry in the consumer, which is STRICTLY
+ * SERIAL: every later event for every later run queued behind it, vertex rows
+ * kept the payload path's placeholder status, and the run inspector told the
+ * user "the worker may have been interrupted" for a run that had already
+ * succeeded.
+ *
+ * Bounding both writers is deliberate. Bounding only the consumer would leave
+ * the payload transaction free to hold the advisory lock past the consumer's own
+ * budget, so the consumer would just fail on a timeout it could not have
+ * survived — trading a stall for a guaranteed retry loop. With both bounded, the
+ * loser fails fast, releases the lock, and the winner proceeds.
+ *
+ * On expiry Postgres aborts the transaction (SQLSTATE 55P03 `lock_not_available`
+ * / 57014 `query_canceled`). Neither path swallows it:
+ *  - consumer: the error propagates to `RunEventsConsumerService.processEntry`,
+ *    which logs and leaves the entry UN-ACKed, so the reaper redelivers it.
+ *  - payload POST: the internal endpoint 5xxs and the runner re-posts.
+ * Failing loudly is the point — a silent stall is what made this invisible.
+ *
+ * `statement_timeout` is the outer bound and must exceed `lock_timeout`, or the
+ * statement dies before the lock wait can report the more specific error.
+ *
+ * Override per deployment with `VERTEX_UPSERT_LOCK_TIMEOUT_MS` /
+ * `VERTEX_UPSERT_STATEMENT_TIMEOUT_MS`. `requirePosIntEnv` refuses to boot on a
+ * malformed value rather than silently restoring the unbounded wait.
+ */
+export const VERTEX_UPSERT_LOCK_TIMEOUT_MS = requirePosIntEnv('VERTEX_UPSERT_LOCK_TIMEOUT_MS', process.env.VERTEX_UPSERT_LOCK_TIMEOUT_MS, 5_000);
+export const VERTEX_UPSERT_STATEMENT_TIMEOUT_MS = requirePosIntEnv('VERTEX_UPSERT_STATEMENT_TIMEOUT_MS', process.env.VERTEX_UPSERT_STATEMENT_TIMEOUT_MS, 15_000);
+
+/**
+ * `set_config(..., is_local => true)` rather than `SET LOCAL`: it is
+ * transaction-scoped in exactly the same way (reverted on COMMIT/ROLLBACK, safe
+ * under PgBouncer transaction pooling) but accepts BIND PARAMETERS, which `SET
+ * LOCAL` does not — so the durations never reach the server as interpolated SQL.
+ * Both settings ride one round-trip.
+ */
+export const VERTEX_UPSERT_TIMEOUTS_SQL = `SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`;
+
+/**
+ * Must be the FIRST statement of either writer's transaction — ahead of the
+ * advisory lock, which is the wait being bounded.
+ */
+export async function applyVertexUpsertTimeouts(mgr: { query(sql: string, params?: unknown[]): Promise<unknown> }): Promise<void> {
+  await mgr.query(VERTEX_UPSERT_TIMEOUTS_SQL, [`${VERTEX_UPSERT_LOCK_TIMEOUT_MS}ms`, `${VERTEX_UPSERT_STATEMENT_TIMEOUT_MS}ms`]);
+}
+
+/**
+ * BUG-QA-5 — the stub sentinel written by `upsertPayload` when the runner's
+ * payload POST lands before the run-events consumer has processed a single
+ * lifecycle event for the vertex.
+ *
+ * Such a row is NOT an observation of the vertex's state. The payload path knows
+ * only (flowRunId, vertexId, payloads); it has no component id, no timings, and
+ * no status, so it fabricates `BUILDING` purely to satisfy the NOT NULL enum
+ * column. The run inspector read that at face value and told the user the worker
+ * had been interrupted — for runs that had already SUCCEEDED.
+ *
+ * The honest fix is a distinct status value, which needs a Postgres `ALTER TYPE`
+ * migration and is therefore out of this change's scope. Instead the two fields
+ * the payload path CANNOT know are pinned to sentinels and read back as a
+ * derived flag, so the contract is explicit rather than incidental:
+ *
+ *  - `componentId = ''` — resolved only from the frozen flow snapshot, which the
+ *    consumer reads and this path does not.
+ *  - `eventSeq = '0'`   — a real seq is `redisMs * 1e5 + entrySeq`
+ *    (`parseEventSeqFromStreamId`), i.e. ~1.7e17 for any actual stream entry.
+ *    Zero is unreachable for a consumer-written row.
+ *
+ * Do NOT "clean up" either value, and do not reuse them for anything else: the
+ * UPDATE branch of `upsertWithCost` clears both the moment the consumer catches
+ * up (`componentId = COALESCE(NULLIF($7,''), …)`, `eventSeq = GREATEST(…)`),
+ * which is what makes the flag self-healing.
+ */
+export const PENDING_EVENT_SYNC_COMPONENT_ID = '';
+export const PENDING_EVENT_SYNC_EVENT_SEQ = '0';
+
+/**
+ * True when a row is the payload-path stub described above — "the events for
+ * this vertex have not been persisted yet", NOT "this vertex is running".
+ *
+ * BOTH sentinels are required, deliberately. A consumer-written row whose
+ * snapshot lookup yielded no componentId still carries a real `eventSeq`, so
+ * requiring the pair keeps that row unflagged; and since the consumer's UPDATE
+ * writes both fields in one statement, a genuine stub can never satisfy one
+ * without the other. The conjunction therefore has no false positives and no
+ * false negatives in either writer's output.
+ */
+export function isPendingEventSyncRow(row: Pick<FlowRunVertexResult, 'componentId' | 'eventSeq'>): boolean {
+  return row.componentId === PENDING_EVENT_SYNC_COMPONENT_ID && String(row.eventSeq) === PENDING_EVENT_SYNC_EVENT_SEQ;
+}
+
 export const VERTEX_PAYLOAD_READ_ROW_SQL = `SELECT "flowRunVertexResultId", "inputPayload", "outputPayload", "payloadPurgedAt"
      FROM "flow_run_vertex_results"
      WHERE "flowRunId" = $1 AND "vertexId" = $2 AND "organizationId" = $3
@@ -649,11 +737,17 @@ export class FlowRunVertexResultService {
       let costDelta: bigint | null = null;
       let newTotalMicros: string | null = null;
 
+      // Step -1 (BUG-QA-5): bound every wait in this transaction before taking
+      // any lock. Without it the advisory lock below blocks forever and stalls
+      // the strictly-serial consumer behind it.
+      await applyVertexUpsertTimeouts(mgr);
+
       // Step 0 (SVC-BUG-032): serialize every writer of this upsert key BEFORE
       // the existence check. `FOR UPDATE` below cannot lock a row that does not
       // exist yet, so without this two concurrent first-deliveries both missed,
-      // both INSERTed, and both rolled up the cost. Must be the FIRST statement
-      // in the transaction so both writers acquire locks in the same order.
+      // both INSERTed, and both rolled up the cost. Must be the first LOCKING
+      // statement in the transaction so both writers acquire locks in the same
+      // order.
       await mgr.query(VERTEX_ROW_ADVISORY_LOCK_SQL, [vertexRowLockKey(input.flowRunId, input.vertexId, input.loopIterationPath)]);
 
       // Step 1: Always SELECT FOR UPDATE — checks row existence AND whether
@@ -1026,7 +1120,7 @@ export class FlowRunVertexResultService {
   }
 
   /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
-  async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
+  async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultResponseDTO[]> {
     // Assert ownership — a miss collapses both "wrong org" and "no such run" into
     // 404 (svc-flows-runs-9: the "don't confirm existence" idiom, standardized
     // across every run-scoped route — SSE, vertex-results, and runs detail/list).
@@ -1179,6 +1273,10 @@ export class FlowRunVertexResultService {
     // include), so no 23505 could ever be raised and the catch was unreachable —
     // a false sense of safety, now replaced by an arbiter that actually holds.
     await this.dataSource.transaction(async (mgr) => {
+      // BUG-QA-5: same bound as the consumer's transaction, and for the same
+      // reason — this path is the OTHER contender for the advisory lock, so an
+      // unbounded wait here is an unbounded stall there.
+      await applyVertexUpsertTimeouts(mgr);
       await mgr.query(VERTEX_ROW_ADVISORY_LOCK_SQL, [vertexRowLockKey(flowRunId, dto.vertexId, loopIterationPath)]);
 
       // Partitioned tables cannot use ON CONFLICT without the partition key
@@ -1201,15 +1299,21 @@ export class FlowRunVertexResultService {
         // writers converge on ONE row. VERTEX_PAYLOAD_READ_ROW_SQL's ordering
         // prefers the payload-bearing row for duplicates written BEFORE the
         // advisory lock landed, and migration 1780320000000 heals those.
+        //
+        // BUG-QA-5: `status` here is a PLACEHOLDER, not an observation — this
+        // path cannot know whether the vertex is running, finished or failed.
+        // The componentId/eventSeq sentinels mark the row as such so the read
+        // path can serve `pendingEventSync: true` and clients stop rendering it
+        // as an interrupted worker. See {@link isPendingEventSyncRow}.
         await mgr.insert(FlowRunVertexResult, {
           flowRunId,
           organizationId: run.organizationId,
           vertexId: dto.vertexId,
           iterationIndex: dto.iterationIndex,
           loopIterationPath,
-          componentId: '',
+          componentId: PENDING_EVENT_SYNC_COMPONENT_ID,
           status: VertexResultStatusENUM.BUILDING,
-          eventSeq: '0',
+          eventSeq: PENDING_EVENT_SYNC_EVENT_SEQ,
           ...payloadFields,
         } as QueryDeepPartialEntity<FlowRunVertexResult>);
       }
@@ -1307,9 +1411,12 @@ export class FlowRunVertexResultService {
  * "no single representative identity" reason) is treated as unmasked/BYO —
  * acceptable pre-launch (test data, DB resettable).
  */
-export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultDTO {
+export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultResponseDTO {
   const maskServedIdentity = row.providerSource === ProviderSourceENUM.KF_TIER;
   return {
+    // BUG-QA-5: derived, never stored. See FlowRunVertexResultResponseDTO for
+    // the client contract this field carries.
+    pendingEventSync: isPendingEventSyncRow(row),
     flowRunVertexResultId: row.flowRunVertexResultId,
     organizationId: row.organizationId,
     flowRunId: row.flowRunId,
