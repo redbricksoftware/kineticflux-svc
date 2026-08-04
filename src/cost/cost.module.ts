@@ -41,6 +41,9 @@ export const PRICING_CACHE_MAX_ENTRIES = 500;
       useFactory: (config: ConfigService): TokenSvcClientConfig => ({
         baseUrl: config.get<string>('TOKEN_SVC_BASE_URL') ?? 'http://localhost:3001',
         orgKey: config.get<string>('TOKEN_SVC_ORG_KEY') ?? '',
+        // Fallback auth (SVC-BUG: pricing refresh dead when only the admin key
+        // is set) — see TokenSvcClient.authHeaders.
+        adminKey: config.get<string>('TOKEN_SVC_ADMIN_KEY') ?? '',
         timeoutMs: 5000,
       }),
     },
