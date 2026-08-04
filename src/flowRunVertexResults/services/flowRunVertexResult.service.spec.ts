@@ -3,7 +3,20 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { FlowRunSnapshotCache, FlowRunVertexResultService, VERTEX_RESULTS_LIST_CAP, mapEventToUpsert, resolveLoopIterationPath, toDTO, vertexRowLockKey } from './flowRunVertexResult.service.js';
+import {
+  FlowRunSnapshotCache,
+  FlowRunVertexResultService,
+  PENDING_EVENT_SYNC_COMPONENT_ID,
+  PENDING_EVENT_SYNC_EVENT_SEQ,
+  VERTEX_RESULTS_LIST_CAP,
+  VERTEX_UPSERT_LOCK_TIMEOUT_MS,
+  VERTEX_UPSERT_STATEMENT_TIMEOUT_MS,
+  isPendingEventSyncRow,
+  mapEventToUpsert,
+  resolveLoopIterationPath,
+  toDTO,
+  vertexRowLockKey,
+} from './flowRunVertexResult.service.js';
 import type { UsageResultInput } from './flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -430,17 +443,23 @@ describe('FlowRunVertexResultService', () => {
       expect(dataSourceMock.transaction).toHaveBeenCalledTimes(1);
       expect(writeRepo.query).not.toHaveBeenCalled();
 
-      // SVC-BUG-032: the FIRST round-trip must be the advisory lock — it has to
-      // precede the existence check, since SELECT…FOR UPDATE cannot lock a row
-      // that does not exist yet (the double-INSERT / double-cost-rollup race).
-      const lockCall = mgrQuery.mock.calls[0] as [string, unknown[]];
+      // BUG-QA-5: the very first round-trip bounds the transaction's waits. It
+      // must precede the advisory lock, because that lock is the wait it bounds.
+      const timeoutCall = mgrQuery.mock.calls[0] as [string, unknown[]];
+      expect(timeoutCall[0]).toContain('set_config');
+      expect(timeoutCall[1]).toEqual([`${VERTEX_UPSERT_LOCK_TIMEOUT_MS}ms`, `${VERTEX_UPSERT_STATEMENT_TIMEOUT_MS}ms`]);
+
+      // SVC-BUG-032: the first LOCKING round-trip must be the advisory lock — it
+      // has to precede the existence check, since SELECT…FOR UPDATE cannot lock a
+      // row that does not exist yet (the double-INSERT / double-cost-rollup race).
+      const lockCall = mgrQuery.mock.calls[1] as [string, unknown[]];
       expect(lockCall[0]).toContain('pg_advisory_xact_lock');
       expect(lockCall[1]).toEqual([vertexRowLockKey('r', 'v', null)]);
 
       // The next round-trip is the SELECT … FOR UPDATE existence/keying check,
       // which matches a non-loop (NULL loopIterationPath) row via the IS NULL
       // predicate — the R2 key, not iterationIndex.
-      const forUpdateCall = mgrQuery.mock.calls[1] as [string, unknown[]];
+      const forUpdateCall = mgrQuery.mock.calls[2] as [string, unknown[]];
       expect(forUpdateCall[0]).toContain('FOR UPDATE');
       expect(forUpdateCall[0]).toContain('IS NULL AND "loopIterationPath" IS NULL');
       expect(forUpdateCall[1][3]).toBeNull();
@@ -806,12 +825,15 @@ describe('FlowRunVertexResultService', () => {
     }
 
     /**
-     * SVC-BUG-032: `upsertPayload` now runs inside a transaction whose FIRST
-     * statement is the advisory lock, so the writer mock sees two kinds of
-     * `query` call. These helpers separate them rather than indexing blindly.
+     * `upsertPayload` runs inside a transaction that issues two preamble
+     * statements before it does any real work — the wait bounds (BUG-QA-5) and
+     * then the advisory lock (SVC-BUG-032) — so the writer mock sees three kinds
+     * of `query` call. These helpers separate them rather than indexing blindly.
      */
-    const rowLookupCalls = (): Array<[string, unknown[]]> => writeRepo.query.mock.calls.filter((c) => !String(c[0]).includes('pg_advisory_xact_lock')) as Array<[string, unknown[]]>;
+    const isPreambleCall = (sql: string): boolean => sql.includes('pg_advisory_xact_lock') || sql.includes('set_config');
+    const rowLookupCalls = (): Array<[string, unknown[]]> => writeRepo.query.mock.calls.filter((c) => !isPreambleCall(String(c[0]))) as Array<[string, unknown[]]>;
     const advisoryLockCalls = (): Array<[string, unknown[]]> => writeRepo.query.mock.calls.filter((c) => String(c[0]).includes('pg_advisory_xact_lock')) as Array<[string, unknown[]]>;
+    const timeoutCalls = (): Array<[string, unknown[]]> => writeRepo.query.mock.calls.filter((c) => String(c[0]).includes('set_config')) as Array<[string, unknown[]]>;
 
     beforeEach(() => {
       // readRuns resolves the orgId row for the run.
@@ -833,8 +855,11 @@ describe('FlowRunVertexResultService', () => {
       await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 1, loopIterationPath: '0.1', inputPayload: { a: 1 } });
 
       expect(dataSourceMock.transaction).toHaveBeenCalledTimes(1);
-      // Lock FIRST, lookup second — the order is what makes it an arbiter.
-      expect(String(writeRepo.query.mock.calls[0][0])).toContain('pg_advisory_xact_lock');
+      // Bounds first, lock second, lookup third — the lock before the lookup is
+      // what makes it an arbiter; the bounds before the lock are what stop it
+      // waiting forever (BUG-QA-5).
+      expect(String(writeRepo.query.mock.calls[0][0])).toContain('set_config');
+      expect(String(writeRepo.query.mock.calls[1][0])).toContain('pg_advisory_xact_lock');
       expect(advisoryLockCalls()).toHaveLength(1);
       expect(advisoryLockCalls()[0][1]).toEqual([vertexRowLockKey('run-1', 'v1', '0.1')]);
       // ...and it is the IDENTICAL key the consumer's upsertWithCost locks on.
@@ -849,11 +874,7 @@ describe('FlowRunVertexResultService', () => {
     // testcontainers int-specs were finally executed. Assert on the produced
     // STRING, not on the DB, so the unit tier can hold the invariant.
     it('SVC-BUG-NUL: the lock key contains no NUL byte (Postgres rejects 0x00 in text params)', () => {
-      const keys = [
-        vertexRowLockKey('run-1', 'v1', '0.1'),
-        vertexRowLockKey('run-1', 'v1', null),
-        vertexRowLockKey('run-1', 'v1', ''),
-      ];
+      const keys = [vertexRowLockKey('run-1', 'v1', '0.1'), vertexRowLockKey('run-1', 'v1', null), vertexRowLockKey('run-1', 'v1', '')];
       for (const k of keys) {
         expect(k).not.toContain('\u0000');
         expect(k.split('\u001F')).toHaveLength(4); // separator still delimits all 4 parts
@@ -957,6 +978,47 @@ describe('FlowRunVertexResultService', () => {
 
     // R2 — the payload writer must key on the path, not the index, or nested
     // iterations sharing an iterationIndex overwrite each other.
+    // BUG-QA-5. This path is the OTHER contender for the advisory lock, so an
+    // unbounded wait here is an unbounded stall in the strictly-serial consumer.
+    // The bounds must be set BEFORE the lock, because that lock is the wait they
+    // bound — assert the ordering, not just the presence.
+    it('bounds the transaction with lock_timeout + statement_timeout before taking the lock', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: null, inputPayload: { a: 1 } });
+
+      expect(timeoutCalls()).toHaveLength(1);
+      const [sql, params] = timeoutCalls()[0];
+      // Durations travel as BIND PARAMS (`SET LOCAL` cannot take them), so they
+      // must never appear interpolated into the statement text.
+      expect(sql).toContain(`set_config('lock_timeout', $1, true)`);
+      expect(sql).toContain(`set_config('statement_timeout', $2, true)`);
+      expect(params).toEqual([`${VERTEX_UPSERT_LOCK_TIMEOUT_MS}ms`, `${VERTEX_UPSERT_STATEMENT_TIMEOUT_MS}ms`]);
+      // statement_timeout is the OUTER bound: if it fired first, the lock wait
+      // would die before it could report the more specific lock_not_available.
+      expect(VERTEX_UPSERT_STATEMENT_TIMEOUT_MS).toBeGreaterThan(VERTEX_UPSERT_LOCK_TIMEOUT_MS);
+    });
+
+    // BUG-QA-5: the stub's two sentinel columns are a CONTRACT with the read
+    // path (`isPendingEventSyncRow`), not incidental placeholder values. If a
+    // future edit "tidies" componentId to a real id or eventSeq to a real seq,
+    // the row becomes indistinguishable from a consumer-written one and the run
+    // inspector goes back to reporting an interrupted worker on healthy runs.
+    it('marks the stub row with the pendingEventSync sentinels, and the read path recognises it', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      writeRepo.query.mockResolvedValue([]); // no row yet → stub INSERT
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: null, outputPayload: { ok: true } });
+
+      const inserted = writeRepo.insert.mock.calls[0][0] as { componentId: string; eventSeq: string; status: VertexResultStatusENUM };
+      expect(inserted.componentId).toBe(PENDING_EVENT_SYNC_COMPONENT_ID);
+      expect(inserted.eventSeq).toBe(PENDING_EVENT_SYNC_EVENT_SEQ);
+      // The status is still a fabricated BUILDING (no new enum member without a
+      // migration) — which is exactly why the row must be flagged.
+      expect(inserted.status).toBe(VertexResultStatusENUM.BUILDING);
+      expect(isPendingEventSyncRow(inserted)).toBe(true);
+    });
+
     it('keys the lookup on the DTO loopIterationPath when the runner sends one', async () => {
       writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
       writeRepo.query.mockResolvedValue([]);
@@ -1120,6 +1182,86 @@ describe('toDTO', () => {
     expect(dto.finishedAt).toBeNull();
     expect(dto.eventSeq).toBe('999');
     expect(dto.createdAt).toBe('2026-01-01T00:00:00.500Z');
+  });
+
+  /**
+   * BUG-QA-5 — `pendingEventSync` separates "svc has not persisted this vertex's
+   * events yet" from "the vertex is running". They were the same wire value
+   * before, and the run inspector read the stub's fabricated BUILDING as an
+   * interrupted worker on runs that had already succeeded.
+   *
+   * The negative controls carry the weight here. A predicate that simply
+   * returned `true` would satisfy the positive case, so every realistic
+   * consumer-written row is asserted to come back `false` — including a
+   * genuinely in-flight BUILDING one, which is the case most easily confused
+   * with the stub and the one a naive `status === BUILDING` check would break.
+   */
+  describe('pendingEventSync (BUG-QA-5)', () => {
+    const rowWith = (over: Partial<FlowRunVertexResult>): FlowRunVertexResult =>
+      ({
+        flowRunVertexResultId: 'rv',
+        organizationId: 'org',
+        flowRunId: 'r',
+        vertexId: 'v',
+        componentId: 'core.http',
+        vendor: null,
+        status: VertexResultStatusENUM.BUILT,
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null,
+        inputSummary: null,
+        outputSummary: null,
+        error: null,
+        skipReason: null,
+        reusedFromRunId: null,
+        eventSeq: '171497280012300000',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        ...over,
+      }) as unknown as FlowRunVertexResult;
+
+    it('flags the payload-path stub — both sentinels present', () => {
+      const stub = rowWith({ componentId: PENDING_EVENT_SYNC_COMPONENT_ID, eventSeq: PENDING_EVENT_SYNC_EVENT_SEQ, status: VertexResultStatusENUM.BUILDING });
+      expect(isPendingEventSyncRow(stub)).toBe(true);
+      expect(toDTO(stub).pendingEventSync).toBe(true);
+    });
+
+    // NEGATIVE CONTROL, and the important one: a vertex the consumer has
+    // observed as genuinely mid-execution. Same status as the stub, real
+    // eventSeq — it must NOT be flagged, or the UI would suppress live progress.
+    it('does NOT flag a real BUILDING row written by the run-events consumer', () => {
+      const live = rowWith({ status: VertexResultStatusENUM.BUILDING });
+      expect(isPendingEventSyncRow(live)).toBe(false);
+      expect(toDTO(live).pendingEventSync).toBe(false);
+    });
+
+    it('does NOT flag terminal rows', () => {
+      for (const status of [VertexResultStatusENUM.BUILT, VertexResultStatusENUM.FAILED, VertexResultStatusENUM.FAILED_HANDLED]) {
+        expect(toDTO(rowWith({ status })).pendingEventSync).toBe(false);
+      }
+    });
+
+    // Each sentinel alone is NOT enough. A consumer write whose snapshot lookup
+    // yielded no componentId still carries a real eventSeq, and the consumer's
+    // UPDATE sets both fields in one statement — so a half-match can only ever
+    // be a consumer row, never a stub.
+    it('does NOT flag a row that matches only one sentinel', () => {
+      expect(isPendingEventSyncRow(rowWith({ componentId: PENDING_EVENT_SYNC_COMPONENT_ID }))).toBe(false);
+      expect(isPendingEventSyncRow(rowWith({ eventSeq: PENDING_EVENT_SYNC_EVENT_SEQ }))).toBe(false);
+    });
+
+    // The flag is self-healing: the consumer's UPDATE clears both sentinels, so
+    // the very next read of the same row reports false without any repair pass.
+    it('clears once the consumer fills in componentId + eventSeq', () => {
+      const healed = rowWith({ componentId: 'core.http', eventSeq: '171497280012300000', status: VertexResultStatusENUM.BUILT });
+      expect(toDTO(healed).pendingEventSync).toBe(false);
+    });
+
+    // pg returns bigint columns as strings, but a mocked/int-typed row can hand
+    // back a number — the predicate must not become status-blind on that path.
+    it('normalises a numeric eventSeq before comparing', () => {
+      expect(isPendingEventSyncRow(rowWith({ componentId: '', eventSeq: 0 as unknown as string }))).toBe(true);
+      expect(isPendingEventSyncRow(rowWith({ componentId: '', eventSeq: 42 as unknown as string }))).toBe(false);
+    });
   });
 
   // R2 read path: `FlowRunVertexResultDTO.loopIterationPath` is OPTIONAL in
