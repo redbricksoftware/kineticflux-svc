@@ -12,6 +12,20 @@ import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
 
+/**
+ * True when a component input declares `templateExpressions: false`, i.e. it
+ * owns its own `{{…}}` dialect and must not be parsed as a flow-level node
+ * reference. Contract: shared-dto `TemplateExpressionOptOut`.
+ *
+ * Written against the wire shape rather than the narrowed union on purpose —
+ * `input` here comes out of a manifest produced by whichever @kineticflux/runner
+ * build svc is pinned to, so an absent field must read as "not opted out"
+ * without a type error.
+ */
+function optsOutOfTemplateExpressions(input: InputDefinitionDTO): boolean {
+  return (input as { templateExpressions?: unknown }).templateExpressions === false;
+}
+
 @Injectable()
 export class FlowGraphValidator {
   private readonly manifestById: ReadonlyMap<string, ComponentManifestDTO>;
@@ -219,6 +233,14 @@ export class FlowGraphValidator {
 
       for (const input of manifest.inputs) {
         if (!TEMPLATE_ELIGIBLE_TYPES.has(input.type)) continue;
+        // `templateExpressions: false` — the component owns these braces
+        // (Handlebars in core.template-render, {{key}} in core.logger), so the
+        // flow-level node-ref grammar does not apply and the value is not
+        // scanned. The runner's executor skips the same inputs at run time.
+        // Read defensively: manifests arrive from the pinned @kineticflux/runner
+        // build, and a pin predating the flag simply omits it (= scan, today's
+        // behavior). (BUG-QA-2)
+        if (optsOutOfTemplateExpressions(input)) continue;
 
         const value = data[input.name];
         if (typeof value !== 'string' || !value.includes('{{')) continue;

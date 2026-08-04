@@ -4,7 +4,7 @@ jest.mock('@kineticflux/runner', () => ({
 }));
 
 import { EntityManager, FindOperator } from 'typeorm';
-import { COMPONENT_NODE_TYPE, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, FlowGraph, FlowIoTypeENUM, InputTypeENUM, SecretRef } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, FlowGraph, FlowIoTypeENUM, InputTypeENUM, SecretRef, type ValidationError } from '@kineticflux/shared-dto';
 import { FlowGraphValidator } from './flowGraph.validator.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
@@ -1371,6 +1371,11 @@ describe('FlowGraphValidator — template validation', () => {
       { type: InputTypeENUM.MULTILINE_STRING, name: 'mlsInput', displayName: 'MLS' },
       { type: InputTypeENUM.DATA, name: 'dataInput', displayName: 'Data' },
       { type: InputTypeENUM.SECRET, name: 'secretInput', displayName: 'Secret' },
+      // BUG-QA-2: inputs that own their own {{…}} dialect (Handlebars in
+      // core.template-render, {{key}} in core.logger) and opt out of the
+      // flow-level node-ref grammar.
+      { type: InputTypeENUM.STRING, name: 'ownBracesStr', displayName: 'Own Braces', templateExpressions: false },
+      { type: InputTypeENUM.MULTILINE_STRING, name: 'ownBracesMls', displayName: 'Own Braces MLS', templateExpressions: false },
     ],
     outputs: [],
   };
@@ -1503,6 +1508,61 @@ describe('FlowGraphValidator — template validation', () => {
     const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
     const templateErrs = errs.filter((e) => e.code === 'TEMPLATE_PARSE_ERROR' || e.code === 'TEMPLATE_UNKNOWN_NODE_REF' || e.code === 'TEMPLATE_UNREACHABLE_NODE' || e.code === 'TEMPLATE_UNKNOWN_PATH' || e.code === 'TEMPLATE_DATA_JSON_INVALID');
     expect(templateErrs).toEqual([]);
+  });
+
+  // ── BUG-QA-2: templateExpressions:false opt-out ────────────────────────────
+  // Publish must accept the component's OWN brace syntax on a flagged input,
+  // and must keep rejecting the identical text on an unflagged one.
+
+  const TEMPLATE_CODES = ['TEMPLATE_PARSE_ERROR', 'TEMPLATE_UNKNOWN_NODE_REF', 'TEMPLATE_UNREACHABLE_NODE', 'TEMPLATE_UNKNOWN_PATH', 'TEMPLATE_DATA_JSON_INVALID'];
+  const templateErrorsOf = (errs: ValidationError[]) => errs.filter((e) => TEMPLATE_CODES.includes(e.code));
+
+  it('Handlebars in a templateExpressions:false STRING input produces no template errors', async () => {
+    const g = upstreamThenConsumer({ ownBracesStr: 'Hello {{name}}, you have {{#if x}}mail{{/if}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(templateErrorsOf(errs)).toEqual([]);
+  });
+
+  it('Handlebars in a templateExpressions:false MULTILINE_STRING input produces no template errors', async () => {
+    const g = upstreamThenConsumer({ ownBracesMls: '{{#each rows}}{{> row}}{{/each}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(templateErrorsOf(errs)).toEqual([]);
+  });
+
+  it('a flagged input skips even text the parser cannot parse at all', async () => {
+    // The opt-out short-circuits before parseTemplate, so a Handlebars
+    // construct that is not valid node-ref syntax never reaches the parser.
+    const g = upstreamThenConsumer({ ownBracesStr: '{{foo..bar}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(templateErrorsOf(errs)).toEqual([]);
+  });
+
+  it('NEGATIVE CONTROL: a bare {{name}} in an UNFLAGGED input still fails TEMPLATE_UNKNOWN_NODE_REF', async () => {
+    // The exact QA repro: Template Render's documented `{{name}}` 422'd here.
+    const g = upstreamThenConsumer({ strInput: 'Hello {{name}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_NODE_REF', nodeId: 'con', inputName: 'strInput', referencedNodeId: 'name' }));
+  });
+
+  it('NEGATIVE CONTROL: a Handlebars block in an UNFLAGGED input still fails TEMPLATE_PARSE_ERROR', async () => {
+    const g = upstreamThenConsumer({ strInput: 'Hello {{name}}, you have {{#if x}}mail{{/if}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_PARSE_ERROR', nodeId: 'con', inputName: 'strInput' }));
+  });
+
+  it('NEGATIVE CONTROL: a flagged input does not disable validation for its siblings', async () => {
+    const g = upstreamThenConsumer({ ownBracesStr: 'Hello {{name}}', mlsInput: '{{ghost.result}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_NODE_REF', nodeId: 'con', inputName: 'mlsInput', referencedNodeId: 'ghost' }));
+    expect(templateErrorsOf(errs).filter((e) => 'inputName' in e && e.inputName === 'ownBracesStr')).toEqual([]);
+  });
+
+  it('a flagged input still resolves nothing — an upstream ref in it is left literal, not an error', async () => {
+    // Pairs with the runner-side executor test: publish accepts it, and the
+    // engine hands the literal to the component rather than substituting.
+    const g = upstreamThenConsumer({ ownBracesStr: '{{up.result}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(templateErrorsOf(errs)).toEqual([]);
   });
 });
 
