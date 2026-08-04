@@ -9,6 +9,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { CostCalculatorService } from './cost-calculator.service.js';
 import { AssistUsageRecorder } from './assistUsageRecorder.service.js';
 import { assistTitleUsageKey } from './assistUsageIdempotencyKey.js';
+import { recordPricingMiss } from '../../cost/pricingMiss.js';
 import type { SseSink } from './assist-stream.service.js';
 
 const TITLE_SYSTEM_PROMPT = 'Generate a short conversation title (at most 8 words) for a chat that opens with the following user message. Reply with the title only — no quotes, no trailing punctuation, same language as the message.';
@@ -69,7 +70,13 @@ export class OrgConversationTitleService {
         await this.convRepo.update({ id: params.conversationId, organizationId: params.orgId }, { title });
         const inputTokens = res.usage.inputTokens;
         const outputTokens = res.usage.outputTokens;
-        const costUsd = this.cost.isKnownModel(params.modelId) ? this.cost.calculate({ modelId: params.modelId, inputTokens, outputTokens, cacheCreationTokens: 0, cacheReadTokens: 0 }).costUsd : '0.000000';
+        let costUsd: string;
+        if (this.cost.isKnownModel(params.modelId)) {
+          costUsd = this.cost.calculate({ modelId: params.modelId, inputTokens, outputTokens, cacheCreationTokens: 0, cacheReadTokens: 0 }).costUsd;
+        } else {
+          recordPricingMiss(this.logger, 'assist_title', params.modelId);
+          costUsd = '0.000000';
+        }
         this.events.emit(ASSIST_EVENTS.CONVERSATION_TITLED, { conversationId: params.conversationId, organizationId: params.orgId, title, inputTokens, outputTokens, costUsd, modelId: params.modelId });
         params.sink.emit({ type: 'conversation-title', messageId: '', conversationId: params.conversationId, title });
       }

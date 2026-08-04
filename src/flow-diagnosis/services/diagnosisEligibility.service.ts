@@ -18,6 +18,7 @@ import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.j
 import { isPlatformIncidentRunError } from '../../runs/platformIncidentError.util.js';
 import { DIAGNOSIS_TIMEOUT_MS } from './diagnosisJob.service.js';
 import { DIAGNOSIS_MAX_OUTPUT_TOKENS } from './diagnosisPrompt.js';
+import { recordPricingMiss } from '../../cost/pricingMiss.js';
 import { computeErrorSignature } from './errorSignature.util.js';
 
 /**
@@ -375,7 +376,10 @@ export class DiagnosisEligibilityService {
    * we cannot price its model, and the real spend is metered after the fact.
    */
   private estimateDiagnosisCostCents(modelId: string): string {
-    if (!this.cost.isKnownModel(modelId)) return '0';
+    if (!this.cost.isKnownModel(modelId)) {
+      recordPricingMiss(this.log, 'flow_diagnosis_estimate', modelId);
+      return '0';
+    }
     const { costUsd } = this.cost.calculate({
       modelId,
       inputTokens: DIAGNOSIS_ESTIMATED_INPUT_TOKENS,

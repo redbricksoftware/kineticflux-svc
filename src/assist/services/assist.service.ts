@@ -58,6 +58,7 @@ import { AssistCompactionService } from './assist-compaction.service.js';
 import { AssistUsageRecorder } from './assistUsageRecorder.service.js';
 import { assistTurnUsageKey } from './assistUsageIdempotencyKey.js';
 import { OrgConversationTitleService } from './org-conversation-title.service.js';
+import { recordPricingMiss } from '../../cost/pricingMiss.js';
 // Message-repair passes (tool_use<->tool_result pairing) moved into AnthropicProvider.
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
 // Value import (not type-only): flowInterface.util is a leaf helper — node:crypto +
@@ -2017,7 +2018,13 @@ export class AssistService {
     source: 'user' | 'org' | 'platform',
     sink: SseSink,
   ): Promise<void> {
-    const cost = this.cost.isKnownModel(modelId) ? this.cost.calculate({ modelId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens }) : { costUsd: '0.000000' };
+    let cost: { costUsd: string };
+    if (this.cost.isKnownModel(modelId)) {
+      cost = this.cost.calculate({ modelId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens });
+    } else {
+      recordPricingMiss(this.logger, 'assist_turn', modelId);
+      cost = { costUsd: '0.000000' };
+    }
     this.logger.log(`finalizeAssistantMessage: messageId=${messageId} source=${source} inputTokens=${inputTokens} outputTokens=${outputTokens} costUsd=${cost.costUsd}`);
     // SVC-SEC-136: the dispatch loop redacts tool-call args (redactSecretsDeep) and tool
     // results, but the model's OWN free-text blocks had no backstop — a model that read a
@@ -2103,7 +2110,10 @@ export class AssistService {
    * still runs) and which token-svc treats as a no-cost cents reservation.
    */
   private estimateTurnCostCents(modelId: string): string {
-    if (!this.cost.isKnownModel(modelId)) return '0';
+    if (!this.cost.isKnownModel(modelId)) {
+      recordPricingMiss(this.logger, 'assist_turn_estimate', modelId);
+      return '0';
+    }
     const PER_TURN_OUTPUT_TOKENS = MAX_DISPATCH_LOOPS * 4096;
     const PER_TURN_INPUT_TOKENS = MAX_DISPATCH_LOOPS * 8192;
     const { costUsd } = this.cost.calculate({

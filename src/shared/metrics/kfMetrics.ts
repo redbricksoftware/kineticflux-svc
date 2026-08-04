@@ -176,4 +176,15 @@ export const KFMetrics = {
     unit: 'ms',
     valueType: ValueType.INT,
   }),
+  // Every cost estimate that fell back to $0 because the modelId is not in
+  // PricingCacheService's snapshot (uncatalogued, or the refresh never ran —
+  // see pricing-cache.service.ts). Previously silent at every Assist/diagnosis
+  // call site, which is exactly how a working turn recorded costUsd=0.000000
+  // with nothing to alert on. `site` names the call site (assist_turn,
+  // assist_turn_estimate, assist_title, flow_diagnosis_estimate) and `model`
+  // the uncatalogued modelId, so a sustained non-zero rate on one model points
+  // straight at a stale BOOTSTRAP_PRICING table or a broken catalog refresh.
+  costPricingMiss: meter.createCounter('kf.cost.pricing_miss_total', {
+    description: 'Cost estimates that fell back to $0 because the modelId is not in the pricing cache — by call site and model',
+  }),
 };
