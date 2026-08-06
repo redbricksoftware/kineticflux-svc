@@ -319,7 +319,12 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
       }),
     );
     await repo.update({ id: saved.id }, { updatedAt });
-    return repo.findOneOrFail({ where: { id: saved.id } });
+    // withDeleted: true — this is a pure seed-and-return read-back of the row
+    // this function just inserted, which may itself carry a non-null
+    // opts.deletedAt (two callers seed an already-soft-deleted row). It makes
+    // no assertion about deletion state, so opting in here can't mask a
+    // regression the way the test-body assertion reads must not.
+    return repo.findOneOrFail({ where: { id: saved.id }, withDeleted: true });
   }
 
   /**
@@ -586,7 +591,10 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
       const res1 = await request(httpServer(app)).delete(`/organizations/${orgId}/assist/conversations/${conv.id}`).set('Authorization', `Bearer ${token}`);
       expect(res1.status).toBe(204);
 
-      const row = await ds.getRepository(AssistConversation).findOneOrFail({ where: { id: conv.id } });
+      // The entity uses @DeleteDateColumn, so TypeORM structurally excludes
+      // soft-deleted rows — this read is asserting ON the soft delete, so it
+      // must opt in. The foreignConv read below must NOT: that row is live.
+      const row = await ds.getRepository(AssistConversation).findOneOrFail({ where: { id: conv.id }, withDeleted: true });
       expect(row.deletedAt).not.toBeNull();
 
       const res2 = await request(httpServer(app)).delete(`/organizations/${orgId}/assist/conversations/${conv.id}`).set('Authorization', `Bearer ${token}`);
