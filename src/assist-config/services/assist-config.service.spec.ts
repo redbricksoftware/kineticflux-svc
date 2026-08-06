@@ -297,6 +297,20 @@ describe('AssistConfigService.updatePlatformConfig', () => {
       write: jest.fn().mockResolvedValue(undefined),
       read: jest.fn().mockResolvedValue('plaintext-key'),
     };
+    // Defaults to "every modelId is known" so the many pre-existing tests in
+    // this describe block (real historical model ids like 'claude-opus-4-7')
+    // don't need to know about the registry at all. The modelId-validation
+    // tests below override isKnown explicitly. assertKnown mirrors the real
+    // implementation so it actually throws on isKnown()===false.
+    const modelRegistry: { isKnown: jest.Mock; assertKnown: jest.Mock } = {
+      isKnown: jest.fn().mockReturnValue(true),
+      assertKnown: jest.fn(),
+    };
+    modelRegistry.assertKnown.mockImplementation((modelId: string) => {
+      if (!(modelRegistry.isKnown(modelId) as boolean)) {
+        throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
+      }
+    });
     return {
       svc: new AssistConfigService(
         platformRepo as unknown as Repository<AssistPlatformConfig>,
@@ -311,12 +325,13 @@ describe('AssistConfigService.updatePlatformConfig', () => {
         null as unknown as Repository<Organization>,
         null as unknown as DataSource,
         null as unknown as SecretRefService,
-        null as unknown as AssistModelRegistryService,
+        modelRegistry as unknown as AssistModelRegistryService,
       ),
       events,
       vault,
       platformRepo,
       platformRepoRead,
+      modelRegistry,
     };
   }
 
@@ -364,6 +379,52 @@ describe('AssistConfigService.updatePlatformConfig', () => {
 
     expect(platformRepoRead.findOne).toHaveBeenCalled();
     expect(platformRepo.findOne).not.toHaveBeenCalled();
+  });
+
+  // ─── modelId validation (SVC QA P2: this path previously accepted ANY
+  // string — only updateOrgConfig validated) ─────────────────────────────
+  describe('modelId validation via AssistModelRegistryService.assertKnown', () => {
+    it('rejects an unknown modelId with a 400 before any Vault write or save', async () => {
+      const { svc, modelRegistry, vault, platformRepo } = buildSvc({ existing: null });
+      modelRegistry.isKnown.mockReturnValue(false);
+
+      await expect(
+        svc.updatePlatformConfig(actorUserId, actorPerms, {
+          provider: AssistProviderENUM.ANTHROPIC,
+          modelId: 'made-up-model',
+          apiKey: 'sk-ant-1',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith('made-up-model');
+      expect(vault.write).not.toHaveBeenCalled();
+      expect(platformRepo.save).not.toHaveBeenCalled();
+    });
+
+    // Negative control for the rejection above — proves the throw is really
+    // gated on isKnown() and not vacuously always-throwing.
+    it('accepts a known modelId (negative control)', async () => {
+      const { svc, modelRegistry, platformRepo } = buildSvc({ existing: null });
+      modelRegistry.isKnown.mockReturnValue(true);
+
+      await svc.updatePlatformConfig(actorUserId, actorPerms, {
+        provider: AssistProviderENUM.ANTHROPIC,
+        modelId: 'claude-opus-4-7',
+        apiKey: 'sk-ant-1',
+      });
+
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith('claude-opus-4-7');
+      expect(platformRepo.save).toHaveBeenCalled();
+    });
+
+    it('does not consult the registry when the body has no modelId (e.g. an apiKey-only rotation)', async () => {
+      const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
+      const { svc, modelRegistry } = buildSvc({ existing });
+
+      await svc.updatePlatformConfig(actorUserId, actorPerms, { apiKey: 'sk-ant-2' });
+
+      expect(modelRegistry.assertKnown).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -420,8 +481,17 @@ describe('AssistConfigService.updateOrgConfig', () => {
     // Defaults to "every modelId is known" so the many pre-existing tests in
     // this describe block (which use real historical model ids like
     // 'claude-opus-4-7') don't need to know about the registry at all. The two
-    // modelId-validation tests below override isKnown explicitly.
-    const modelRegistry: { isKnown: jest.Mock } = { isKnown: jest.fn().mockReturnValue(true) };
+    // modelId-validation tests below override isKnown explicitly. assertKnown
+    // mirrors the real implementation so it actually throws on isKnown()===false.
+    const modelRegistry: { isKnown: jest.Mock; assertKnown: jest.Mock } = {
+      isKnown: jest.fn().mockReturnValue(true),
+      assertKnown: jest.fn(),
+    };
+    modelRegistry.assertKnown.mockImplementation((modelId: string) => {
+      if (!(modelRegistry.isKnown(modelId) as boolean)) {
+        throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
+      }
+    });
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
       null as unknown as Repository<AssistPlatformConfig>,
@@ -490,7 +560,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
   });
 
   // ─── modelId validation (previously accepted unvalidated) ─────────────────
-  describe('modelId validation via AssistModelRegistryService.isKnown', () => {
+  describe('modelId validation via AssistModelRegistryService.assertKnown', () => {
     it('rejects an unknown modelId with a 400 before any write', async () => {
       const { svc, modelRegistry, dataSource, vault } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
       modelRegistry.isKnown.mockReturnValue(false);
@@ -712,7 +782,7 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
       // Not exercising modelId validation in this describe block — every
       // modelId is "known" so the autonomy-override behavior under test is
       // unaffected.
-      { isKnown: () => true } as unknown as AssistModelRegistryService,
+      { isKnown: () => true, assertKnown: () => undefined } as unknown as AssistModelRegistryService,
     );
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
     return { svc, orgConfigRepo, orgRepoRead, events };
@@ -977,7 +1047,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
-      null as unknown as AssistModelRegistryService,
+      { isKnown: () => true, assertKnown: () => undefined } as unknown as AssistModelRegistryService,
     );
     await svc.updatePlatformConfig(actorUserId, actorPerms, {
       provider: AssistProviderENUM.OLLAMA,

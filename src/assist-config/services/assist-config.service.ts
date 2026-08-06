@@ -69,6 +69,12 @@ export class AssistConfigService {
       throw new ForbiddenException('ASSIST_PLATFORM_CONFIGURE required');
     }
 
+    // Validate BEFORE any Vault write — an uncatalogued modelId previously
+    // saved silently here too (see the matching updateOrgConfig comment
+    // below); a PLATFORM-funded turn is the highest-blast-radius case since
+    // every org on PLATFORM_KEY inherits this row.
+    if (body.modelId) this.modelRegistry.assertKnown(body.modelId);
+
     const existing = await this.platformRepoRead.findOne({ where: {} });
     let vaultPath = existing?.apiKeyVaultPath ?? null;
 
@@ -281,10 +287,9 @@ export class AssistConfigService {
     // uncatalogued model never appears in PricingCacheService's snapshot).
     // For a PLATFORM-funded turn that also means estimateTurnCostCents takes NO
     // credit hold, so this closes an enforcement-adjacent gap, not just a
-    // display one.
-    if (body.modelId && !this.modelRegistry.isKnown(body.modelId)) {
-      throw new BadRequestException(`Unknown Assist modelId '${body.modelId}' — not present in the pricing catalog`);
-    }
+    // display one. Shared with updatePlatformConfig + AssistUserConfigService
+    // via AssistModelRegistryService.assertKnown so the three paths can't drift.
+    if (body.modelId) this.modelRegistry.assertKnown(body.modelId);
 
     // Track the mode change intent — the actual DB write is deferred into the
     // transaction below so that a tx rollback leaves org.assistMode unchanged.

@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import { AssistModeENUM, AssistProviderENUM, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService } from './assist-config.service.js';
+import type { AssistModelRegistryService } from './assist-model-registry.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -58,6 +59,10 @@ function buildSvc({
   orgAssistMode = AssistModeENUM.ORG_KEY,
   // SVC-SEC-094 — the org policy that ignores personal BYO keys.
   orgDisallowUserByoKey = false,
+  // Defaults to "every modelId is known" so the many pre-existing tests here
+  // (real historical model ids like 'claude-opus-4-7') don't need to know
+  // about the registry at all. The modelId-validation tests override this.
+  modelRegistryIsKnown = jest.fn().mockReturnValue(true),
 }: {
   userConfig?: AssistUserConfig | null;
   secretRef?: { secretRefId: string; vaultPath: string; organizationId: string; isActive: boolean } | null;
@@ -70,6 +75,7 @@ function buildSvc({
   assistConfigResolveForOrg?: jest.Mock;
   orgAssistMode?: AssistModeENUM | null;
   orgDisallowUserByoKey?: boolean;
+  modelRegistryIsKnown?: jest.Mock;
 } = {}) {
   const repoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(userConfig) };
   const repo: { delete: jest.Mock; save: jest.Mock } = {
@@ -103,6 +109,17 @@ function buildSvc({
     findOne: jest.fn().mockResolvedValue(orgAssistMode !== null ? ({ assistMode: orgAssistMode, assistDisallowUserByoKey: orgDisallowUserByoKey } as Partial<Organization>) : null),
   };
   const events: { emit: jest.Mock } = { emit: jest.fn() };
+  // assertKnown mirrors the real AssistModelRegistryService implementation so
+  // it actually throws BadRequestException on isKnown()===false.
+  const modelRegistry: { isKnown: jest.Mock; assertKnown: jest.Mock } = {
+    isKnown: modelRegistryIsKnown,
+    assertKnown: jest.fn(),
+  };
+  modelRegistry.assertKnown.mockImplementation((modelId: string) => {
+    if (!(modelRegistry.isKnown(modelId) as boolean)) {
+      throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
+    }
+  });
 
   const svc = new AssistUserConfigService(
     repo as unknown as Repository<AssistUserConfig>,
@@ -115,9 +132,10 @@ function buildSvc({
     dataSource as unknown as DataSource,
     organizationRepoRead as unknown as Repository<Organization>,
     events as unknown as KFEventEmitterV2,
+    modelRegistry as unknown as AssistModelRegistryService,
   );
 
-  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, secretRefService, secretRefCreate, secretRefUpdate, assistConfig, emSave, dataSource, organizationRepoRead, events };
+  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, secretRefService, secretRefCreate, secretRefUpdate, assistConfig, emSave, dataSource, organizationRepoRead, events, modelRegistry };
 }
 
 describe('AssistUserConfigService.resolveForUser', () => {
@@ -433,6 +451,51 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
     await expect(svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.ANTHROPIC, apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
   });
 
+  // ─── modelId validation (SVC QA P2: this path previously accepted ANY
+  // string — only AssistConfigService.updateOrgConfig validated) ────────────
+  describe('modelId validation via AssistModelRegistryService.assertKnown', () => {
+    it('rejects an unknown modelId with a 400 before any secretRef create or db write', async () => {
+      const { svc, secretRefCreate, dataSource, modelRegistry } = buildSvc({ userConfig: null, modelRegistryIsKnown: jest.fn().mockReturnValue(false) });
+
+      await expect(
+        svc.upsertMyConfig(orgId, userId, {
+          provider: AssistProviderENUM.ANTHROPIC,
+          modelId: 'made-up-model',
+          apiKey: 'sk-ant-1',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith('made-up-model');
+      expect(secretRefCreate).not.toHaveBeenCalled();
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    // Negative control for the rejection above — proves the throw is really
+    // gated on isKnown() and not vacuously always-throwing.
+    it('accepts a known modelId (negative control)', async () => {
+      const { svc, modelRegistry, emSave } = buildSvc({ userConfig: null, modelRegistryIsKnown: jest.fn().mockReturnValue(true) });
+
+      await svc.upsertMyConfig(orgId, userId, {
+        provider: AssistProviderENUM.ANTHROPIC,
+        modelId: 'claude-opus-4-7',
+        apiKey: 'sk-ant-1',
+      });
+
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith('claude-opus-4-7');
+      expect(emSave).toHaveBeenCalled();
+    });
+
+    it('does not consult the registry when the body has no modelId (e.g. an apiKey-only rotation)', async () => {
+      const existingConfig = makeConfig({ apiKeySecretRefId: 'ref-existing' });
+      const existingSecretRef = { secretRefId: 'ref-existing', vaultPath: 'assist/user/org/user/old-uuid', organizationId: orgId, isActive: true };
+      const { svc, modelRegistry } = buildSvc({ userConfig: existingConfig, secretRef: existingSecretRef });
+
+      await svc.upsertMyConfig(orgId, userId, { apiKey: 'sk-ant-rotated' });
+
+      expect(modelRegistry.assertKnown).not.toHaveBeenCalled();
+    });
+  });
+
   it('rotation: Phase-aware update (secretRefService.update), no new SecretRef row (W0.12)', async () => {
     const existingConfig = makeConfig({ apiKeySecretRefId: 'ref-existing' });
     const existingSecretRef = { secretRefId: 'ref-existing', vaultPath: 'assist/user/org/user/old-uuid', organizationId: orgId, isActive: true };
@@ -611,6 +674,7 @@ describe('AssistUserConfigService.deleteMyConfig', () => {
       { transaction: jest.fn() } as unknown as DataSource,
       { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.ORG_KEY }) } as unknown as Repository<Organization>,
       events as unknown as KFEventEmitterV2,
+      null as unknown as AssistModelRegistryService,
     );
 
     await svc.deleteMyConfig(orgId, userId);

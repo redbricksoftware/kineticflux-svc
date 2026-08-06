@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 
 const LABELS: Record<string, string> = {
@@ -38,5 +38,20 @@ export class AssistModelRegistryService {
 
   isKnown(modelId: string): boolean {
     return this.cache.isKnown(modelId);
+  }
+
+  /**
+   * Single enforcement point for "is this modelId something we can price".
+   * Every write path that persists an Assist modelId (platform/org/user
+   * config) must call this — an uncatalogued modelId never appears in
+   * PricingCacheService's snapshot, so estimateTurnCostCents silently prices
+   * it at $0 and a PLATFORM-funded turn takes no credit hold. Centralized
+   * here (rather than each caller re-deriving the message) so the three
+   * call sites can't drift on wording or on which registry method they check.
+   */
+  assertKnown(modelId: string): void {
+    if (!this.isKnown(modelId)) {
+      throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
+    }
   }
 }

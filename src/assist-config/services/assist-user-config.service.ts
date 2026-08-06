@@ -8,6 +8,7 @@ import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
+import { AssistModelRegistryService } from './assist-model-registry.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
@@ -26,6 +27,7 @@ export class AssistUserConfigService {
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(Organization, 'read') private readonly organizationRepoRead: Repository<Organization>,
     private readonly events: KFEventEmitterV2,
+    private readonly modelRegistry: AssistModelRegistryService,
   ) {}
 
   async resolveForUser(orgId: string, userId: string): Promise<ResolvedAssistConfig> {
@@ -127,6 +129,13 @@ export class AssistUserConfigService {
     if (!provider || !modelId) {
       throw new BadRequestException('provider and modelId required');
     }
+
+    // assist_user_configs.modelId was previously accepted unvalidated — same
+    // gap as AssistConfigService.updateOrgConfig/updatePlatformConfig (an
+    // uncatalogued model silently prices at $0, so a PLATFORM-funded turn
+    // takes no credit hold once the user's BYO-key config falls through).
+    // Shared validator: AssistModelRegistryService.assertKnown.
+    if (body.modelId) this.modelRegistry.assertKnown(body.modelId);
 
     // SVC-SEC-095: reject a private/blocked-host BYO baseUrl at WRITE time (defense in
     // depth on top of the provider.factory build-time pin, SVC-SEC-048), BEFORE any
