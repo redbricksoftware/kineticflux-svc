@@ -85,8 +85,8 @@ describe('resolveConnectorUsage — permanent rejections are parked (F3)', () =>
 
     await consumer.resolveConnectorUsage([CALL], 'org-1', 'run-1');
 
-    const submitted = tokenSvc.recordConnectorUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
-    const parked = (droppedUsage.insertRejection.mock.calls[0][0] as { submissionBody: Record<string, unknown> }).submissionBody;
+    const submitted = (tokenSvc.recordConnectorUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0];
+    const parked = (droppedUsage.insertRejection.mock.calls[0] as [{ submissionBody: Record<string, unknown> }])[0].submissionBody;
     expect(parked).toEqual(submitted);
   });
 
@@ -104,8 +104,8 @@ describe('resolveConnectorUsage — permanent rejections are parked (F3)', () =>
 
     await consumer.resolveConnectorUsage([CALL], 'org-1', 'run-1');
 
-    const submitted = tokenSvc.recordConnectorUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
-    expect((usageRetryQueue.add.mock.calls[0][1] as { body: Record<string, unknown> }).body).toEqual(submitted);
+    const submitted = (tokenSvc.recordConnectorUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0];
+    expect((usageRetryQueue.add.mock.calls[0] as [string, { body: Record<string, unknown> }])[1].body).toEqual(submitted);
   });
 
   it('does not park anything on success', async () => {
@@ -133,7 +133,7 @@ describe('resolveConnectorUsage — permanent rejections are parked (F3)', () =>
 
     await consumer.resolveConnectorUsage([CALL, { ...CALL, callSeq: 4 }], 'org-1', 'run-1');
 
-    const keys = droppedUsage.insertRejection.mock.calls.map((c) => (c[0] as { idempotencyKey: string }).idempotencyKey);
+    const keys = (droppedUsage.insertRejection.mock.calls as [{ idempotencyKey: string }][]).map((c) => c[0].idempotencyKey);
     expect(keys).toEqual(['run-1:v1:3', 'run-1:v1:4']);
   });
 });

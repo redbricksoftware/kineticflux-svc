@@ -28,12 +28,11 @@ function makeRedis() {
     xreadgroup: jest.fn().mockResolvedValue(null),
     xack: jest.fn().mockResolvedValue(1),
     xpending: jest.fn().mockResolvedValue([]),
+    // The reaper claims an entry before reprocessing it, and takes the payload
+    // off the claim rather than a follow-up XRANGE.
+    xclaim: jest.fn().mockResolvedValue([]),
     xrange: jest.fn().mockResolvedValue([]),
     xadd: jest.fn().mockResolvedValue('1-0'),
-    hget: jest.fn().mockResolvedValue(null),
-    hset: jest.fn().mockResolvedValue(1),
-    hdel: jest.fn().mockResolvedValue(1),
-    expire: jest.fn().mockResolvedValue(1),
   };
 }
 
@@ -239,9 +238,9 @@ describe('RunEventsConsumerService — a DB timeout is retried, not lost (BUG-QA
     await svc.processEntry('1714972800123-0', ['event', startedEvent]);
     expect(redis.xack).not.toHaveBeenCalled();
 
-    // The entry is now idle on the pending list; the reaper picks it up.
+    // The entry is now idle on the pending list; the reaper claims and retries it.
     redis.xpending.mockResolvedValue([['1714972800123-0', 'consumer', 600_000, 1]]);
-    redis.xrange.mockResolvedValue([['1714972800123-0', ['event', startedEvent]]]);
+    redis.xclaim.mockResolvedValue([['1714972800123-0', ['event', startedEvent]]]);
 
     await svc.reaperSweep();
 

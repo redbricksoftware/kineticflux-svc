@@ -88,9 +88,7 @@ function makeFakePel(pel: Map<string, PelEntry>) {
       const e = pel.get(start);
       return Promise.resolve(e && e.inStream && e.fields ? [[start, e.fields]] : []);
     }),
-    xpending: jest.fn((_key: string, _group: string, _idleKw: string, idleMs: number) =>
-      Promise.resolve([...pel.entries()].filter(([, e]) => e.idleMs >= idleMs).map(([id, e]) => [id, e.owner, e.idleMs, e.deliveryCount])),
-    ),
+    xpending: jest.fn((_key: string, _group: string, _idleKw: string, idleMs: number) => Promise.resolve([...pel.entries()].filter(([, e]) => e.idleMs >= idleMs).map(([id, e]) => [id, e.owner, e.idleMs, e.deliveryCount]))),
     xclaim: jest.fn((_key: string, _group: string, consumer: string, minIdleMs: number, ...ids: string[]) => {
       const claimed: [string, string[] | null][] = [];
       for (const id of ids) {
@@ -228,7 +226,6 @@ describe('reaperSweep — retry budget comes from the PEL delivery counter (F1/F
     await restarted.reaperSweep();
     expect(dlq).toHaveLength(0); // deliveryCount 3 is still within budget
 
-    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- the entry is asserted present above
     pel.get('1-0')!.idleMs = 600_000;
     await restarted.reaperSweep();
     expect(dlq).toHaveLength(1);
@@ -391,14 +388,16 @@ describe('reaper scheduling — no overlapping sweeps (F5)', () => {
       ['2-0', pelEntry()],
     ]);
     const { redis } = makeFakePel(pel);
-    let svc!: RunEventsConsumerService;
     // Shutdown lands while the FIRST entry is still being processed; the second
-    // entry must never be claimed.
+    // entry must never be claimed. The holder breaks the chicken-and-egg between
+    // the service and the upsert mock that shuts it down.
+    const held: { svc?: RunEventsConsumerService } = {};
     const upsert = jest.fn().mockImplementationOnce(async () => {
-      await svc.onApplicationShutdown();
+      await held.svc?.onApplicationShutdown();
       return true;
     });
-    svc = makeService(redis, upsert);
+    const svc = makeService(redis, upsert);
+    held.svc = svc;
     captureTick();
     await svc.onModuleInit();
 

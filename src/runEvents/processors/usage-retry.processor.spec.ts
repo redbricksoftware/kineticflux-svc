@@ -416,15 +416,13 @@ describe('UsageRetryProcessor', () => {
 
       await expect(processor.process(job())).resolves.toBeUndefined();
 
-      expect(droppedUsage.insertRejection).toHaveBeenCalledWith(
-        expect.objectContaining({ organizationId: 'org-1', flowRunId: 'run-1', vertexId: 'v1', idempotencyKey: 'run-1:v1:3', reason: 'connector_upstream_reject' }),
-      );
+      expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1', flowRunId: 'run-1', vertexId: 'v1', idempotencyKey: 'run-1:v1:3', reason: 'connector_upstream_reject' }));
     });
 
     it('stores the job body as the replay source of truth', async () => {
       const { processor, droppedUsage } = makeProcessor(new BadRequestException('nope'));
       await processor.process(job());
-      expect((droppedUsage.insertRejection.mock.calls[0][0] as { submissionBody: unknown }).submissionBody).toEqual(CONNECTOR_BODY);
+      expect((droppedUsage.insertRejection.mock.calls[0] as [{ submissionBody: unknown }])[0].submissionBody).toEqual(CONNECTOR_BODY);
     });
 
     it('never parks an eventSeq — connector calls do not land in appliedEventSeqs', async () => {

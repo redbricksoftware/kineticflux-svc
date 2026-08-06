@@ -85,7 +85,7 @@ function makeEvent(overrides: Partial<Record<string, unknown>> = {}): RunEvent {
     vertexId: 'v1',
     ts: '2026-08-06T00:00:00Z',
     ...overrides,
-  } as RunEvent;
+  };
 }
 
 const USAGE = [{ inputTokens: 10, outputTokens: 20, provider: 'anthropic', model: 'claude-sonnet-4-6' }];
@@ -94,7 +94,7 @@ const DROPPED = [{ vertexId: 'v1', componentType: 'llm', dropSeq: 0, reason: 'no
 
 /** Reason labels the counter was called with, in order. */
 function failureReasons(): string[] {
-  return failuresAdd.mock.calls.map((c) => (c[1] as { reason: string }).reason);
+  return (failuresAdd.mock.calls as [number, { reason: string }][]).map((c) => c[1].reason);
 }
 
 beforeEach(() => {

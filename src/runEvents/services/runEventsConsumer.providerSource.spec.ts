@@ -75,7 +75,7 @@ async function ingest(usageOverrides: Record<string, unknown>) {
     ts: '2026-05-21T00:00:00Z',
     usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6', ...usageOverrides }],
     category: 'terminal',
-  } as RunEvent;
+  };
 
   await consumer.processEntry(STREAM_ID, ['event', JSON.stringify(event)]);
 

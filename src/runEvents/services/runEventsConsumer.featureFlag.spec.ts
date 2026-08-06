@@ -204,15 +204,7 @@ describe('COST_TRACKING_ENABLED — connector usage branch', () => {
     const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) };
     const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
     const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
-    const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(
-      redis,
-      results,
-      pricingCache,
-      tokenSvcClient,
-      stepTraceFlush,
-      droppedUsage,
-      usageRetryQueue,
-    );
+    const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient, stepTraceFlush, droppedUsage, usageRetryQueue);
     return { consumer, redis, results, tokenSvcClient };
   }
 

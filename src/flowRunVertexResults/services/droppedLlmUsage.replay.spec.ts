@@ -123,7 +123,7 @@ describe('DroppedLlmUsageService.replayRejection', () => {
       const stored = { ...base, providerSource: 'BYO' };
       const { svc, recordUsageAdmin } = makeSvc(withBody(stored));
       await svc.replayRejection('drop-1');
-      expect(recordUsageAdmin.mock.calls[0][0]).toEqual(stored);
+      expect((recordUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0]).toEqual(stored);
     });
 
     // Mirror leak, and the negative control for the pair above: pass-through has
@@ -138,7 +138,7 @@ describe('DroppedLlmUsageService.replayRejection', () => {
     it('a row whose body records no providerSource is not handed an invented BYO waiver', async () => {
       const { svc, recordUsageAdmin } = makeSvc(withBody({ ...base }));
       await svc.replayRejection('drop-1');
-      expect(recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('providerSource');
+      expect((recordUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0]).not.toHaveProperty('providerSource');
     });
   });
 
@@ -179,7 +179,7 @@ describe('DroppedLlmUsageService.replayRejection', () => {
     it('forwards the stored body byte-for-byte', async () => {
       const { svc, recordConnectorUsageAdmin } = makeSvc(CONNECTOR_REJECT);
       await svc.replayRejection('drop-1');
-      expect(recordConnectorUsageAdmin.mock.calls[0][0]).toEqual(CONNECTOR_REJECT.submissionBody);
+      expect((recordConnectorUsageAdmin.mock.calls[0] as [Record<string, unknown>])[0]).toEqual(CONNECTOR_REJECT.submissionBody);
     });
 
     it('stamps resolvedAt and emits metering.record_replayed like the LLM lane', async () => {
@@ -211,7 +211,7 @@ describe('DroppedLlmUsageService.replayRejection', () => {
     it('422s a connector body missing its idempotencyKey — replaying it would bypass dedup', async () => {
       const body = { ...(CONNECTOR_REJECT.submissionBody as Record<string, unknown>) };
       delete body.idempotencyKey;
-      const { svc, recordConnectorUsageAdmin } = makeSvc({ ...CONNECTOR_REJECT, submissionBody: body } as unknown as DroppedLlmUsageRecord);
+      const { svc, recordConnectorUsageAdmin } = makeSvc({ ...CONNECTOR_REJECT, submissionBody: body });
 
       await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(UnprocessableEntityException);
       expect(recordConnectorUsageAdmin).not.toHaveBeenCalled();
@@ -219,7 +219,7 @@ describe('DroppedLlmUsageService.replayRejection', () => {
 
     it('422s a connector body missing endpoint/method', async () => {
       const body = { ...(CONNECTOR_REJECT.submissionBody as Record<string, unknown>), endpoint: '', method: '' };
-      const { svc, recordConnectorUsageAdmin } = makeSvc({ ...CONNECTOR_REJECT, submissionBody: body } as unknown as DroppedLlmUsageRecord);
+      const { svc, recordConnectorUsageAdmin } = makeSvc({ ...CONNECTOR_REJECT, submissionBody: body });
 
       await expect(svc.replayRejection('drop-1')).rejects.toThrow(/missing method, endpoint/);
       expect(recordConnectorUsageAdmin).not.toHaveBeenCalled();

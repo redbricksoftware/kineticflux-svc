@@ -142,7 +142,7 @@ export function resolveBillingIdentity(wire: { providerSource?: string; tierKey?
     providerSource,
     tierKey: (wire.tierKey ?? null) as TierKeyENUM | null,
     tierVersion: wire.tierVersion ?? null,
-    degraded: wire.providerSource !== undefined && providerSource !== wire.providerSource,
+    degraded: wire.providerSource !== undefined && String(providerSource) !== wire.providerSource,
   };
 }
 

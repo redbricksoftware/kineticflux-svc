@@ -47,8 +47,7 @@ export class PlatformDroppedUsageController {
   @ApiResponse({
     status: 200,
     description:
-      '{ resolved: true, usageEventId }. usageEventId is null when a connector-usage replay was accepted but minted no event ' +
-      '(token-svc answers { skipped: true } when connector metering is off for the org) — the record is resolved either way.',
+      '{ resolved: true, usageEventId }. usageEventId is null when a connector-usage replay was accepted but minted no event ' + '(token-svc answers { skipped: true } when connector metering is off for the org) — the record is resolved either way.',
   })
   @ApiResponse({ status: 400, description: 'Record is not a TOKEN_SVC_REJECT / has no body.' })
   @ApiResponse({ status: 404, description: 'Dropped record not found.' })
