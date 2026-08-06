@@ -78,7 +78,8 @@ type RegistryTools = {
   outputSchema: z.ZodTypeAny;
   mcpReadOnly: boolean;
   surfaces: ReadonlyArray<'flow' | 'org' | 'popover'>;
-  handler: () => Promise<unknown>;
+  // Real handlers receive (args, ctx); most fakes here ignore both, so accept any arity.
+  handler: (...args: never[]) => Promise<unknown>;
   requiredPermissions?: PermissionENUM | PermissionENUM[];
 }[];
 
