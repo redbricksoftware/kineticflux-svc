@@ -140,3 +140,104 @@ describe('RunEventsConsumerService — the runner cannot choose its own billing 
     }
   });
 });
+
+/**
+ * The same problem, one field over: `tierKey` was forwarded with a bare
+ * `as TierKeyENUM` cast two lines below the comment explaining why
+ * `providerSource` needed an explicit allowlist. Nothing validated it — same
+ * plain-interface-over-a-Redis-stream, same absence of class-validator on the
+ * path — and `tierVersion` was not checked at all.
+ *
+ * That cast was not merely untidy. token-svc's `PostAdminUsageDTO` declares
+ * `@IsEnum(TierKeyENUM)` on tierKey and `@IsString() @MaxLength(16)` on
+ * tierVersion, so a malformed value produced a 400 — a PERMANENT rejection.
+ * Since ROULETTE-2B that parks a durable reject record instead of retrying, and
+ * a replay of that record re-submits the same malformed body and 400s again: the
+ * usage becomes unbillable and the record unclearable, by hand, forever.
+ *
+ * Handling matches what an unrecognized providerSource gets, because it is the
+ * same judgement — for a billing identity svc cannot independently verify,
+ * failing toward "we don't charge" is the only safe direction. An unusable tier
+ * identity degrades the WHOLE identity to the waived default rather than
+ * forwarding a KF_TIER charge svc cannot price.
+ */
+describe('RunEventsConsumerService — tier identity is validated, not cast (F7)', () => {
+  it('forwards a valid tierKey/tierVersion pair unchanged', async () => {
+    const { posted, persisted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'DEEP', tierVersion: '2.1' });
+
+    expect(posted?.['tierKey']).toBe('DEEP');
+    expect(posted?.['tierVersion']).toBe('2.1');
+    expect(persisted?.tierKey).toBe('DEEP');
+    expect(persisted?.tierVersion).toBe('2.1');
+  });
+
+  it('waives a KF_TIER record whose tierKey is not a TierKeyENUM member', async () => {
+    const { posted, persisted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'PLATINUM', tierVersion: '1.0' });
+
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(posted?.['tierKey']).toBeUndefined();
+    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(persisted?.providerSource).toBe(ProviderSourceENUM.BYO);
+    expect(persisted?.tierKey).toBeNull();
+  });
+
+  it('does not accept a differently-cased tier key', async () => {
+    const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'focus', tierVersion: '1.0' });
+
+    expect(posted?.['tierKey']).toBeUndefined();
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+  });
+
+  it('rejects a tierVersion longer than the 16 chars token-svc accepts', async () => {
+    const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1'.repeat(17) });
+
+    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+  });
+
+  it('rejects an empty-string tierVersion', async () => {
+    const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '' });
+
+    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+  });
+
+  it('rejects a non-string tierVersion that survived JSON.parse as a number', async () => {
+    const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: 1.0 });
+
+    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+  });
+
+  it('rejects a non-string tierKey', async () => {
+    const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 7 });
+
+    expect(posted?.['tierKey']).toBeUndefined();
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+  });
+
+  it('leaves an absent tier identity absent — a BYO record simply omits both', async () => {
+    const { posted, persisted } = await ingest({ providerSource: 'KF_TIER' });
+
+    // Preserved on purpose: an absent pair is an existing, legal wire shape and
+    // this change is about present-but-unverifiable values, not about tightening
+    // what the runner must send.
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.KF_TIER);
+    expect(posted?.['tierKey']).toBeUndefined();
+    expect(persisted?.tierKey).toBeNull();
+  });
+
+  it('bills and persists the same tier identity — the two cannot drift', async () => {
+    for (const wire of [
+      { providerSource: 'KF_TIER', tierKey: 'SWIFT', tierVersion: '1.0' },
+      { providerSource: 'KF_TIER', tierKey: 'NOPE', tierVersion: '1.0' },
+      { providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '#'.repeat(20) },
+      { providerSource: 'BYO' },
+    ]) {
+      const { posted, persisted } = await ingest(wire);
+      expect(persisted?.tierKey).toBe(posted?.['tierKey'] ?? null);
+      expect(persisted?.tierVersion).toBe(posted?.['tierVersion'] ?? null);
+      expect(persisted?.providerSource).toBe(posted?.['providerSource']);
+    }
+  });
+});

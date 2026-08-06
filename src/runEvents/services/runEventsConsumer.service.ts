@@ -9,7 +9,7 @@ import type { LlmUsageWireDTO, RunEvent } from '@kineticflux/shared-dto';
 import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/runs/connectorApiCallWire.dto';
 import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
-import type { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
+import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import { computeCostMicrosLocal } from '../../cost/compute-cost-micros.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
@@ -81,6 +81,70 @@ const RUN_EVENT_SLOW_ENTRY_WARN_MS = requirePosIntEnv('RUN_EVENT_SLOW_ENTRY_WARN
  * reaper. A metric attribute, so the value set must stay small and closed.
  */
 type EntryOutcome = 'ok' | 'dropped' | 'failed';
+
+const TIER_KEY_VALUES: ReadonlySet<string> = new Set<string>(Object.values(TierKeyENUM));
+
+/** Mirrors `PostAdminUsageDTO.tierVersion`'s `@MaxLength(16)`. */
+const MAX_TIER_VERSION_LENGTH = 16;
+
+/** The billing identity svc is willing to assert for one usage record. */
+export interface BillingIdentity {
+  providerSource: ProviderSourceENUM;
+  tierKey: TierKeyENUM | null;
+  tierVersion: string | null;
+  /** True when a PRESENT wire value had to be thrown away — worth a log line. */
+  degraded: boolean;
+}
+
+/**
+ * Decide what svc will bill a usage record as, from wire fields nothing has
+ * validated.
+ *
+ * `LlmUsageWireDTO` is a plain interface carried as JSON on a Redis stream, so
+ * every field here is attacker- or bug-shaped input at runtime regardless of its
+ * compile-time type. `providerSource` has been an explicit allowlist since
+ * SVC-DIAG-16; `tierKey` was still a bare `as TierKeyENUM` cast two lines below
+ * the comment explaining why that was unacceptable, and `tierVersion` was not
+ * checked at all.
+ *
+ * The cast had a concrete cost, not just an untidy one. token-svc's
+ * `PostAdminUsageDTO` declares `@IsEnum(TierKeyENUM)` on tierKey and
+ * `@IsString() @MaxLength(16)` on tierVersion, so a malformed value came back as
+ * a 400 — a PERMANENT rejection, which since ROULETTE-2B parks a durable reject
+ * record rather than retrying. Replaying that record re-submits the same
+ * malformed body and 400s again, so the usage was unbillable AND the record
+ * unclearable.
+ *
+ * An unusable tier identity degrades the WHOLE identity to the waived default
+ * rather than only dropping the bad field: `tierKey`/`tierVersion` are what
+ * token-svc prices a KF_TIER charge from, so forwarding KF_TIER without them
+ * asks it to charge an amount svc cannot name. Same judgement as an
+ * unrecognized providerSource — for a billing identity svc cannot independently
+ * verify, failing toward "we don't charge" is the only safe direction.
+ *
+ * An ABSENT pair is left absent and is NOT a degradation: that is an existing,
+ * legal wire shape (a BYO client omits both), and this validates present values
+ * rather than tightening what the runner must send.
+ */
+export function resolveBillingIdentity(wire: { providerSource?: string; tierKey?: string; tierVersion?: string }): BillingIdentity {
+  const waived: BillingIdentity = { providerSource: ProviderSourceENUM.BYO, tierKey: null, tierVersion: null, degraded: true };
+
+  const tierKeyOk = wire.tierKey === undefined || (typeof wire.tierKey === 'string' && TIER_KEY_VALUES.has(wire.tierKey));
+  const tierVersionOk = wire.tierVersion === undefined || (typeof wire.tierVersion === 'string' && wire.tierVersion.length > 0 && wire.tierVersion.length <= MAX_TIER_VERSION_LENGTH);
+  if (!tierKeyOk || !tierVersionOk) return waived;
+
+  // SVC-DIAG-16: an explicit allowlist of the only value the runner can
+  // legitimately produce. PLATFORM/PLATFORM_COST_CENTER are svc-originated and
+  // consume credits at actual cost, so honoring either off the wire would let a
+  // runner bug bill an org for spend its own BYO key already paid for.
+  const providerSource = wire.providerSource === ProviderSourceENUM.KF_TIER ? ProviderSourceENUM.KF_TIER : ProviderSourceENUM.BYO;
+  return {
+    providerSource,
+    tierKey: (wire.tierKey ?? null) as TierKeyENUM | null,
+    tierVersion: wire.tierVersion ?? null,
+    degraded: wire.providerSource !== undefined && providerSource !== wire.providerSource,
+  };
+}
 
 /**
  * `XREADGROUP`-driven persistence consumer. Reads the shared
@@ -566,6 +630,18 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     // or trace this record derives its key from the same helper.
     const idempotencyKey = usageIdempotencyKey(runId, vertexId, eventSeq, recordIndex);
 
+    const billing = resolveBillingIdentity(wire);
+    if (billing.degraded) {
+      this.logger.warn(`usage billing identity degraded to ${billing.providerSource} — wire values were not verifiable`, {
+        run_id: runId,
+        vertex_id: vertexId,
+        org_id: orgId,
+        wire_provider_source: wire.providerSource ?? null,
+        wire_tier_key: wire.tierKey ?? null,
+        wire_tier_version: wire.tierVersion ?? null,
+      });
+    }
+
     let usageEventId: string | null = null;
     const usageBody = {
       orgId,
@@ -581,25 +657,15 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       ...(wire.durationSec !== undefined ? { durationSec: String(wire.durationSec) } : {}),
       ...(wire.characterCount !== undefined ? { characterCount: String(wire.characterCount) } : {}),
       // Actual-served billing identity (Task 15, spec §9) — the runner stamps
-      // these from the TierLlmClient candidate that actually served the
-      // request after failover. A record with no providerSource is a BYO
-      // (client-supplied key) call; default it explicitly so token-svc always
-      // sees an explicit billing source rather than inferring one.
-      //
-      // SVC-DIAG-16 follow-up: an explicit ALLOWLIST, not a pass-through cast.
-      // The runner may only ever stamp KF_TIER (TierLlmClient, the field's only
-      // producer) or omit the field. PLATFORM is svc-originated (auto-diagnosis
-      // POSTs token-svc directly) and CONSUMES credits at actual cost, so
-      // honoring it off the wire would let a runner bug bill an org for its own
-      // BYO spend. The previous `as ProviderSourceENUM` was a compile-time
-      // fiction — LlmUsageWireDTO is a plain interface carried as JSON on a
-      // Redis stream, so nothing validated it at runtime. Anything
-      // unrecognized degrades to the waived default rather than being
-      // forwarded: for a value svc cannot independently verify, failing toward
-      // "we don't charge" is the only safe direction.
-      providerSource: wire.providerSource === ProviderSourceENUM.KF_TIER ? ProviderSourceENUM.KF_TIER : ProviderSourceENUM.BYO,
-      ...(wire.tierKey !== undefined ? { tierKey: wire.tierKey as TierKeyENUM } : {}),
-      ...(wire.tierVersion !== undefined ? { tierVersion: wire.tierVersion } : {}),
+      // these from the TierLlmClient candidate that actually served the request
+      // after failover. A record with no providerSource is a BYO
+      // (client-supplied key) call; `resolveBillingIdentity` defaults it
+      // explicitly so token-svc always sees a billing source rather than
+      // inferring one, and validates the tier pair instead of casting it. See
+      // that function for why an unverifiable identity is waived outright.
+      providerSource: billing.providerSource,
+      ...(billing.tierKey !== null ? { tierKey: billing.tierKey } : {}),
+      ...(billing.tierVersion !== null ? { tierVersion: billing.tierVersion } : {}),
       idempotencyKey,
       metadata: { flowRunId: runId, vertexId },
     };
@@ -635,11 +701,13 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       modelSlug: wire.model,
       providerSlug: wire.provider,
       // SEC-B-01: persisted alongside (never replacing) modelSlug/providerSlug
-      // — same value already computed for the token-svc billing POST above,
-      // so the persisted masking signal can never drift from what was billed.
-      providerSource: usageBody.providerSource,
-      tierKey: wire.tierKey ?? null,
-      tierVersion: wire.tierVersion ?? null,
+      // — the SAME resolved identity the token-svc billing POST above was built
+      // from, so the persisted masking signal can never drift from what was
+      // billed. Reading tierKey/tierVersion off the raw wire here (as this used
+      // to) would have persisted a served identity token-svc had just refused.
+      providerSource: billing.providerSource,
+      tierKey: billing.tierKey,
+      tierVersion: billing.tierVersion,
       usageOccurredAt: new Date(eventTs),
       // Exactly one record — this IS the per-record resolution. aggregateUsageResults
       // sums these when a vertex emitted several (ROULETTE-2B-FU(e)).
