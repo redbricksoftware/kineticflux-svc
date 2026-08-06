@@ -1752,10 +1752,7 @@ describe('SecretRefService', () => {
       // The refusal itself must still throw regardless of the audit sink's health.
       await expect(h.service.resolve(ORG_ID, SECRET_REF_ID, 'runner-credential-resolver')).rejects.toThrow(/VAULT_LOCKED/i);
 
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('resolve-refusal insert failed'),
-        expect.objectContaining({ refId: SECRET_REF_ID, organizationId: ORG_ID, errorReason: 'vault-locked-on-resolve' }),
-      );
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('resolve-refusal insert failed'), expect.objectContaining({ refId: SECRET_REF_ID, organizationId: ORG_ID, errorReason: 'vault-locked-on-resolve' }));
       const [, meta] = errorSpy.mock.calls[0] as [string, Record<string, unknown>];
       expect(meta).not.toHaveProperty('secretRefId');
       errorSpy.mockRestore();
@@ -2222,10 +2219,7 @@ describe('SecretRefService', () => {
 
       await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, '10.0.0.9')).resolves.toEqual({ hardDeleted: true });
 
-      expect(h.vault.kvDeleteMetadata).toHaveBeenCalledWith(
-        DEL_PATH,
-        expect.objectContaining({ organizationId: ORG_ID, secretRefId: DEL_REF_ID, actorId: USER_ID, ipAddress: '10.0.0.9' }),
-      );
+      expect(h.vault.kvDeleteMetadata).toHaveBeenCalledWith(DEL_PATH, expect.objectContaining({ organizationId: ORG_ID, secretRefId: DEL_REF_ID, actorId: USER_ID, ipAddress: '10.0.0.9' }));
       // The load-bearing assertion: the soft delete alone would leave the whole
       // version history recoverable, so it must NOT be the deletion primitive.
       expect(h.vault.delete).not.toHaveBeenCalled();
