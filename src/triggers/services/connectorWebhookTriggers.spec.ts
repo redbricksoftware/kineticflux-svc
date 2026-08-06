@@ -281,7 +281,15 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
      *   notion   — `verification_token`, delivered in the handshake payload
      *   monday   — the App Signing Secret from the monday app config
      */
-    const VENDOR_MINTED_IDS = ['airtable.airtable_webhook_trigger', 'linear.linear_webhook_trigger', 'monday.monday_webhook_trigger', 'notion.notion_webhook_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'zoom.zoom_events_trigger'];
+    const VENDOR_MINTED_IDS = [
+      'airtable.airtable_webhook_trigger',
+      'linear.linear_webhook_trigger',
+      'monday.monday_webhook_trigger',
+      'notion.notion_webhook_trigger',
+      'shopify.shopify_events_trigger',
+      'stripe.stripe_events_trigger',
+      'zoom.zoom_events_trigger',
+    ];
 
     it('marks exactly the six vendors that mint their own secret', () => {
       const declared = [...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.entries()].filter(([, spec]) => spec.secretProvenance === SecretProvenanceENUM.VENDOR_MINTED).map(([id]) => id);
