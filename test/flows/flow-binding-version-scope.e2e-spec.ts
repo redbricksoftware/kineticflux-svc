@@ -72,8 +72,16 @@ describe('Flow secret bindings are version-scoped (e2e)', () => {
   }, 60_000);
 
   afterAll(async () => {
-    if (user) await deleteBootstrappedUser(ds, user);
+    // Order matters: this spec (unlike most seedOrgAndFlow callers) passes the
+    // bootstrapped test user's id as flowService.update's actor, so the version
+    // it creates has FlowVersion.createdByUserId -> user. That FK has no ON
+    // DELETE behavior (InitialSchema), so the user row must survive until
+    // deleteSeededOrg has removed the flow_versions rows that reference it —
+    // same ordering seedFixtures.seedOrgAndFlow's own doc comment warns about,
+    // and the convention every other dual-cleanup spec (e.g. mcp.e2e-spec.ts)
+    // already follows.
     if (org) await deleteSeededOrg(ds, org.org.organizationId);
+    if (user) await deleteBootstrappedUser(ds, user);
     await app.close();
   });
 
