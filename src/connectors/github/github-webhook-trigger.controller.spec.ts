@@ -43,9 +43,10 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     enabled: true,
     config: {
       // What TriggerSyncService actually provisions: the componentId tag is the
-      // route discriminator; `eventType` is the OPTIONAL author-authored filter.
+      // route discriminator; `eventTypes` is the OPTIONAL author-authored
+      // filter (empty array = accept-all).
       componentId: 'github.github_webhook_trigger',
-      eventType: 'push',
+      eventTypes: ['push'],
     },
     signingSecretRefId: SECRET_REF_ID,
     pollingSecretRefId: null,
@@ -286,10 +287,10 @@ describe('GitHubWebhookTriggerController', () => {
   // -------------------------------------------------------------------------
 
   describe('absent event-type filter accepts every verified event', () => {
-    // The flow editor does not author `config.eventType` today, so this is the
-    // shape EVERY real GitHub trigger has. Before the ruling these deliveries
-    // 401'd, which made the trigger silently never fire.
-    it('enqueues a push delivery when config carries no eventType', async () => {
+    // An unfiltered trigger is the shape EVERY real GitHub trigger has until
+    // the author narrows it. Before the ruling these deliveries 401'd, which
+    // made the trigger silently never fire.
+    it('enqueues a push delivery when config carries no filter', async () => {
       const body = pushPayload();
       const sig = makeGitHubSignature(body);
 
@@ -321,13 +322,43 @@ describe('GitHubWebhookTriggerController', () => {
       expect((JSON.parse(inputs[VERTEX_ID].data) as { eventType: string }).eventType).toBe('pull_request.opened');
     });
 
-    it('an empty-string eventType is treated as absent, not as a filter nothing matches', async () => {
+    it('an EMPTY eventTypes array is accept-all, not a filter nothing matches', async () => {
+      // This is what every provisioned row carries by default, so getting it
+      // wrong would reject 100% of deliveries — the original bug.
       const body = pushPayload();
       const sig = makeGitHubSignature(body);
 
-      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'github.github_webhook_trigger', eventType: '' } }));
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'github.github_webhook_trigger', eventTypes: [] } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({ flowRunId: 'run-004', status: 'QUEUED', enqueuedAt: new Date() });
+
+      const req = makeRawBodyRequest(body);
+      await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).resolves.toBeUndefined();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('honors a LEGACY single eventType alongside an empty eventTypes array (web 6d12c010 shape)', async () => {
+      // `{ eventTypes: [], eventType: 'push' }` is exactly what the interim
+      // single-value UI produces. The author narrowed to push, so a
+      // pull_request delivery must be accepted (204) WITHOUT enqueuing.
+      const body = JSON.stringify({ action: 'opened', repository: { full_name: 'acme/repo' }, sender: { login: 'dev' } });
+      const sig = makeGitHubSignature(body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'github.github_webhook_trigger', eventTypes: [], eventType: 'push' } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body);
+      await expect(controller.ingress(TRIGGER_ID, req, sig, 'pull_request')).resolves.toBeUndefined();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('a LEGACY single eventType still fires on its own event type', async () => {
+      const body = pushPayload();
+      const sig = makeGitHubSignature(body);
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'github.github_webhook_trigger', eventTypes: [], eventType: 'push' } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-005', status: 'QUEUED', enqueuedAt: new Date() });
 
       const req = makeRawBodyRequest(body);
       await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).resolves.toBeUndefined();
@@ -373,7 +404,7 @@ describe('GitHubWebhookTriggerController', () => {
       const body = JSON.stringify({ action: 'opened', repository: { full_name: 'acme/repo' }, sender: { login: 'dev' } });
       const sig = makeGitHubSignature(body);
 
-      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'github.github_webhook_trigger', eventType: 'push' } }));
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'github.github_webhook_trigger', eventTypes: ['push'] } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
       const req = makeRawBodyRequest(body);

@@ -10,6 +10,7 @@ import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
+import { matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
 
 /**
  * SECURITY (svc-15-F4): Validate the Zendesk timestamp BEFORE any DB or Vault
@@ -30,6 +31,9 @@ function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boo
 
 interface ZendeskTriggerConfig {
   componentId?: string;
+  /** Primary filter. Absent or empty = accept-all. */
+  eventTypes?: string[];
+  /** Legacy single-value filter (interim web UI); honored only when `eventTypes` carries none. */
   eventType?: string;
   [key: string]: unknown;
 }
@@ -242,15 +246,16 @@ export class ZendeskEventsTriggerController {
       return;
     }
 
-    // ABSENT FILTER MEANS ACCEPT-ALL (ruling 2026-08-06), matching the
-    // `eventTypes: []` semantics Slack and ADP have always had: an author who
-    // never narrowed the trigger wants every event to start the flow. The
-    // signature + replay-window checks above still gate every delivery — this
-    // decides only which VERIFIED deliveries are interesting.
-    const cfgEventType = typeof cfg.eventType === 'string' && cfg.eventType.length > 0 ? cfg.eventType : null;
     const payloadEventType = inferEventType(payload);
 
-    if (cfgEventType !== null && cfgEventType !== payloadEventType) {
+    // ABSENT OR EMPTY FILTER MEANS ACCEPT-ALL (ruling 2026-08-06). The
+    // `eventTypes` array is the primary key — same shape as Slack/ADP — with
+    // the legacy single `eventType` honored when the array carries no filter.
+    // See `matchesEventTypeFilter` for why both keys exist and why precedence
+    // is array-first. The signature + replay-window checks above still gate
+    // every delivery; this decides only which VERIFIED deliveries are
+    // interesting.
+    if (!matchesEventTypeFilter(cfg, payloadEventType)) {
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 204 so Zendesk does not retry.
       return;

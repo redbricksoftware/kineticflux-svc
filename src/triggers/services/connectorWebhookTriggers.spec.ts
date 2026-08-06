@@ -13,6 +13,7 @@ import {
   buildConnectorWebhookSignatureConfig,
   buildConnectorWebhookTriggerIndex,
   isVendorMintedConfig,
+  matchesEventTypeFilter,
   normalizeEventType,
   normalizeEventTypes,
 } from './connectorWebhookTriggers.js';
@@ -397,6 +398,62 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     it('REGRESSION — an ordinary filter list is carried through untouched', () => {
       expect(normalizeEventTypes(['push', 'merge_request', 'issue'])).toEqual(['push', 'merge_request', 'issue']);
       expect(buildConnectorWebhookExtraConfig(spec, { eventTypes: ['push'] })['eventTypes']).toEqual(['push']);
+    });
+  });
+
+  // ─── Accept-all event filtering (ruling 2026-08-06) ──────────────────────
+
+  describe('matchesEventTypeFilter — accept-all when unfiltered', () => {
+    it('accepts everything when the config carries no filter at all', () => {
+      expect(matchesEventTypeFilter({}, 'push')).toBe(true);
+      expect(matchesEventTypeFilter(null, 'push')).toBe(true);
+      expect(matchesEventTypeFilter(undefined, 'anything.at.all')).toBe(true);
+    });
+
+    it('accepts everything when eventTypes is an EMPTY array (the provisioned default)', () => {
+      // `buildConnectorWebhookExtraConfig` always writes this key, so `[]` —
+      // not absence — is the real "no filter" shape on every provisioned row.
+      expect(matchesEventTypeFilter({ eventTypes: [] }, 'push')).toBe(true);
+      expect(matchesEventTypeFilter({ eventTypes: [] }, 'pull_request.opened')).toBe(true);
+    });
+
+    it('filters by membership when eventTypes is non-empty', () => {
+      const cfg = { eventTypes: ['push', 'pull_request.opened'] };
+      expect(matchesEventTypeFilter(cfg, 'push')).toBe(true);
+      expect(matchesEventTypeFilter(cfg, 'pull_request.opened')).toBe(true);
+      expect(matchesEventTypeFilter(cfg, 'issues.closed')).toBe(false);
+    });
+
+    it('honors a legacy single eventType when eventTypes is PRESENT BUT EMPTY', () => {
+      // The shape web `6d12c010` actually produces: `{ eventTypes: [], eventType: 'push' }`.
+      // Gating the legacy read on ABSENCE alone would silently discard this
+      // author's filter and fire the flow on every event.
+      const cfg = { eventTypes: [], eventType: 'push' };
+      expect(matchesEventTypeFilter(cfg, 'push')).toBe(true);
+      expect(matchesEventTypeFilter(cfg, 'issues.closed')).toBe(false);
+    });
+
+    it('honors a legacy single eventType when eventTypes is absent entirely', () => {
+      expect(matchesEventTypeFilter({ eventType: 'ticket.created' }, 'ticket.created')).toBe(true);
+      expect(matchesEventTypeFilter({ eventType: 'ticket.created' }, 'comment.created')).toBe(false);
+    });
+
+    it('is ARRAY-FIRST — a stale legacy scalar never widens a live array filter', () => {
+      // Once the multiselect writes entries, the leftover scalar is stale
+      // authoring. Unioning it in would make the effective filter WIDER than
+      // what the UI shows the author.
+      const cfg = { eventTypes: ['issues.closed'], eventType: 'push' };
+      expect(matchesEventTypeFilter(cfg, 'issues.closed')).toBe(true);
+      expect(matchesEventTypeFilter(cfg, 'push')).toBe(false);
+    });
+
+    it('ignores malformed filter values rather than failing open on a match', () => {
+      // Non-string members are dropped by `normalizeEventTypes`; a filter that
+      // normalizes to nothing is "no filter", not "match everything by accident".
+      expect(matchesEventTypeFilter({ eventTypes: [42, null] }, 'push')).toBe(true);
+      expect(matchesEventTypeFilter({ eventTypes: ['push', 42] }, 'push')).toBe(true);
+      expect(matchesEventTypeFilter({ eventTypes: ['push', 42] }, 'issues.closed')).toBe(false);
+      expect(matchesEventTypeFilter({ eventType: 123 }, 'push')).toBe(true);
     });
   });
 });

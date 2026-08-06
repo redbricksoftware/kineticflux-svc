@@ -394,6 +394,50 @@ export function normalizeEventType(raw: unknown): string | null {
   return raw;
 }
 
+/**
+ * Does a delivery's resolved event type pass this trigger's event filter?
+ *
+ * ONE PLACE, because the vendor ingress controllers (GitHub, Zendesk) and the
+ * generic Slack/ADP arm must not drift on what "no filter" means.
+ *
+ * The contract (ruling 2026-08-06) is ACCEPT-ALL WHEN UNFILTERED:
+ *
+ *  - `eventTypes` (ARRAY) is the primary key and the shape every connector
+ *    webhook trigger is provisioned with. Non-empty → membership test. Absent
+ *    or EMPTY → accept-all, the same semantics Slack and ADP have always had.
+ *  - `eventType` (legacy single STRING) is honored as a one-element filter when
+ *    the array carries no filter of its own.
+ *
+ * WHY THE LEGACY KEY IS CHECKED ON "ABSENT **OR EMPTY**", NOT "ABSENT"
+ * -------------------------------------------------------------------
+ * `buildConnectorWebhookExtraConfig` ALWAYS writes `eventTypes`, defaulting to
+ * `[]`. So a row authored by the interim single-value UI (web `6d12c010`) is
+ * `{ eventTypes: [], eventType: 'push' }` — `eventTypes` is present-but-empty,
+ * never absent. Gating the legacy read on absence alone would therefore never
+ * fire for any real row: the author's narrowed filter would be silently
+ * discarded and every event would start the flow. That is precisely the
+ * "control that silently does nothing" class the trigger security review
+ * flagged as LOW-2, so the emptiness case must be part of the condition.
+ *
+ * Precedence is array-first: once the array carries entries, the legacy scalar
+ * is stale authoring and is ignored rather than unioned in — a filter must
+ * never end up WIDER than what the current UI shows.
+ *
+ * Signature verification is a separate and strictly earlier gate. This function
+ * decides only which ALREADY-VERIFIED deliveries are interesting, and must
+ * never be used to decide whether a request is authentic.
+ */
+export function matchesEventTypeFilter(config: Record<string, unknown> | null | undefined, payloadEventType: string): boolean {
+  const selected = normalizeEventTypes(config?.[EVENT_TYPES_KEY]);
+  if (selected.length > 0) return selected.includes(payloadEventType);
+
+  const legacy = normalizeEventType(config?.[EVENT_TYPE_KEY]);
+  if (legacy !== null) return legacy === payloadEventType;
+
+  // No filter authored at all → accept every verified delivery.
+  return true;
+}
+
 /** Everything `TriggerSyncService` needs to provision one connector webhook trigger. */
 export interface ConnectorWebhookTriggerSpec {
   componentId: string;
