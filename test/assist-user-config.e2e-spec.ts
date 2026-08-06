@@ -50,6 +50,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
       write: jest.fn().mockResolvedValue(undefined),
       read: jest.fn().mockResolvedValue('fake-api-key-value'),
       delete: jest.fn().mockResolvedValue(undefined),
+      kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
       // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
       writePolicy: jest.fn().mockResolvedValue(undefined),
     };

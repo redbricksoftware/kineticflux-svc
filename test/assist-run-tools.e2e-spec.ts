@@ -90,6 +90,7 @@ describe('Assist run-control tools — real-DB (e2e)', () => {
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         writePolicy: jest.fn().mockResolvedValue(undefined),
       })
       // Bypass AssistConfigService — this suite never exercises the LLM path.

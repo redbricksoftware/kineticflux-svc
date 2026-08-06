@@ -85,6 +85,7 @@ describe('Assist (e2e) — flow level', () => {
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
         writePolicy: jest.fn().mockResolvedValue(undefined),
       })

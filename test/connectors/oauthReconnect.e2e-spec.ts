@@ -40,6 +40,7 @@ function makeVaultMock() {
     write: jest.fn().mockResolvedValue(undefined),
     read: jest.fn().mockResolvedValue('value'),
     delete: jest.fn().mockResolvedValue(undefined),
+    kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
     writePolicy: jest.fn().mockResolvedValue(undefined),
     // Phase-2 methods — unused on the no-vault Phase-1 path, present defensively.
     transitEncrypt: jest.fn().mockResolvedValue('vault:v1:ct'),

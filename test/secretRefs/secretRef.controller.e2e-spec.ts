@@ -24,7 +24,9 @@ describe('SecretRef CRUD (e2e)', () => {
   let org: SeededFixture;
   let userEdit: BootstrappedUser;
   let vaultWriteMock: jest.Mock;
-  let vaultDeleteMock: jest.Mock;
+  // softDelete's hard branch PURGES the path (kvDeleteMetadata), it does not
+  // soft-delete the current version (vault.delete) — see F3 in secretRef.service.
+  let vaultPurgeMock: jest.Mock;
   let auditLogSvc: SecretAccessLogService;
 
   beforeAll(async () => {
@@ -34,6 +36,7 @@ describe('SecretRef CRUD (e2e)', () => {
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
         writePolicy: jest.fn().mockResolvedValue(undefined),
       })
@@ -47,9 +50,9 @@ describe('SecretRef CRUD (e2e)', () => {
     auditLogSvc = module.get(SecretAccessLogService);
 
     // Get refs to the mocks so tests can control them
-    const vaultMock = module.get<VaultClient & { write: jest.Mock; delete: jest.Mock; read: jest.Mock }>(VaultClient);
+    const vaultMock = module.get<VaultClient & { write: jest.Mock; kvDeleteMetadata: jest.Mock; read: jest.Mock }>(VaultClient);
     vaultWriteMock = vaultMock.write;
-    vaultDeleteMock = vaultMock.delete;
+    vaultPurgeMock = vaultMock.kvDeleteMetadata;
 
     // Wire write mock to also fire audit records (simulates real VaultClient behavior).
     // Defer the record() 100ms so the SecretRef DB row is saved before the FK-constrained insert.
@@ -72,7 +75,7 @@ describe('SecretRef CRUD (e2e)', () => {
       return Promise.resolve();
     });
 
-    vaultDeleteMock.mockImplementation((_path: string, ctx?: AccessContext) => {
+    vaultPurgeMock.mockImplementation((_path: string, ctx?: AccessContext) => {
       if (ctx) {
         // Omit secretRefId to avoid FK race: repo.remove() may delete the SecretRef
         // before the async audit insert completes.
@@ -107,7 +110,7 @@ describe('SecretRef CRUD (e2e)', () => {
 
   beforeEach(() => {
     vaultWriteMock.mockClear();
-    vaultDeleteMock.mockClear();
+    vaultPurgeMock.mockClear();
     // Re-apply audit-record implementations. 100ms defer ensures the SecretRef
     // DB row is committed before the FK-constrained audit log insert fires.
     vaultWriteMock.mockImplementation((_path: string, _value: string, ctx?: AccessContext) => {
@@ -128,7 +131,7 @@ describe('SecretRef CRUD (e2e)', () => {
       }
       return Promise.resolve();
     });
-    vaultDeleteMock.mockImplementation((_path: string, ctx?: AccessContext) => {
+    vaultPurgeMock.mockImplementation((_path: string, ctx?: AccessContext) => {
       if (ctx) {
         // Omit secretRefId to avoid FK race: repo.remove() may delete the SecretRef
         // before the async audit insert completes (ON DELETE SET NULL doesn't help
