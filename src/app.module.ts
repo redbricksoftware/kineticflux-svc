@@ -166,6 +166,55 @@ export { ENTITIES } from './entities.js';
         connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_READ_POOL_CONNECTION_TIMEOUT_MS ?? process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
       },
     }),
+    // Health-probe pools (svc-qa-p2, follow-up to BUG-QA-5 / SVC-PERF-056):
+    // PostgresPrimaryProbe/PostgresReplicaProbe run a bounded `SELECT 1` every
+    // 10s (healthPoller.service.ts). The query_timeout fix stops a probe from
+    // leaking a checked-out connection forever, but as long as it shares the
+    // writer/read pools above it still competes with real API/write traffic
+    // for one of the `max: 10` slots — exactly when DB slowness makes that
+    // slot most valuable. These two connections exist ONLY to isolate that
+    // competition: a dedicated 1-connection pool per target means probe
+    // pressure can NEVER take a slot away from the app pools, at the cost of
+    // one extra idle-capable connection per svc replica. Same target
+    // host/db/credentials as the pools above (DB_HOST / DB_READ_HOST) — this
+    // is a second physical connection to the same Postgres, not a new
+    // dependency. No entities: these DataSources are never used for
+    // repositories, only for the probes' raw `pool.query('SELECT 1')` via
+    // getMasterPool (pgProbeQueryTimeout.ts).
+    TypeOrmModule.forRoot({
+      name: 'health-primary',
+      type: 'postgres',
+      host: process.env.DB_HOST ?? 'localhost',
+      port: Number(process.env.DB_PORT ?? 5432),
+      username: process.env.DB_USER ?? 'postgres',
+      password: process.env.DB_PASSWORD ?? 'postgres',
+      database: process.env.DB_NAME ?? 'kineticflux',
+      entities: [],
+      synchronize: false,
+      logging: false,
+      extra: {
+        min: 0,
+        max: 1,
+        connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
+      },
+    }),
+    TypeOrmModule.forRoot({
+      name: 'health-replica',
+      type: 'postgres',
+      host: process.env.DB_READ_HOST ?? process.env.DB_HOST ?? 'localhost',
+      port: Number(process.env.DB_READ_PORT ?? process.env.DB_PORT ?? 5432),
+      username: process.env.DB_READ_USER ?? process.env.DB_USER ?? 'postgres',
+      password: process.env.DB_READ_PASSWORD ?? process.env.DB_PASSWORD ?? 'postgres',
+      database: process.env.DB_READ_NAME ?? process.env.DB_NAME ?? 'kineticflux',
+      entities: [],
+      synchronize: false,
+      logging: false,
+      extra: {
+        min: 0,
+        max: 1,
+        connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_READ_POOL_CONNECTION_TIMEOUT_MS ?? process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
+      },
+    }),
     BullModule.forRootAsync({
       useFactory: () => ({
         connection: {

@@ -10,7 +10,11 @@ export class PostgresPrimaryProbe implements HealthProbe {
   readonly id = 'postgres-primary';
   readonly kind = 'store' as const;
   readonly displayName = 'Postgres (primary)';
-  constructor(@InjectDataSource() private readonly ds: DataSource) {}
+  // svc-qa-p2: dedicated max:1 pool (app.module.ts 'health-primary'), NOT the
+  // shared app writer pool — isolates probe pressure from real write traffic
+  // (BUG-QA-5 / SVC-PERF-056 closed the leaked-connection failure mode; this
+  // closes the remaining pool-slot-contention one).
+  constructor(@InjectDataSource('health-primary') private readonly ds: DataSource) {}
   async probe(): Promise<ProbeResult> {
     try {
       const pool = getMasterPool(this.ds);
