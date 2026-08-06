@@ -188,6 +188,62 @@ describe('VaultClient', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // kvDeleteMetadata (F3) — the PURGE primitive. `delete` above soft-deletes only
+  // the current version off the KV-v2 *data* endpoint; this hits the *metadata*
+  // endpoint, which removes every version plus the metadata irreversibly.
+  // ---------------------------------------------------------------------------
+
+  it('kvDeleteMetadata targets the KV-v2 METADATA endpoint (purges all versions), not the data endpoint', async () => {
+    const recordAccess = makeRecordAccess();
+    const provider = makeProvider(['hvs.t1']);
+    const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+    mockJson(204, {});
+
+    await client.kvDeleteMetadata('orgs/org-1/sr-1', baseCtx);
+
+    const [url, opts] = fetchSpy.mock.calls[0];
+    // The load-bearing assertion: /metadata/ and not /data/. Hitting the data
+    // endpoint would leave the whole version history readable.
+    expect(url).toBe('http://v/v1/secret/metadata/orgs/org-1/sr-1');
+    expect(opts.method).toBe('DELETE');
+    expect(recordAccess).toHaveBeenCalledWith(expect.objectContaining({ action: 'DELETE', succeeded: true }));
+  });
+
+  it('kvDeleteMetadata treats 404 as success (the path is already gone — the desired end state)', async () => {
+    const recordAccess = makeRecordAccess();
+    const provider = makeProvider(['hvs.t1']);
+    const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+    mockJson(404, {});
+
+    await expect(client.kvDeleteMetadata('orgs/org-1/gone', baseCtx)).resolves.toBeUndefined();
+    expect(recordAccess).toHaveBeenCalledWith(expect.objectContaining({ action: 'DELETE', succeeded: true }));
+  });
+
+  it('kvDeleteMetadata 401 triggers forceRefresh + retry once (same auth contract as delete)', async () => {
+    const recordAccess = makeRecordAccess();
+    const provider = makeProvider(['hvs.t1', 'hvs.t2']);
+    const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+    mockJson(401, {});
+    mockJson(204, {});
+
+    await client.kvDeleteMetadata('orgs/org-1/sr-1', baseCtx);
+    expect(provider.calls.refresh).toBe(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('kvDeleteMetadata 500 records succeeded:false and throws', async () => {
+    const recordAccess = makeRecordAccess();
+    const provider = makeProvider(['hvs.t1']);
+    const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+    mockJson(500, { errors: ['internal'] });
+
+    await expect(client.kvDeleteMetadata('orgs/org-1/sr-1', baseCtx)).rejects.toThrow();
+    const entry = recordAccess.mock.calls[0][0];
+    expect(entry.succeeded).toBe(false);
+    expect(entry.errorReason).toContain('500');
+  });
+
+  // ---------------------------------------------------------------------------
   // Transit methods
   // ---------------------------------------------------------------------------
 

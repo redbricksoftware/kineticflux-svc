@@ -267,6 +267,44 @@ export class VaultClient {
     });
   }
 
+  /**
+   * PURGE a KV-v2 path: `DELETE /v1/secret/metadata/<path>` irreversibly removes
+   * EVERY version of the secret plus the path's metadata, in one call.
+   *
+   * This is NOT `delete()` above. `delete()` hits the KV-v2 *data* endpoint,
+   * which soft-deletes only the CURRENT version — every prior version stays
+   * readable via `kvReadVersion(path, n)` and the path's metadata persists. That
+   * is the right primitive for "retire this value", and the wrong one for
+   * "this secret is gone": a rotated Phase-1 ref's original plaintext, and every
+   * pre-update value, remain recoverable by anyone who can reach Vault.
+   *
+   * Use this wherever the contract is destruction rather than retirement — the
+   * user-facing hard delete, and the compensating cleanup after a failed create
+   * (where the path was minted for a `secretRefId` that will never exist).
+   *
+   * Routed through `execute()` like `delete()` so it keeps the same
+   * SecretAccessLog emission, auth-error classification and service-token
+   * refresh-and-retry behaviour.
+   */
+  async kvDeleteMetadata(path: string, ctx: AccessContext): Promise<void> {
+    const encodedPath = this.encodePath(path);
+    await this.execute<void>(path, ctx, SecretAccessActionENUM.DELETE, async (token) => {
+      const res = await this.vaultFetch(
+        `${this.deps.baseUrl}/v1/secret/metadata/${encodedPath}`,
+        {
+          method: 'DELETE',
+          headers: { 'X-Vault-Token': token },
+        },
+        'kvDeleteMetadata',
+      );
+      if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
+      // 404 means the path is already gone — the desired end state, not a failure.
+      if (res.status === 404) return { kind: 'ok', value: undefined };
+      if (!res.ok) return { kind: 'error', status: res.status };
+      return { kind: 'ok', value: undefined };
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Transit engine methods
   // ---------------------------------------------------------------------------

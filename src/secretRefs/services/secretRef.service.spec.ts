@@ -14,7 +14,7 @@ import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import type { Relation } from 'typeorm';
 import type { DeepPartial } from 'typeorm';
-import { DataSource, EntityManager, ObjectLiteral, Repository } from 'typeorm';
+import { DataSource, EntityManager, ObjectLiteral, QueryFailedError, Repository } from 'typeorm';
 import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import type { Organization } from '@kineticflux/shared-dto/auth/organization.entity';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
@@ -76,6 +76,7 @@ type VaultClientMock = {
   write: jest.MockedFunction<VaultClient['write']>;
   read: jest.MockedFunction<VaultClient['read']>;
   delete: jest.MockedFunction<VaultClient['delete']>;
+  kvDeleteMetadata: jest.MockedFunction<VaultClient['kvDeleteMetadata']>;
   transitEncrypt: jest.MockedFunction<VaultClient['transitEncrypt']>;
   transitDecrypt: jest.MockedFunction<VaultClient['transitDecrypt']>;
   tokenCreate: jest.MockedFunction<VaultClient['tokenCreate']>;
@@ -89,6 +90,7 @@ function makeVaultMock(): VaultClientMock {
     write: jest.fn().mockResolvedValue(undefined),
     read: jest.fn().mockResolvedValue('plaintext-value'),
     delete: jest.fn().mockResolvedValue(undefined),
+    kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
     transitEncrypt: jest.fn().mockResolvedValue('vault:v1:abc'),
     transitDecrypt: jest.fn().mockResolvedValue(Buffer.from('stub')),
     tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'test-child-token' }),
@@ -409,11 +411,11 @@ describe('SecretRefService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Phase 2 — compensating vault delete on row-save failure
+  // Phase 2 — compensating vault purge on row-save failure
   // -------------------------------------------------------------------------
 
-  describe('create — Phase 2 compensating vault delete', () => {
-    it('fires vault.delete on the vaultPath and rethrows when em.save throws after kvWriteVersion', async () => {
+  describe('create — Phase 2 compensating vault purge', () => {
+    it('purges the vaultPath and rethrows when em.save throws after kvWriteVersion', async () => {
       const activeVault = makeActiveVault();
       h.repos.orgVaultRead.findOne.mockResolvedValue(activeVault);
       h.kDerivedCache.setCurrent(ORG_ID, {
@@ -436,10 +438,13 @@ describe('SecretRefService', () => {
       expect(h.vault.kvWriteVersion).toHaveBeenCalledTimes(1);
       const writtenPath = callArg<string>(h.vault.kvWriteVersion, 0);
 
-      // Compensating delete fired against the SAME path.
-      expect(h.vault.delete).toHaveBeenCalledTimes(1);
-      const deletedPath = callArg<string>(h.vault.delete, 0);
-      const ctx = callArg<AccessContext>(h.vault.delete, 1);
+      // Compensating purge fired against the SAME path. F3: the path was minted
+      // for a row that will never exist, so it is destroyed outright — the
+      // version-only soft delete would leave the orphan recoverable.
+      expect(h.vault.kvDeleteMetadata).toHaveBeenCalledTimes(1);
+      expect(h.vault.delete).not.toHaveBeenCalled();
+      const deletedPath = callArg<string>(h.vault.kvDeleteMetadata, 0);
+      const ctx = callArg<AccessContext>(h.vault.kvDeleteMetadata, 1);
       expect(deletedPath).toBe(writtenPath);
       expect(ctx.organizationId).toBe(ORG_ID);
       expect(ctx.actorType).toBe(SecretAccessActorTypeENUM.SYSTEM);
@@ -449,7 +454,7 @@ describe('SecretRefService', () => {
       expect(h.events.sendMessage).not.toHaveBeenCalled();
     });
 
-    it('swallows vault.delete failures during compensation and still rethrows the original error', async () => {
+    it('swallows vault purge failures during compensation and still rethrows the original error', async () => {
       const activeVault = makeActiveVault();
       h.repos.orgVaultRead.findOne.mockResolvedValue(activeVault);
       h.kDerivedCache.setCurrent(ORG_ID, {
@@ -462,10 +467,10 @@ describe('SecretRefService', () => {
       const dbErr = new Error('row insert failed');
       h.repos.secretRefWrite.save.mockRejectedValueOnce(dbErr);
       // Vault is down for the cleanup call — must NOT mask the original DB error.
-      h.vault.delete.mockRejectedValueOnce(new Error('vault unreachable'));
+      h.vault.kvDeleteMetadata.mockRejectedValueOnce(new Error('vault unreachable'));
 
       await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBe(dbErr);
-      expect(h.vault.delete).toHaveBeenCalledTimes(1);
+      expect(h.vault.kvDeleteMetadata).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -645,16 +650,87 @@ describe('SecretRefService', () => {
       expect(h.vault.kvWriteVersion).toHaveBeenCalledTimes(1);
       expect(h.vault.write).not.toHaveBeenCalled();
 
-      // wrappedDek updated.
-      const savedArg = callArg<SecretRef>(h.repos.secretRefWrite.save);
-      expect(savedArg.wrappedDek).toBe('vault:v1:new-wrapped-dek');
-      expect(savedArg.kekVersion).toBe(KEK_VERSION);
-      expect(savedArg.migrationState).toBe(SecretRefMigrationStateENUM.PHASE2);
+      // F7: the audit + row save now run through ONE dataSource.transaction, so
+      // both writes go via the txn EntityManager rather than the bare repos.
+      expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
+      const refSave = (h.em.save.mock.calls as ReadonlyArray<readonly [unknown, SecretRef]>).find(([e]) => e === SecretRef);
+      expect(refSave).toBeDefined();
+      expect(refSave![1].wrappedDek).toBe('vault:v1:new-wrapped-dek');
+      expect(refSave![1].kekVersion).toBe(KEK_VERSION);
+      expect(refSave![1].migrationState).toBe(SecretRefMigrationStateENUM.PHASE2);
 
-      // Audit log includes DEK_WRAP.
-      const saveCalls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[Partial<SecretAccessLog>]>;
-      const dekWrapLog = saveCalls.find(([entry]) => entry.action === SecretAccessActionENUM.DEK_WRAP);
-      expect(dekWrapLog).toBeDefined();
+      // Audit log includes DEK_WRAP — through the SAME EntityManager.
+      expect(h.em.save).toHaveBeenCalledWith(SecretAccessLog, expect.objectContaining({ action: SecretAccessActionENUM.DEK_WRAP, succeeded: true }));
+    });
+
+    // -----------------------------------------------------------------------
+    // F7 — the succeeded=true DEK_WRAP audit used to be written BEFORE and
+    // independently of the row save, so a failed save left an audit row
+    // asserting a re-wrap that never landed. Both must commit or neither.
+    // -----------------------------------------------------------------------
+    it('F7 — the DEK_WRAP audit and the row save commit in ONE transaction (audit-then-row, same manager)', async () => {
+      const activeVault = makeActiveVault();
+      h.repos.orgVaultRead.findOne.mockResolvedValue(activeVault);
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+
+      const existingRef: SecretRef = {
+        secretRefId: 'ref-existing-id',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'my-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-existing-id`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        wrappedDek: 'vault:v1:old-wrapped-dek',
+        kekVersion: KEK_VERSION,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(existingRef);
+
+      await h.service.update(ORG_ID, 'ref-existing-id', { value: 'v2' }, USER_ID);
+
+      // Both writes went through the txn manager, never the bare repos.
+      expect(h.repos.secretAccessLogWrite.save).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.save).not.toHaveBeenCalled();
+      const auditIdx = (h.em.save.mock.calls as ReadonlyArray<readonly [unknown, unknown]>).findIndex(([e]) => e === SecretAccessLog);
+      const rowIdx = (h.em.save.mock.calls as ReadonlyArray<readonly [unknown, unknown]>).findIndex(([e]) => e === SecretRef);
+      expect(auditIdx).toBeGreaterThanOrEqual(0);
+      expect(rowIdx).toBeGreaterThanOrEqual(0);
+      expect(auditIdx).toBeLessThan(rowIdx);
+    });
+
+    it('F7 — a failing row save takes the DEK_WRAP audit down with it (txn rejects, no update event)', async () => {
+      const activeVault = makeActiveVault();
+      h.repos.orgVaultRead.findOne.mockResolvedValue(activeVault);
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+
+      const existingRef: SecretRef = {
+        secretRefId: 'ref-existing-id',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'my-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-existing-id`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        wrappedDek: 'vault:v1:old-wrapped-dek',
+        kekVersion: KEK_VERSION,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(existingRef);
+      // The real txn would roll the audit INSERT back; here the assertion is
+      // that the row save happens INSIDE the transaction callback, so its
+      // failure rejects the whole unit of work rather than only the row.
+      h.dataSource.transaction.mockImplementationOnce(async (cb: (mgr: typeof h.em) => Promise<unknown>) => {
+        h.em.save.mockImplementation((entity: unknown) => (entity === SecretRef ? Promise.reject(new Error('db down')) : Promise.resolve({})));
+        return cb(h.em);
+      });
+
+      await expect(h.service.update(ORG_ID, 'ref-existing-id', { value: 'v2' }, USER_ID)).rejects.toThrow('db down');
+      // The audit sink was never written to outside the (rejected) txn.
+      expect(h.repos.secretAccessLogWrite.save).not.toHaveBeenCalled();
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
     });
 
     it('restores the prior KV version when the row save fails after kvWriteVersion (H4)', async () => {
@@ -686,7 +762,8 @@ describe('SecretRefService', () => {
       // Prior KV version is 7; the new write bumps it; then the row save fails.
       h.vault.kvReadVersion.mockResolvedValueOnce({ value: 'old-ct', version: 7 });
       h.vault.kvWriteVersion.mockResolvedValue({ version: 8 });
-      h.repos.secretRefWrite.save.mockRejectedValueOnce(new Error('db down'));
+      // F7: the row save now runs inside the txn manager.
+      h.em.save.mockImplementation((entity: unknown) => (entity === SecretRef ? Promise.reject(new Error('db down')) : Promise.resolve({})));
 
       await expect(h.service.update(ORG_ID, 'ref-existing-id', { value: 'new-secret-value' }, USER_ID)).rejects.toThrow('db down');
 
@@ -774,6 +851,125 @@ describe('SecretRefService', () => {
       expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
       const savedArg = callArg<SecretRef>(h.repos.secretRefWrite.save);
       expect(savedArg.name).toBe('renamed');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // F2 — a duplicate (organizationId, name) must surface as the 409 the
+  // controller documents (@ApiConflictResponse), not a raw QueryFailedError
+  // that GlobalExceptionFilter turns into a 500. The partial unique index
+  // UQ_secret_refs_org_name (WHERE isActive = true) is the one that fires; a
+  // user renaming one secret onto another's name, or the frontend double-
+  // submitting a create, both hit it.
+  // -------------------------------------------------------------------------
+
+  describe('duplicate (org, name) → 409 ConflictException (F2)', () => {
+    /** A QueryFailedError shaped exactly like the pg driver's 23505 on our partial index. */
+    function uqCollision(): QueryFailedError {
+      const err = new QueryFailedError('INSERT INTO secret_refs', [], new Error('duplicate key value violates unique constraint "UQ_secret_refs_org_name"'));
+      (err as QueryFailedError & { code?: string; constraint?: string }).code = '23505';
+      (err as QueryFailedError & { constraint?: string }).constraint = 'UQ_secret_refs_org_name';
+      return err;
+    }
+
+    function seedExistingRef(): SecretRef {
+      const existingRef: SecretRef = {
+        secretRefId: 'ref-rename',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'old-name',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-rename`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        migrationState: SecretRefMigrationStateENUM.PHASE1,
+        wrappedDek: undefined,
+        kekVersion: undefined,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(existingRef);
+      h.repos.secretRefRead.findOne.mockResolvedValue(existingRef);
+      return existingRef;
+    }
+
+    it('createPhase1 — maps the 23505 to a ConflictException naming the duplicate', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null); // Phase-1 org
+      h.repos.secretRefWrite.save.mockRejectedValue(uqCollision());
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBeInstanceOf(ConflictException);
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(/already exists/i);
+    });
+
+    it('createPhase1 — still performs the compensating Vault delete before throwing the 409', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null);
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(uqCollision());
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBeInstanceOf(ConflictException);
+      // The orphan-cleanup contract is unchanged by the 409 mapping.
+      expect(h.vault.kvDeleteMetadata).toHaveBeenCalledTimes(1);
+    });
+
+    it('createPhase2 — maps the 23505 to a ConflictException', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(uqCollision());
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('update() rename — maps the 23505 to a ConflictException', async () => {
+      seedExistingRef();
+      h.repos.secretRefWrite.save.mockRejectedValue(uqCollision());
+
+      await expect(h.service.update(ORG_ID, 'ref-rename', { name: 'taken-name' }, USER_ID)).rejects.toBeInstanceOf(ConflictException);
+      await expect(h.service.update(ORG_ID, 'ref-rename', { name: 'taken-name' }, USER_ID)).rejects.toThrow(/already exists/i);
+    });
+
+    it('update() Phase-1 value+rename — maps the 23505 to a ConflictException', async () => {
+      seedExistingRef();
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null); // Phase-1 org
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(uqCollision());
+
+      await expect(h.service.update(ORG_ID, 'ref-rename', { name: 'taken-name', value: 'v' }, USER_ID)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('update() Phase-2 value change — maps the 23505 to a ConflictException', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      seedExistingRef();
+      h.em.save.mockImplementation((entity: unknown) => (entity === SecretRef ? Promise.reject(uqCollision()) : Promise.resolve({})));
+
+      await expect(h.service.update(ORG_ID, 'ref-rename', { name: 'taken-name', value: 'v' }, USER_ID)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    // NEGATIVE CONTROLS — the mapping must be narrow. Anything that is not a
+    // 23505 on THIS index keeps propagating unchanged, so a transient DB error
+    // is never mis-reported to the user as "name already exists" (and the
+    // caller's retry logic is not defeated by a non-retryable 409).
+    it('a non-23505 QueryFailedError propagates unchanged (not swallowed into a 409)', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null);
+      const other = new QueryFailedError('INSERT INTO secret_refs', [], new Error('deadlock detected'));
+      (other as QueryFailedError & { code?: string }).code = '40P01';
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(other);
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBe(other);
+    });
+
+    it('a 23505 on a DIFFERENT constraint propagates unchanged', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null);
+      const other = new QueryFailedError('INSERT INTO secret_refs', [], new Error('duplicate key value violates unique constraint "PK_secret_refs"'));
+      (other as QueryFailedError & { code?: string; constraint?: string }).code = '23505';
+      (other as QueryFailedError & { constraint?: string }).constraint = 'PK_secret_refs';
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(other);
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBe(other);
+    });
+
+    it('a plain Error propagates unchanged', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null);
+      const plain = new Error('db down');
+      h.repos.secretRefWrite.save.mockRejectedValueOnce(plain);
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBe(plain);
     });
   });
 
@@ -1496,7 +1692,7 @@ describe('SecretRefService', () => {
       expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: false }));
     });
 
-    it('hard branch (unbound ref) — writes a DELETE audit + removes the row in one txn, THEN best-effort Vault delete, then emits', async () => {
+    it('hard branch (unbound ref) — writes a DELETE audit + removes the row in one txn, THEN best-effort Vault purge, then emits', async () => {
       const ref = makeRef();
       h.repos.secretRefWrite.findOne.mockResolvedValue(ref);
       h.repos.bindingRepo.count.mockResolvedValue(0); // unbound → hard delete
@@ -1507,16 +1703,16 @@ describe('SecretRefService', () => {
       expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
       expect(h.em.save).toHaveBeenCalledWith(SecretAccessLog, expect.objectContaining({ action: SecretAccessActionENUM.DELETE, succeeded: true }));
       expect(h.em.remove).toHaveBeenCalledWith(SecretRef, ref);
-      // Vault delete happens AFTER the txn (best-effort external cleanup).
-      expect(h.vault.delete).toHaveBeenCalledWith(DEL_PATH, expect.objectContaining({ organizationId: ORG_ID, secretRefId: DEL_REF_ID }));
+      // Vault purge happens AFTER the txn (best-effort external cleanup).
+      expect(h.vault.kvDeleteMetadata).toHaveBeenCalledWith(DEL_PATH, expect.objectContaining({ organizationId: ORG_ID, secretRefId: DEL_REF_ID }));
       expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: true }));
     });
 
-    it('hard branch — a failed post-commit Vault delete is ERROR-logged (orphaned material observability) and does NOT fail the delete (SVC-SEC-011)', async () => {
+    it('hard branch — a failed post-commit Vault purge is ERROR-logged (orphaned material observability) and does NOT fail the delete (SVC-SEC-011)', async () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
       h.repos.bindingRepo.count.mockResolvedValue(0);
-      // The row + audit already committed; the best-effort Vault delete then fails.
-      h.vault.delete.mockRejectedValueOnce(new Error('vault unreachable'));
+      // The row + audit already committed; the best-effort Vault purge then fails.
+      h.vault.kvDeleteMetadata.mockRejectedValueOnce(new Error('vault unreachable'));
       const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
       // The delete STANDS — a Vault-cleanup failure must not surface as a failed delete.
@@ -1539,13 +1735,14 @@ describe('SecretRefService', () => {
       expect(h.events.sendMessage).not.toHaveBeenCalled();
     });
 
-    it('hard branch — an audit-write failure FAILS the delete (txn rejects, no Vault delete, no event)', async () => {
+    it('hard branch — an audit-write failure FAILS the delete (txn rejects, no Vault purge, no event)', async () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
       h.repos.bindingRepo.count.mockResolvedValue(0);
       h.em.save.mockRejectedValueOnce(new Error('audit db unreachable'));
 
       await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toThrow('audit db unreachable');
-      // The external Vault delete (post-commit) must NOT have run.
+      // The external Vault purge (post-commit) must NOT have run.
+      expect(h.vault.kvDeleteMetadata).not.toHaveBeenCalled();
       expect(h.vault.delete).not.toHaveBeenCalled();
       expect(h.events.sendMessage).not.toHaveBeenCalled();
     });
@@ -1553,6 +1750,51 @@ describe('SecretRefService', () => {
     it('throws NotFoundException when the ref does not exist', async () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue(null);
       await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toThrow(/not found/i);
+    });
+
+    // -----------------------------------------------------------------------
+    // F3 — "the row and Vault path are hard-deleted" (the controller's own
+    // wording) must actually destroy the material. vault.delete is a KV-v2
+    // SOFT delete of the CURRENT version only: every prior version — the
+    // original Phase-1 plaintext, every pre-update value — stays readable via
+    // kvReadVersion(path, n), and the path metadata persists. Purging the
+    // metadata removes all versions + metadata in one irreversible call.
+    // -----------------------------------------------------------------------
+
+    it('hard branch — PURGES the Vault path (all versions), never the version-only soft delete', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID, '10.0.0.9')).resolves.toEqual({ hardDeleted: true });
+
+      expect(h.vault.kvDeleteMetadata).toHaveBeenCalledWith(
+        DEL_PATH,
+        expect.objectContaining({ organizationId: ORG_ID, secretRefId: DEL_REF_ID, actorId: USER_ID, ipAddress: '10.0.0.9' }),
+      );
+      // The load-bearing assertion: the soft delete alone would leave the whole
+      // version history recoverable, so it must NOT be the deletion primitive.
+      expect(h.vault.delete).not.toHaveBeenCalled();
+    });
+
+    it('hard branch — a failed purge is ERROR-logged and does NOT fail the delete (unchanged best-effort contract)', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+      h.vault.kvDeleteMetadata.mockRejectedValueOnce(new Error('vault unreachable'));
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).resolves.toEqual({ hardDeleted: true });
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Vault material may be orphaned'), expect.objectContaining({ secretRefId: DEL_REF_ID, organizationId: ORG_ID }));
+      errorSpy.mockRestore();
+    });
+
+    it('retain branch — still touches Vault not at all (a bound ref keeps its value)', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.bindingRepo.count.mockResolvedValue(3);
+
+      await h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID);
+
+      expect(h.vault.kvDeleteMetadata).not.toHaveBeenCalled();
+      expect(h.vault.delete).not.toHaveBeenCalled();
     });
   });
 

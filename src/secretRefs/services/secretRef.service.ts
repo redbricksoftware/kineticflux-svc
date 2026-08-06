@@ -4,7 +4,7 @@ import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatu
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, QueryFailedError, Repository } from 'typeorm';
 import * as crypto from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -17,6 +17,35 @@ import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.j
 export interface UpdateSecretRefPayload {
   name?: string;
   value?: string;
+}
+
+/**
+ * The partial unique index that enforces "at most one ACTIVE SecretRef per
+ * (organizationId, name)" — `CREATE UNIQUE INDEX "UQ_secret_refs_org_name" ON
+ * secret_refs ("organizationId", name) WHERE "isActive" = true` (InitialSchema).
+ */
+const UQ_SECRET_REFS_ORG_NAME = 'UQ_secret_refs_org_name';
+
+/**
+ * Translate a Postgres unique-violation (SQLSTATE 23505) on
+ * `UQ_secret_refs_org_name` into the 409 the controller documents
+ * (`@ApiConflictResponse` on both the create and update routes); rethrow
+ * anything else untouched. Without this, a duplicate name — a double-submitted
+ * create, or a rename onto a name that is already taken — escaped as a raw
+ * `QueryFailedError`, which `GlobalExceptionFilter` has no 23505 mapping for
+ * and therefore reported as a 500.
+ *
+ * Constraint-name + SQLSTATE, not message-substring: the same shape
+ * `templateNameCollision.ts` settled on, and narrow enough that a deadlock or a
+ * PK violation still propagates as itself (a 409 is non-retryable, so widening
+ * this would defeat callers' retry logic on transient failures).
+ */
+function rethrowSecretRefNameCollision(err: unknown): never {
+  const pg = err as QueryFailedError & { code?: string; constraint?: string };
+  if (err instanceof QueryFailedError && pg.code === '23505' && pg.constraint === UQ_SECRET_REFS_ORG_NAME) {
+    throw new ConflictException('A secret with that name already exists in this organization');
+  }
+  throw err;
 }
 
 @Injectable()
@@ -228,14 +257,16 @@ export class SecretRefService {
         await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
         return saved;
       } catch (err) {
-        // Compensating delete so a Vault KV entry without a row doesn't linger.
-        // Mirrors createPhase1: kvWriteVersion writes to /v1/secret/data/<path>,
-        // which is the same KV v2 endpoint that vault.delete targets (DELETE on
-        // /v1/secret/data/<path> performs the standard KV v2 soft-delete of the
-        // current version). Best-effort — swallow vault failures so a vault
-        // outage during cleanup doesn't mask the original error.
+        // Compensating PURGE so a Vault KV entry without a row doesn't linger.
+        // `vaultPath` is minted from a fresh uuidv7 `secretRefId` on every
+        // create, so the path is brand new and belongs to a row that will never
+        // exist — destroying it outright (all versions + metadata) is correct,
+        // where the version-only soft delete would leave the orphan recoverable
+        // (F3, same class as the hard-delete branch of softDelete).
+        // Best-effort — swallow vault failures so a vault outage during cleanup
+        // doesn't mask the original error.
         await this.vault
-          .delete(vaultPath, {
+          .kvDeleteMetadata(vaultPath, {
             organizationId,
             secretRefId,
             actorType: SecretAccessActorTypeENUM.SYSTEM,
@@ -243,7 +274,7 @@ export class SecretRefService {
             source: SecretAccessSourceENUM.SVC,
           })
           .catch(() => {});
-        throw err;
+        rethrowSecretRefNameCollision(err);
       }
     });
   }
@@ -288,9 +319,12 @@ export class SecretRefService {
       });
       return saved;
     } catch (err) {
-      // Compensating delete so a Vault entry without a row doesn't linger.
+      // Compensating PURGE so a Vault entry without a row doesn't linger. The
+      // path is freshly minted for a row that will never exist, and this branch
+      // holds the user's PLAINTEXT — the version-only soft delete would leave it
+      // readable via kvReadVersion (F3).
       await this.vault
-        .delete(vaultPath, {
+        .kvDeleteMetadata(vaultPath, {
           organizationId,
           secretRefId,
           actorType: SecretAccessActorTypeENUM.SYSTEM,
@@ -299,7 +333,7 @@ export class SecretRefService {
           ipAddress,
         })
         .catch(() => {});
-      throw err;
+      rethrowSecretRefNameCollision(err);
     }
   }
 
@@ -428,18 +462,27 @@ export class SecretRefService {
           ref.migrationState = SecretRefMigrationStateENUM.PHASE2;
 
           try {
-            // Audit DEK_WRAP for the value update.
-            await this.secretAccessLogWrite.save({
-              organizationId,
-              secretRefId,
-              actorType: SecretAccessActorTypeENUM.USER,
-              actorId: actorUserId,
-              source: SecretAccessSourceENUM.SVC,
-              action: SecretAccessActionENUM.DEK_WRAP,
-              succeeded: true,
+            // F7: the DEK_WRAP audit and the row save run in ONE transaction.
+            // They used to be two independent writes with the audit first, so a
+            // failed row save left a `succeeded: true` DEK_WRAP row describing a
+            // re-wrap that never landed — the audit trail claimed the secret was
+            // now under a new DEK while the row still pointed at the old one.
+            // createPhase2 already threads both through a single EntityManager
+            // and softDelete (SVC-SEC-011) makes the same guarantee deliberately.
+            // The compensating KV restore stays OUTSIDE the txn (Vault is not
+            // transactional).
+            const saved = await this.dataSource.transaction(async (m) => {
+              await m.save(SecretAccessLog, {
+                organizationId,
+                secretRefId,
+                actorType: SecretAccessActorTypeENUM.USER,
+                actorId: actorUserId,
+                source: SecretAccessSourceENUM.SVC,
+                action: SecretAccessActionENUM.DEK_WRAP,
+                succeeded: true,
+              });
+              return m.save(SecretRef, ref);
             });
-
-            const saved = await this.repo.save(ref);
             await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
             return saved;
           } catch (err) {
@@ -450,7 +493,7 @@ export class SecretRefService {
             if (priorKvVersion !== null) {
               await this.vault.kvRollback(ref.vaultPath, priorKvVersion).catch(() => {});
             }
-            throw err;
+            rethrowSecretRefNameCollision(err);
           }
         });
       } else {
@@ -466,7 +509,15 @@ export class SecretRefService {
       }
     }
 
-    const saved = await this.repo.save(ref);
+    // Name-only and Phase-1 value updates land here. A rename onto a name
+    // another ACTIVE ref already holds trips UQ_secret_refs_org_name — map it to
+    // the documented 409 rather than letting a raw 23505 surface as a 500 (F2).
+    let saved: SecretRef;
+    try {
+      saved = await this.repo.save(ref);
+    } catch (err) {
+      rethrowSecretRefNameCollision(err);
+    }
     await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
     return saved;
   }
@@ -854,16 +905,24 @@ export class SecretRefService {
     }
 
     // Hard branch: write the DELETE audit + remove the row atomically, THEN the
-    // best-effort external Vault delete (Vault is not transactional). Ordering the
-    // Vault delete AFTER the commit means a rolled-back removal (e.g. audit-write
+    // best-effort external Vault purge (Vault is not transactional). Ordering the
+    // Vault purge AFTER the commit means a rolled-back removal (e.g. audit-write
     // failure) never orphans a live row whose Vault path was already destroyed —
-    // the prior order (vault.delete then repo.remove) could leave exactly that.
+    // the prior order (vault delete then repo.remove) could leave exactly that.
+    //
+    // F3: `kvDeleteMetadata`, NOT `vault.delete`. The controller documents this
+    // branch as "the row and Vault path are hard-deleted", but `vault.delete` is
+    // a KV-v2 soft delete of the CURRENT version only — every prior version
+    // (the original Phase-1 plaintext, every pre-update value) stayed readable
+    // via kvReadVersion(path, n), and the path's metadata persisted. Deleting
+    // the KV metadata destroys all versions + metadata in one irreversible call,
+    // which is what "hard delete" has to mean for credential material.
     await this.dataSource.transaction(async (m) => {
       await m.save(SecretAccessLog, deleteAudit);
       await m.remove(SecretRef, ref);
     });
     await this.vault
-      .delete(ref.vaultPath, {
+      .kvDeleteMetadata(ref.vaultPath, {
         organizationId,
         secretRefId,
         actorType: SecretAccessActorTypeENUM.USER,
