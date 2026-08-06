@@ -1019,6 +1019,128 @@ describe('SecretRefService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // F8 — update()'s Phase-1 value-overwrite branch had ZERO coverage. It is the
+  // only path in the service that calls vault.write on an EXISTING path, and the
+  // only value-write that does no compensating cleanup, so nothing pinned that
+  // it writes the plaintext, reuses the ref's stored vaultPath, leaves the
+  // Phase-2 columns alone, and still emits.
+  // -------------------------------------------------------------------------
+
+  describe('update — Phase 1 value overwrite (F8)', () => {
+    function seedPhase1Ref(overrides?: Partial<SecretRef>): SecretRef {
+      const existingRef: SecretRef = {
+        secretRefId: 'ref-p1',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'p1-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-p1`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        migrationState: SecretRefMigrationStateENUM.PHASE1,
+        wrappedDek: undefined,
+        kekVersion: undefined,
+        ...overrides,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(existingRef);
+      h.repos.secretRefRead.findOne.mockResolvedValue(existingRef);
+      return existingRef;
+    }
+
+    it('no org-vault row — overwrites the plaintext at the ref’s EXISTING vaultPath and saves the row', async () => {
+      const ref = seedPhase1Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+
+      await h.service.update(ORG_ID, 'ref-p1', { value: 'rotated-plaintext' }, USER_ID, '10.1.2.3');
+
+      expect(h.vault.write).toHaveBeenCalledTimes(1);
+      const [path, value, ctx] = (h.vault.write as jest.Mock).mock.calls[0] as [string, string, AccessContext];
+      // The stored path is reused — a fresh path here would strand the old value
+      // and leave the row pointing at a location nothing ever wrote.
+      expect(path).toBe(ref.vaultPath);
+      expect(value).toBe('rotated-plaintext');
+      expect(ctx).toEqual(
+        expect.objectContaining({
+          organizationId: ORG_ID,
+          secretRefId: 'ref-p1',
+          actorType: SecretAccessActorTypeENUM.USER,
+          actorId: USER_ID,
+          source: SecretAccessSourceENUM.SVC,
+          ipAddress: '10.1.2.3',
+        }),
+      );
+      // Phase-2 machinery must stay untouched on this branch.
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+      expect(h.vault.transitEncrypt).not.toHaveBeenCalled();
+      expect(h.vault.kvReadVersion).not.toHaveBeenCalled();
+      expect(h.vault.kvRollback).not.toHaveBeenCalled();
+    });
+
+    it('leaves migrationState PHASE1 and the Phase-2 columns null (a plaintext write must not claim to be encrypted)', async () => {
+      seedPhase1Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+
+      await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, USER_ID);
+
+      const savedArg = callArg<SecretRef>(h.repos.secretRefWrite.save);
+      expect(savedArg.migrationState).toBe(SecretRefMigrationStateENUM.PHASE1);
+      expect(savedArg.wrappedDek).toBeUndefined();
+      expect(savedArg.kekVersion).toBeUndefined();
+    });
+
+    it('takes the Phase-1 branch on an UNINITIALIZED vault too (only ACTIVE routes to Phase 2)', async () => {
+      seedPhase1Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.UNINITIALIZED }));
+
+      await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, USER_ID);
+
+      expect(h.vault.write).toHaveBeenCalledTimes(1);
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+    });
+
+    it('emits secretref.updated after the Vault write and the row save', async () => {
+      seedPhase1Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+
+      await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, USER_ID);
+
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID });
+      expect((h.vault.write as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan((h.events.sendMessage as jest.Mock).mock.invocationCallOrder[0]);
+    });
+
+    it('applies a simultaneous name change in the same call', async () => {
+      seedPhase1Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+
+      await h.service.update(ORG_ID, 'ref-p1', { name: 'renamed-p1', value: 'v2' }, USER_ID);
+
+      expect(h.vault.write).toHaveBeenCalledTimes(1);
+      const savedArg = callArg<SecretRef>(h.repos.secretRefWrite.save);
+      expect(savedArg.name).toBe('renamed-p1');
+    });
+
+    it('a failing Vault write aborts the update — no row save, no event', async () => {
+      seedPhase1Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+      h.vault.write.mockRejectedValueOnce(new Error('vault unreachable'));
+
+      await expect(h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, USER_ID)).rejects.toThrow('vault unreachable');
+      expect(h.repos.secretRefWrite.save).not.toHaveBeenCalled();
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('takes NO rotation lock — a plaintext overwrite is not KEK-versioned work', async () => {
+      seedPhase1Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+
+      await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, USER_ID);
+
+      const tookLock = (h.dataSource.query as jest.Mock).mock.calls.some(([sql]: [string]) => String(sql).includes('advisory_lock'));
+      expect(tookLock).toBe(false);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // SVC-BUG-313 — a value update against a persisted-LOCKED vault must hard-fail,
   // never take the Phase-1 branch and plaintext-overwrite an existing PHASE2 ref's
   // ciphertext KV path (which resolve() could then never unwrap).
@@ -1648,6 +1770,123 @@ describe('SecretRefService', () => {
 
         await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe('plaintext-ok');
       }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // F5 — resolve() reads the SecretRef row from the read REPLICA, so replica lag
+  // turns two ordinary sequences into user-visible failures:
+  //   * a ref just inserted by reissueActive (the OAuth-reconnect path) is not
+  //     on the replica yet, so the very next runner resolve 404s;
+  //   * after finalizeRotation, a stale row still carries the retired kekVersion,
+  //     so getForKekVersion misses and the caller gets a spurious VAULT_LOCKED.
+  // Both are fixed by falling back to the WRITER — on a replica miss, and once
+  // more when the cached K_derived lookup misses for the replica's kekVersion.
+  // -------------------------------------------------------------------------
+
+  describe('resolve — writer fallback on replica lag (F5)', () => {
+    const SECRET_REF_ID = 'ref-lag-test';
+    const VAULT_PATH = `orgs/${ORG_ID}/${SECRET_REF_ID}`;
+
+    function makeRef(overrides?: Partial<SecretRef>): SecretRef {
+      return {
+        secretRefId: SECRET_REF_ID,
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'lagging-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: VAULT_PATH,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        migrationState: SecretRefMigrationStateENUM.PHASE1,
+        wrappedDek: undefined,
+        kekVersion: undefined,
+        ...overrides,
+      };
+    }
+
+    it('replica MISS → re-reads from the writer and resolves (a just-reissued ref no longer 404s)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(null); // replica has not caught up
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+      h.vault.read.mockResolvedValue('freshly-reissued-value');
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe('freshly-reissued-value');
+
+      // The writer fallback must carry the SAME org + isActive scoping as the
+      // replica read — a fallback that dropped either would be a tenancy hole.
+      expect(h.repos.secretRefWrite.findOne).toHaveBeenCalledWith({
+        where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID, isActive: true },
+      });
+    });
+
+    it('replica miss AND writer miss → still NotFoundException (the fallback is not a bypass)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(null);
+      h.repos.secretRefWrite.findOne.mockResolvedValue(null);
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(NotFoundException);
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('replica HIT → does NOT touch the writer (the hot path stays on the replica)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+      h.vault.read.mockResolvedValue('replica-value');
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe('replica-value');
+      expect(h.repos.secretRefWrite.findOne).not.toHaveBeenCalled();
+    });
+
+    it('stale replica kekVersion → re-reads the row from the writer and decrypts under the CURRENT version', async () => {
+      // finalizeRotation rewrapped this ref to kekVersion 2 and retired 1. The
+      // replica still serves the pre-rotation row (kekVersion 1, old wrappedDek),
+      // and the cache no longer holds K_derived@1 — pre-fix that is a bare
+      // VAULT_LOCKED 409 for a perfectly healthy secret.
+      const kDerivedV2 = Buffer.alloc(32, 0x22);
+      const plaintext = 'post-rotation-secret';
+      const dek = Buffer.alloc(32, 0xef);
+      const valueCtPacked = packAesGcm(aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek));
+      const innerBlobPacked = packAesGcm(aesGcmEncrypt(dek, kDerivedV2));
+
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef({ migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:retired', kekVersion: 1 }));
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef({ migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:current', kekVersion: 2 }));
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ kekVersion: 2 }));
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: kDerivedV2, kekVersion: 2, populatedAt: new Date(), populatedBy: 'rotate' });
+      h.vault.tokenCreate.mockResolvedValue({ clientToken: 'child-tok' });
+      h.vault.transitDecrypt.mockResolvedValue(Buffer.from(innerBlobPacked, 'utf8'));
+      h.vault.kvReadVersion.mockResolvedValue({ value: valueCtPacked, version: 1 });
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe(plaintext);
+      // The decrypt used the writer's CURRENT wrappedDek, not the replica's retired one.
+      expect(h.vault.transitDecrypt).toHaveBeenCalledWith(TRANSIT_KEY, 'vault:v1:current', expect.anything());
+    });
+
+    it('K_derived genuinely absent on BOTH replica and writer versions → still VAULT_LOCKED (the retry is not a bypass)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef({ migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:x', kekVersion: 1 }));
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef({ migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:x', kekVersion: 1 }));
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      // Cache is cold — the vault really does need /verify-token.
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/VAULT_LOCKED/i);
+      expect(h.vault.transitDecrypt).not.toHaveBeenCalled();
+    });
+
+    it('a warm cache never triggers the writer re-read (no extra writer round-trip on the hot path)', async () => {
+      const kDerived = Buffer.alloc(32, 0xcd);
+      const dek = Buffer.alloc(32, 0xef);
+      const plaintext = 'warm-cache-secret';
+      const valueCtPacked = packAesGcm(aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek));
+      const innerBlobPacked = packAesGcm(aesGcmEncrypt(dek, kDerived));
+
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef({ migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:x', kekVersion: KEK_VERSION }));
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      h.vault.tokenCreate.mockResolvedValue({ clientToken: 'child-tok' });
+      h.vault.transitDecrypt.mockResolvedValue(Buffer.from(innerBlobPacked, 'utf8'));
+      h.vault.kvReadVersion.mockResolvedValue({ value: valueCtPacked, version: 1 });
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe(plaintext);
+      expect(h.repos.secretRefWrite.findOne).not.toHaveBeenCalled();
     });
   });
 

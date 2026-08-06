@@ -53,6 +53,20 @@ export class SecretRefService {
   private readonly logger = new Logger(SecretRefService.name);
 
   constructor(
+    // F5: `readRepo` serves the query paths (list, listVariableNamesForFlow,
+    // resolveByVariableName) and the FIRST attempt inside resolve(). resolve()
+    // is the busiest read in the service — every credential-bearing vertex of
+    // every run goes through it — so keeping it on the replica is deliberate.
+    // But the two writers that immediately precede a resolve, `reissueActive`
+    // (OAuth reconnect) and `finalizeRotation`, both make replica lag
+    // user-visible: a missing row 404s at the runner, and a pre-rotation
+    // kekVersion reports VAULT_LOCKED for a perfectly healthy secret. resolve()
+    // therefore falls back to `repo` (the WRITER) on exactly those two signals —
+    // a replica miss, and a K_derived cache miss for the replica's kekVersion.
+    // The trade-off: one extra writer round-trip on paths that were about to
+    // throw, in exchange for not failing correct requests. The fallback carries
+    // the identical (secretRefId, organizationId, isActive) predicate, so it is
+    // never a scoping bypass.
     @InjectRepository(SecretRef, 'read')
     private readonly readRepo: Repository<SecretRef>,
     @InjectRepository(SecretRef) private readonly repo: Repository<SecretRef>,
@@ -650,7 +664,20 @@ export class SecretRefService {
     // bad rollback, buggy migration), fail loudly instead of decrypting stale creds.
     // Other callers (list, audit, restore) may legitimately need to see inactive
     // refs and use their own repo lookups — this filter is scoped to resolve() only.
-    const ref = await this.readRepo.findOne({ where: { secretRefId, organizationId, isActive: true } });
+    //
+    // F5: the row read stays on the REPLICA for the hot path (this is the busiest
+    // secret-read in the service — every vertex of every run goes through it),
+    // but a replica MISS falls back to the writer. `reissueActive` creates a ref
+    // and the OAuth-reconnect flow resolves it almost immediately afterwards, so
+    // a lagging replica turned a healthy reconnect into a 404 at the runner. The
+    // fallback only fires when the replica found nothing, so it costs one extra
+    // round-trip on a path that was going to throw anyway — and it is not a
+    // scoping bypass: the writer query carries the identical
+    // (secretRefId, organizationId, isActive) predicate.
+    let ref = await this.readRepo.findOne({ where: { secretRefId, organizationId, isActive: true } });
+    if (!ref) {
+      ref = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
+    }
     if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found or inactive`);
 
     // SVC-BUG-009 / SVC-SEC-131: read the vault row from the WRITER. This row drives an
@@ -738,7 +765,22 @@ export class SecretRefService {
       if (ref.kekVersion == null) {
         throw new ConflictException('VAULT_LOCKED — secret ref is missing its key version; admin must re-verify the vault');
       }
-      const kDerivedShared = this.kDerivedCache.getForKekVersion(organizationId, ref.kekVersion);
+      let kDerivedShared = this.kDerivedCache.getForKekVersion(organizationId, ref.kekVersion);
+      if (!kDerivedShared) {
+        // F5: a cache miss for THIS ref's kekVersion has two causes that look
+        // identical from here — the vault genuinely needs /verify-token, or the
+        // replica handed us a pre-rotation row whose kekVersion finalizeRotation
+        // has already retired (the cache holds only current + previous, so the
+        // retired version is gone while the rewrapped row is still only on the
+        // writer). Re-read the row from the writer once and retry before
+        // reporting VAULT_LOCKED — an operator sent to /verify-token for a
+        // healthy secret has no way to discover the real cause.
+        const fresh = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
+        if (fresh?.kekVersion != null && fresh.kekVersion !== ref.kekVersion) {
+          kDerivedShared = this.kDerivedCache.getForKekVersion(organizationId, fresh.kekVersion);
+          if (kDerivedShared) ref = fresh;
+        }
+      }
       if (!kDerivedShared) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
       }
