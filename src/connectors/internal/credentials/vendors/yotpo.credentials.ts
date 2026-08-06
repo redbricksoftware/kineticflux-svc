@@ -6,10 +6,13 @@ import { throwClassifiedMintError } from '../helpers.js';
 
 /**
  * Yotpo API Key auth (App Key + Secret Key), JIT-minted client_credentials bearer.
- * Three-field envelope:
+ * Two-field runner-facing envelope (P3 — secret-distribution hygiene, connector
+ * depth campaign):
  *   - appKey      — non-secret → instance.metadata
- *   - secretKey   — type=password → Vault (SecretRef) — LEGACY-COMPAT, see below
  *   - accessToken — minted JIT during resolution — NOT persisted
+ * `secretKey` (type=password → Vault (SecretRef)) is read HERE to perform the
+ * mint but never crosses the svc→runner boundary — matching cvent/domo/
+ * zoominfo exactly.
  *
  * Connector depth campaign — class-1 async-mint
  * (meta/todo_and_plans/2026-08-02-connector-depth-execution-plan.md, ADDENDUM
@@ -25,28 +28,27 @@ import { throwClassifiedMintError } from '../helpers.js';
  *   POST https://api.yotpo.com/oauth/token
  *   Body (JSON): { client_id: appKey, client_secret: secretKey, grant_type: 'client_credentials' }
  *
- * LEGACY-COMPAT — deliberately DIFFERENT from cvent/domo/zoominfo: those three
- * materialisers drop the client secret from the envelope ("stays in svc,
- * never forwarded to the runner"). Yotpo's THREE existing typed runner
- * components (yotpo-list-reviews, yotpo-get-product-reviews,
- * yotpo-create-review; runner/src/connectors/yotpo/_shared.ts's
- * `makeYotpoClient`) mint their OWN bearer client-side from `secretKey` on
- * first authenticated call. Dropping secretKey from this envelope today would
- * break every deployed instance of those three components. So this arm
- * CONTINUES to forward `secretKey` UNCHANGED alongside the new `accessToken`.
- * `accessToken` exists solely for the future `yotpo-api-request` passthrough
- * component (not yet built), which will read `accessToken` and never touch
- * `secretKey`.
+ * ── History (P1 → P2 → P3) ────────────────────────────────────────────────
+ * P1 (0980061c/8149a52b) added the JIT-minted `accessToken` to the envelope
+ * but kept forwarding `secretKey` UNCHANGED alongside it (LEGACY-COMPAT):
+ * Yotpo's three typed runner components minted their OWN bearer client-side
+ * from `secretKey` on first authenticated call, so dropping it then would
+ * have broken every deployed instance.
  *
- * RUNNER FOLLOW-UP (out of scope for this svc-only change, tracked in the
- * connector depth plan): once the three typed components migrate to consume
- * the pre-minted `accessToken` instead of minting client-side, drop
- * `secretKey` from this envelope and from `ResolvedYotpoCreds` in
- * `runner/src/connectors/yotpo/_shared.ts`.
+ * P2 (runner `5c990664`, secret-distribution hygiene) migrated all three
+ * typed components (yotpo-list-reviews, yotpo-get-product-reviews,
+ * yotpo-create-review) plus `runner/src/connectors/yotpo/_shared.ts`'s
+ * `makeYotpoClient` onto the pre-minted `accessToken` — the client-side mint
+ * is deleted from the runner entirely.
+ *
+ * P3 (this arm, ships in the SAME svc push as the runner-pin bump to
+ * `5c990664` — see package.json — so the new envelope shape only ever
+ * reaches a runner that already reads `accessToken`) drops `secretKey` from
+ * the envelope. This arm now matches cvent/domo/zoominfo exactly; the
+ * LEGACY-COMPAT carve-out is retired.
  */
 export interface ResolvedYotpoApiKeyCredentials {
   readonly appKey: string;
-  readonly secretKey: string;
   readonly accessToken: string;
 }
 
@@ -54,11 +56,11 @@ export interface ResolvedYotpoApiKeyCredentials {
  * Yotpo API_KEY materialiser.
  *
  * appKey is non-secret → instance.metadata. secretKey is type=password →
- * Vault payload (parsed). accessToken is minted JIT — never persisted in
- * Vault — via a client_credentials exchange against Yotpo's fixed token
- * endpoint. Mirrors the mint/error-handling shape of the cvent/domo/zoominfo
- * materialisers; the ONLY departure is that secretKey is also forwarded
- * (LEGACY-COMPAT, see file-header doc).
+ * Vault payload (parsed), read here ONLY to perform the mint — it never
+ * appears in the returned envelope (P3). accessToken is minted JIT — never
+ * persisted in Vault — via a client_credentials exchange against Yotpo's
+ * fixed token endpoint. Mirrors the mint/error-handling shape of the
+ * cvent/domo/zoominfo materialisers exactly.
  */
 async function materialiseYotpo(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, deps: MaterialiserDeps): Promise<ResolvedYotpoApiKeyCredentials> {
   const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
@@ -83,10 +85,10 @@ async function materialiseYotpo(connectorInstanceId: string, instance: Connector
     throwClassifiedMintError('Yotpo', connectorInstanceId, err);
   }
 
-  // secretKey is forwarded UNCHANGED — LEGACY-COMPAT, see file-header doc.
+  // secretKey stops HERE — P3 (see file-header doc). It is never forwarded to
+  // the runner, matching cvent/domo/zoominfo.
   return {
     appKey: merged.appKey,
-    secretKey: merged.secretKey,
     accessToken,
   };
 }

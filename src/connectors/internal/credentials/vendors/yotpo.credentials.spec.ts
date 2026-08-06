@@ -6,12 +6,13 @@ import type { ResolvedConnectorCredentialsEnvelope } from '../envelope.js';
 import { yotpoEntries } from './yotpo.credentials.js';
 
 /**
- * Connector depth campaign — class-1 async-mint. Covers the yotpo vendor-scoped
- * API_KEY materialiser: it intercepts the generic schema-driven API_KEY arm,
- * mints a JIT accessToken via `deps.yotpoToken`, and — UNLIKE the cvent/domo/
- * zoominfo precedents — continues forwarding secretKey (legacy-compat for the
- * three existing typed yotpo components; see the file-header doc on
- * yotpo.credentials.ts).
+ * Connector depth campaign — class-1 async-mint, P3 (secret-distribution
+ * hygiene). Covers the yotpo vendor-scoped API_KEY materialiser: it
+ * intercepts the generic schema-driven API_KEY arm, mints a JIT accessToken
+ * via `deps.yotpoToken`, and — as of P3 — drops `secretKey` from the
+ * runner-facing envelope, matching cvent/domo/zoominfo exactly. `secretKey`
+ * is read from the Vault payload ONLY to perform the mint; see the
+ * file-header doc on yotpo.credentials.ts for the P1 → P2 → P3 history.
  */
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -22,7 +23,7 @@ const ACCESS_TOKEN = 'minted-access-token-789';
 const entry = yotpoEntries[0];
 
 async function materialise(ctx: MaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
-  return entry.materialise(ctx) as Promise<ResolvedConnectorCredentialsEnvelope>;
+  return entry.materialise(ctx);
 }
 
 function ctxOf(opts: { metadata: Record<string, unknown> | null; parsed: Record<string, unknown>; mintToken: jest.Mock }): MaterialiseContext {
@@ -46,7 +47,7 @@ describe('yotpo API_KEY materialiser (class-1 async-mint)', () => {
     expect(entry.vendor).toBe('yotpo');
   });
 
-  it('success: adds accessToken AND keeps legacy appKey/secretKey unchanged', async () => {
+  it('success: adds accessToken AND drops secretKey — whole-set equality, matching cvent/domo/zoominfo', async () => {
     const mintToken = jest.fn().mockResolvedValue(ACCESS_TOKEN);
     const env = await materialise(
       ctxOf({
@@ -57,18 +58,44 @@ describe('yotpo API_KEY materialiser (class-1 async-mint)', () => {
     );
 
     expect(env.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
-    expect(env.creds).toEqual({ appKey: APP_KEY, secretKey: SECRET_KEY, accessToken: ACCESS_TOKEN });
+    // Whole-set equality (not a "does not contain secretKey" spot check) —
+    // an extra field would fail this exactly as loudly as a missing one, so
+    // this is also the shape pin `oauthEnvelopeShape.spec.ts` uses for the
+    // OAuth2 family, applied here for yotpo's API_KEY class-1 arm.
+    expect(env.creds).toEqual({ appKey: APP_KEY, accessToken: ACCESS_TOKEN });
+    expect(Object.keys(env.creds as object).sort()).toEqual(['accessToken', 'appKey']);
     expect(mintToken).toHaveBeenCalledWith(APP_KEY, SECRET_KEY);
     expect(mintToken).toHaveBeenCalledTimes(1);
   });
 
-  // Negative control: proves the "keeps legacy fields" assertion above is not
-  // vacuous. If the materialiser regressed to the cvent/domo/zoominfo shape
-  // (drop the secret from the envelope), this exact assertion would fail —
-  // confirming the positive test actually bites on the field it names.
-  it('negative control: the legacy-field assertion fails against a cvent-shaped (secret-dropped) envelope', () => {
-    const cventShapedEnvelope = { authType: ConnectorAuthTypeENUM.API_KEY, creds: { appKey: APP_KEY, accessToken: ACCESS_TOKEN } };
-    expect(() => expect(cventShapedEnvelope.creds).toEqual({ appKey: APP_KEY, secretKey: SECRET_KEY, accessToken: ACCESS_TOKEN })).toThrow();
+  it('the resolved envelope never carries secretKey, by key or by value', async () => {
+    const mintToken = jest.fn().mockResolvedValue(ACCESS_TOKEN);
+    const env = await materialise(
+      ctxOf({
+        metadata: { appKey: APP_KEY },
+        parsed: { secretKey: SECRET_KEY },
+        mintToken,
+      }),
+    );
+
+    expect('secretKey' in (env.creds as object)).toBe(false);
+    // Value-level backstop: catches a rename that smuggles the same secret
+    // through a differently-named key.
+    expect(JSON.stringify(env.creds)).not.toContain(SECRET_KEY);
+  });
+
+  // Negative control: proves the two assertions above are not vacuous. If the
+  // materialiser REVERTED to P1's LEGACY-COMPAT shape (secretKey forwarded
+  // alongside accessToken), both would fail — confirming they actually bite
+  // on the field they name rather than passing regardless of what the
+  // materialiser returns.
+  it('negative control: both drop-secretKey assertions FAIL against a reverted (P1 LEGACY-COMPAT) envelope', () => {
+    const legacyCompatEnvelope = { authType: ConnectorAuthTypeENUM.API_KEY, creds: { appKey: APP_KEY, secretKey: SECRET_KEY, accessToken: ACCESS_TOKEN } };
+
+    expect(() => expect(legacyCompatEnvelope.creds).toEqual({ appKey: APP_KEY, accessToken: ACCESS_TOKEN })).toThrow();
+    expect(() => expect(Object.keys(legacyCompatEnvelope.creds).sort()).toEqual(['accessToken', 'appKey'])).toThrow();
+    expect('secretKey' in legacyCompatEnvelope.creds).toBe(true);
+    expect(JSON.stringify(legacyCompatEnvelope.creds)).toContain(SECRET_KEY);
   });
 
   it('vendor metadata takes appKey from instance.metadata, secretKey from Vault parsed', async () => {

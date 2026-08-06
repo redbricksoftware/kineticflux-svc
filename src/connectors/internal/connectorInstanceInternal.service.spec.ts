@@ -2295,10 +2295,12 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
-  // ─── Yotpo — appKey (metadata) + secretKey (Vault) + JIT-minted accessToken
-  //     (class-1 async-mint, connector depth campaign). UNLIKE the cvent/domo/
-  //     zoominfo JIT-mint arms, secretKey is deliberately still forwarded —
-  //     legacy-compat for the three existing typed yotpo components. Full
+  // ─── Yotpo — appKey (metadata) + JIT-minted accessToken (class-1 async-mint,
+  //     connector depth campaign). P3 (secret-distribution hygiene): secretKey
+  //     is read from Vault ONLY to perform the mint and no longer forwarded —
+  //     this arm now matches cvent/domo/zoominfo exactly (the LEGACY-COMPAT
+  //     forwarding P1 shipped is retired now that the runner's three typed
+  //     components consume accessToken — P2, runner `5c990664`). Full
   //     materialiser-logic coverage lives in yotpo.credentials.spec.ts; this
   //     block covers dispatch through the real service end-to-end. ───────────
   describe('resolveCredentialsEnvelope (Yotpo — vendor-arm API_KEY intercept, class-1 async-mint)', () => {
@@ -2320,7 +2322,7 @@ describe('ConnectorInstanceInternalService', () => {
       } as ConnectorInstance;
     }
 
-    it('returns an API_KEY envelope with appKey (metadata) + secretKey (Vault, forwarded) + minted accessToken', async () => {
+    it('returns an API_KEY envelope with appKey (metadata) + minted accessToken — secretKey stops at svc (P3)', async () => {
       const instance = buildYotpoInstance();
       const vaultValue = JSON.stringify({ secretKey: 'yotpo-secret-key-xyz' });
       const { svc, yotpoMintFn } = build({ instance, vaultValue });
@@ -2328,11 +2330,22 @@ describe('ConnectorInstanceInternalService', () => {
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result.authType).toBe('API_KEY');
-      const creds = result.creds as { appKey: string; secretKey: string; accessToken: string };
-      expect(creds.appKey).toBe('yotpo-app-key-123');
-      expect(creds.secretKey).toBe('yotpo-secret-key-xyz');
-      expect(creds.accessToken).toBe('fresh-yotpo-token');
+      // Whole-set equality — an extra field (e.g. a reverted secretKey
+      // forward) fails this exactly as loudly as a missing one.
+      expect(result.creds).toEqual({ appKey: 'yotpo-app-key-123', accessToken: 'fresh-yotpo-token' });
+      expect('secretKey' in (result.creds as object)).toBe(false);
+      // secretKey is still READ (to perform the mint) — it just never rides
+      // in the returned envelope.
       expect(yotpoMintFn).toHaveBeenCalledWith('yotpo-app-key-123', 'yotpo-secret-key-xyz');
+    });
+
+    // Negative control: proves the assertions above are not vacuous. If the
+    // materialiser reverted to P1's LEGACY-COMPAT shape (secretKey forwarded
+    // alongside accessToken), both would fail.
+    it('negative control: the drop-secretKey assertions FAIL against a reverted (P1 LEGACY-COMPAT) envelope', () => {
+      const legacyCompatCreds = { appKey: 'yotpo-app-key-123', secretKey: 'yotpo-secret-key-xyz', accessToken: 'fresh-yotpo-token' };
+      expect(() => expect(legacyCompatCreds).toEqual({ appKey: 'yotpo-app-key-123', accessToken: 'fresh-yotpo-token' })).toThrow();
+      expect('secretKey' in legacyCompatCreds).toBe(true);
     });
 
     it('does NOT fall through to the generic API_KEY arm — accessToken is present in creds', async () => {
