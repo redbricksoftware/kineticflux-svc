@@ -27,24 +27,25 @@ function encodeFunctionCallOutput(content: string, isError: boolean | undefined)
  * tool_use becomes a separate `function_call` item; a user turn's tool_results
  * become `function_call_output` items. A neutral tool_use `id` maps to the OpenAI
  * `call_id` (used to pair the later function_call_output), keeping the round-trip
- * consistent across turns.
+ * consistent across turns. A user message can carry BOTH tool_result and text
+ * blocks (FLOWIO-TYPES-FU (e): a repair note riding alongside a confirm-resume
+ * tool_result) — the flat item list makes this trivial: emit the
+ * function_call_output item(s) first, then a separate text item, rather than
+ * treating the two as mutually exclusive.
  */
 export function toResponsesInput(messages: LlmMessage[]): unknown[] {
   const input: unknown[] = [];
   for (const m of messages) {
     if (m.role === 'user') {
       const toolResults = m.content.filter((b): b is Extract<typeof b, { kind: 'tool_result' }> => b.kind === 'tool_result');
-      if (toolResults.length > 0) {
-        for (const b of toolResults) {
-          input.push({ type: 'function_call_output', call_id: b.toolUseId, output: encodeFunctionCallOutput(b.content, b.isError) });
-        }
-      } else {
-        const text = m.content
-          .filter((b): b is Extract<typeof b, { kind: 'text' }> => b.kind === 'text')
-          .map((b) => b.text)
-          .join('\n');
-        input.push({ role: 'user', content: text });
+      for (const b of toolResults) {
+        input.push({ type: 'function_call_output', call_id: b.toolUseId, output: encodeFunctionCallOutput(b.content, b.isError) });
       }
+      const text = m.content
+        .filter((b): b is Extract<typeof b, { kind: 'text' }> => b.kind === 'text')
+        .map((b) => b.text)
+        .join('\n');
+      if (text) input.push({ role: 'user', content: text });
       continue;
     }
     // assistant: emit the text as a message item (when present), then each tool_use

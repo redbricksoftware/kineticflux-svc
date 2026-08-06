@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
-import { AnthropicProvider } from './anthropic.provider.js';
-import type { LlmStreamEvent } from './types.js';
+import { AnthropicProvider, toAnthropicWire } from './anthropic.provider.js';
+import type { LlmMessage, LlmStreamEvent } from './types.js';
 
 function fakeStreamClient(events: unknown[]): never {
   return {
@@ -177,5 +177,65 @@ describe('AnthropicProvider.complete', () => {
     const p = new AnthropicProvider(client);
     await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100 }, new AbortController().signal);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-x' }), expect.objectContaining({ timeout: 60_000 }));
+  });
+});
+
+describe('toAnthropicWire', () => {
+  it('a tool_result-only user message still emits ONLY the tool_result array (unchanged)', () => {
+    const messages: LlmMessage[] = [{ role: 'user', content: [{ kind: 'tool_result', toolUseId: 'tu-1', content: '{"ok":true}' }] }];
+    expect(toAnthropicWire(messages)).toEqual([{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: '{"ok":true}' }] }]);
+  });
+
+  it('a purely-text user message still emits a plain string content (unchanged)', () => {
+    const messages: LlmMessage[] = [{ role: 'user', content: [{ kind: 'text', text: 'hi' }] }];
+    expect(toAnthropicWire(messages)).toEqual([{ role: 'user', content: 'hi' }]);
+  });
+
+  // FLOWIO-TYPES-FU (e): the confirm-resume repair note is appended as a
+  // sibling text block in the SAME user turn as the confirmed tool's
+  // tool_result (assist.service.ts's confirmation-resume pre-step). Before
+  // this fix, the tool_result branch filtered the content array down to ONLY
+  // tool_result blocks — the note would have silently vanished before ever
+  // reaching the model.
+  it('FLOWIO-TYPES-FU (e): preserves a text block riding alongside a tool_result in the same user message', () => {
+    const messages: LlmMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { kind: 'tool_result', toolUseId: 'tu-1', content: '{"ok":true}' },
+          { kind: 'text', text: 'System note: your last change was invalid.' },
+        ],
+      },
+    ];
+    expect(toAnthropicWire(messages)).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tu-1', content: '{"ok":true}' },
+          { type: 'text', text: 'System note: your last change was invalid.' },
+        ],
+      },
+    ]);
+  });
+
+  it('preserves is_error alongside a sibling text block', () => {
+    const messages: LlmMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { kind: 'tool_result', toolUseId: 'tu-1', content: '{"error":true}', isError: true },
+          { kind: 'text', text: 'note' },
+        ],
+      },
+    ];
+    expect(toAnthropicWire(messages)).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tu-1', content: '{"error":true}', is_error: true },
+          { type: 'text', text: 'note' },
+        ],
+      },
+    ]);
   });
 });

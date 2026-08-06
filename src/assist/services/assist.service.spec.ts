@@ -1396,6 +1396,275 @@ describe('AssistService — sendUserMessage', () => {
     });
   });
 
+  // ---- FLOWIO-TYPES-FU (e): confirm-resume 422 repair note ----
+  //
+  // Sibling to the Q4 block above (onEndOfTurn) and to "does NOT wedge... suspend
+  // persist" earlier in this file (onSuspendPersist — deliberately NOT given a
+  // repair note, since the turn ends regardless right after that persist).
+  // onConfirmResumePersist is the OTHER persist step where the dispatch loop is
+  // still live afterward, so a model-fixable 422 there can also be converted
+  // into an in-band repair note instead of an immediate user-visible error —
+  // riding alongside the confirmed tool's tool_result in the SAME user turn
+  // (the dispatch loop hasn't streamed yet, so there's no prior assistant turn
+  // to interleave a separate note message with). Shares the SAME one-shot-per-
+  // turn repair budget as onEndOfTurn (flowSaveRepairUsed) — a turn can never
+  // get two repair loops.
+  describe('FLOWIO-TYPES-FU (e): confirm-resume flow-save 422 repair note', () => {
+    // Mutates workingFlowData for real (mirrors a real mutation tool) so the
+    // graph's stable hash actually changes after the confirmed call — otherwise
+    // FU-8's content-aware skip would no-op the LATER end-of-turn persist
+    // attempt regardless of whether the confirm-resume attempt above it
+    // succeeded or 422'd, masking the very call this describe block tests.
+    const confirmMutationHandler = jest.fn((_args: unknown, ctx: { workingFlowData?: { nodes: Array<{ id: string; type: string; position: { x: number; y: number }; data: Record<string, unknown> }>; edges: unknown[] } }) => {
+      ctx.workingFlowData?.nodes.push({ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } });
+      return Promise.resolve({ applied: true });
+    });
+    const confirmMutationTool: RegistryTools[number] & {
+      consequenceFor: () => 'confirm';
+      confirmationSummary: () => { title: string; detail: string };
+    } = {
+      name: AssistToolNameENUM.SET_FIELD_VALUE,
+      description: 'set a field value',
+      inputSchema: z.object({ vertexId: z.string(), fieldName: z.string(), value: z.unknown() }),
+      outputSchema: null as unknown as z.ZodTypeAny,
+      mcpReadOnly: false,
+      surfaces: ['flow'] as const,
+      requiredPermissions: PermissionENUM.FLOW_EDIT,
+      handler: confirmMutationHandler,
+      // Unconditionally consequential (unlike U4's mode-gated run_flow) — every
+      // call to this fake tool suspends for confirmation, keeping the fixtures
+      // below focused on the confirm-resume persist path itself.
+      consequenceFor: () => 'confirm',
+      confirmationSummary: () => ({ title: 'Set field value', detail: 'url' }),
+    };
+
+    beforeAll(() => {
+      assistToolsOverride = [confirmMutationTool];
+    });
+
+    beforeEach(() => {
+      confirmMutationHandler.mockClear();
+    });
+
+    afterAll(() => {
+      assistToolsOverride = null;
+      jest.resetModules();
+    });
+
+    function suspendStream(callId: string) {
+      return asyncIterable([
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: callId, name: AssistToolNameENUM.SET_FIELD_VALUE, input: { vertexId: 'v1', fieldName: 'url', value: 'https://example.com' } },
+        },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      ]);
+    }
+    function textOnlyStream(text: string) {
+      return asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+        { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 3 } },
+      ]);
+    }
+    type StreamMsg = { role: string; content: unknown };
+    function streamCallMessages(stream: jest.Mock, callIndex: number): StreamMsg[] {
+      const call = stream.mock.calls[callIndex] as [{ messages: StreamMsg[] }];
+      return call[0].messages;
+    }
+
+    async function buildSvc(updateData: jest.Mock) {
+      const { AssistService: LocalAssistService } = await import('./assist.service.js');
+      const repos = fakeRepoFactory();
+      const eventEmitter = { emit: jest.fn() };
+      const msg = repos.msg as unknown as { update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown> };
+      msg.update = (where, partial) => {
+        const row = repos.messages.find((m) => m.id === where.id);
+        if (row) Object.assign(row, partial);
+        return Promise.resolve({ affected: row ? 1 : 0 });
+      };
+      const flowsService = {
+        getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
+        updateData,
+        publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
+      };
+      const localSvc = new LocalAssistService(
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        eventEmitter as unknown as KFEventEmitterV2,
+        new CostCalculatorService(makeCache()),
+        new CanvasSummaryService(),
+        fakeFlowTemplateContext(),
+        new AssistStreamService(),
+        flowsService,
+        fakeTemplatesService(),
+        {} as unknown as SecretRefsServiceP,
+        {} as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        defaultOkUserResolver,
+        {} as unknown as ConnectorRegistryServiceP,
+        {
+          reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+          release: jest.fn().mockResolvedValue(undefined),
+          assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+          // Every turn now reserves regardless of funding source (bryced ruling
+          // 2026-08-06) — these generic helper mocks don't exercise the credit
+          // gate itself, so a fail-open null-id response keeps them on the same
+          // "proceeds normally, falls back to the read-only check" path they took
+          // before the hoist.
+          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+          releaseCredits: jest.fn().mockResolvedValue(undefined),
+        } as unknown as BudgetGate,
+        fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EDIT] }]),
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        null as unknown as RunInspectorService,
+        fakeAssistUndoService(),
+        fakeAssistCompaction(),
+        nullOrgConfigRead,
+        fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
+      );
+      return { localSvc, repos };
+    }
+
+    it('(1) a 422 on confirm-resume is surfaced as an in-band repair note riding with the tool_result — NOT a user-visible error — and the turn completes once the end-of-turn save succeeds', async () => {
+      jest.resetModules();
+      // isFlowValidation422 does `e instanceof UnprocessableEntityException` INSIDE
+      // the freshly-reimported assist.service.js — so the fixture must be built
+      // from the SAME post-resetModules() @nestjs/common instance, not the test
+      // file's top-level static import (a different class identity once the
+      // module registry has been reset — instanceof would otherwise silently
+      // fail and fall through to the non-repair path).
+      const { UnprocessableEntityException: FreshUPE } = await import('@nestjs/common');
+      const persistError = new FreshUPE({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'v1', componentId: 'http.request' }] });
+      // Call order: (A) turn 1's suspend-for-confirmation ALSO persists
+      // unconditionally via onSuspendPersist (any suspend does, confirmation
+      // or form-prompt) — succeeds cleanly so it doesn't consume the 422
+      // meant for (B); (B) turn 2's confirm-resume pre-step — 422 (the
+      // confirmed handler already mutated workingFlowData, so this is a REAL
+      // attempt, not a FU-8 no-op); (C) turn 2's end-of-turn — succeeds. (C)
+      // is NOT skipped by FU-8 even though (B) never advanced
+      // lastPersistedHash: the graph now differs from the pre-turn baseline
+      // regardless of whether (B)'s persist itself succeeded.
+      const updateData = jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(persistError).mockResolvedValueOnce([]);
+      const { localSvc, repos } = await buildSvc(updateData);
+      const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(suspendStream('tu-cr-1')).mockReturnValueOnce(textOnlyStream('Fixed and saved.')) } };
+      spyBuildClient(localSvc, anthropic);
+
+      // Turn 1 — suspend.
+      await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink());
+      expect(confirmMutationHandler).not.toHaveBeenCalled();
+
+      // Turn 2 — confirm.
+      const sink2 = fakeSink();
+      await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-cr-1', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink2);
+
+      // Handler ran once (the confirmed re-dispatch). updateData was called
+      // three times: turn 1's suspend persist, the confirm-resume pre-step
+      // attempt (422), and the later end-of-turn attempt (succeeds).
+      expect(confirmMutationHandler).toHaveBeenCalledTimes(1);
+      expect(updateData).toHaveBeenCalledTimes(3);
+
+      // Two LLM calls total across both turns: turn 1's tool call, and turn 2's
+      // dispatch-loop stream carrying the repair note.
+      expect(anthropic.messages.stream).toHaveBeenCalledTimes(2);
+      const turn2Messages = streamCallMessages(anthropic.messages.stream, 1);
+      const lastUser = [...turn2Messages].reverse().find((m) => m.role === 'user');
+      const contentArr = lastUser!.content as Array<{ type: string; tool_use_id?: string; text?: string }>;
+      // Both blocks ride in the SAME user turn: the tool_result for the
+      // confirmed call AND the repair note text.
+      expect(contentArr.find((c) => c.type === 'tool_result' && c.tool_use_id === 'tu-cr-1')).toBeTruthy();
+      expect(contentArr.find((c) => c.type === 'text' && c.text?.includes('System note:') && c.text?.includes('MISSING_REQUIRED_INPUT'))).toBeTruthy();
+
+      // NOT surfaced to the user: no flow_persist_failed block/event this turn.
+      const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const turn2Assistant = assistantMsgs[assistantMsgs.length - 1];
+      const persistedBlocks = (turn2Assistant?.blocks ?? []) as Array<{ kind: string; code?: string }>;
+      expect(persistedBlocks.find((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toBeUndefined();
+      expect(sink2.events.some((e) => e.type === 'error')).toBe(false);
+      expect(sink2.events.at(-1)?.type).toBe('done');
+    });
+
+    it("(2) a NON-422 (transient) confirm-resume save failure falls back to today's behavior — no repair note, standard flow_persist_failed block", async () => {
+      jest.resetModules();
+      // A plain Error is never `instanceof UnprocessableEntityException` in ANY
+      // module epoch, so no fresh-import dance is needed here (unlike test (1)
+      // and (3)) — isFlowValidation422 must return false regardless.
+      const transientError = new Error('ECONNREFUSED: database unavailable');
+      // (A) turn 1 suspend — succeeds; (B) confirm-resume pre-step — transient
+      // (non-422); (C) end-of-turn — succeeds (the confirmed mutation still
+      // changed the graph, so (C) is a real attempt, not an FU-8 no-op).
+      const updateData = jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(transientError).mockResolvedValueOnce([]);
+      const { localSvc, repos } = await buildSvc(updateData);
+      const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(suspendStream('tu-cr-2')).mockReturnValueOnce(textOnlyStream('Done.')) } };
+      spyBuildClient(localSvc, anthropic);
+
+      await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink());
+      const sink2 = fakeSink();
+      await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-cr-2', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink2);
+      expect(updateData).toHaveBeenCalledTimes(3);
+
+      // No repair note: the very next stream call's messages carry ONLY the
+      // tool_result, no sibling text block — isFlowValidation422 correctly
+      // rejects a plain transient Error even at this new call site.
+      const turn2Messages = streamCallMessages(anthropic.messages.stream, 1);
+      const lastUser = [...turn2Messages].reverse().find((m) => m.role === 'user');
+      const contentArr = lastUser!.content as Array<{ type: string }>;
+      expect(contentArr).toHaveLength(1);
+      expect(contentArr[0].type).toBe('tool_result');
+
+      const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const turn2Assistant = assistantMsgs[assistantMsgs.length - 1];
+      const persistedBlocks = (turn2Assistant?.blocks ?? []) as Array<{ kind: string; code?: string }>;
+      expect(persistedBlocks.find((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toBeTruthy();
+      expect(sink2.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'flow_persist_failed')).toBeTruthy();
+      expect(sink2.events.at(-1)?.type).toBe('done');
+    });
+
+    it('(3) the repair budget is SHARED across confirm-resume and end-of-turn — a confirm-resume repair note blocks a second repair chance at end-of-turn', async () => {
+      jest.resetModules();
+      // See test (1): the fixtures must be built from the SAME post-
+      // resetModules() @nestjs/common instance the freshly-reimported
+      // assist.service.js will `instanceof`-check against.
+      const { UnprocessableEntityException: FreshUPE } = await import('@nestjs/common');
+      const persistError1 = new FreshUPE({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'v1', componentId: 'http.request' }] });
+      const persistError2 = new FreshUPE({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'v1', componentId: 'http.request' }] });
+      // (A) turn 1 suspend — succeeds; (B) confirm-resume pre-step — 422
+      // (spends the turn's one repair chance); (C) end-of-turn — a SECOND 422,
+      // now with no budget left (the confirmed mutation changed the graph, so
+      // (C) is a real attempt — not skipped by FU-8).
+      const updateData = jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(persistError1).mockRejectedValueOnce(persistError2);
+      const { localSvc, repos } = await buildSvc(updateData);
+      const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(suspendStream('tu-cr-3')).mockReturnValueOnce(textOnlyStream('Still broken.')) } };
+      spyBuildClient(localSvc, anthropic);
+
+      await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink());
+      const sink2 = fakeSink();
+      await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-cr-3', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink2);
+
+      // The confirm-resume 422 spent the turn's ONE repair chance; the model's
+      // reply is plain text (settles), so onEndOfTurn's own 422 gets no repair
+      // note and falls straight to the static error block — no third LLM call,
+      // proving the budget is shared rather than per-call-site.
+      expect(anthropic.messages.stream).toHaveBeenCalledTimes(2);
+      expect(updateData).toHaveBeenCalledTimes(3);
+
+      const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const turn2Assistant = assistantMsgs[assistantMsgs.length - 1];
+      const persistedBlocks = (turn2Assistant?.blocks ?? []) as Array<{ kind: string; code?: string }>;
+      expect(persistedBlocks.filter((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toHaveLength(1);
+      expect(sink2.events.at(-1)?.type).toBe('done');
+    });
+  });
+
   it('pushes the signing secret out-of-band (SSE) and records a plaintext-free block', async () => {
     // Arrange: a flow that already has a connector webhook trigger node (wh1).
     // The LLM requests user input — this triggers onSuspendPersist (unconditional

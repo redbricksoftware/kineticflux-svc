@@ -1027,12 +1027,24 @@ export class AssistService {
             // on the ORG surface, whose operate tools touch no working graph).
             // Non-fatal: a persist failure here must not throw out of the turn
             // before the dispatch loop finalizes the assistant message.
-            await this.persistFlowSafely(onConfirmResumePersist && (() => onConfirmResumePersist(suspended)), blocks, sink, assistantMsg.id);
+            //
+            // FLOWIO-TYPES-FU (e): a first-attempt 422 is converted into an
+            // in-band repair note instead of a static error block — appended as
+            // a SIBLING text block inside this SAME user turn (not a separate
+            // message: the dispatch loop hasn't streamed yet this turn, so there
+            // is no prior assistant turn to interleave with, and Anthropic
+            // requires strict role alternation). The note rides with the
+            // tool_result to the model's very next stream call. Consumes the
+            // turn's shared one-shot repair budget (flowSaveRepairUsed) so a
+            // later onEndOfTurn 422 this same turn falls back to the static
+            // error block instead of looping again.
+            const confirmRepairNote = await this.persistConfirmResumeWithRepair(onConfirmResumePersist && (() => onConfirmResumePersist(suspended)), blocks, sink, assistantMsg.id);
+            if (confirmRepairNote) flowSaveRepairUsed = true;
             pendingMessages = [
               ...pendingMessages,
               {
                 role: 'user',
-                content: [{ kind: 'tool_result', toolUseId: suspended.id, content: outcome.content, ...(outcome.isError ? { isError: true } : {}) }],
+                content: [{ kind: 'tool_result', toolUseId: suspended.id, content: outcome.content, ...(outcome.isError ? { isError: true } : {}) }, ...(confirmRepairNote ? [{ kind: 'text' as const, text: confirmRepairNote }] : [])],
               },
             ];
           }
@@ -1384,16 +1396,23 @@ export class AssistService {
   }
 
   /**
-   * Run a working-flow persist step (suspend / confirm-resume / end-of-turn) so a
-   * failure can NEVER wedge the turn. These persists run BEFORE the assistant
-   * message is finalized; letting one throw would skip finalizeAssistantMessage,
-   * so the assistant's tool_use / form-prompt blocks are never stored — yet on a
+   * Run a working-flow persist step (suspend / end-of-turn) so a failure can
+   * NEVER wedge the turn. These persists run BEFORE the assistant message is
+   * finalized; letting one throw would skip finalizeAssistantMessage, so the
+   * assistant's tool_use / form-prompt blocks are never stored — yet on a
    * suspend the form SSE was already delivered. The resumed form-submission would
    * then orphan its tool_result and every later turn 400s ("unexpected
    * tool_use_id found in tool_result blocks"), permanently un-sending the
    * conversation. Instead we convert the failure into a user-visible error block +
    * SSE error and let the turn finalize normally. The flow simply isn't saved this
    * turn (the model can retry once the user answers); the conversation stays alive.
+   *
+   * Used ONLY by onSuspendPersist (a form-prompt pause): unlike
+   * onConfirmResumePersist / onEndOfTurn, that persist is the LAST thing that
+   * happens before the turn ends — there is no next dispatch-loop iteration
+   * within this turn for the model to react to a repair note, so a 422 here
+   * gets the plain static error block rather than
+   * attemptPersistWithOptionalRepair's in-band retry (FLOWIO-TYPES-FU (e)).
    */
   private async persistFlowSafely(persist: (() => Promise<unknown>) | undefined, blocks: AssistMessageBlock[], sink: SseSink, messageId: string): Promise<void> {
     if (!persist) return;
@@ -1408,43 +1427,76 @@ export class AssistService {
   }
 
   /**
-   * End-of-turn flow persist with ONE model-facing repair retry (Q4,
-   * FLOWIO-TYPES-FU). A 422 from the flow-graph validator is something the MODEL
-   * caused and can fix (missing field, bad type, dangling edge) — unlike a
+   * Shared core for a flow-persist attempt that may convert a first-attempt 422
+   * into a model-facing repair note instead of a static error block (Q4 /
+   * FLOWIO-TYPES-FU (e)). A 422 from the flow-graph validator is something the
+   * MODEL caused and can fix (missing field, bad type, dangling edge) — unlike a
    * transient/infra failure, handing the user a static "flow_persist_failed"
    * block just makes them relay the error back to the model manually, killing
-   * the model's chance to self-correct within the same turn. Instead: the FIRST
-   * 422 this turn (repairAlreadyUsed=false) is caught here and converted into an
-   * in-band "System note" (transient — mirrors F5's SETTLE_NUDGE_TEXT, never
-   * pushed to `blocks`) which the caller feeds back into pendingMessages and
-   * loops once more (runTurn's settle branch). Calls `onEndOfTurn` EXACTLY ONCE
-   * — never delegates to persistFlowSafely, which would re-invoke it.
+   * the model's chance to self-correct within the same turn.
    *
-   * A SECOND failure this turn (repairAlreadyUsed=true) — or any NON-422 failure
-   * even on the first attempt — falls back to today's unchanged behavior: a
-   * user-visible `flow_persist_failed` error block, logged, turn still
-   * finalizes normally. Returns the repair note on a first-attempt 422, else
-   * undefined.
+   * `allowRepair` is false once the turn's one-shot repair budget is already
+   * spent (see flowSaveRepairUsed in runTurn — SHARED across every call site
+   * that uses this helper, so a turn can never get more than one repair loop
+   * total, regardless of which persist step first hits the 422) — that case,
+   * and any NON-422 failure even with budget remaining, falls back to today's
+   * unchanged behavior: a user-visible `flow_persist_failed` error block,
+   * logged, turn still finalizes normally. Returns the repair note text on a
+   * successful repair-eligible catch, else undefined.
    */
-  private async persistEndOfTurnWithRepair(onEndOfTurn: ((finalBlocks: AssistMessageBlock[]) => Promise<void>) | undefined, blocks: AssistMessageBlock[], sink: SseSink, messageId: string, repairAlreadyUsed: boolean): Promise<string | undefined> {
-    if (!onEndOfTurn) return undefined;
+  private async attemptPersistWithOptionalRepair(persist: () => Promise<unknown>, blocks: AssistMessageBlock[], sink: SseSink, messageId: string, allowRepair: boolean): Promise<string | undefined> {
     try {
-      await onEndOfTurn(blocks);
+      await persist();
       return undefined;
     } catch (e) {
-      if (!repairAlreadyUsed && isFlowValidation422(e)) {
-        this.logger.log(`persistEndOfTurnWithRepair: end-of-turn flow save failed validation (422) — issuing an in-band repair note, turn continues: ${(e as Error)?.message}`);
+      if (allowRepair && isFlowValidation422(e)) {
+        this.logger.log(`attemptPersistWithOptionalRepair: flow save failed validation (422) — issuing an in-band repair note, turn continues: ${(e as Error)?.message}`);
         return buildFlowSaveRepairNote(e);
       }
-      // Non-422, OR a 422 with the one repair chance already spent: rethrow
-      // exactly as today's persistFlowSafely — non-fatal, user-visible error
-      // block, turn still finalizes.
       const message = describeFlowPersistError(e);
-      this.logger.error(`persistEndOfTurnWithRepair: end-of-turn flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
+      this.logger.error(`attemptPersistWithOptionalRepair: flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
       blocks.push({ kind: 'error', code: 'flow_persist_failed', message });
       this.stream.emitError(sink, messageId, 'flow_persist_failed', message);
       return undefined;
     }
+  }
+
+  /**
+   * End-of-turn flow persist with ONE model-facing repair retry (Q4,
+   * FLOWIO-TYPES-FU). The FIRST 422 this turn (repairAlreadyUsed=false) is
+   * caught by {@link attemptPersistWithOptionalRepair} and converted into an
+   * in-band "System note" (transient — mirrors F5's SETTLE_NUDGE_TEXT, never
+   * pushed to `blocks`) which the caller feeds back into pendingMessages and
+   * loops once more (runTurn's settle branch). Calls `onEndOfTurn` EXACTLY ONCE
+   * — never delegates to persistFlowSafely, which would re-invoke it. Returns
+   * the repair note on a first-attempt 422 (with budget remaining), else
+   * undefined.
+   */
+  private async persistEndOfTurnWithRepair(onEndOfTurn: ((finalBlocks: AssistMessageBlock[]) => Promise<void>) | undefined, blocks: AssistMessageBlock[], sink: SseSink, messageId: string, repairAlreadyUsed: boolean): Promise<string | undefined> {
+    if (!onEndOfTurn) return undefined;
+    return this.attemptPersistWithOptionalRepair(() => onEndOfTurn(blocks), blocks, sink, messageId, !repairAlreadyUsed);
+  }
+
+  /**
+   * Confirmation-resume pre-step flow persist with the same model-facing repair
+   * note on a first-attempt 422 (FLOWIO-TYPES-FU (e) residual). Mirrors
+   * persistEndOfTurnWithRepair but for the pre-step, which runs BEFORE the
+   * dispatch loop's first stream call — so a returned repair note can simply
+   * ride alongside the confirmed tool's tool_result in the SAME user turn (see
+   * the call site) rather than needing a "loop once more" continue. Always
+   * offers the repair chance (the pre-step runs at most once per turn, so there
+   * is no per-call-site budget to track here) — the caller is responsible for
+   * marking the SHARED per-turn flowSaveRepairUsed flag when a note comes back,
+   * so a later onEndOfTurn 422 this same turn does not get a second chance.
+   *
+   * Deliberately NOT used for onSuspendPersist: that persist happens right
+   * before the turn ends on a suspend (a request_user_input form prompt), so
+   * there is no next stream iteration within THIS turn for the model to react
+   * to a note — onSuspendPersist keeps persistFlowSafely's plain behavior.
+   */
+  private async persistConfirmResumeWithRepair(persist: (() => Promise<unknown>) | undefined, blocks: AssistMessageBlock[], sink: SseSink, messageId: string): Promise<string | undefined> {
+    if (!persist) return undefined;
+    return this.attemptPersistWithOptionalRepair(persist, blocks, sink, messageId, true);
   }
 
   /**

@@ -147,8 +147,12 @@ export class AnthropicProvider implements LlmProvider {
  * Neutral {@link LlmMessage}[] → Anthropic wire messages. A user message that is
  * purely text emits a string `content` (matches the old toAnthropicMessages
  * output, which the repair passes' array-check depends on); a user message
- * carrying tool_result blocks emits the `tool_result` array. Assistant messages
- * emit text/tool_use block arrays.
+ * carrying tool_result blocks emits an array, preserving any sibling `text`
+ * blocks alongside the `tool_result` blocks (FLOWIO-TYPES-FU (e): the
+ * confirm-resume repair note rides with its tool_result in one user turn —
+ * Anthropic's ContentBlockParam union allows text + tool_result together in a
+ * single message; dropping the text here would silently discard the note).
+ * Assistant messages emit text/tool_use block arrays.
  */
 export function toAnthropicWire(messages: LlmMessage[]): AnthropicWireMessage[] {
   return messages.map((m): AnthropicWireMessage => {
@@ -157,7 +161,9 @@ export function toAnthropicWire(messages: LlmMessage[]): AnthropicWireMessage[] 
       if (hasToolResult) {
         return {
           role: 'user',
-          content: m.content.filter((b): b is Extract<typeof b, { kind: 'tool_result' }> => b.kind === 'tool_result').map((b) => ({ type: 'tool_result', tool_use_id: b.toolUseId, content: b.content, ...(b.isError === true ? { is_error: true } : {}) })),
+          content: m.content
+            .filter((b): b is Extract<typeof b, { kind: 'tool_result' } | { kind: 'text' }> => b.kind === 'tool_result' || b.kind === 'text')
+            .map((b) => (b.kind === 'tool_result' ? { type: 'tool_result', tool_use_id: b.toolUseId, content: b.content, ...(b.isError === true ? { is_error: true } : {}) } : { type: 'text', text: b.text })),
         };
       }
       const text = m.content

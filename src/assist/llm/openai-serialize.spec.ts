@@ -39,6 +39,26 @@ describe('toResponsesInput', () => {
     const out = toResponsesInput(messages) as Array<{ output: string }>;
     expect(out[0].output).toBe('{"ok":true}');
   });
+
+  // FLOWIO-TYPES-FU (e): a confirm-resume repair note rides alongside its
+  // tool_result in the SAME neutral user message. The two branches used to be
+  // mutually exclusive (tool_result present → text silently dropped) — that
+  // would have made the repair note invisible to an OpenAI-backed turn.
+  it('FLOWIO-TYPES-FU (e): emits BOTH a function_call_output and a separate text item when a user message carries a tool_result and a text block together', () => {
+    const messages: LlmMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { kind: 'tool_result', toolUseId: 'call_1', content: '{"ok":true}' },
+          { kind: 'text', text: 'System note: fix this.' },
+        ],
+      },
+    ];
+    expect(toResponsesInput(messages)).toEqual([
+      { type: 'function_call_output', call_id: 'call_1', output: '{"ok":true}' },
+      { role: 'user', content: 'System note: fix this.' },
+    ]);
+  });
 });
 
 describe('toResponsesTools', () => {
