@@ -21,3 +21,12 @@ export const PLATFORM_S3_SENTINEL = '__platform_s3__' as const;
  * suppressing the genuine step-trace flush.
  */
 export const RUN_SENTINEL_VERTEX_ID = 'run' as const;
+
+/**
+ * `metadataJson.kind` discriminator on the step-trace sentinel row. Together
+ * with {@link RUN_SENTINEL_VERTEX_ID} this is the identity of a run's step
+ * trace — `RunArtifactService.existsStepTrace` and the in-lock re-check in
+ * `createInternal` must agree on it exactly, or the idempotency guard and the
+ * race guard would be looking for different rows.
+ */
+export const STEP_TRACE_METADATA_KIND = 'step-trace' as const;

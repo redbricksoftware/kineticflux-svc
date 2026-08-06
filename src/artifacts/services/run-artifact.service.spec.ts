@@ -9,7 +9,7 @@ import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/c
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService } from './signed-url.service.js';
-import { RunArtifactService } from './run-artifact.service.js';
+import { internalArtifactLockKey, RunArtifactService } from './run-artifact.service.js';
 
 // Typed mock bags so unbound-method does not fire and `.mock.calls` reads typed.
 interface WriteRepoMock {
@@ -17,6 +17,33 @@ interface WriteRepoMock {
   delete: jest.Mock;
   find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
   findOne: jest.Mock;
+  manager: { transaction: jest.Mock };
+}
+
+/**
+ * Stand-in for the EntityManager handed to `manager.transaction(cb)`. Records
+ * the raw `query()` calls so the specs can assert statement ORDER — the
+ * timeouts and the advisory lock must both precede the existence check.
+ */
+interface QueryBuilderMock {
+  where: jest.Mock<QueryBuilderMock, [string, Record<string, unknown>?]>;
+  andWhere: jest.Mock<QueryBuilderMock, [string, Record<string, unknown>?]>;
+  getOne: jest.Mock<Promise<RunArtifact | null>, []>;
+}
+interface TxManagerMock {
+  query: jest.Mock<Promise<unknown>, [string, unknown[]?]>;
+  createQueryBuilder: jest.Mock<QueryBuilderMock, [unknown, string]>;
+  getRepository: jest.Mock<{ save: jest.Mock }, [unknown]>;
+}
+
+function makeQueryBuilderMock(getOne: jest.Mock<Promise<RunArtifact | null>, []>): QueryBuilderMock {
+  const qb: Partial<QueryBuilderMock> = { getOne };
+  // Chainable: every where/andWhere returns the same builder, so the specs can
+  // read back the full predicate list off one object.
+  const chain = (_sql: string, _params?: Record<string, unknown>): QueryBuilderMock => qb as QueryBuilderMock;
+  qb.where = jest.fn(chain);
+  qb.andWhere = jest.fn(chain);
+  return qb as QueryBuilderMock;
 }
 interface ReadRepoMock {
   find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
@@ -80,13 +107,26 @@ describe('RunArtifactService', () => {
   let flowRunGetOne: jest.Mock;
   let events: EventsMock;
   let signedUrlService: SignedUrlMock;
+  let txManager: TxManagerMock;
+  let txGetOne: jest.Mock<Promise<RunArtifact | null>, []>;
+  let txSave: jest.Mock;
 
   beforeEach(async () => {
+    txGetOne = jest.fn().mockResolvedValue(null) as jest.Mock<Promise<RunArtifact | null>, []>;
+    txSave = jest.fn();
+    txManager = {
+      query: jest.fn().mockResolvedValue([]) as TxManagerMock['query'],
+      createQueryBuilder: jest.fn((_entity: unknown, _alias: string) => makeQueryBuilderMock(txGetOne)),
+      getRepository: jest.fn((_entity: unknown) => ({ save: txSave })),
+    };
     writeRepo = {
       save: jest.fn() as WriteRepoMock['save'],
       delete: jest.fn(),
       find: jest.fn() as WriteRepoMock['find'],
       findOne: jest.fn(),
+      manager: {
+        transaction: jest.fn((cb: (m: TxManagerMock) => Promise<unknown>) => cb(txManager)),
+      },
     };
     flowRunGetOne = jest.fn();
     flowRunWriteRepo = {
@@ -240,7 +280,7 @@ describe('RunArtifactService', () => {
       expect(events.emit).not.toHaveBeenCalled();
     });
 
-    it("rejects a forged step-trace sentinel that would suppress the real flush (F4 — the suppression scenario)", async () => {
+    it('rejects a forged step-trace sentinel that would suppress the real flush (F4 — the suppression scenario)', async () => {
       // A caller-supplied vertexId='run' row with metadata {kind:'step-trace'}
       // makes existsStepTrace() return true forever, so StepTraceFlushService
       // permanently skips writing the genuine trace for this run.
@@ -543,6 +583,131 @@ describe('RunArtifactService', () => {
 
       expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
       expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.any(Object));
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // createInternal (F2 — svc-30-F3 duplicate step-trace race)
+  //
+  // The 23505 catch this replaced was unreachable: the only unique index on
+  // run_artifacts is PK (runArtifactId, createdAt) — a server-generated uuidv7
+  // plus a timestamp — so two concurrent inserts never conflict.
+  // -------------------------------------------------------------------------
+  describe('createInternal', () => {
+    const STEP_TRACE_INPUT = {
+      organizationId: ORG_A,
+      flowRunId: RUN_ID,
+      vertexId: 'run',
+      destinationKind: DestinationKindENUM.S3,
+      destination: { bucket: 'b', key: 'step-traces/x/steps.jsonl', region: 'us-east-1' },
+      filename: 'steps.jsonl',
+      mimeType: 'application/x-ndjson',
+      sizeBytes: 42,
+      checksum: 'deadbeef',
+      metadataJson: { kind: 'step-trace', schemaVersion: 1 },
+    };
+
+    const queryStatements = (): string[] => txManager.query.mock.calls.map((c) => String(c[0]));
+
+    it('takes the advisory lock inside a transaction, before the existence check', async () => {
+      const created = makeArtifact({ runArtifactId: 'trace-1', vertexId: 'run' });
+      txSave.mockResolvedValue(created);
+
+      await service.createInternal(STEP_TRACE_INPUT);
+
+      expect(writeRepo.manager.transaction).toHaveBeenCalledTimes(1);
+      const stmts = queryStatements();
+      // Timeouts first (they bound the lock wait), then the lock.
+      expect(stmts[0]).toContain('set_config');
+      expect(stmts[0]).toContain('lock_timeout');
+      expect(stmts[0]).toContain('statement_timeout');
+      expect(stmts[1]).toContain('pg_advisory_xact_lock');
+      // The existence check runs after the lock, never before it.
+      expect(txManager.createQueryBuilder).toHaveBeenCalled();
+      expect(txManager.query.mock.invocationCallOrder[1]).toBeLessThan(txManager.createQueryBuilder.mock.invocationCallOrder[0]);
+    });
+
+    it('keys the lock on (organizationId, flowRunId) with no NUL byte (SVC-BUG-NUL)', async () => {
+      txSave.mockResolvedValue(makeArtifact({ vertexId: 'run' }));
+
+      await service.createInternal(STEP_TRACE_INPUT);
+
+      const lockCall = txManager.query.mock.calls.find((c) => c[0].includes('pg_advisory_xact_lock'));
+      const key = String((lockCall?.[1] ?? [])[0]);
+      expect(key).toContain(ORG_A);
+      expect(key).toContain(RUN_ID);
+      // Postgres rejects 0x00 in text params — a literal NUL separator would
+      // make every call throw.
+      expect(key).not.toContain('\u0000');
+      expect(key).toContain('\u001F');
+      // Distinct runs must not alias each other.
+      expect(key).not.toBe(internalArtifactLockKey(ORG_A, ARTIFACT_ID));
+    });
+
+    it('re-checks existence on the WRITER inside the lock, not the read replica', async () => {
+      txSave.mockResolvedValue(makeArtifact({ vertexId: 'run' }));
+
+      await service.createInternal(STEP_TRACE_INPUT);
+
+      // The caller's own guard (existsStepTrace) reads the replica; that lag
+      // window is exactly what this re-check closes, so it must not use it.
+      expect(readRepo.findOne).not.toHaveBeenCalled();
+      expect(txManager.createQueryBuilder).toHaveBeenCalledWith(RunArtifact, 'a');
+    });
+
+    it('returns the winner row without inserting or emitting when a concurrent flush already wrote it', async () => {
+      const winner = makeArtifact({ runArtifactId: 'trace-winner', vertexId: 'run' });
+      txGetOne.mockResolvedValue(winner);
+
+      const out = await service.createInternal(STEP_TRACE_INPUT);
+
+      expect(out).toBe(winner);
+      expect(txSave).not.toHaveBeenCalled();
+      // Emit-on-MUTATION: the loser mutated nothing.
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('inserts and emits artifact.created when no row exists yet', async () => {
+      const created = makeArtifact({ runArtifactId: 'trace-new', vertexId: 'run' });
+      txSave.mockResolvedValue(created);
+
+      const out = await service.createInternal(STEP_TRACE_INPUT);
+
+      expect(out).toBe(created);
+      expect(txSave).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('artifact.created', expect.objectContaining({ runArtifactId: 'trace-new', organizationId: ORG_A }));
+    });
+
+    /** Every WHERE/AND-WHERE fragment the in-lock existence check built. */
+    const predicatesOf = (qb: QueryBuilderMock): string[] => [...qb.where.mock.calls, ...qb.andWhere.mock.calls].map((c) => c[0]);
+
+    it('matches a step-trace sentinel by the SAME predicate existsStepTrace uses (not the batch dedup key)', async () => {
+      txSave.mockResolvedValue(makeArtifact({ vertexId: 'run' }));
+      const qb = makeQueryBuilderMock(txGetOne);
+      txManager.createQueryBuilder.mockReturnValue(qb);
+
+      await service.createInternal(STEP_TRACE_INPUT);
+
+      const predicates = predicatesOf(qb);
+      expect(predicates.some((p) => p.includes('organizationId'))).toBe(true);
+      expect(predicates.some((p) => p.includes('flowRunId'))).toBe(true);
+      expect(predicates.some((p) => p.includes(`metadataJson"->>'kind'`))).toBe(true);
+      // Two racing flushes capture different content, so checksum/filename
+      // cannot be the arbiter for a step trace.
+      expect(predicates.some((p) => p.includes('checksum'))).toBe(false);
+    });
+
+    it('negative control: a NON-sentinel internal row falls back to the (vertexId, checksum, filename) dedup key', async () => {
+      txSave.mockResolvedValue(makeArtifact());
+      const qb = makeQueryBuilderMock(txGetOne);
+      txManager.createQueryBuilder.mockReturnValue(qb);
+
+      await service.createInternal({ ...STEP_TRACE_INPUT, vertexId: 'vertex-7', metadataJson: { kind: 'export' } });
+
+      const predicates = predicatesOf(qb);
+      expect(predicates.some((p) => p.includes('checksum'))).toBe(true);
+      expect(predicates.some((p) => p.includes('filename'))).toBe(true);
+      expect(predicates.some((p) => p.includes(`metadataJson"->>'kind'`))).toBe(false);
     });
   });
 

@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThan, MoreThan, Repository } from 'typeorm';
+import { EntityManager, LessThan, MoreThan, Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
@@ -9,8 +9,9 @@ import type { ArtifactSubstitutionDTO } from '@kineticflux/shared-dto/run-artifa
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService, type S3CredsCache } from './signed-url.service.js';
-import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID } from '../artifact.constants.js';
+import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_METADATA_KIND } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
 const MAX_METADATA_BYTES = 8 * 1024; // 8 KB
@@ -29,6 +30,63 @@ const MAX_LIST_FOR_RUN = 200;
 // consecutive all-fail batches turns that into a fast, loud no-op; the next
 // scheduled sweep retries (and succeeds once the creds are fixed).
 const MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES = 3;
+
+/**
+ * svc-30-F3: serializes every writer of an internal (svc-side) artifact for one
+ * run, so the check-then-insert in {@link RunArtifactService.createInternal} is
+ * atomic.
+ *
+ * Why a lock and not ON CONFLICT: `run_artifacts` is `PARTITION BY RANGE
+ * ("createdAt")` and Postgres requires every partitioning column to be part of
+ * any unique constraint on a partitioned table. The only unique index that
+ * exists is therefore `PK_run_artifact (runArtifactId, createdAt)` — a
+ * server-generated uuidv7 plus a timestamp, which two concurrent inserts can
+ * never collide on. `ix_run_artifact_dedupe` is deliberately NON-unique and
+ * additionally excludes `vertexId = 'run'`, so it is not an arbiter either.
+ * That is why the 23505 catch this replaced could never fire: there was no
+ * constraint left to violate, and the race it claimed to close stayed open.
+ *
+ * `pg_advisory_xact_lock` is TRANSACTION-scoped: it releases on commit/rollback
+ * and is safe under PgBouncer transaction pooling. Hash collisions between two
+ * distinct keys are possible (any 64-bit hash) and are harmless — they only
+ * over-serialize two unrelated runs' internal artifact writes.
+ */
+export const INTERNAL_ARTIFACT_ADVISORY_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))`;
+
+/**
+ * Advisory-lock key text for one run's internal artifact writes.
+ *
+ * The `\u001F` (Unit Separator) separator cannot occur in a uuid, so distinct
+ * (org, run) pairs cannot alias each other by concatenation. It MUST stay an
+ * escape and never a literal NUL: this value is passed as a query PARAMETER,
+ * and Postgres rejects 0x00 in text params ('invalid byte sequence for encoding
+ * "UTF8": 0x00'), which would make every call throw (SVC-BUG-NUL).
+ */
+export function internalArtifactLockKey(organizationId: string, flowRunId: string): string {
+  return `runartifact\u001F${organizationId}\u001F${flowRunId}`;
+}
+
+/**
+ * `pg_advisory_xact_lock` BLOCKS FOREVER by default, and so does every statement
+ * behind it. createInternal's caller (StepTraceFlushService) runs inside the
+ * strictly-serial run-events consumer, so an unbounded wait there stalls every
+ * later event for every later run — the BUG-QA-5 failure mode. Bound both waits
+ * so the loser fails fast, releases the lock, and the winner proceeds; the
+ * consumer leaves its entry un-ACKed and the reaper redelivers.
+ *
+ * `statement_timeout` is the outer bound and must exceed `lock_timeout`.
+ */
+export const INTERNAL_ARTIFACT_LOCK_TIMEOUT_MS = requirePosIntEnv('INTERNAL_ARTIFACT_LOCK_TIMEOUT_MS', process.env.INTERNAL_ARTIFACT_LOCK_TIMEOUT_MS, 5_000);
+export const INTERNAL_ARTIFACT_STATEMENT_TIMEOUT_MS = requirePosIntEnv('INTERNAL_ARTIFACT_STATEMENT_TIMEOUT_MS', process.env.INTERNAL_ARTIFACT_STATEMENT_TIMEOUT_MS, 15_000);
+
+/**
+ * `set_config(..., is_local => true)` rather than `SET LOCAL`: transaction-scoped
+ * in exactly the same way but accepts BIND PARAMETERS, so the durations never
+ * reach the server as interpolated SQL. Both settings ride one round-trip, and
+ * this must be the FIRST statement of the transaction — ahead of the advisory
+ * lock, which is the wait being bounded.
+ */
+export const INTERNAL_ARTIFACT_TIMEOUTS_SQL = `SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`;
 
 /**
  * The application-layer idempotency key for a batch-created artifact row —
@@ -368,7 +426,7 @@ export class RunArtifactService {
     // hold to the object, so deleting it after a failed DeleteObject orphans
     // the bytes with nothing left to retry against — and inverts the retention
     // sweep's invariant ("never delete the row without the S3 removal step").
-    let credsFailed = false;
+    let credsFailed: boolean;
     try {
       // 'deleted' | 'not_found' both mean the bytes are gone (or never were).
       credsFailed = (await this.signedUrl.deleteObject(orgId, row)) === 'creds_failed';
@@ -591,8 +649,8 @@ export class RunArtifactService {
       .select(['a.runArtifactId'])
       .where('a.organizationId = :organizationId', { organizationId })
       .andWhere('a.flowRunId = :flowRunId', { flowRunId })
-      .andWhere("a.vertexId = 'run'")
-      .andWhere(`a."metadataJson"->>'kind' = 'step-trace'`)
+      .andWhere('a.vertexId = :vertexId', { vertexId: RUN_SENTINEL_VERTEX_ID })
+      .andWhere(`a."metadataJson"->>'kind' = :kind`, { kind: STEP_TRACE_METADATA_KIND })
       .getOne();
     return row !== null;
   }
@@ -644,39 +702,34 @@ export class RunArtifactService {
     // svc-30-F3: the existsStepTrace check-then-act in StepTraceFlushService is not
     // atomic across replicas.  A concurrent re-process of the same run-finished event
     // (e.g. a startup-reconciler retry after a pod crash) can pass the existsStepTrace
-    // guard simultaneously and both reach this INSERT.  To make the INSERT idempotent
-    // at the application layer, we catch the unique-constraint violation that results
-    // from the duplicate and return the existing row instead of rethrowing.
+    // guard simultaneously and both reach this INSERT.
     //
-    // NOTE: a full DB-layer fix (ON CONFLICT DO NOTHING with a proper unique index on
-    // the partitioned run_artifacts table) requires a migration that includes the
-    // partition key (createdAt) in the index definition.  That migration is deferred;
-    // the duplicate-catch here closes the data-quality gap in the interim.
-    let saved: RunArtifact;
-    try {
-      saved = await this.artifactWrite.save(row as RunArtifact);
-    } catch (err) {
-      // Postgres unique violation code 23505.  TypeORM wraps it in a QueryFailedError
-      // whose `code` property carries the Postgres error code.
-      const pgCode = (err as { code?: string }).code;
-      if (pgCode === '23505') {
-        // Race: the row was already inserted by a concurrent flush.  Re-fetch and
-        // return the winner's row so the caller gets a stable runArtifactId.
-        const existing = await this.artifactWrite.findOne({
-          where: {
-            organizationId: input.organizationId,
-            flowRunId: input.flowRunId,
-            vertexId: input.vertexId,
-            checksum: input.checksum,
-            filename: input.filename,
-          },
-        });
-        if (existing) {
-          this.logger.warn(`createInternal: duplicate step-trace row for run ${input.flowRunId} — returning existing row (svc-30-F3)`);
-          return existing;
-        }
+    // The previous fix here caught Postgres 23505 — but no unique constraint on
+    // run_artifacts can ever produce one for this insert (see
+    // INTERNAL_ARTIFACT_ADVISORY_LOCK_SQL), so the catch was unreachable and the
+    // race was still open. Instead we serialize both writers on a
+    // transaction-scoped advisory lock keyed on the run, then re-check
+    // EXISTENCE ON THE WRITER inside that lock. The caller's own check reads the
+    // replica, which is exactly the lag window this closes.
+    const { row: saved, inserted } = await this.artifactWrite.manager.transaction(async (mgr): Promise<{ row: RunArtifact; inserted: boolean }> => {
+      // Bound every wait in this transaction BEFORE taking any lock.
+      await mgr.query(INTERNAL_ARTIFACT_TIMEOUTS_SQL, [`${INTERNAL_ARTIFACT_LOCK_TIMEOUT_MS}ms`, `${INTERNAL_ARTIFACT_STATEMENT_TIMEOUT_MS}ms`]);
+      // Must be the first LOCKING statement — the existence check below cannot
+      // lock a row that does not exist yet.
+      await mgr.query(INTERNAL_ARTIFACT_ADVISORY_LOCK_SQL, [internalArtifactLockKey(input.organizationId, input.flowRunId)]);
+
+      const existing = await this.findExistingInternalRow(mgr, input);
+      if (existing) {
+        return { row: existing, inserted: false };
       }
-      throw err;
+      return { row: await mgr.getRepository(RunArtifact).save(row as RunArtifact), inserted: true };
+    });
+
+    if (!inserted) {
+      // The loser of the race returns the winner's row so the caller still gets
+      // a stable runArtifactId — and emits nothing, because it mutated nothing.
+      this.logger.warn(`createInternal: an internal artifact for run ${input.flowRunId} already existed — returning existing row ${saved.runArtifactId} (svc-30-F3)`);
+      return saved;
     }
 
     this.events.emit('artifact.created', {
@@ -690,6 +743,30 @@ export class RunArtifactService {
     });
 
     return saved;
+  }
+
+  /**
+   * In-lock existence re-check for {@link createInternal}. Runs on the WRITER
+   * (inside the caller's transaction) — reading the replica here would reopen
+   * the very lag window the advisory lock exists to close.
+   *
+   * The predicate deliberately differs by row kind:
+   *  - Step-trace sentinel: matched by the SAME predicate the caller's guard
+   *    uses (`existsStepTrace`). A run has at most one step trace, and its
+   *    checksum/filename vary with the captured content, so two racing flushes
+   *    would produce different dedup keys — the batch dedup key cannot be the
+   *    arbiter here.
+   *  - Anything else: the standard (vertexId, checksum, filename) dedup key,
+   *    matching createBatch.
+   */
+  private async findExistingInternalRow(mgr: EntityManager, input: { organizationId: string; flowRunId: string; vertexId: string; checksum: string; filename: string; metadataJson: Record<string, unknown> }): Promise<RunArtifact | null> {
+    const qb = mgr.createQueryBuilder(RunArtifact, 'a').where('a.organizationId = :organizationId', { organizationId: input.organizationId }).andWhere('a.flowRunId = :flowRunId', { flowRunId: input.flowRunId });
+
+    if (input.vertexId === RUN_SENTINEL_VERTEX_ID && input.metadataJson['kind'] === STEP_TRACE_METADATA_KIND) {
+      return await qb.andWhere('a.vertexId = :vertexId', { vertexId: RUN_SENTINEL_VERTEX_ID }).andWhere(`a."metadataJson"->>'kind' = :kind`, { kind: STEP_TRACE_METADATA_KIND }).getOne();
+    }
+
+    return await qb.andWhere('a.vertexId = :vertexId', { vertexId: input.vertexId }).andWhere('a.checksum = :checksum', { checksum: input.checksum }).andWhere('a.filename = :filename', { filename: input.filename }).getOne();
   }
 
   private passiveRetentionDays(): number {
