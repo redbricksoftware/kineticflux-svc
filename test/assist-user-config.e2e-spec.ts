@@ -34,7 +34,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
-  let vaultMock: { write: jest.Mock; read: jest.Mock; delete: jest.Mock; writePolicy: jest.Mock };
+  let vaultMock: { write: jest.Mock; read: jest.Mock; delete: jest.Mock; kvDeleteMetadata: jest.Mock; writePolicy: jest.Mock };
 
   let orgId: string;
 
