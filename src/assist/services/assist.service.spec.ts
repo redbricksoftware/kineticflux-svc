@@ -1663,6 +1663,51 @@ describe('AssistService — sendUserMessage', () => {
       expect(persistedBlocks.filter((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toHaveLength(1);
       expect(sink2.events.at(-1)?.type).toBe('done');
     });
+
+    // Negative control: proves the repair-note mechanism is gated to the
+    // failure path, not unconditionally injected. Tests (1)-(3) all involve a
+    // rejection somewhere in the persist chain — none of them alone would
+    // catch a bug where a note (or an error block) fires regardless of
+    // outcome. A fully clean run (every updateData call succeeds) must
+    // produce NEITHER a repair note NOR a flow_persist_failed block anywhere,
+    // and the turn count/shape must match the plain (pre-(e)) confirm-resume
+    // path exactly: one stream call per turn, no extra dispatch-loop
+    // iteration.
+    it('(4) negative control — a fully clean confirm-resume (no failure anywhere) produces no repair note and no error block', async () => {
+      jest.resetModules();
+      const updateData = jest.fn().mockResolvedValue([]);
+      const { localSvc, repos } = await buildSvc(updateData);
+      const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(suspendStream('tu-cr-4')).mockReturnValueOnce(textOnlyStream('Done.')) } };
+      spyBuildClient(localSvc, anthropic);
+
+      await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink());
+      const sink2 = fakeSink();
+      await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-cr-4', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink2);
+
+      // Exactly one stream call per turn — no repair-note-triggered "continue"
+      // ever fires, because there was never a failure to repair.
+      expect(anthropic.messages.stream).toHaveBeenCalledTimes(2);
+      // Turn 1 suspend + confirm-resume: two genuine writes. Unlike tests
+      // (1)-(3), the confirm-resume attempt here SUCCEEDS, so it advances
+      // lastPersistedHash to the now-mutated graph's hash — the later
+      // end-of-turn attempt sees no further change and correctly no-ops via
+      // FU-8 (content-aware skip), not a third real write.
+      expect(updateData).toHaveBeenCalledTimes(2);
+
+      const turn2Messages = streamCallMessages(anthropic.messages.stream, 1);
+      const lastUser = [...turn2Messages].reverse().find((m) => m.role === 'user');
+      const contentArr = lastUser!.content as Array<{ type: string }>;
+      expect(contentArr).toHaveLength(1);
+      expect(contentArr[0].type).toBe('tool_result');
+
+      const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const turn2Assistant = assistantMsgs[assistantMsgs.length - 1];
+      const persistedBlocks = (turn2Assistant?.blocks ?? []) as Array<{ kind: string; code?: string }>;
+      expect(persistedBlocks.find((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toBeUndefined();
+      expect(sink2.events.some((e) => e.type === 'error')).toBe(false);
+      expect(sink2.events.some((e) => JSON.stringify(e).includes('System note:'))).toBe(false);
+      expect(sink2.events.at(-1)?.type).toBe('done');
+    });
   });
 
   it('pushes the signing secret out-of-band (SSE) and records a plaintext-free block', async () => {
