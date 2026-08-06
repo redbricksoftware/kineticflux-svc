@@ -484,8 +484,12 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
  * both ran `flow_runs.totalCostMicros += cost` — duplicate vertex-result rows
  * (each with its own single-element `appliedEventSeqs`, defeating the per-row
  * idempotency guard) and a DOUBLE-COUNTED run cost. The concrete production
- * trigger is `runEventsConsumer.reaperSweep`: it reprocesses idle pending stream
- * entries without XCLAIM, so two pods can sweep the same entry concurrently.
+ * trigger WAS `runEventsConsumer.reaperSweep`, which reprocessed idle pending
+ * stream entries without XCLAIM so two pods could sweep the same entry
+ * concurrently. That sweep now claims each entry before touching it, closing
+ * the trigger — but the lock stays, because it is the arbiter for the OTHER
+ * writer pair too (a reaper reprocess racing `upsertPayload` from the internal
+ * payload endpoint, which no consumer-group claim can serialize).
  *
  * Why a lock and not a unique index + ON CONFLICT: `flow_run_vertex_results` is
  * `PARTITION BY RANGE ("createdAt")`, and Postgres requires every partitioning

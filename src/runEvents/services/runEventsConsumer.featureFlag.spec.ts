@@ -170,3 +170,94 @@ describe('COST_TRACKING_ENABLED feature flag', () => {
     expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalled();
   });
 });
+
+/**
+ * The connector-usage branch obeys the same flag as the LLM branch.
+ *
+ * It did not, and nothing recorded that as a decision: the LLM branch carried an
+ * explicit gate, the dropped-usage branch carried an explicit "deliberately NOT
+ * gated" comment, and the connector branch — added three days after the flag —
+ * carried neither. Flipping COST_TRACKING_ENABLED off therefore stopped LLM
+ * metering traffic to token-svc while connector calls kept flowing, which is not
+ * what "cost tracking is off" means to whoever flips it during a rollback.
+ */
+describe('COST_TRACKING_ENABLED — connector usage branch', () => {
+  let originalEnv: string | undefined;
+
+  beforeAll(() => {
+    originalEnv = process.env.COST_TRACKING_ENABLED;
+  });
+
+  afterAll(() => {
+    if (originalEnv === undefined) delete process.env.COST_TRACKING_ENABLED;
+    else process.env.COST_TRACKING_ENABLED = originalEnv;
+  });
+
+  function makeConnectorConsumer() {
+    const redis = makeRedisMock();
+    const results = makeResultsServiceMock();
+    const tokenSvcClient = {
+      recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '0', costUsd: '$0' }),
+      recordConnectorUsageAdmin: jest.fn().mockResolvedValue({ id: 'c-1' }),
+    };
+    const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
+    const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) };
+    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };
+    const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const consumer = new (RunEventsConsumerService as unknown as new (...args: unknown[]) => RunEventsConsumerService)(
+      redis,
+      results,
+      pricingCache,
+      tokenSvcClient,
+      stepTraceFlush,
+      droppedUsage,
+      usageRetryQueue,
+    );
+    return { consumer, redis, results, tokenSvcClient };
+  }
+
+  const CONNECTOR_EVENT = {
+    type: 'vertex-built',
+    category: 'terminal',
+    runId: 'fr-flag-connector',
+    vertexId: 'v-flag-connector',
+    ts: '2026-08-06T00:00:00Z',
+    connectorApiCalls: [{ connectorSlug: 'github', method: 'GET', endpoint: '/repos', statusCode: 200, occurredAt: '2026-08-06T00:00:00Z', vertexId: 'v-flag-connector', callSeq: 0 }],
+  } as unknown as RunEvent;
+
+  it('when false, does NOT forward connector calls to token-svc', async () => {
+    process.env.COST_TRACKING_ENABLED = 'false';
+    const { consumer, redis, results, tokenSvcClient } = makeConnectorConsumer();
+
+    const [id, fields] = makeEntry(CONNECTOR_EVENT);
+    await consumer.processEntry(id, fields);
+
+    expect(tokenSvcClient.recordConnectorUsageAdmin).not.toHaveBeenCalled();
+    // The row is still written and the entry still ACKed — the flag suppresses
+    // billing forwarding, not persistence.
+    expect(results.upsertFromEvent).toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalled();
+  });
+
+  it('when unset (default true), forwards connector calls', async () => {
+    delete process.env.COST_TRACKING_ENABLED;
+    const { consumer, tokenSvcClient } = makeConnectorConsumer();
+
+    const [id, fields] = makeEntry(CONNECTOR_EVENT);
+    await consumer.processEntry(id, fields);
+
+    expect(tokenSvcClient.recordConnectorUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ connectorSlug: 'github', orgId: 'org-123' }));
+  });
+
+  it('is gated in lockstep with the LLM branch on one event carrying both', async () => {
+    process.env.COST_TRACKING_ENABLED = 'false';
+    const { consumer, tokenSvcClient } = makeConnectorConsumer();
+
+    const both = { ...(CONNECTOR_EVENT as unknown as Record<string, unknown>), usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' }] } as unknown as RunEvent;
+    const [id, fields] = makeEntry(both);
+    await consumer.processEntry(id, fields);
+
+    expect(tokenSvcClient.recordUsageAdmin).not.toHaveBeenCalled();
+    expect(tokenSvcClient.recordConnectorUsageAdmin).not.toHaveBeenCalled();
+  });
+});

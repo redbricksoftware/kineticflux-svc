@@ -321,17 +321,29 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
               perRecord.push(await this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, eventSeq, i, orgId, event.ts));
             }
             usageResult = aggregateUsageResults(perRecord);
+          } else {
+            this.meterOrgUnresolved('llm', event.runId, eventType, usageRecords.length);
           }
         }
 
         await this.results.upsertFromEvent(event, eventSeq, usageResult);
 
         // Forward connector API call records to token-svc for usage tracking.
+        // Gated on isCostTrackingEnabled() for the same reason the LLM usage
+        // branch above is: the flag's job is to stop svc forwarding billable
+        // usage to token-svc during a rollout or a revert, and a connector call
+        // is billable usage. The asymmetry that used to sit here (LLM gated,
+        // connector not) was an omission, not a decision — the flag predates
+        // connector metering, and its spec (§10 of
+        // 2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md)
+        // only ever described the LLM branch, so there was no rationale to keep.
         const connectorEvent = event as RunEvent & { connectorApiCalls?: ConnectorApiCallWireDTO[] };
-        if (connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0) {
+        if (connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0 && this.isCostTrackingEnabled()) {
           const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
           if (orgId) {
             await this.resolveConnectorUsage(connectorEvent.connectorApiCalls, orgId, event.runId);
+          } else {
+            this.meterOrgUnresolved('connector', event.runId, eventType, connectorEvent.connectorApiCalls.length);
           }
         }
 
@@ -345,13 +357,29 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         if ((event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && droppedEvent.droppedUsage && droppedEvent.droppedUsage.length > 0) {
           const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
           if (orgId) {
+            const droppedCount = droppedEvent.droppedUsage.length;
             try {
               await this.droppedUsage.insertMany(orgId, event.runId, droppedEvent.droppedUsage);
             } catch (err) {
-              // Never block the run-event ACK on a drop-persist failure; the record
-              // will re-arrive on redelivery and dedupe on the unique constraint.
-              this.logger.warn(`dropped-usage persist failed run=${event.runId}: ${(err as Error).message}`);
+              // Best-effort, and the loss is PERMANENT: the entry is ACKed a few
+              // lines below whether this succeeded or not, so these records do NOT
+              // re-arrive on redelivery — the comment that used to claim they would
+              // was simply wrong. The tradeoff is deliberate and matches this
+              // branch's no-cost-gate posture: dropped-usage rows are diagnostic,
+              // and holding a run event's ACK — blocking every later entry on this
+              // serial consumer — to save a diagnostic row is the worse deal. What
+              // the loss must not be is invisible, hence the counter.
+              this.logger.warn(`dropped-usage persist failed — ${droppedCount} diagnostic record(s) lost permanently (entry is ACKed regardless)`, {
+                run_id: event.runId,
+                org_id: orgId,
+                event_type: eventType,
+                dropped_count: droppedCount,
+                error: (err as Error).message,
+              });
+              this.meteringFailuresCounter.add(1, { reason: 'dropped_usage_persist_failed', type: 'dropped_usage', org_id: orgId });
             }
+          } else {
+            this.meterOrgUnresolved('dropped_usage', event.runId, eventType, droppedEvent.droppedUsage.length);
           }
         }
 
@@ -470,6 +498,36 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       }
       await this.processEntry(id, fields);
     }
+  }
+
+  /**
+   * Report a metering branch skipped because the run's organizationId could not
+   * be resolved.
+   *
+   * Every billing branch in `processEntry` guards on a resolved orgId, and all
+   * of them used to have no else: a run whose snapshot lookup returned null
+   * skipped LLM metering, connector metering and dropped-usage persistence
+   * alike, and the entry was then ACKed with outcome 'ok'. Nothing separated
+   * that from an event that simply carried nothing billable, so a systematic
+   * resolution failure — a replica behind on run rows, a snapshot-cache
+   * regression — would have read as an unexplained dip in billed volume and
+   * nothing else.
+   *
+   * Deliberately does NOT block the ACK. A deleted run is a legitimate terminal
+   * state and redelivery cannot make its org resolvable, so un-ACKing would only
+   * feed the entry to the reaper until it dead-lettered. What was missing here
+   * is the signal, not a retry.
+   */
+  private meterOrgUnresolved(kind: 'llm' | 'connector' | 'dropped_usage', runId: string, eventType: string, recordCount: number): void {
+    this.logger.warn(`metering skipped — organizationId unresolved for run; ${recordCount} ${kind} record(s) not forwarded`, {
+      run_id: runId,
+      event_type: eventType,
+      metering_kind: kind,
+      record_count: recordCount,
+    });
+    // org_id is empty by construction — an unresolvable org IS the condition
+    // being counted, so the attribute set stays uniform with the other call sites.
+    this.meteringFailuresCounter.add(1, { reason: 'org_unresolved', type: kind, org_id: '' });
   }
 
   /**
