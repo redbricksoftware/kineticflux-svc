@@ -300,8 +300,9 @@ interface RunTurnParams {
 }
 
 /**
- * The pre-authorisation a PLATFORM-funded turn holds while it runs. Both fields
- * stay null on a BYO turn, which takes no holds at all.
+ * The pre-authorisation every turn holds while it runs, regardless of funding
+ * source (bryced ruling 2026-08-06 — supersedes the 2026-08-02 BYO carve-out
+ * that left both fields null on a BYO turn).
  *
  * Mutable and threaded by reference so the turn-wide `finally` sees whatever was
  * taken, no matter which branch took it or where the turn ended.
@@ -850,21 +851,6 @@ export class AssistService {
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
 
-    // Which funding arm this turn takes. The policy, standardized across every
-    // Assist-adjacent LLM path (bryced ruling 2026-08-02):
-    //
-    //   platform-funded → HOLDS (cents + credits), reserved before the turn.
-    //   BYO ('org'/'user') → read-only credit CHECK, never a hold.
-    //
-    // A BYO turn is paid straight to the provider by the org's own API key and
-    // token-svc waives credits for the recorded event, so there is no charge to
-    // reserve against and a hold would only refuse work the org is already
-    // paying for out-of-band. It is still credit-GATED, because a credit-less
-    // org must not be able to drive assistant activity just by supplying a key.
-    //
-    // `DiagnosisEligibilityService.reserveCreditsFor` is the reference
-    // implementation of this posture — keep the two in step.
-    const platformFunded = resolved.source === 'platform';
     const holds: TurnSpendHolds = { creditReservationId: null, creditHold: null };
 
     // ASMISC-2-GAP2 + R4b: release the hold on EVERY terminal path below —
@@ -888,54 +874,47 @@ export class AssistService {
       // check and overspend); doing it once per turn also bounds a degraded
       // token-svc to a single 2s wait per turn rather than 16×2s.
       //
-      // R4b: a platform-funded turn really consumes flux credits (token-svc's
-      // PLATFORM arm prices them from the event's actual cost at the peg), so
-      // the hold is sized from the per-turn cost estimate —
-      // `reserveCreditsForPlatformCost` converts it at the peg using token-svc's
-      // own formula — and settled by being named on the usage POST when the turn
-      // completes.
+      // bryced ruling 2026-08-06: EVERY turn takes the hold, regardless of
+      // funding source — supersedes the 2026-08-02 posture that gave a BYO turn
+      // a read-only check and no hold. BYO's provider bill is still paid
+      // straight to the vendor by the org's own key and token-svc still waives
+      // CREDITS for the recorded event (source BYO prices a real charge of
+      // zero), so this hold always nets to zero on settle for a BYO turn — but
+      // taking it closes the SAME check-then-act race for BYO that R4b already
+      // closed for platform-funded turns: without a hold, N concurrent BYO
+      // turns all read the same pre-burst credit snapshot and all proceed, so a
+      // credit-exhausted org could still drive unbounded BYO-funded assistant
+      // activity through the read-only check alone. `reserveCreditsForPlatformCost`
+      // is safe to reuse here despite its PLATFORM-flavoured name: the peg
+      // conversion it performs sizes the HOLD amount only, never the eventual
+      // charge, and the charge for a BYO event is computed by token-svc's BYO
+      // arm (always zero) independent of the reservation.
       try {
         // ADMISSION → 'deny' on all three calls below (SVC-SEC-054 ruling #18).
         // This block runs BEFORE compaction, before the system prompt is built
         // and before the first provider stream, so no tokens have been burned:
         // the turn has not started costing money yet. The ruling's accepted
         // cost is explicit here — a token-svc outage is an Assist outage.
-        if (platformFunded) {
-          const estimatedCostCents = this.estimateTurnCostCents(resolved.modelId);
-          const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents, 'deny');
-          holds.creditReservationId = credit.reservationId;
-          if (credit.reservationId) {
-            // The hold outlives a single request only as long as this process
-            // does, which is exactly right: if the pod dies the turn died with
-            // it, and token-svc's max-hold TTL reclaims the orphan. `start` is
-            // used rather than `withHeartbeat` because the drain point is the
-            // existing turn-wide `finally` below — wrapping the whole dispatch
-            // loop in a closure to get the same guarantee would restructure this
-            // method for no additional safety.
-            holds.creditHold = this.creditHeartbeat.start(orgId, credit.reservationId);
-          } else {
-            // No hold, for a reason that is OUR fault (unpriceable model, missing
-            // or unreadable peg, a replayed key) — never the org's. Fall back to
-            // the read-only gate so the credits CHECK does not silently disappear
-            // along with the hold. A genuine over-allotment still throws.
-            //
-            // Reachable only when token-svc ANSWERED without granting a hold —
-            // a degraded reserve above already threw under 'deny'.
-            await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
-          }
+        const estimatedCostCents = this.estimateTurnCostCents(resolved.modelId);
+        const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents, 'deny');
+        holds.creditReservationId = credit.reservationId;
+        if (credit.reservationId) {
+          // The hold outlives a single request only as long as this process
+          // does, which is exactly right: if the pod dies the turn died with
+          // it, and token-svc's max-hold TTL reclaims the orphan. `start` is
+          // used rather than `withHeartbeat` because the drain point is the
+          // existing turn-wide `finally` below — wrapping the whole dispatch
+          // loop in a closure to get the same guarantee would restructure this
+          // method for no additional safety.
+          holds.creditHold = this.creditHeartbeat.start(orgId, credit.reservationId);
         } else {
-          // BYO: read-only credit check, no holds. `credit/check` evaluates the
-          // same billing + allotment conditions the reserve does and refuses
-          // with the same CREDITS/BILLING blockers, so a credit-less or
-          // billing-blocked org is refused here exactly as it would be on the
-          // platform arm — it just leaves nothing held, because there is nothing
-          // to settle.
+          // No hold, for a reason that is OUR fault (unpriceable model, missing
+          // or unreadable peg, a replayed key) — never the org's. Fall back to
+          // the read-only gate so the credits CHECK does not silently disappear
+          // along with the hold. A genuine over-allotment still throws.
           //
-          // 'deny' on the BYO arm too, despite the org paying its own provider
-          // bill. The gate exists here precisely so a credit-less org cannot
-          // drive assistant activity just by supplying a key; letting the check
-          // vanish during an outage would restore exactly that bypass, and it
-          // is the arm an abuser would pick.
+          // Reachable only when token-svc ANSWERED without granting a hold —
+          // a degraded reserve above already threw under 'deny'.
           await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
         }
       } catch (e) {
@@ -957,8 +936,8 @@ export class AssistService {
           // never reached the provider, and compaction has not run), so there
           // is nothing to meter — the enclosing finally releases the hold if one
           // was already taken, which is why this return runs through it rather
-          // than returning directly. On the BYO arm nothing was held, so the
-          // release is a no-op.
+          // than returning directly. A refused reserve above never granted a
+          // hold, so the release is a no-op regardless of funding source.
           await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
           return;
         }
@@ -1324,9 +1303,7 @@ export class AssistService {
         holds.creditHold?.stop();
         await this.budgetGate.releaseCredits(orgId, holds.creditReservationId);
       } catch (releaseErr) {
-        this.logger.warn(
-          `runTurn[${surface}]: hold release failed orgId=${orgId} creditReservationId=${holds.creditReservationId ?? 'null'} err=${String(releaseErr)} — the reservation will expire via TTL`,
-        );
+        this.logger.warn(`runTurn[${surface}]: hold release failed orgId=${orgId} creditReservationId=${holds.creditReservationId ?? 'null'} err=${String(releaseErr)} — the reservation will expire via TTL`);
       }
     }
   }
@@ -2096,18 +2073,19 @@ export class AssistService {
 
   /**
    * ASMISC-2 — conservative pre-turn cost estimate (integer cents), used to size
-   * BOTH of a platform-funded turn's holds: the cents reserve directly, and the
-   * credit reserve after `BudgetGate.reserveCreditsForPlatformCost` converts it
-   * at the credit peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch
-   * iterations, each capped at 4096 output tokens (the `max_tokens` we send);
-   * we bound input per iteration at ~8K tokens (system prompt + history).
+   * every turn's credit hold (every funding source, bryced ruling 2026-08-06)
+   * after `BudgetGate.reserveCreditsForPlatformCost` converts it at the credit
+   * peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch iterations, each
+   * capped at 4096 output tokens (the `max_tokens` we send); we bound input per
+   * iteration at ~8K tokens (system prompt + history).
    *
    * Over-estimating only reserves headroom for the length of the turn — it never
    * over-CHARGES, because the charge is a separate thing: token-svc prices the
-   * real spend from the token counts on the usage POST at settle time, and the
-   * hold is consumed rather than billed. For an unknown/unpriced model the
-   * estimate is 0, which takes no credit hold at all (the read-only credits gate
-   * still runs) and which token-svc treats as a no-cost cents reservation.
+   * real spend from the token counts on the usage POST at settle time (zero for
+   * a BYO event, which token-svc always waives), and the hold is consumed
+   * rather than billed. For an unknown/unpriced model the estimate is 0, which
+   * takes no credit hold at all (the read-only credits gate still runs) and
+   * which token-svc treats as a no-cost reservation.
    */
   private estimateTurnCostCents(modelId: string): string {
     if (!this.cost.isKnownModel(modelId)) {

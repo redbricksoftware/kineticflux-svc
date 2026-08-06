@@ -58,6 +58,16 @@ describe('svc → token-svc assist usage body ⟷ PostAdminUsageWithHoldsDTO con
     expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
   });
 
+  // bryced ruling 2026-08-06: a BYO turn now takes a hold too (see runTurn),
+  // so a BYO body carrying a reservation handle is a REAL shape, not just a
+  // platform one — `providerSource: BYO` + `creditReservationId` together.
+  it('validates a body carrying the reservation handle on a BYO source too', () => {
+    const body = buildAssistUsageBody(input({ source: 'org', creditReservationId: CREDIT_RES_ID }));
+    expect(body.providerSource).toBe('BYO');
+    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, body);
+    expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
+  });
+
   it('still rejects an unknown top-level property — the mirror widens the DTO by exactly one field, not arbitrarily', () => {
     const dto = plainToInstance(PostAdminUsageWithHoldsDTO, { ...buildAssistUsageBody(input()), injected: 'evil' });
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);

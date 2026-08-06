@@ -42,7 +42,7 @@ export interface AssistUsageInput {
   modelId: string;
   usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
   occurredAt: Date;
-  /** Platform-funded turns only, and only while the hold is still live (see the caller's liveness check). */
+  /** Every funding source now takes a hold (bryced ruling 2026-08-06), and only while it is still live (see the caller's liveness check). */
   creditReservationId?: string | null;
   metadata?: Record<string, unknown>;
 }
@@ -60,7 +60,11 @@ export interface AssistUsageInput {
  *     from that actual cost at the credit peg.
  *   - `source === 'org' | 'user'` → `BYO`. The org's (or the user's) own API key
  *     paid the provider directly; credits are waived and only the cost is
- *     recorded. There is nothing to charge back.
+ *     recorded. There is nothing to charge back — but a `creditReservationId`
+ *     MAY still ride along (bryced ruling 2026-08-06): BYO turns now take a
+ *     pre-flight hold against the org's allotment too, so the caller settles
+ *     it here the same way a PLATFORM turn does, and it nets to zero because
+ *     the BYO charge itself is zero.
  *
  * ── Why `assistant` is deliberately NEVER set ─────────────────────────────
  * shared-dto's `PostAdminUsageDTO.assistant` means "this is the bundled

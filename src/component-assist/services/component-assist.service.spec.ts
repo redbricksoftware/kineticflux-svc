@@ -4,7 +4,9 @@ import { AssistStreamService } from '../../assist/services/assist-stream.service
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import type { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
+import type { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import type { CreditHoldHeartbeat, CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
 // buildClient awaits this guard before constructing the Anthropic client so an
@@ -93,18 +95,39 @@ describe('ComponentAssistService', () => {
     }),
   } as unknown as AssistConfigService;
 
-  // XC-dos-limits-F1: default budget gate mock that passes (both gates resolve).
-  // `assertCreditsAvailable` is consulted for EVERY source, `assertCanProceed`
-  // only for non-user sources — see the gate-coverage block below.
+  // XC-dos-limits-F1 + bryced ruling 2026-08-06: default budget gate mock that
+  // passes. `reserveCreditsForPlatformCost` is now the PRIMARY credit gate for
+  // every source (it subsumes `assertCreditsAvailable`); `assertCanProceed` is
+  // the retired cents pair, kept as an optional stub so a spec may still prove
+  // it is never reached.
   const passingBudget = {
     assertCanProceed: jest.fn().mockResolvedValue(undefined),
     assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+    reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'cr-passing', refusedBy: null }),
+    releaseCredits: jest.fn().mockResolvedValue(undefined),
   } as unknown as BudgetGate;
 
   // Every popover request meters its token spend on token-svc. Shared instance,
   // cleared per test; the metering block below reads its calls.
   const recordAssistUsage = jest.fn().mockResolvedValue('posted');
   const recorder = { recordAssistUsage } as unknown as AssistUsageRecorder;
+
+  // Popover requests now size + settle a credit hold the same way the panel
+  // does (bryced ruling 2026-08-06). A lightweight fake stands in for both —
+  // ComponentAssistService only calls `isKnownModel`/`calculate` and
+  // `start`/`isAlive`/`stop`, so a full CostCalculatorService/CreditHoldHeartbeat
+  // construction isn't needed here.
+  const cost = {
+    isKnownModel: jest.fn().mockReturnValue(true),
+    calculate: jest.fn().mockReturnValue({ costUsd: '0.01' }),
+  } as unknown as CostCalculatorService;
+  const heartbeat = {
+    start: jest.fn((_orgId: string, reservationId: string): CreditHoldHandle => ({
+      reservationId,
+      isAlive: () => true,
+      stop: jest.fn(),
+    })),
+  } as unknown as CreditHoldHeartbeat;
 
   function fakeSink() {
     const events: Array<{ type: string; [k: string]: unknown }> = [];
@@ -126,7 +149,7 @@ describe('ComponentAssistService', () => {
 
   it('emits a valid proposal on first attempt when patch fields match manifest', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
 
     const anth = {
       messages: {
@@ -164,7 +187,7 @@ describe('ComponentAssistService', () => {
     // content_block_delta. The dispatcher must accumulate and parse those
     // chunks at content_block_stop.
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
 
     const fullJson = JSON.stringify({ patch: { url: 'https://example.com' }, rationale: 'docs' });
     const half = Math.floor(fullJson.length / 2);
@@ -213,7 +236,7 @@ describe('ComponentAssistService', () => {
     };
     const componentsSecret = { listManifests: () => [secretManifest] };
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsSecret, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsSecret, ai, okConfig, passingBudget, recorder, cost, heartbeat);
 
     const SECRET_VALUE = 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789';
     const INLINE_SECRET = 'AKIAIOSFODNN7EXAMPLE';
@@ -256,7 +279,7 @@ describe('ComponentAssistService', () => {
 
   it('SVC-XUX-006: logs only rawLen (never raw content) when streamed tool input fails to parse', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
     // Tool-input parse-fail logging now lives in the AnthropicProvider adapter (its
     // own Logger instance), so spy on the Logger prototype to catch it end-to-end.
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -290,7 +313,7 @@ describe('ComponentAssistService', () => {
 
   it('retries once on invalid field name and surfaces error on second failure', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
 
     const anth = {
       messages: {
@@ -381,7 +404,7 @@ describe('ComponentAssistService', () => {
     // MAX_VALIDATION_RETRIES times. After exhausting retries, an error event
     // is emitted (code: 'invalid_proposal').
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
 
     const anth = {
       messages: {
@@ -414,7 +437,7 @@ describe('ComponentAssistService', () => {
     const disabledManifest = { ...enabledManifest, assistEnabled: false };
     const componentsDisabled = { listManifests: () => [disabledManifest] };
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'x', sink)).rejects.toThrow(NotFoundException);
@@ -425,7 +448,7 @@ describe('ComponentAssistService', () => {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'DISABLED' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, disabledConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, disabledConfig, passingBudget, recorder, cost, heartbeat);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ForbiddenException);
@@ -436,7 +459,7 @@ describe('ComponentAssistService', () => {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, unconfigured, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, unconfigured, passingBudget, recorder, cost, heartbeat);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ServiceUnavailableException);
@@ -448,44 +471,49 @@ describe('ComponentAssistService', () => {
   // describe block (which delegates to buildLlmProvider) + the ProviderFactory spec;
   // component-assist delegates client construction, so it no longer re-tests the gate.
 
-  // ── BYO credit-check posture (bryced ruling 2026-08-02) ───────────────────
+  // ── credit-hold posture (bryced ruling 2026-08-06) ─────────────────────────
   //
-  // The popover burns real provider tokens whoever's key pays for them, so the
-  // CREDIT gate is consulted for every source — a credit-less org must not be
-  // able to drive assistant activity simply by supplying its own key. It is a
-  // read-only check, never a hold: holds exist to be settled against a charge,
-  // and this path takes none. Reference posture:
-  // DiagnosisEligibilityService.reserveCreditsFor.
+  // The popover burns real provider tokens whoever's key pays for them, so
+  // EVERY source now takes a pre-flight credit HOLD before the first LLM call
+  // — supersedes the 2026-08-02 read-only-only posture, restoring parity with
+  // the panel's `runTurn`. `reserveCreditsForPlatformCost` subsumes the
+  // read-only check, so `assertCreditsAvailable` is the FALLBACK path only
+  // (hold-less-but-healthy answers), not the primary gate.
 
-  /** Config resolving to `source`, and a budget gate whose credit arm behaves as given. */
-  function creditGateSetup(source: 'user' | 'org' | 'platform', creditArm: jest.Mock) {
+  /** Config resolving to `source`, and a budget gate whose credit-reserve arm behaves as given. */
+  function creditGateSetup(source: 'user' | 'org' | 'platform', reserveArm: jest.Mock) {
+    const releaseCredits = jest.fn().mockResolvedValue(undefined);
     const config = {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
     } as unknown as AssistConfigService;
-    const budget = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: creditArm } as unknown as BudgetGate;
+    const budget = {
+      assertCanProceed: jest.fn().mockResolvedValue(undefined),
+      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+      reserveCreditsForPlatformCost: reserveArm,
+      releaseCredits,
+    } as unknown as BudgetGate;
     const anth = {
       messages: {
-        stream: jest.fn().mockReturnValue(
-          asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } } }]),
-        ),
+        stream: jest.fn().mockReturnValue(asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } } }])),
       },
     };
-    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, config, budget, recorder);
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, config, budget, recorder, cost, heartbeat);
     svc.setProviderForTest(new AnthropicProvider(anth as never));
-    return { svc, anth };
+    return { svc, anth, releaseCredits };
   }
 
-  it.each(['user', 'org', 'platform'] as const)('checks credits for source:%s — every funding arm is credit-gated', async (source) => {
-    const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
-    const { svc } = creditGateSetup(source, assertCreditsAvailable);
+  it.each(['user', 'org', 'platform'] as const)('reserves credits for source:%s — every funding arm is credit-gated by a hold', async (source) => {
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-1', refusedBy: null });
+    const { svc, releaseCredits } = creditGateSetup(source, reserveCreditsForPlatformCost);
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
-    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
+    expect(reserveCreditsForPlatformCost).toHaveBeenCalledWith('org-1', expect.stringMatching(/^\d+$/), 'deny');
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', 'cr-1');
   });
 
-  it.each(['user', 'org'] as const)('source:%s (BYO) with exhausted credits is REFUSED before any provider call', async (source) => {
+  it.each(['user', 'org', 'platform'] as const)('source:%s blocked when the cents cap is exhausted — reserve rejects, no provider call', async (source) => {
     const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
     const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
-    const assertCreditsAvailable = jest.fn().mockRejectedValue(
+    const reserveCreditsForPlatformCost = jest.fn().mockRejectedValue(
       new BudgetExceededException({
         code: 'BUDGET_EXCEEDED',
         blockedBy: TokenBudgetBlockerENUM.CREDITS,
@@ -495,11 +523,35 @@ describe('ComponentAssistService', () => {
         message: 'Out of credits',
       }),
     );
-    const { svc, anth } = creditGateSetup(source, assertCreditsAvailable);
+    const { svc, anth } = creditGateSetup(source, reserveCreditsForPlatformCost);
 
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
     expect(anth.messages.stream).not.toHaveBeenCalled();
     expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  // Negative control: if the hoist were reverted (BYO/user back to a read-only
+  // check instead of the reserve), `reserveCreditsForPlatformCost` would never
+  // be called for those sources, and the block test above would pass for the
+  // wrong reason — or not exercise the reserve at all. This pins that every
+  // source in the `it.each` above genuinely drives through the reserve call.
+  it.each(['user', 'org', 'platform'] as const)('source:%s — the block above is not vacuous: the reserve call is what was rejected', async (source) => {
+    const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
+    const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
+    const reserveCreditsForPlatformCost = jest.fn().mockRejectedValue(
+      new BudgetExceededException({
+        code: 'BUDGET_EXCEEDED',
+        blockedBy: TokenBudgetBlockerENUM.CREDITS,
+        remaining: { day: null, week: null, month: null, year: '0' },
+        cap: { day: null, week: null, month: null, year: '0' },
+        currency: 'CREDITS',
+        message: 'Out of credits',
+      }),
+    );
+    const { svc } = creditGateSetup(source, reserveCreditsForPlatformCost);
+
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
+    expect(reserveCreditsForPlatformCost).toHaveBeenCalledTimes(1);
   });
 
   /**
@@ -511,8 +563,8 @@ describe('ComponentAssistService', () => {
   it.each(['user', 'org', 'platform'] as const)('source:%s is REFUSED with a distinct error when the credit check is unavailable', async (source) => {
     const { BudgetGateUnavailableException } = await import('../../budget/exceptions/budgetGateUnavailable.exception.js');
     const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
-    const assertCreditsAvailable = jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_check'));
-    const { svc, anth } = creditGateSetup(source, assertCreditsAvailable);
+    const reserveCreditsForPlatformCost = jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_reserve'));
+    const { svc, anth } = creditGateSetup(source, reserveCreditsForPlatformCost);
 
     const thrown = await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink()).catch((e: unknown) => e);
 
@@ -523,34 +575,31 @@ describe('ComponentAssistService', () => {
     expect(recordAssistUsage).not.toHaveBeenCalled();
   });
 
-  // The check must stay READ-ONLY on every arm: a popover request settles no
-  // hold, so taking one would strand it until its TTL and double-count the
-  // spend. Asserting "credits were checked" alone would not catch a reserve
-  // creeping in here.
-  it.each(['user', 'org', 'platform'] as const)('source:%s takes NO reservation — the credit gate is read-only here', async (source) => {
+  // A hold-less-but-healthy answer (unpriceable model, missing peg) falls back
+  // to the read-only gate on every arm — the credits GATE must not vanish
+  // along with the hold.
+  it.each(['user', 'org', 'platform'] as const)('source:%s falls back to the read-only credit gate when no hold could be taken', async (source) => {
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const config = {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
     } as unknown as AssistConfigService;
-    const reserve = jest.fn();
-    const reserveCreditsForPlatformCost = jest.fn();
-    const budget = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable, reserve, reserveCreditsForPlatformCost } as unknown as BudgetGate;
-    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, config, budget, recorder);
+    const budget = {
+      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+      assertCreditsAvailable,
+      releaseCredits: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BudgetGate;
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, config, budget, recorder, cost, heartbeat);
     svc.setProviderForTest(
       new AnthropicProvider({
         messages: {
-          stream: jest.fn().mockReturnValue(
-            asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } } }]),
-          ),
+          stream: jest.fn().mockReturnValue(asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } } }])),
         },
       } as never),
     );
 
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
 
-    expect(assertCreditsAvailable).toHaveBeenCalledTimes(1);
-    expect(reserve).not.toHaveBeenCalled();
-    expect(reserveCreditsForPlatformCost).not.toHaveBeenCalled();
+    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
   });
 
   // ── usage metering (site D) ───────────────────────────────────────────────
@@ -573,7 +622,7 @@ describe('ComponentAssistService', () => {
 
   it('meters a successful proposal under the request message id', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
     svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 300, output: 40, cacheWrite: 5, cacheRead: 90 })) } } as never));
 
     const sink = fakeSink();
@@ -594,13 +643,30 @@ describe('ComponentAssistService', () => {
     expect(posted['idempotencyKey']).toBe(doneEvent?.['messageId']);
   });
 
+  // bryced ruling 2026-08-06: the popover now settles its pre-flight hold on
+  // the usage POST too, same as the panel — this is true for a BYO source
+  // ('org' here) same as a platform one, since the reserve is unconditional.
+  it('settles its credit hold by naming it on the usage POST, then releases it', async () => {
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-popover-1', refusedBy: null });
+    const releaseCredits = jest.fn().mockResolvedValue(undefined);
+    const budget = { reserveCreditsForPlatformCost, releaseCredits, assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, budget, recorder, cost, heartbeat);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 10, output: 2 })) } } as never));
+
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+
+    expect(firstUsageCall()).toMatchObject({ source: 'org', creditReservationId: 'cr-popover-1' });
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', 'cr-popover-1');
+  });
+
   // A validation retry is a second REAL provider call. Both attempts' tokens
   // belong to the one request, so they must be summed under one key rather than
   // posted twice (which the shared key would dedupe into an under-charge) or
   // counted once (which would drop the first attempt's burn).
   it('sums both attempts of a validation retry into ONE event', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
     svc.setProviderForTest(
       new AnthropicProvider({
         messages: {
@@ -620,7 +686,7 @@ describe('ComponentAssistService', () => {
 
   it('meters a request that exhausted its attempts — the tokens burned either way', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
     svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ nope: 1 }, { input: 60, output: 6 })) } } as never));
 
     const sink = fakeSink();
@@ -636,7 +702,7 @@ describe('ComponentAssistService', () => {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-byo', source: 'user' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFunded, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFunded, passingBudget, recorder, cost, heartbeat);
     svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 10, output: 1 })) } } as never));
 
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
@@ -648,7 +714,7 @@ describe('ComponentAssistService', () => {
   // the first attempt, so a mid-stream failure has somewhere to bill to.
   it('meters what burned before a provider throw, and lets the error through', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
     svc.setProviderForTest(
       new AnthropicProvider({
         messages: {
@@ -667,7 +733,7 @@ describe('ComponentAssistService', () => {
 
   it('posts nothing when the provider reported no usage at all', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
     svc.setProviderForTest(
       new AnthropicProvider({
         messages: {
@@ -688,7 +754,7 @@ describe('ComponentAssistService', () => {
   it('a metering failure never breaks the proposal', async () => {
     recordAssistUsage.mockRejectedValueOnce(new Error('token-svc exploded'));
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
     svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 10, output: 1 })) } } as never));
 
     const sink = fakeSink();
@@ -701,7 +767,7 @@ describe('ComponentAssistService', () => {
     const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
     const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
     const blocked = {
-      assertCreditsAvailable: jest.fn().mockRejectedValue(
+      reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(
         new BudgetExceededException({
           code: 'BUDGET_EXCEEDED',
           blockedBy: TokenBudgetBlockerENUM.CREDITS,
@@ -713,7 +779,7 @@ describe('ComponentAssistService', () => {
       ),
     } as unknown as BudgetGate;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blocked, recorder);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blocked, recorder, cost, heartbeat);
     svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn() } } as never));
 
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);

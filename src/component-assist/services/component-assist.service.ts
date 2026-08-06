@@ -8,7 +8,10 @@ import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mut
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
 import { componentAssistUsageKey } from '../../assist/services/assistUsageIdempotencyKey.js';
+import { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
+import { recordPricingMiss } from '../../cost/pricingMiss.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { CreditHoldHeartbeat, type CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool.js';
 import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.template.js';
 
@@ -80,6 +83,17 @@ interface FlowGraphLike {
 
 const MAX_VALIDATION_RETRIES = 2;
 
+/**
+ * The pre-authorisation one popover request holds while it runs, regardless of
+ * funding source (bryced ruling 2026-08-06 — same posture as the panel's
+ * `TurnSpendHolds`). Mutable and threaded by reference so the request's
+ * `finally` sees whatever was taken, no matter where the request ended.
+ */
+interface PopoverSpendHolds {
+  creditReservationId: string | null;
+  creditHold: CreditHoldHandle | null;
+}
+
 @Injectable()
 export class ComponentAssistService {
   private readonly logger = new Logger(ComponentAssistService.name);
@@ -94,6 +108,8 @@ export class ComponentAssistService {
     private readonly assistConfig: AssistConfigService,
     private readonly budgetGate: BudgetGate,
     private readonly usageRecorder: AssistUsageRecorder,
+    private readonly cost: CostCalculatorService,
+    private readonly creditHeartbeat: CreditHoldHeartbeat,
   ) {}
 
   /** Test seam — inject a fake LlmProvider. NEVER call from production paths. */
@@ -187,13 +203,18 @@ export class ComponentAssistService {
     // Assist path, so the popover cannot be used to bypass a cap the panel
     // enforces.
     //
-    // CREDITS — checked for EVERY source (bryced ruling 2026-08-02). A popover
-    // request burns real provider tokens whoever's key pays for them, and a
-    // credit-less org must not be able to drive assistant activity simply by
-    // supplying its own key. Read-only, never a hold: holds are for
-    // platform-funded spend that gets settled against a charge, and this path
-    // takes none. Reference posture:
-    // `DiagnosisEligibilityService.reserveCreditsFor`.
+    // CREDITS — gated for EVERY source, and now as a HOLD for every source too
+    // (bryced ruling 2026-08-06, aligned with the panel's `runTurn` post-fix —
+    // supersedes the 2026-08-02 read-only-only posture). A popover request
+    // burns real provider tokens whoever's key pays for them, and a credit-less
+    // org must not be able to drive assistant activity simply by supplying its
+    // own key; a hold (rather than a plain check) closes the same
+    // check-then-act race the panel closes — without one, N concurrent popover
+    // requests all read the same pre-burst credit snapshot and all proceed.
+    // A BYO event still prices to a real charge of zero at settle time
+    // (token-svc's BYO arm), so the hold always nets to zero on that arm; it is
+    // taken anyway because the RESERVE — not the eventual charge — is what
+    // bounds the burst.
     //
     // ADMISSION → 'deny' (SVC-SEC-054 ruling #18). This runs before
     // `buildProvider` and before the first LLM call, so no provider tokens have
@@ -201,12 +222,22 @@ export class ComponentAssistService {
     // ruling's accepted cost, and the same posture the panel Assist path takes,
     // which matters here because this call site exists specifically so the
     // popover cannot be used to bypass a cap the panel enforces.
-    await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
-
-    const provider = await this.buildProvider(resolved);
-    // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,
-    // may contain a credential typed into the free-form prompt field).
-    this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} promptLen=${userPrompt.length}`);
+    const holds: PopoverSpendHolds = { creditReservationId: null, creditHold: null };
+    const estimatedCostCents = this.estimatePopoverCostCents(resolved.modelId);
+    const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents, 'deny');
+    holds.creditReservationId = credit.reservationId;
+    if (credit.reservationId) {
+      // The hold outlives this request only as long as the pod does — matching
+      // the panel's `runTurn`, `start` is used rather than `withHeartbeat`
+      // because the drain point is this method's own `finally` below.
+      holds.creditHold = this.creditHeartbeat.start(orgId, credit.reservationId);
+    } else {
+      // No hold, for a reason that is OUR fault (unpriceable model, missing or
+      // unreadable peg, a replayed key) — never the org's. Fall back to the
+      // read-only gate so the credits CHECK does not silently disappear along
+      // with the hold. A genuine over-allotment still throws.
+      await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
+    }
 
     const messageId = uuidv7();
     const validFieldNames = manifest.inputs.map((i) => i.name);
@@ -228,13 +259,23 @@ export class ComponentAssistService {
     // what keeps that key one-per-unit-of-work.
     const usage = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
 
-    // The meter runs on EVERY exit below — proposal emitted, retries exhausted,
-    // or a provider/client-disconnect throw on the way out. Unlike the panel turn
-    // (which leaves an aborted turn unmetered because a half-turn has no obvious
-    // idempotency key), this request's key is fixed before the first attempt and
-    // does not depend on how the request ended, so there is no reason to let a
-    // failed request's burn go unbilled.
+    // The hold taken above, and the meter (in this method's `finally` below),
+    // must both run on EVERY exit from here — proposal emitted, retries
+    // exhausted, a provider/client-disconnect throw, or a throw out of
+    // `buildProvider` itself (the SSRF guard on an admin-supplied baseUrl) — so
+    // everything downstream of the reserve, including `buildProvider`, lives
+    // inside this try/finally, matching the panel's `runTurn` shape where the
+    // reserve and the rest of the turn share one try/finally. Unlike the panel
+    // turn (which leaves an aborted turn unmetered because a half-turn has no
+    // obvious idempotency key), this request's key is fixed before the first
+    // attempt and does not depend on how the request ended, so there is no
+    // reason to let a failed request's burn go unbilled.
     try {
+      const provider = await this.buildProvider(resolved);
+      // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,
+      // may contain a credential typed into the free-form prompt field).
+      this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} promptLen=${userPrompt.length}`);
+
       for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
         // Build the messages array. On attempt 0 it is a plain user turn.
         // On retry (attempt > 0, priorAssistantToolUseBlock != null) we extend
@@ -372,7 +413,20 @@ export class ComponentAssistService {
       this.stream.emitError(sink, messageId, 'invalid_proposal', lastError ?? 'Validation failed');
       this.stream.emitDone(sink, messageId);
     } finally {
-      await this.meterPopoverSpend({ orgId, flowId, vertexId, componentId, messageId, resolved, usage });
+      await this.meterPopoverSpend({ orgId, flowId, vertexId, componentId, messageId, resolved, usage, holds });
+      // Release the pre-flight hold now that the request has reached a
+      // terminal state — mirrors the panel's `runTurn` finally. The usage POST
+      // above already consumed it inside token-svc's own transaction when a
+      // reservation was named, so this release answers `noop` and cannot
+      // double-free; on every other exit (no proposal, metering itself failed)
+      // it is what actually hands the capacity back rather than leaving it to
+      // its TTL.
+      try {
+        holds.creditHold?.stop();
+        await this.budgetGate.releaseCredits(orgId, holds.creditReservationId);
+      } catch (releaseErr) {
+        this.logger.warn(`stream$: hold release failed orgId=${orgId} creditReservationId=${holds.creditReservationId ?? 'null'} err=${String(releaseErr)} — the reservation will expire via TTL`);
+      }
     }
   }
 
@@ -397,8 +451,9 @@ export class ComponentAssistService {
     messageId: string;
     resolved: { provider: AssistProviderENUM; modelId: string; source: 'user' | 'org' | 'platform' };
     usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+    holds: PopoverSpendHolds;
   }): Promise<void> {
-    const { orgId, flowId, vertexId, componentId, messageId, resolved, usage } = params;
+    const { orgId, flowId, vertexId, componentId, messageId, resolved, usage, holds } = params;
     // Nothing burned — a provider that reported no usage, or a request that threw
     // before its first stream. A zero-token event is ledger noise.
     if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
@@ -412,10 +467,58 @@ export class ComponentAssistService {
         modelId: resolved.modelId,
         usage,
         occurredAt: new Date(),
+        creditReservationId: this.liveCreditHoldId(orgId, holds),
         metadata: { flowId, vertexId, componentId },
       });
     } catch (e) {
       this.logger.warn(`component-assist usage metering threw for message=${messageId}: ${(e as Error).message} — the proposal stands, the spend is unbilled`);
     }
+  }
+
+  /**
+   * Conservative pre-request cost estimate (integer cents), used to size the
+   * popover's credit hold — mirrors `AssistService.estimateTurnCostCents`,
+   * scaled down to this surface's much smaller call shape: at most
+   * MAX_VALIDATION_RETRIES real provider calls, each capped at the 1024
+   * `maxOutputTokens` this method sends, with input bounded at ~4K tokens
+   * (system prompt + manifest schema + one user prompt — no conversation
+   * history, unlike the panel).
+   *
+   * Over-estimating only reserves headroom — it never over-CHARGES, because
+   * token-svc prices the real spend from the token counts on the usage POST at
+   * settle time (zero for a BYO event, which token-svc always waives) and the
+   * hold is consumed rather than billed. An unknown/unpriced model estimates 0,
+   * which takes no hold at all and falls back to the read-only credits gate.
+   */
+  private estimatePopoverCostCents(modelId: string): string {
+    if (!this.cost.isKnownModel(modelId)) {
+      recordPricingMiss(this.logger, 'component_assist_estimate', modelId);
+      return '0';
+    }
+    const PER_REQUEST_OUTPUT_TOKENS = MAX_VALIDATION_RETRIES * 1024;
+    const PER_REQUEST_INPUT_TOKENS = MAX_VALIDATION_RETRIES * 4096;
+    const { costUsd } = this.cost.calculate({
+      modelId,
+      inputTokens: PER_REQUEST_INPUT_TOKENS,
+      outputTokens: PER_REQUEST_OUTPUT_TOKENS,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+    });
+    return String(Math.ceil(Number(costUsd) * 100));
+  }
+
+  /**
+   * The credit hold to name on the usage POST, or null if it died mid-request.
+   * Mirrors `AssistService.liveCreditHoldId` — see that method's doc for why a
+   * dead hold must never be named (the capacity behind it may already belong
+   * to a different reservation).
+   */
+  private liveCreditHoldId(orgId: string, holds: PopoverSpendHolds): string | null {
+    if (!holds.creditReservationId) return null;
+    if (holds.creditHold && !holds.creditHold.isAlive()) {
+      this.logger.warn(`stream$: credit hold ${holds.creditReservationId} for org=${orgId} died mid-request — posting usage WITHOUT it. The charge still lands; only the netting is lost.`);
+      return null;
+    }
+    return holds.creditReservationId;
   }
 }

@@ -878,7 +878,18 @@ describe('AssistService — sendUserMessage', () => {
       return Promise.resolve({ affected: idx >= 0 ? 1 : 0 });
     };
 
-    const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const failOpenBudgetGate = {
+      reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+      release: jest.fn().mockResolvedValue(undefined),
+      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+      // Every turn now reserves regardless of funding source (bryced ruling
+      // 2026-08-06) — these generic helper mocks don't exercise the credit
+      // gate itself, so a fail-open null-id response keeps them on the same
+      // "proceeds normally, falls back to the read-only check" path they took
+      // before the hoist.
+      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+      releaseCredits: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BudgetGate;
     assistUndoMock = fakeAssistUndoService();
     assistCompactionMock = fakeAssistCompaction();
     svc = new AssistService(
@@ -1082,7 +1093,18 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // authorized assist user (see AUTHORIZED_ASSIST_PERMS) — request_user_input requires FLOW_EDIT
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -1157,7 +1179,18 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -1245,7 +1278,18 @@ describe('AssistService — sendUserMessage', () => {
         {} as unknown as ConnectorInstanceServiceP,
         defaultOkUserResolver,
         {} as unknown as ConnectorRegistryServiceP,
-        { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+        {
+          reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+          release: jest.fn().mockResolvedValue(undefined),
+          assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+          // Every turn now reserves regardless of funding source (bryced ruling
+          // 2026-08-06) — these generic helper mocks don't exercise the credit
+          // gate itself, so a fail-open null-id response keeps them on the same
+          // "proceeds normally, falls back to the read-only check" path they took
+          // before the hoist.
+          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+          releaseCredits: jest.fn().mockResolvedValue(undefined),
+        } as unknown as BudgetGate,
         fakeUserService(AUTHORIZED_ASSIST_PERMS),
         null as unknown as RunsEnqueueService,
         null as unknown as RunsQueryService,
@@ -1404,7 +1448,18 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -1472,7 +1527,18 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -1988,7 +2054,18 @@ describe('AssistService — sendUserMessage', () => {
     // with two override points. Creates its own fail-open BudgetGate (the
     // beforeEach one is a const local, not in scope here).
     function makeSvc(over: { perms?: UserPermissionEntryDTO[]; runInspector?: RunInspectorService } = {}): AssistServiceType {
-      const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+      const budgetGate = {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate;
       const s = new AssistService(
         repos.conv as unknown as Repository<AssistConversation>,
         repos.conv as unknown as Repository<AssistConversation>,
@@ -2322,7 +2399,18 @@ describe('AssistService — outputSchema dispatch validation', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -2449,7 +2537,18 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -2602,7 +2701,18 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -2685,7 +2795,18 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -2796,7 +2917,18 @@ describe('AssistService — config resolver gates', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService(),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -3048,7 +3180,12 @@ describe('AssistService — sendUserMessage budget gate', () => {
   });
 
   it('(a4) a degraded BYO turn is denied too — the gate must not vanish on the arm an abuser would pick', async () => {
-    const budgetGate = { assertCreditsAvailable: jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_check')) };
+    // bryced ruling 2026-08-06: BYO now gates through the SAME reserve call a
+    // platform turn does, so a degraded token-svc surfaces here, not on
+    // assertCreditsAvailable (which the reserve subsumes and no longer falls
+    // back to under a transport failure — only a healthy-but-hold-less answer
+    // falls back to it).
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_reserve')) };
     const svc = buildSvc(budgetGate, {
       resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-byo-test', baseUrl: null, source: 'org' }),
     });
@@ -3202,27 +3339,24 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(releaseCredits).toHaveBeenCalledWith('org-1', 'r-throw');
   });
 
-  // T4 — a BYO turn takes NO holds, but IS credit-CHECKED. `source` says which
-  // key paid the provider, and the two BYO values ('user' and 'org') are
-  // identical in that respect: the org's own key was charged directly and
-  // token-svc waives credits for the event, so there is no charge to reserve
-  // against and a hold would only refuse work the org is already paying for
-  // out-of-band.
-  //
-  // The read-only check still runs (bryced ruling 2026-08-02), because a
-  // credit-less or billing-blocked org must not be able to drive assistant
-  // activity just by supplying a key. Holds vs check is the whole distinction —
-  // hence both halves are asserted here.
+  // T4 — bryced ruling 2026-08-06: a BYO turn now takes the SAME credit hold a
+  // platform turn does, restoring parity with the org's self-imposed cents cap
+  // (supersedes the 2026-08-02 posture — see the T4-prior git history for
+  // that). `source` says which key paid the provider, and the two BYO values
+  // ('user' and 'org') are identical in that respect: the org's own key is
+  // charged directly and token-svc still waives credits for the eventual
+  // charge, but the PRE-FLIGHT hold against the org's allotment now applies
+  // regardless, closing the same check-then-act race platform turns already
+  // closed. `reserveCreditsForPlatformCost` subsumes the read-only check, so
+  // `assertCreditsAvailable` is NOT called when a real hold comes back.
   it.each([
     ['user', 'sk-usr-test'],
     ['org', 'sk-org-test'],
-  ] as const)('(T4) source:%s (BYO) takes ZERO holds but IS credit-checked read-only', async (source, apiKey) => {
-    const reserve = jest.fn().mockResolvedValue({ reservationId: 'r-should-not-happen', warningTriggered: false });
-    const release = jest.fn().mockResolvedValue(undefined);
-    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-should-not-happen', refusedBy: null });
+  ] as const)('(T4) source:%s (BYO) now takes a credit hold and settles it — parity with the platform arm', async (source, apiKey) => {
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-byo-1', refusedBy: null });
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserve, release, reserveCreditsForPlatformCost, releaseCredits, assertCreditsAvailable };
+    const budgetGate = { reserveCreditsForPlatformCost, releaseCredits, assertCreditsAvailable };
     const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -3230,31 +3364,38 @@ describe('AssistService — sendUserMessage budget gate', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, sink);
 
     expect(sink.events.at(-1)?.type).toBe('done');
-    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
-    expect(reserve).not.toHaveBeenCalled();
-    expect(reserveCreditsForPlatformCost).not.toHaveBeenCalled();
-    // FLUX-UX-1 C3: the retired cents pair is not merely unused on this arm —
-    // BudgetGate does not declare it at all, so neither stub can ever be
-    // reached. Both are still STUBBED (asserted live below) so that "never
-    // called" is a real observation rather than a missing spy. This replaced
-    // `expect(release).toHaveBeenCalledWith('org-1', null)`, which pinned the
-    // cents finally that no longer exists.
-    expect(jest.isMockFunction(reserve)).toBe(true);
-    expect(jest.isMockFunction(release)).toBe(true);
-    expect(release).not.toHaveBeenCalled();
-    // The finally still runs — with a null id, so the credit release is a no-op.
-    expect(releaseCredits).toHaveBeenCalledWith('org-1', null);
+    expect(reserveCreditsForPlatformCost).toHaveBeenCalledWith('org-1', expect.stringMatching(/^\d+$/), 'deny');
+    // The reserve subsumes the read-only check — no double round-trip.
+    expect(assertCreditsAvailable).not.toHaveBeenCalled();
+    // The hold settles on the usage POST (site-A coverage below) and is
+    // released here unconditionally, same as the platform arm.
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', 'cr-byo-1');
   });
 
-  // The point of checking credits on a BYO turn: a credit-less org is actually
-  // REFUSED. Asserting only that the check was called would pass even if its
+  // A BYO org still falls back to the read-only check on a hold-less-but-healthy
+  // answer (unpriceable model, missing peg) — the credits GATE must not vanish
+  // along with the hold, same as the platform arm.
+  it('(T4-fallback) BYO falls back to the read-only credit gate when no hold could be taken', async () => {
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null });
+    const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserveCreditsForPlatformCost, assertCreditsAvailable, releaseCredits: jest.fn().mockResolvedValue(undefined) };
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
+    anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, fakeSink());
+
+    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1', 'deny');
+  });
+
+  // The point of gating credits on a BYO turn: a credit-less org is actually
+  // REFUSED. Asserting only that the reserve was called would pass even if its
   // refusal were swallowed, so this pins the user-visible outcome — the same
   // in-stream BUDGET_EXCEEDED block a platform turn gets, and no provider call.
   it.each([
     ['user', 'sk-usr-test'],
     ['org', 'sk-org-test'],
-  ] as const)('(T4-credits) source:%s (BYO) with exhausted credits is REFUSED — block emitted, provider never called', async (source, apiKey) => {
-    const assertCreditsAvailable = jest.fn().mockRejectedValue(
+  ] as const)('(T4-credits) source:%s (BYO) blocked when the cents cap is exhausted — reserve rejects, no provider call', async (source, apiKey) => {
+    const reserveCreditsForPlatformCost = jest.fn().mockRejectedValue(
       new BudgetExceededException({
         code: 'BUDGET_EXCEEDED',
         blockedBy: TokenBudgetBlockerENUM.CREDITS,
@@ -3264,8 +3405,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
         message: 'Out of credits',
       }),
     );
-    const reserve = jest.fn();
-    const budgetGate = { reserve, assertCreditsAvailable };
+    const budgetGate = { reserveCreditsForPlatformCost };
     const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
     const sink = fakeSink();
 
@@ -3273,38 +3413,31 @@ describe('AssistService — sendUserMessage budget gate', () => {
 
     expect(sink.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'BUDGET_EXCEEDED')).toBeDefined();
     expect(anthropicMock.messages.stream).not.toHaveBeenCalled();
-    // Refused, not held: the cents dimension is untouched on this arm.
-    expect(reserve).not.toHaveBeenCalled();
+    expect(reserveCreditsForPlatformCost).toHaveBeenCalledTimes(1);
     const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Out of credits — assistant paused.' }]);
   });
 
-  // Negative control for the pair above. Without it, "not called" could just as
-  // well mean the turn never reached the reserve block at all.
-  //
-  // It used to assert that a platform turn took BOTH holds; FLUX-UX-1 C3
-  // deleted the cents one, so the invariant it guards is now credits-only —
-  // PLATFORM-FUNDED TAKES THE CREDIT HOLD, BYO TAKES NONE. Both arms run here,
-  // from the same construction, so the control discriminates in both
-  // directions: it fails if anyone re-adds a hold to the BYO arm, and it fails
-  // if anyone drops the hold from the platform arm.
-  it('(T4-neg) source:platform DOES take the credit hold while BYO takes none — the BYO assertions above are not vacuous', async () => {
+  // Negative control for (T4-credits): if the hoist were reverted (BYO back to
+  // a read-only `assertCreditsAvailable` check instead of the reserve), this
+  // test's `reserveCreditsForPlatformCost` spy would NEVER be called for the
+  // BYO arm — proving the block test above is not vacuously passing via some
+  // other gate. Both arms run from the same construction so the control also
+  // still proves the platform arm is untouched by this change.
+  it('(T4-neg) BOTH platform and BYO now call reserveCreditsForPlatformCost — the BYO block test above is not vacuous', async () => {
     const platformHold = jest.fn().mockResolvedValue({ reservationId: 'cr-plat', refusedBy: null });
     const platformSvc = buildSvc({ reserveCreditsForPlatformCost: platformHold });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     await platformSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'platform funded hi' }, fakeSink());
 
     // buildSvc re-seeds repos + the anthropic mock, so the second arm starts clean.
-    const byoHold = jest.fn().mockResolvedValue({ reservationId: 'cr-should-not-happen', refusedBy: null });
-    const byoSvc = buildSvc(
-      { reserveCreditsForPlatformCost: byoHold },
-      { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) },
-    );
+    const byoHold = jest.fn().mockResolvedValue({ reservationId: 'cr-byo', refusedBy: null });
+    const byoSvc = buildSvc({ reserveCreditsForPlatformCost: byoHold }, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     await byoSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, fakeSink());
 
     expect(platformHold).toHaveBeenCalledTimes(1);
-    expect(byoHold).not.toHaveBeenCalled();
+    expect(byoHold).toHaveBeenCalledTimes(1);
     // The hold is sized from the turn's own cost estimate, not a constant — a
     // missing or non-numeric amount would mean it is not pricing the turn.
     expect((platformHold.mock.calls as unknown as unknown[][])[0][1]).toEqual(expect.stringMatching(/^\d+$/));
@@ -3451,14 +3584,17 @@ describe('AssistService — turn usage metering (site A)', () => {
     });
   });
 
-  it('a BYO turn names no reservation handles', async () => {
-    const { svc, recordAssistUsage } = build({ source: 'org' });
+  // bryced ruling 2026-08-06: a BYO turn now takes the same pre-flight hold a
+  // platform turn does, so it ALSO names it on the usage POST — settling to
+  // net zero, since token-svc's BYO arm still prices the actual charge at $0.
+  it('a BYO turn ALSO settles its hold by naming it on the usage POST, then releases it', async () => {
+    const { svc, recordAssistUsage, budgetGate } = build({ source: 'org' });
     anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
 
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
 
-    const posted = firstCallArg(recordAssistUsage);
-    expect(posted['creditReservationId']).toBeFalsy();
+    expect(firstCallArg(recordAssistUsage)).toMatchObject({ source: 'org', creditReservationId: 'credit-res-1' });
+    expect(budgetGate.releaseCredits).toHaveBeenCalledWith('org-1', 'credit-res-1');
   });
 
   it('a platform turn settles its hold by naming it on the usage POST, then releases it', async () => {
@@ -3808,7 +3944,18 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       userSvc,
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -3912,7 +4059,18 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         {} as unknown as ConnectorInstanceServiceP,
         defaultOkUserResolver,
         {} as unknown as ConnectorRegistryServiceP,
-        { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+        {
+          reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+          release: jest.fn().mockResolvedValue(undefined),
+          assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+          // Every turn now reserves regardless of funding source (bryced ruling
+          // 2026-08-06) — these generic helper mocks don't exercise the credit
+          // gate itself, so a fail-open null-id response keeps them on the same
+          // "proceeds normally, falls back to the read-only check" path they took
+          // before the hoist.
+          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+          releaseCredits: jest.fn().mockResolvedValue(undefined),
+        } as unknown as BudgetGate,
         fakeUserService(perms),
         null as unknown as RunsEnqueueService,
         null as unknown as RunsQueryService,
@@ -4142,7 +4300,18 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -4494,7 +4663,18 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-b1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -4657,7 +4837,18 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      {
+        reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+        release: jest.fn().mockResolvedValue(undefined),
+        assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+        // Every turn now reserves regardless of funding source (bryced ruling
+        // 2026-08-06) — these generic helper mocks don't exercise the credit
+        // gate itself, so a fail-open null-id response keeps them on the same
+        // "proceeds normally, falls back to the read-only check" path they took
+        // before the hoist.
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        releaseCredits: jest.fn().mockResolvedValue(undefined),
+      } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-bypass', permissions: [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE] }]),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -4952,7 +5143,18 @@ describe('AssistService — org surface (O4)', () => {
       if (idx >= 0) repos.messages.splice(idx, 1);
       return Promise.resolve({ affected: idx >= 0 ? 1 : 0 });
     };
-    const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const failOpenBudgetGate = {
+      reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }),
+      release: jest.fn().mockResolvedValue(undefined),
+      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+      // Every turn now reserves regardless of funding source (bryced ruling
+      // 2026-08-06) — these generic helper mocks don't exercise the credit
+      // gate itself, so a fail-open null-id response keeps them on the same
+      // "proceeds normally, falls back to the read-only check" path they took
+      // before the hoist.
+      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+      releaseCredits: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BudgetGate;
     const svc = new AssistService(
       repos.conv as unknown as Repository<AssistConversation>,
       repos.conv as unknown as Repository<AssistConversation>,
