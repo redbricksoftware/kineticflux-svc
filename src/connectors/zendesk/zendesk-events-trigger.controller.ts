@@ -29,9 +29,36 @@ function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boo
 }
 
 interface ZendeskTriggerConfig {
+  componentId?: string;
   eventType?: string;
   [key: string]: unknown;
 }
+
+/**
+ * The componentId `TriggerSyncService` stamps onto every Zendesk webhook
+ * trigger row, and the discriminator that decides a delivery belongs on THIS
+ * route.
+ *
+ * Replaces the previous `if (!cfg.eventType) throw 401` gate, which conflated
+ * "is this row a Zendesk trigger?" with "did the author narrow it to one
+ * event?". `buildConnectorWebhookExtraConfig` writes `eventType` only when the
+ * canvas authored one — which the flow editor never does today — so every real
+ * Zendesk trigger 401'd on its first delivery.
+ *
+ * `componentId` is not client-settable: it is absent from
+ * `WebhookTriggerConfigDTO` and svc's global ValidationPipe runs `whitelist` +
+ * `forbidNonWhitelisted`, so a `FLOW_EDIT` PATCH cannot forge it onto another
+ * vendor's row to route that row's secret through this verifier. The
+ * discriminator is not the auth boundary — the HMAC is — but it is what
+ * prevents cross-vendor route confusion, including sidestepping the HIGH-1
+ * "awaiting a vendor-minted secret" gate on the generic ingress.
+ *
+ * Rows provisioned before componentId tagging existed (svc `8b2f5486`,
+ * 2026-05-30 — after this controller shipped) 401 here until their flow is
+ * saved once, which heals the field. See the matching note in the GitHub
+ * controller.
+ */
+const ZENDESK_TRIGGER_COMPONENT_ID = 'zendesk.zendesk_events_trigger';
 
 function inferEventType(p: unknown): string {
   // Zendesk webhook v2 payload type is like 'zen:event-type:ticket.created'
@@ -88,9 +115,11 @@ function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
  * (direct concatenation, no separator) encoded as base64.
  *
  * On valid signature + matching eventType: enqueues a FlowRun via
- * RunsEnqueueService and returns 204.
+ * RunsEnqueueService and returns 204. A trigger with NO `config.eventType`
+ * accepts every event type (see the accept-all note on the filter below).
  * On signature mismatch or expired timestamp: 401.
- * On unknown triggerId: 401 (uniform with signature failure — no enumeration).
+ * On unknown triggerId, or a row that is not a Zendesk trigger: 401 (uniform
+ * with signature failure — no enumeration).
  * On valid signature but eventType mismatch: 204 with no enqueue (accepted
  * delivery, no work to do — Zendesk expects 2xx to stop retrying).
  */
@@ -119,7 +148,9 @@ export class ZendeskEventsTriggerController {
       '',
       'The signing string is `timestamp + rawBody` (direct concatenation, no separator). A 60-second replay window is enforced.',
       '',
-      'If the event type in the payload does not match the trigger config, the delivery is accepted (204) but no run is enqueued.',
+      'If the trigger config sets `eventType` and the payload event type does not match it, the delivery is accepted (204) but no run is enqueued.',
+      '',
+      'A trigger with no `eventType` filter accepts every event type.',
     ].join('\n'),
   })
   @ApiHeader({ name: 'x-zendesk-webhook-signature', required: true, description: 'Base64-encoded HMAC-SHA256 signature.' })
@@ -156,10 +187,11 @@ export class ZendeskEventsTriggerController {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
-    // Zendesk triggers are identified by having a config.eventType field.
-    // A generic KF webhook trigger does not carry this field.
+    // Route discriminator — see ZENDESK_TRIGGER_COMPONENT_ID. Uniform 401 with
+    // every other reject on this path so an unauthenticated caller cannot tell
+    // "wrong trigger kind" from "bad signature".
     const cfg = trigger.config as ZendeskTriggerConfig;
-    if (!cfg?.['eventType']) {
+    if (cfg?.['componentId'] !== ZENDESK_TRIGGER_COMPONENT_ID) {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -210,10 +242,15 @@ export class ZendeskEventsTriggerController {
       return;
     }
 
-    const cfgEventType = cfg.eventType;
+    // ABSENT FILTER MEANS ACCEPT-ALL (ruling 2026-08-06), matching the
+    // `eventTypes: []` semantics Slack and ADP have always had: an author who
+    // never narrowed the trigger wants every event to start the flow. The
+    // signature + replay-window checks above still gate every delivery — this
+    // decides only which VERIFIED deliveries are interesting.
+    const cfgEventType = typeof cfg.eventType === 'string' && cfg.eventType.length > 0 ? cfg.eventType : null;
     const payloadEventType = inferEventType(payload);
 
-    if (cfgEventType !== payloadEventType) {
+    if (cfgEventType !== null && cfgEventType !== payloadEventType) {
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 204 so Zendesk does not retry.
       return;

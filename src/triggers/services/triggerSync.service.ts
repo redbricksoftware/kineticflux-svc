@@ -146,6 +146,20 @@ export class TriggerSyncService {
       const currentCfg = existing.config ?? {};
       const nextCfg: Record<string, unknown> = { ...currentCfg };
       let signatureDrifted = false;
+
+      // `componentId` identifies WHICH connector trigger this row is. The
+      // vendor ingress controllers (GitHub, Zendesk) gate on it, so a row
+      // missing it 401s every delivery. Rows provisioned before the tagging
+      // landed (`8b2f5486`) carry no componentId; healing it here is the same
+      // reconcile-on-save migration path MED-4 chose for the signature slice,
+      // and it is safe to overwrite because the value is derived from the
+      // vertex's own manifest, never from the client (the field is absent from
+      // `WebhookTriggerConfigDTO` and the ValidationPipe whitelists).
+      if (currentCfg.componentId !== componentId) {
+        nextCfg.componentId = componentId;
+        signatureDrifted = true;
+      }
+
       for (const key of CONNECTOR_MANAGED_SIGNATURE_KEYS) {
         const desired = resolveConnectorManagedValue(desiredSignature, key);
         if (desired === undefined) {

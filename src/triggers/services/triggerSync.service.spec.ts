@@ -581,6 +581,40 @@ describe('TriggerSyncService', () => {
       expect(emMock.save).not.toHaveBeenCalled();
     });
 
+    it('heals a MISSING componentId on a legacy untagged row (the GitHub/Zendesk ingress gates on it)', async () => {
+      // Rows provisioned before componentId tagging landed (`8b2f5486`) carry no
+      // tag, and the vendor ingress controllers reject an untagged row — so such
+      // a trigger 401s every delivery until this heals it.
+      const row = seedConnectorRow('gh1', 'github.github_webhook_trigger', {
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+        signatureHeader: 'X-Kf-Signature',
+        timestampHeader: 'X-Kf-Timestamp',
+        vendor: 'github',
+      });
+      delete row.config['componentId'];
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'gh1', componentId: 'github.github_webhook_trigger' }]), ACTOR_ID);
+
+      expect(row.config['componentId']).toBe('github.github_webhook_trigger');
+      expect(emMock.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'gh1' }));
+    });
+
+    it('corrects a componentId that points at the WRONG connector', async () => {
+      // The tag is derived from the vertex's own manifest, never from the
+      // client, so the graph is authoritative and overwriting is safe.
+      const row = seedConnectorRow('zd1', 'zendesk.zendesk_events_trigger', {
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+        signatureHeader: 'X-Kf-Signature',
+        timestampHeader: 'X-Kf-Timestamp',
+        vendor: 'zendesk',
+        componentId: 'github.github_webhook_trigger',
+      });
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'zd1', componentId: 'zendesk.zendesk_events_trigger' }]), ACTOR_ID);
+
+      expect(row.config['componentId']).toBe('zendesk.zendesk_events_trigger');
+    });
+
     it('reconcile survives a full provision → drift → re-save cycle', async () => {
       const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);

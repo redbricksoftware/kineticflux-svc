@@ -42,6 +42,9 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     name: null,
     enabled: true,
     config: {
+      // What TriggerSyncService actually provisions: the componentId tag is the
+      // route discriminator; `eventType` is the OPTIONAL author-authored filter.
+      componentId: 'zendesk.zendesk_events_trigger',
       eventType: 'ticket.created',
     },
     signingSecretRefId: SECRET_REF_ID,
@@ -203,9 +206,19 @@ describe('ZendeskEventsTriggerController', () => {
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
 
-    it('throws UnauthorizedException when trigger config has no eventType (wrong trigger kind)', async () => {
-      // A generic KF webhook trigger lacks the `eventType` config field.
-      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: {} }));
+    it('throws UnauthorizedException when trigger config carries no componentId (legacy/untagged row)', async () => {
+      // Pre-`8b2f5486` rows are untagged. They must fail CLOSED rather than be
+      // verified under Zendesk's scheme on another vendor's secret; a single
+      // flow save heals the tag.
+      // The clock MUST be fresh and the secret MUST resolve, so the
+      // discriminator is the only thing left that can reject. Without both the
+      // test passes on the stale-timestamp or empty-secret 401 instead — a
+      // vacuous assert.
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventType: 'ticket.created' } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
       const body = ticketCreatedBody();
       const signature = makeSignature(NOW_ISO, body);
@@ -213,6 +226,95 @@ describe('ZendeskEventsTriggerController', () => {
 
       await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
       expect(runs.enqueue).not.toHaveBeenCalled();
+
+      jest.useRealTimers();
+    });
+
+    it("throws UnauthorizedException for ANOTHER vendor's trigger row (no cross-vendor route confusion)", async () => {
+      // The signature below is VALID for this row's secret, so only the
+      // discriminator can reject it.
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'stripe.stripe_events_trigger', eventType: 'ticket.created' } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const body = ticketCreatedBody();
+      const signature = makeSignature(NOW_ISO, body);
+      const req = makeRawBodyRequest(body);
+
+      await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+
+      jest.useRealTimers();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Absent event-type filter = accept-all (ruling 2026-08-06)
+  // -------------------------------------------------------------------------
+
+  describe('absent event-type filter accepts every verified event', () => {
+    // The flow editor does not author `config.eventType` today, so this is the
+    // shape EVERY real Zendesk trigger has. Before the ruling these deliveries
+    // 401'd, which made the trigger silently never fire.
+    it('enqueues a ticket.created delivery when config carries no eventType', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger' } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-101', status: 'QUEUED', enqueuedAt: new Date() });
+
+      const body = ticketCreatedBody();
+      const signature = makeSignature(NOW_ISO, body);
+      const req = makeRawBodyRequest(body);
+
+      await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).resolves.toBeUndefined();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+
+      jest.useRealTimers();
+    });
+
+    it('enqueues a DIFFERENT event type too — accept-all is not "defaults to ticket.created"', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger' } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-102', status: 'QUEUED', enqueuedAt: new Date() });
+
+      const body = JSON.stringify({
+        type: 'zen:event-type:comment.created',
+        event_id: 'evt-002',
+        ticket_event: { ticket: { id: 5, created_at: NOW_ISO } },
+      });
+      const signature = makeSignature(NOW_ISO, body);
+      const req = makeRawBodyRequest(body);
+
+      await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).resolves.toBeUndefined();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      const inputs = runs.enqueue.mock.calls[0][0].inputs as Record<string, { data: string }>;
+      expect((JSON.parse(inputs[VERTEX_ID].data) as { eventType: string }).eventType).toBe('comment.created');
+
+      jest.useRealTimers();
+    });
+
+    it('STILL rejects a bad signature when no event-type filter is set (accept-all is not accept-unsigned)', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger' } }));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const body = ticketCreatedBody();
+      const badSignature = Buffer.from('not-the-right-digest-at-all-000000').toString('base64');
+      const req = makeRawBodyRequest(body);
+
+      await expect(controller.ingress(TRIGGER_ID, req, badSignature, NOW_ISO)).rejects.toThrow(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+
+      jest.useRealTimers();
     });
   });
 
@@ -280,7 +382,7 @@ describe('ZendeskEventsTriggerController', () => {
       const timestamp = NOW_ISO;
       const signature = makeSignature(timestamp, body);
 
-      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventType: 'ticket.created' } }));
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger', eventType: 'ticket.created' } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
       jest.useFakeTimers();

@@ -15,9 +15,45 @@ import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 
 interface GitHubTriggerConfig {
+  componentId?: string;
   eventType?: string;
   [key: string]: unknown;
 }
+
+/**
+ * The componentId `TriggerSyncService` stamps onto every GitHub webhook trigger
+ * row, and the discriminator that decides a delivery belongs on THIS route.
+ *
+ * WHY NOT `eventType` (the previous discriminator)
+ * ------------------------------------------------
+ * This gate used to be `if (!cfg.eventType) throw 401`, which conflated two
+ * unrelated questions: "is this row a GitHub trigger?" and "did the author
+ * narrow it to one event?". `eventType` answers only the second, and
+ * `buildConnectorWebhookExtraConfig` writes it ONLY when the canvas authored
+ * one — which the flow editor never does today. So every real GitHub trigger
+ * 401'd on its first delivery, and the author-facing symptom (a trigger that
+ * silently never fires) pointed nowhere near the cause.
+ *
+ * `componentId` answers the identity question directly and is not
+ * client-settable: it is absent from `WebhookTriggerConfigDTO`, and svc's
+ * global ValidationPipe runs `whitelist` + `forbidNonWhitelisted`, so a
+ * `FLOW_EDIT` PATCH cannot forge it onto some other vendor's row and route
+ * that row's secret through this verifier.
+ *
+ * KEEPING A DISCRIMINATOR MATTERS. It is not the auth boundary — the HMAC is —
+ * but it is what stops cross-vendor route confusion: without it, a trigger
+ * provisioned for a DIFFERENT vendor could be driven through this endpoint and
+ * verified under GitHub's scheme instead of its own, which would also sidestep
+ * the HIGH-1 "awaiting a vendor-minted secret" fail-closed gate that lives on
+ * the generic ingress.
+ *
+ * Rows provisioned before componentId tagging existed (svc `8b2f5486`,
+ * 2026-05-30 — after this controller shipped) carry no componentId and will
+ * 401 here until their flow is saved once; `TriggerSyncService` heals the field
+ * on that save. Pre-launch there is no production data, which is the same
+ * verdict MED-4 reached for the rest of this config slice.
+ */
+const GITHUB_TRIGGER_COMPONENT_ID = 'github.github_webhook_trigger';
 
 /**
  * Normalize a raw GitHub webhook payload into the typed trigger output shape.
@@ -87,9 +123,11 @@ function buildEventType(githubEvent: string, payload: unknown): string {
  * run.
  *
  * On valid signature + matching eventType: enqueues a FlowRun via
- * RunsEnqueueService and returns 204.
+ * RunsEnqueueService and returns 204. A trigger with NO `config.eventType`
+ * accepts every event type (see the accept-all note on the filter below).
  * On signature mismatch: 401.
- * On unknown triggerId: 401 (uniform with signature failure — no enumeration).
+ * On unknown triggerId, or a row that is not a GitHub trigger: 401 (uniform
+ * with signature failure — no enumeration).
  * On valid signature but eventType mismatch: 204 with no enqueue (accepted
  * delivery, no work to do — GitHub expects 2xx to stop retrying).
  */
@@ -119,7 +157,9 @@ export class GitHubWebhookTriggerController {
       '',
       'The signing string is just the raw body — no timestamp.',
       '',
-      'If the resolved event type does not match the trigger config, the delivery is accepted (204) but no run is enqueued.',
+      'If the trigger config sets `eventType` and the resolved event type does not match it, the delivery is accepted (204) but no run is enqueued.',
+      '',
+      'A trigger with no `eventType` filter accepts every event type.',
     ].join('\n'),
   })
   @ApiHeader({ name: 'X-Hub-Signature-256', required: true, description: 'HMAC-SHA256 signature as sha256=<hex>.' })
@@ -158,8 +198,11 @@ export class GitHubWebhookTriggerController {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
+    // Route discriminator — see GITHUB_TRIGGER_COMPONENT_ID. Uniform 401 with
+    // every other reject on this path so an unauthenticated caller cannot tell
+    // "wrong trigger kind" from "bad signature".
     const cfg = trigger.config as GitHubTriggerConfig;
-    if (!cfg?.['eventType']) {
+    if (cfg?.['componentId'] !== GITHUB_TRIGGER_COMPONENT_ID) {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -230,9 +273,15 @@ export class GitHubWebhookTriggerController {
 
     // Build combined event type from header + action field.
     const payloadEventType = buildEventType(githubEvent, payload);
-    const cfgEventType = cfg.eventType;
 
-    if (cfgEventType !== payloadEventType) {
+    // ABSENT FILTER MEANS ACCEPT-ALL (ruling 2026-08-06), matching the
+    // `eventTypes: []` semantics Slack and ADP have always had: an author who
+    // never narrowed the trigger wants every event to start the flow. The
+    // signature check above still gates every delivery — this decides only
+    // which VERIFIED deliveries are interesting.
+    const cfgEventType = typeof cfg.eventType === 'string' && cfg.eventType.length > 0 ? cfg.eventType : null;
+
+    if (cfgEventType !== null && cfgEventType !== payloadEventType) {
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 204 so GitHub does not retry.
       return;
