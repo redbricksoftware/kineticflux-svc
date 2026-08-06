@@ -1,0 +1,409 @@
+/**
+ * Reaper ownership, retry budget, and sweep-overlap tests.
+ *
+ * The reaper used to sweep the GROUP-wide pending list with a bare XPENDING and
+ * never claim anything, counting retries in a per-pod Redis hash. Three separate
+ * defects fell out of that:
+ *
+ *   1. No ownership. Every pod saw every idle entry, so N replicas reprocessed
+ *      the same entry N times concurrently — the exact production trigger named
+ *      in `flowRunVertexResult.service.ts`'s SVC-BUG-032/039 docblock — and two
+ *      pods could BOTH dead-letter it, writing duplicate DLQ records that a
+ *      later replay would bill twice.
+ *   2. Per-pod retry budget. Three pods each counted 0→3 for the same entry, so
+ *      the real budget was 3 × replica count.
+ *   3. The counter lived under `kf:reaper-retries:<POD_NAME ?? hostname()>`, so
+ *      with POD_NAME unset (the default) every restart moved the hash to a new
+ *      key and reset the count — the opposite of what the docblock promised.
+ *
+ * All three are now Redis's own problem: XCLAIM's `min-idle-time` is the atomic
+ * ownership gate, and the PEL's built-in delivery counter is the retry budget.
+ * These tests model both behaviours faithfully (see `makeFakePel`) so they fail
+ * if either is dropped.
+ */
+import type { Redis } from 'ioredis';
+import type { Queue } from 'bullmq';
+import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, RUN_EVENTS_STREAM_KEY, RunEventsConsumerService } from './runEventsConsumer.service.js';
+import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
+import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import type { StepTraceFlushService } from './stepTraceFlush.service.js';
+import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+
+jest.mock('@opentelemetry/api', () => ({
+  metrics: {
+    getMeter: jest.fn().mockReturnValue({
+      createCounter: jest.fn().mockReturnValue({ add: jest.fn() }),
+      createHistogram: jest.fn().mockReturnValue({ record: jest.fn() }),
+    }),
+  },
+}));
+
+const EVENT_JSON = JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '' });
+
+interface PelEntry {
+  fields: string[] | null;
+  /** ms since this entry was last delivered or claimed. */
+  idleMs: number;
+  /** Redis's own delivery counter: 1 after the original XREADGROUP delivery. */
+  deliveryCount: number;
+  owner: string;
+  /** False once the entry has been trimmed out of the stream itself. */
+  inStream: boolean;
+}
+
+/**
+ * A minimal but FAITHFUL in-memory model of one consumer group's pending-entries
+ * list, sufficient to exercise the two Redis behaviours the reaper's correctness
+ * now rests on:
+ *
+ *   - `XCLAIM key group consumer <min-idle-time> <id>` hands the entry over ONLY
+ *     when its idle time is >= min-idle-time, and resets that idle time to 0 on
+ *     success. That reset is what makes a second, concurrent claim of the same
+ *     entry return empty — i.e. it is the atomic ownership gate.
+ *   - A successful XCLAIM (no JUSTID) increments the delivery counter that
+ *     XPENDING reports, which is what the reaper now reads as its retry budget.
+ *
+ * One `pel` map can be shared by several service instances to model several pods
+ * against one Redis.
+ */
+function makeFakePel(pel: Map<string, PelEntry>) {
+  const dlq: unknown[][] = [];
+  const redis = {
+    xgroup: jest.fn().mockResolvedValue('OK'),
+    // Stands in for XREADGROUP's BLOCK timeout. A promise that resolves on a
+    // macrotask (rather than immediately) keeps the read loop from spinning hot
+    // through microtasks while a test drives the reaper, and still lets
+    // onApplicationShutdown's `await this.readLoop` settle within a tick.
+    xreadgroup: jest.fn(() => new Promise((resolve) => setTimeout(() => resolve(null), 1))),
+    xadd: jest.fn((...args: unknown[]) => {
+      dlq.push(args);
+      return Promise.resolve('1-1');
+    }),
+    xack: jest.fn((_key: string, _group: string, id: string) => {
+      pel.delete(id);
+      return Promise.resolve(1);
+    }),
+    xrange: jest.fn((_key: string, start: string) => {
+      const e = pel.get(start);
+      return Promise.resolve(e && e.inStream && e.fields ? [[start, e.fields]] : []);
+    }),
+    xpending: jest.fn((_key: string, _group: string, _idleKw: string, idleMs: number) =>
+      Promise.resolve([...pel.entries()].filter(([, e]) => e.idleMs >= idleMs).map(([id, e]) => [id, e.owner, e.idleMs, e.deliveryCount])),
+    ),
+    xclaim: jest.fn((_key: string, _group: string, consumer: string, minIdleMs: number, ...ids: string[]) => {
+      const claimed: [string, string[] | null][] = [];
+      for (const id of ids) {
+        const e = pel.get(id);
+        if (!e || e.idleMs < minIdleMs) continue;
+        // Redis >= 7 evicts a PEL entry whose stream entry was trimmed away
+        // instead of handing back the `[id, null]` shape older servers used.
+        if (!e.inStream) {
+          pel.delete(id);
+          continue;
+        }
+        e.owner = consumer;
+        e.idleMs = 0;
+        e.deliveryCount += 1;
+        claimed.push([id, e.fields]);
+      }
+      return Promise.resolve(claimed);
+    }),
+  };
+  return { redis, dlq, advanceIdle: (ms: number) => pel.forEach((e) => (e.idleMs += ms)) };
+}
+
+function pelEntry(overrides: Partial<PelEntry> = {}): PelEntry {
+  return { fields: ['event', EVENT_JSON], idleMs: 600_000, deliveryCount: 1, owner: 'pod-a', inStream: true, ...overrides };
+}
+
+function makeService(redis: { xack: jest.Mock }, upsert: jest.Mock) {
+  const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
+  return new RunEventsConsumerService(
+    redis as unknown as Redis,
+    { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) } as unknown as FlowRunVertexResultService,
+    { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
+    { recordUsageAdmin: jest.fn(), recordConnectorUsageAdmin: jest.fn() } as unknown as TokenSvcClientService,
+    { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) } as unknown as StepTraceFlushService,
+    { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) } as unknown as DroppedLlmUsageService,
+    { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue,
+  );
+}
+
+describe('reaperSweep — ownership (F1)', () => {
+  it('claims an idle entry with XCLAIM before reprocessing it', async () => {
+    const pel = new Map([['1-0', pelEntry()]]);
+    const { redis } = makeFakePel(pel);
+    const upsert = jest.fn().mockResolvedValue(true);
+    const svc = makeService(redis, upsert);
+
+    await svc.reaperSweep();
+
+    expect(redis.xclaim).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, expect.any(String), expect.any(Number), '1-0');
+    expect(upsert).toHaveBeenCalled();
+  });
+
+  it('takes the payload straight off XCLAIM — no second XRANGE round trip', async () => {
+    const pel = new Map([['1-0', pelEntry()]]);
+    const { redis } = makeFakePel(pel);
+    const svc = makeService(redis, jest.fn().mockResolvedValue(true));
+
+    await svc.reaperSweep();
+
+    expect(redis.xrange).not.toHaveBeenCalled();
+  });
+
+  it('only ONE of two pods sweeping the same entry reprocesses it', async () => {
+    // Both pods run XPENDING against the same PEL and both see the entry; the
+    // loser's XCLAIM finds the idle time already reset to 0 by the winner, so
+    // it matches nothing and returns empty.
+    const pel = new Map([['1-0', pelEntry()]]);
+    const { redis } = makeFakePel(pel);
+    const upsertA = jest.fn().mockResolvedValue(true);
+    const upsertB = jest.fn().mockResolvedValue(true);
+    const podA = makeService(redis, upsertA);
+    const podB = makeService(redis, upsertB);
+
+    await podA.reaperSweep();
+    await podB.reaperSweep();
+
+    expect(upsertA.mock.calls.length + upsertB.mock.calls.length).toBe(1);
+  });
+
+  it('only ONE of two pods dead-letters an over-budget entry (no duplicate DLQ record)', async () => {
+    const pel = new Map([['1-0', pelEntry({ deliveryCount: 4 })]]);
+    const { redis, dlq } = makeFakePel(pel);
+    const podA = makeService(redis, jest.fn().mockRejectedValue(new Error('down')));
+    const podB = makeService(redis, jest.fn().mockRejectedValue(new Error('down')));
+
+    await podA.reaperSweep();
+    await podB.reaperSweep();
+
+    expect(dlq).toHaveLength(1);
+  });
+
+  it('skips an entry another pod claimed first without ACKing it out from under them', async () => {
+    const pel = new Map([['1-0', pelEntry({ idleMs: 0 })]]); // already claimed moments ago
+    const { redis } = makeFakePel(pel);
+    // XPENDING is mocked to report it anyway, modelling the race where the entry
+    // was idle at XPENDING time and claimed by another pod before our XCLAIM.
+    redis.xpending.mockResolvedValue([['1-0', 'pod-b', 600_000, 1]]);
+    const upsert = jest.fn();
+    const svc = makeService(redis, upsert);
+
+    await svc.reaperSweep();
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(redis.xack).not.toHaveBeenCalled();
+  });
+});
+
+describe('reaperSweep — retry budget comes from the PEL delivery counter (F1/F6)', () => {
+  it('dead-letters on the 4th sweep — 3 reaper retries, exactly as before', async () => {
+    const pel = new Map([['1-0', pelEntry()]]);
+    const { redis, dlq, advanceIdle } = makeFakePel(pel);
+    const svc = makeService(redis, jest.fn().mockRejectedValue(new Error('db down')));
+
+    for (let i = 0; i < 3; i++) {
+      await svc.reaperSweep();
+      expect(dlq).toHaveLength(0);
+      // XCLAIM reset idle to 0; the entry only becomes sweepable again after the
+      // idle threshold elapses. That IS the retry interval now.
+      advanceIdle(600_000);
+    }
+    await svc.reaperSweep();
+
+    expect(dlq).toHaveLength(1);
+    expect(redis.xadd).toHaveBeenCalledWith(RUN_EVENTS_DLQ_STREAM_KEY, '*', 'event', expect.any(String), 'origStreamId', '1-0');
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1-0');
+  });
+
+  it('keeps counting across a "pod restart" — a fresh service instance inherits the budget', async () => {
+    // The old per-pod hash was keyed on POD_NAME ?? hostname() and rebuilt from
+    // scratch here; the PEL counter lives in Redis, so the new instance sees it.
+    const pel = new Map([['1-0', pelEntry({ deliveryCount: 3 })]]);
+    const { redis, dlq } = makeFakePel(pel);
+    const restarted = makeService(redis, jest.fn().mockRejectedValue(new Error('db down')));
+
+    await restarted.reaperSweep();
+    expect(dlq).toHaveLength(0); // deliveryCount 3 is still within budget
+
+    // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- the entry is asserted present above
+    pel.get('1-0')!.idleMs = 600_000;
+    await restarted.reaperSweep();
+    expect(dlq).toHaveLength(1);
+  });
+
+  it('never writes a kf:reaper-retries hash (the per-pod counter is gone)', async () => {
+    const pel = new Map([['1-0', pelEntry()]]);
+    const { redis } = makeFakePel(pel);
+    const withHashOps = { ...redis, hset: jest.fn(), hget: jest.fn(), hdel: jest.fn(), expire: jest.fn() };
+    const svc = makeService(withHashOps, jest.fn().mockResolvedValue(true));
+
+    await svc.reaperSweep();
+
+    expect(withHashOps.hset).not.toHaveBeenCalled();
+    expect(withHashOps.hget).not.toHaveBeenCalled();
+  });
+});
+
+describe('reaperSweep — trimmed entries', () => {
+  it('releases a pending entry whose stream entry was trimmed away', async () => {
+    // Redis >= 7 evicts it from the PEL during XCLAIM, so the sweep simply stops
+    // seeing it; the assertion is that we neither reprocess nor dead-letter it.
+    const pel = new Map([['1-0', pelEntry({ inStream: false })]]);
+    const { redis, dlq } = makeFakePel(pel);
+    const upsert = jest.fn();
+    const svc = makeService(redis, upsert);
+
+    await svc.reaperSweep();
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(dlq).toHaveLength(0);
+    expect(pel.has('1-0')).toBe(false);
+  });
+
+  it('ACKs a claimed entry that came back with a null payload (Redis < 7 shape)', async () => {
+    const pel = new Map([['1-0', pelEntry()]]);
+    const { redis } = makeFakePel(pel);
+    redis.xclaim.mockResolvedValue([['1-0', null]]);
+    const upsert = jest.fn();
+    const svc = makeService(redis, upsert);
+
+    await svc.reaperSweep();
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1-0');
+  });
+});
+
+describe('reaper scheduling — no overlapping sweeps (F5)', () => {
+  const realSetInterval = global.setInterval;
+
+  afterEach(() => {
+    global.setInterval = realSetInterval;
+    jest.restoreAllMocks();
+  });
+
+  /** Captures the interval callback so a tick can be fired synchronously. */
+  function captureTick(): { fire: () => void } {
+    let cb: (() => void) | undefined;
+    global.setInterval = ((fn: () => void) => {
+      cb = fn;
+      return { unref: jest.fn() } as unknown as NodeJS.Timeout;
+    }) as unknown as typeof setInterval;
+    return {
+      fire: () => cb?.(),
+    };
+  }
+
+  it('skips a tick while the previous sweep is still in flight', async () => {
+    const pel = new Map([['1-0', pelEntry()]]);
+    const { redis } = makeFakePel(pel);
+    let releaseSweep: (() => void) | undefined;
+    redis.xpending.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseSweep = () => resolve([]);
+        }),
+    );
+    const svc = makeService(redis, jest.fn());
+    const ticker = captureTick();
+
+    await svc.onModuleInit();
+    ticker.fire();
+    ticker.fire();
+    ticker.fire();
+    await Promise.resolve();
+
+    // Three ticks, one sweep — the latch held for the two that arrived while the
+    // first was still blocked on Redis.
+    expect(redis.xpending).toHaveBeenCalledTimes(1);
+
+    releaseSweep?.();
+    await svc.onApplicationShutdown();
+  });
+
+  it('runs the next tick once the in-flight sweep has settled', async () => {
+    const pel = new Map<string, PelEntry>();
+    const { redis } = makeFakePel(pel);
+    const svc = makeService(redis, jest.fn());
+    const ticker = captureTick();
+
+    await svc.onModuleInit();
+    ticker.fire();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    ticker.fire();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    expect(redis.xpending).toHaveBeenCalledTimes(2);
+    await svc.onApplicationShutdown();
+  });
+
+  it('releases the latch when a sweep throws, so the next tick still runs', async () => {
+    const pel = new Map<string, PelEntry>();
+    const { redis } = makeFakePel(pel);
+    redis.xpending.mockRejectedValueOnce(new Error('redis down')).mockResolvedValue([]);
+    const svc = makeService(redis, jest.fn());
+    const ticker = captureTick();
+
+    await svc.onModuleInit();
+    ticker.fire();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    ticker.fire();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+
+    expect(redis.xpending).toHaveBeenCalledTimes(2);
+    await svc.onApplicationShutdown();
+  });
+
+  it('shutdown awaits the in-flight sweep instead of abandoning it', async () => {
+    const pel = new Map<string, PelEntry>();
+    const { redis } = makeFakePel(pel);
+    let releaseSweep: (() => void) | undefined;
+    let sweepSettled = false;
+    redis.xpending.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseSweep = () => {
+            sweepSettled = true;
+            resolve([]);
+          };
+        }),
+    );
+    const svc = makeService(redis, jest.fn());
+    const ticker = captureTick();
+
+    await svc.onModuleInit();
+    ticker.fire();
+    await Promise.resolve();
+
+    const shutdown = svc.onApplicationShutdown();
+    releaseSweep?.();
+    await shutdown;
+
+    expect(sweepSettled).toBe(true);
+  });
+
+  it('a sweep already past its first entry stops claiming more once shutdown begins', async () => {
+    const pel = new Map([
+      ['1-0', pelEntry()],
+      ['2-0', pelEntry()],
+    ]);
+    const { redis } = makeFakePel(pel);
+    let svc!: RunEventsConsumerService;
+    // Shutdown lands while the FIRST entry is still being processed; the second
+    // entry must never be claimed.
+    const upsert = jest.fn().mockImplementationOnce(async () => {
+      await svc.onApplicationShutdown();
+      return true;
+    });
+    svc = makeService(redis, upsert);
+    captureTick();
+    await svc.onModuleInit();
+
+    await svc.reaperSweep();
+
+    expect(redis.xclaim).toHaveBeenCalledTimes(1);
+  });
+});

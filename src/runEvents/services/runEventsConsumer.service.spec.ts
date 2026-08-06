@@ -25,12 +25,9 @@ function makeRedis(
     xreadgroup: jest.Mock;
     xack: jest.Mock;
     xpending: jest.Mock;
+    xclaim: jest.Mock;
     xrange: jest.Mock;
     xadd: jest.Mock;
-    hget: jest.Mock;
-    hset: jest.Mock;
-    hdel: jest.Mock;
-    expire: jest.Mock;
   }> = {},
 ) {
   return {
@@ -38,14 +35,11 @@ function makeRedis(
     xreadgroup: overrides.xreadgroup ?? jest.fn().mockResolvedValue(null),
     xack: overrides.xack ?? jest.fn().mockResolvedValue(1),
     xpending: overrides.xpending ?? jest.fn().mockResolvedValue([]),
+    // Claims nothing by default — the reaper must claim an entry before it may
+    // reprocess or dead-letter it.
+    xclaim: overrides.xclaim ?? jest.fn().mockResolvedValue([]),
     xrange: overrides.xrange ?? jest.fn().mockResolvedValue([]),
     xadd: overrides.xadd ?? jest.fn().mockResolvedValue('1-0'),
-    // Reaper retry-count hash — null means no prior retries recorded.
-    hget: overrides.hget ?? jest.fn().mockResolvedValue(null),
-    hset: overrides.hset ?? jest.fn().mockResolvedValue(1),
-    hdel: overrides.hdel ?? jest.fn().mockResolvedValue(1),
-    // Rolling TTL on the reaper-retries hash — always succeeds in tests.
-    expire: overrides.expire ?? jest.fn().mockResolvedValue(1),
   };
 }
 
@@ -388,73 +382,59 @@ describe('RunEventsConsumerService.resolveConnectorUsage', () => {
 });
 
 describe('RunEventsConsumerService.reaperSweep', () => {
+  // Ownership, the delivery-count retry budget, and sweep-overlap live in
+  // runEventsConsumer.reaper.spec.ts, which models the PEL's XCLAIM semantics.
+  const REAPER_ENTRY = ['event', JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '' })];
+
   it('no-ops when there are no pending entries', async () => {
     const redis = makeRedis();
     const svc = makeService(redis, { upsertFromEvent: jest.fn() });
     await svc.reaperSweep();
-    expect(redis.xrange).not.toHaveBeenCalled();
+    expect(redis.xclaim).not.toHaveBeenCalled();
   });
 
-  it('re-fetches pending entries via XRANGE and retries the upsert', async () => {
+  it('claims each idle entry and retries the upsert with the claimed payload', async () => {
     const redis = makeRedis({
       xpending: jest.fn().mockResolvedValue([['1-0', 'consumer', 600_000, 1]]),
-      xrange: jest.fn().mockResolvedValue([['1-0', ['event', JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '' })]]]),
+      xclaim: jest.fn().mockResolvedValue([['1-0', REAPER_ENTRY]]),
     });
     const upsert = jest.fn().mockResolvedValue(true);
     const svc = makeService(redis, { upsertFromEvent: upsert });
 
     await svc.reaperSweep();
 
-    expect(redis.xrange).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '1-0', '1-0');
+    expect(redis.xclaim).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, expect.any(String), expect.any(Number), '1-0');
     expect(upsert).toHaveBeenCalled();
     expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1-0');
   });
 
-  it('dead-letters an entry after MAX_REAPER_RETRIES (3) failed sweeps', async () => {
-    // Stateful counter mock: hget returns the value last written by hset, so
-    // the reaper's persisted-retry-count logic can be exercised without a real
-    // Redis instance.
-    const store = new Map<string, string>();
-    const hget = jest.fn((_key: string, field: string) => Promise.resolve(store.get(field) ?? null));
-    const hset = jest.fn((_key: string, field: string, val: string) => {
-      store.set(field, val);
-      return Promise.resolve(1);
-    });
-    const hdel = jest.fn((_key: string, field: string) => {
-      store.delete(field);
-      return Promise.resolve(1);
-    });
+  it('dead-letters an entry whose PEL delivery count is past MAX_REAPER_RETRIES (3)', async () => {
+    // deliveryCount 4 = the original XREADGROUP delivery plus three reaper claims.
     const redis = makeRedis({
-      xpending: jest.fn().mockResolvedValue([['1-0', 'consumer', 600_000, 1]]),
-      xrange: jest.fn().mockResolvedValue([['1-0', ['event', JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '' })]]]),
-      hget,
-      hset,
-      hdel,
+      xpending: jest.fn().mockResolvedValue([['1-0', 'consumer', 600_000, 4]]),
+      xclaim: jest.fn().mockResolvedValue([['1-0', REAPER_ENTRY]]),
     });
     const upsert = jest.fn().mockRejectedValue(new Error('still down'));
     const svc = makeService(redis, { upsertFromEvent: upsert });
 
-    // 3 sweeps with the upsert failing; 4th should dead-letter.
-    await svc.reaperSweep();
-    await svc.reaperSweep();
-    await svc.reaperSweep();
-    redis.xack.mockClear();
     await svc.reaperSweep();
 
-    // Dead-letter writes to the DLQ stream and ACKs the original.
+    // Dead-letter writes to the DLQ stream and ACKs the original — and does NOT
+    // re-attempt the upsert on the way past.
+    expect(upsert).not.toHaveBeenCalled();
     expect(redis.xadd).toHaveBeenCalledWith(RUN_EVENTS_DLQ_STREAM_KEY, '*', 'event', expect.any(String), 'origStreamId', '1-0');
     expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1-0');
   });
 
-  it('ACKs entries that have been pruned away (XRANGE returns empty)', async () => {
+  it('leaves an entry alone when the claim is lost to another consumer', async () => {
     const redis = makeRedis({
       xpending: jest.fn().mockResolvedValue([['1-0', 'consumer', 600_000, 1]]),
-      xrange: jest.fn().mockResolvedValue([]),
+      xclaim: jest.fn().mockResolvedValue([]),
     });
     const upsert = jest.fn();
     const svc = makeService(redis, { upsertFromEvent: upsert });
     await svc.reaperSweep();
     expect(upsert).not.toHaveBeenCalled();
-    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '1-0');
+    expect(redis.xack).not.toHaveBeenCalled();
   });
 });

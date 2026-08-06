@@ -73,6 +73,35 @@ export function xpendingIdle(redis: Redis, key: string, group: string, idleMs: n
 }
 
 /**
+ * A claimed entry. The payload is `null` on Redis < 7 when the stream entry
+ * behind a still-pending id has been trimmed away; Redis >= 7 instead evicts
+ * such an id from the PEL and omits it from the reply entirely.
+ */
+export type ClaimedEntry = [string, string[] | null];
+
+/**
+ * XCLAIM <key> <group> <consumer> <min-idle-time> <id> [<id> ...]
+ *
+ * Transfers ownership of the listed pending entries to `consumer` and returns
+ * them in XRANGE's `[id, fields]` shape — so a caller that claims an entry does
+ * NOT need a follow-up XRANGE to read its payload.
+ *
+ * `minIdleMs` is the whole point: Redis only hands over an entry that has been
+ * idle at least that long, and a successful claim RESETS that idle time to 0.
+ * Two consumers racing for the same entry therefore cannot both win — the
+ * loser's claim matches nothing and it gets back an empty array. This is the
+ * ownership gate `runEventsConsumer.reaperSweep` relies on to be a single
+ * writer for reprocessing and for dead-lettering.
+ *
+ * Called WITHOUT `JUSTID`, which is also load-bearing: only the full form
+ * increments the per-entry delivery counter that XPENDING reports, and that
+ * counter is the reaper's retry budget.
+ */
+export function xclaim(redis: Redis, key: string, group: string, consumer: string, minIdleMs: number, ...ids: string[]): Promise<ClaimedEntry[]> {
+  return redis.xclaim(key, group, consumer, minIdleMs, ...ids) as Promise<ClaimedEntry[]>;
+}
+
+/**
  * XDEL <key> <id> [<id> ...]
  * Returns the number of entries removed.
  */

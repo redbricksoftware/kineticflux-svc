@@ -22,7 +22,7 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
-import { xreadgroup, xpendingIdle, xrange, xack } from './redisStreamHelpers.js';
+import { xreadgroup, xpendingIdle, xclaim, xack } from './redisStreamHelpers.js';
 
 // Re-exported from the leaf constants module (see runEvents.constants.ts for
 // why) so existing importers of these names from this file keep working.
@@ -30,9 +30,36 @@ export { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM
 
 const READ_BLOCK_MS = 5_000;
 const READ_BATCH_SIZE = 100;
-const REAPER_INTERVAL_MS = 60_000;
-const PENDING_IDLE_THRESHOLD_MS = 5 * 60 * 1_000; // 5 minutes
-const MAX_REAPER_RETRIES = 3;
+
+/** How often a reaper sweep is SCHEDULED. Overlapping ticks are dropped (see `startReaperSweep`). */
+const REAPER_INTERVAL_MS = requirePosIntEnv('RUN_EVENTS_REAPER_INTERVAL_MS', process.env.RUN_EVENTS_REAPER_INTERVAL_MS, 60_000);
+
+/**
+ * How long an entry must sit un-ACKed before the reaper treats its consumer as
+ * dead and claims it.
+ *
+ * This is now also the RETRY INTERVAL, which it was not before: XCLAIM resets an
+ * entry's idle clock, so a claimed-and-failed entry is not sweepable again for
+ * another full threshold. Previously nothing claimed, the idle clock never
+ * reset, and the entry was re-attempted on every 60s tick — which burned all
+ * three retries inside three minutes and dead-lettered the whole in-flight
+ * backlog during a Postgres blip barely longer than that. Spacing retries by
+ * the idle threshold instead gives a transient outage ~15 minutes to clear.
+ */
+const PENDING_IDLE_THRESHOLD_MS = requirePosIntEnv('RUN_EVENTS_REAPER_IDLE_THRESHOLD_MS', process.env.RUN_EVENTS_REAPER_IDLE_THRESHOLD_MS, 5 * 60 * 1_000);
+
+/** Entries examined per sweep. */
+const REAPER_BATCH_SIZE = requirePosIntEnv('RUN_EVENTS_REAPER_BATCH_SIZE', process.env.RUN_EVENTS_REAPER_BATCH_SIZE, 100);
+
+/**
+ * How many times the reaper may re-attempt one entry before dead-lettering it.
+ *
+ * Compared against the PEL's own delivery counter, which starts at 1 for the
+ * original XREADGROUP delivery and is incremented by each of our claims — so
+ * `deliveryCount > MAX_REAPER_RETRIES` first holds on the sweep that follows the
+ * 3rd reaper attempt.
+ */
+const MAX_REAPER_RETRIES = requirePosIntEnv('RUN_EVENTS_REAPER_MAX_RETRIES', process.env.RUN_EVENTS_REAPER_MAX_RETRIES, 3);
 
 /**
  * BUG-QA-5: how long ONE stream entry may take before it is logged as slow.
@@ -64,22 +91,24 @@ type EntryOutcome = 'ok' | 'dropped' | 'failed';
  *
  * Multi-replica safe: each pod gets a unique consumer name, Redis
  * round-robins entries. The eventSeq guard in the upsert handles cross-pod
- * out-of-order delivery for the same (flowRunId, vertexId).
+ * out-of-order delivery for the same (flowRunId, vertexId), and the reaper
+ * XCLAIMs an entry before touching it so retries stay single-owner too
+ * (see `reaperSweep`).
  */
 @Injectable()
 export class RunEventsConsumerService implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(RunEventsConsumerService.name);
   private readonly consumerName: string;
   private running = false;
+  private shuttingDown = false;
   private readLoop: Promise<void> | null = null;
   private reaperTimer: NodeJS.Timeout | null = null;
   /**
-   * Per-entry retry counter for the reaper sweep.
-   * Persisted in a Redis hash (key: `kf:reaper-retries:<consumer>`) so retries
-   * survive a pod restart. An in-memory fallback is used only for the current
-   * request cycle before Redis can be read.
+   * The sweep currently in flight, or null. One sweep at a time: a tick that
+   * arrives while this is set is dropped rather than queued (see
+   * `startReaperSweep`), and shutdown awaits it.
    */
-  private reaperRetriesKey!: string;
+  private sweeping: Promise<void> | null = null;
   private readonly meteringEventsCounter: Counter;
   private readonly meteringFailuresCounter: Counter;
 
@@ -92,8 +121,11 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     private readonly droppedUsage: DroppedLlmUsageService,
     @InjectQueue('usage-retry') private readonly usageRetryQueue: Queue,
   ) {
+    // Identifies this replica inside the consumer group. It no longer keys any
+    // durable state — the reaper's retry budget lives on the group's own pending
+    // list — so a rename (or an unset POD_NAME across a restart) costs nothing
+    // beyond the entries this consumer still owned, which the next sweep claims.
     this.consumerName = process.env.POD_NAME ?? hostname();
-    this.reaperRetriesKey = `kf:reaper-retries:${this.consumerName}`;
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
     this.meteringEventsCounter = meter.createCounter('kf_metering_events_total', { description: 'Total metering events processed' });
     this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
@@ -113,17 +145,47 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     this.readLoop = this.runReadLoop().catch((err) => {
       this.logger.error(`read loop crashed: ${(err as Error).message}`);
     });
-    this.reaperTimer = setInterval(() => {
-      void this.reaperSweep().catch((err) => this.logger.warn(`reaper sweep failed: ${(err as Error).message}`));
-    }, REAPER_INTERVAL_MS);
+    this.reaperTimer = setInterval(() => this.startReaperSweep(), REAPER_INTERVAL_MS);
     // Don't keep the event loop alive for the cron — process should exit
     // cleanly on SIGTERM regardless of timer state.
     this.reaperTimer.unref?.();
     this.logger.log(`runEventsConsumer started — consumer=${this.consumerName}`);
   }
 
+  /**
+   * Start one sweep, at most one at a time.
+   *
+   * A sweep is not bounded by the tick interval: it re-runs `processEntry` for
+   * every claimed entry, and during the DB incident that produced the backlog
+   * each of those can sit on the upsert statement timeout. A 100-entry sweep can
+   * therefore outlive several 60s ticks, and the previous fire-and-forget
+   * `void this.reaperSweep()` piled those ticks up — concurrent sweeps inside a
+   * SINGLE pod, competing for the same entries and multiplying the load on the
+   * database that was already the reason they were slow.
+   *
+   * Dropping an overlapping tick loses nothing: the sweep already in flight is
+   * working the same pending list, and anything it does not reach is still
+   * pending on the next tick.
+   */
+  private startReaperSweep(): void {
+    if (this.sweeping) {
+      this.logger.warn(`reaper sweep still in flight after ${REAPER_INTERVAL_MS}ms — skipping this tick`);
+      return;
+    }
+    const sweep = this.reaperSweep()
+      .catch((err) => this.logger.warn(`reaper sweep failed: ${(err as Error).message}`))
+      .finally(() => {
+        // Guard against clearing a LATER sweep's handle if this one settled late.
+        if (this.sweeping === sweep) this.sweeping = null;
+      });
+    this.sweeping = sweep;
+  }
+
   async onApplicationShutdown(): Promise<void> {
     this.running = false;
+    // Read by the sweep loop between entries so an in-flight sweep stops
+    // claiming new work instead of being abandoned mid-batch.
+    this.shuttingDown = true;
     if (this.reaperTimer) {
       clearInterval(this.reaperTimer);
       this.reaperTimer = null;
@@ -131,6 +193,12 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     if (this.readLoop) {
       await this.readLoop.catch(() => {});
       this.readLoop = null;
+    }
+    if (this.sweeping) {
+      // The entry it is on now finishes (it either ACKs or stays pending for a
+      // successor to claim); awaiting keeps that decision from racing process exit.
+      await this.sweeping.catch(() => {});
+      this.sweeping = null;
     }
   }
 
@@ -302,9 +370,6 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
         await this.ack(id);
         outcome = 'ok';
-        // Clear persisted retry count on success so a future idle entry for
-        // the same id starts from zero.
-        await this.redis.hdel(this.reaperRetriesKey, id).catch(() => undefined);
       } catch (err) {
         outcome = 'failed';
         const e = err as Error;
@@ -347,45 +412,63 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   }
 
   /**
-   * Reaper sweep: re-attempt any entry pending > PENDING_IDLE_THRESHOLD_MS.
-   * After MAX_REAPER_RETRIES failures, dead-letter to a separate stream and
-   * ACK to release the pending entry.
+   * Reaper sweep: re-attempt any entry pending > PENDING_IDLE_THRESHOLD_MS, and
+   * dead-letter one that has exhausted its retry budget.
    *
-   * Retry counts are persisted in a Redis hash (`kf:reaper-retries:<consumer>`)
-   * so a pod restart does not reset the counter and entries eventually
-   * dead-letter even under a crash-loop scenario.
+   * EVERY entry is CLAIMED before it is touched. `XCLAIM`'s `min-idle-time` is
+   * the atomic gate that makes this pod the single owner of the entry for this
+   * sweep: the claim resets the entry's idle clock, so a second pod racing for
+   * the same id matches nothing and gets back an empty reply. Nothing else here
+   * — not the reprocess, not the dead-letter write — happens without a
+   * successful claim.
+   *
+   * The previous implementation claimed nothing. It swept the GROUP-wide pending
+   * list, so all N replicas reprocessed every idle entry concurrently (the
+   * production trigger for the duplicate vertex rows and double-counted run cost
+   * documented in `flowRunVertexResult.service.ts`'s SVC-BUG-032/039 block), and
+   * two pods crossing the retry ceiling in the same window BOTH wrote the entry
+   * to the DLQ — duplicate dead-letter records that a later replay bills twice.
+   *
+   * The retry budget is the pending list's OWN delivery counter, reported by
+   * XPENDING and incremented by each of our claims. It is group state living in
+   * Redis, so it is shared by every replica (the old per-pod hash gave a real
+   * budget of `MAX_REAPER_RETRIES × replica count`) and it survives a restart
+   * for real (the old hash was keyed on `POD_NAME ?? hostname()`, so with
+   * POD_NAME unset — the default — every restart started a fresh key at zero,
+   * exactly the opposite of what its docblock claimed). A Redis outage can no
+   * longer silently reset the count either: there is no separate read to fail
+   * open on, because the counter arrives with the entry.
+   *
+   * Leftover `kf:reaper-retries:*` hashes from before this change carry a 7-day
+   * TTL and expire on their own; nothing reads them.
    */
   async reaperSweep(): Promise<void> {
-    const pending = await xpendingIdle(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, PENDING_IDLE_THRESHOLD_MS, '-', '+', 100);
+    const pending = await xpendingIdle(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, PENDING_IDLE_THRESHOLD_MS, '-', '+', REAPER_BATCH_SIZE);
     if (!pending || pending.length === 0) return;
 
-    for (const entry of pending) {
-      const id = entry[0];
+    for (const [id, , , deliveryCount] of pending) {
+      if (this.shuttingDown) return;
 
-      // Load persisted retry count from Redis, increment, and persist back.
-      const rawCount = await this.redis.hget(this.reaperRetriesKey, id).catch(() => null);
-      const retries = (rawCount !== null ? parseInt(rawCount, 10) : 0) + 1;
-
-      if (retries > MAX_REAPER_RETRIES) {
-        await this.deadLetter(id);
-        // Remove the persisted count for the dead-lettered entry.
-        await this.redis.hdel(this.reaperRetriesKey, id).catch(() => undefined);
+      const claimed = await xclaim(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, PENDING_IDLE_THRESHOLD_MS, id);
+      if (claimed.length === 0) {
+        // Either another pod claimed it between our XPENDING and our XCLAIM, or
+        // (Redis >= 7) the stream entry behind it was trimmed away and Redis
+        // dropped it from the pending list for us. Both mean "not ours".
         continue;
       }
-      await this.redis.hset(this.reaperRetriesKey, id, String(retries)).catch(() => undefined);
-      // Rolling 7-day TTL so the hash is auto-reaped after a pod rename or
-      // consumer churn — prevents orphaned hashes from accumulating indefinitely.
-      await this.redis.expire(this.reaperRetriesKey, 7 * 24 * 3600).catch(() => undefined);
-
-      // Re-read the entry payload (XPENDING doesn't return fields).
-      const got = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, id, id);
-      if (!got || got.length === 0) {
-        // Entry is gone (pruned by MAXLEN). ACK to release pending.
+      const fields = claimed[0][1];
+      if (fields === null) {
+        // Redis < 7 hands back a null payload for a pending id whose stream
+        // entry was trimmed by MAXLEN. Nothing to reprocess — ACK to release it.
         await this.ack(id);
-        await this.redis.hdel(this.reaperRetriesKey, id).catch(() => undefined);
         continue;
       }
-      await this.processEntry(id, got[0][1]);
+
+      if (deliveryCount > MAX_REAPER_RETRIES) {
+        await this.deadLetter(id, fields);
+        continue;
+      }
+      await this.processEntry(id, fields);
     }
   }
 
@@ -570,13 +653,17 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     }
   }
 
-  private async deadLetter(id: string): Promise<void> {
+  /**
+   * Write one exhausted entry to the DLQ and ACK it away.
+   *
+   * `fields` comes from the caller's successful XCLAIM rather than a fresh
+   * XRANGE: the claim is what proves we are the only pod dead-lettering this
+   * entry, so re-reading the payload separately would just add a round trip and
+   * a window in which the entry could be trimmed between the two calls.
+   */
+  private async deadLetter(id: string, fields: string[]): Promise<void> {
     try {
-      const got = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, id, id);
-      if (got && got.length > 0) {
-        const fields = got[0][1];
-        await this.redis.xadd(RUN_EVENTS_DLQ_STREAM_KEY, '*', ...fields, 'origStreamId', id);
-      }
+      await this.redis.xadd(RUN_EVENTS_DLQ_STREAM_KEY, '*', ...fields, 'origStreamId', id);
       await this.ack(id);
       this.logger.error(`dead-lettered entry ${id} after ${MAX_REAPER_RETRIES} retries`);
     } catch (err) {
