@@ -1,4 +1,4 @@
-import { BadGatewayException, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
 import { type FindManyOptions, type Relation } from 'typeorm';
@@ -147,8 +147,15 @@ describe('RunArtifactService', () => {
       };
     }
 
+    // The re-read fixtures below MUST carry the same (vertexId, checksum,
+    // filename) as the DTOs that produced them — the service correlates the
+    // re-read rows back to the insert set by that dedup key to decide what it
+    // may emit for (F3). A fixture whose keys don't line up silently tests
+    // nothing.
+    const savedForDto = (o: Partial<RunArtifact> = {}): RunArtifact => makeArtifact({ vertexId: 'v1', checksum: 'abc', filename: 'out.csv', ...o });
+
     it('saves new rows and emits artifact.created per row', async () => {
-      const saved = [makeArtifact()];
+      const saved = [savedForDto()];
       // First find() = existence check (no existing rows); second find() = re-read stable PKs.
       writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce(saved);
       writeRepo.save.mockResolvedValue(saved);
@@ -174,7 +181,7 @@ describe('RunArtifactService', () => {
     });
 
     it('emits artifact.created once per row in batch', async () => {
-      const saved = [makeArtifact({ runArtifactId: 'id1' }), makeArtifact({ runArtifactId: 'id2' })];
+      const saved = [savedForDto({ runArtifactId: 'id1' }), savedForDto({ runArtifactId: 'id2', vertexId: 'v2', checksum: 'def' })];
       writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce(saved);
       writeRepo.save.mockResolvedValue(saved);
 
@@ -182,7 +189,7 @@ describe('RunArtifactService', () => {
       expect(events.emit).toHaveBeenCalledTimes(2);
     });
 
-    it('skips already-existing rows (PATTERN-IDEMPOTENT — runner retry dedup)', async () => {
+    it('skips already-existing rows AND does not re-emit for them (PATTERN-IDEMPOTENT — runner retry dedup, F3)', async () => {
       // makeDto() uses vertexId='v1', checksum='abc', filename='out.csv' — match exactly.
       const existing = makeArtifact({ vertexId: 'v1', checksum: 'abc', filename: 'out.csv' });
       // First find() = existence check returns the existing row
@@ -192,17 +199,77 @@ describe('RunArtifactService', () => {
 
       // save() must NOT be called for the duplicate artifact row
       expect(writeRepo.save).not.toHaveBeenCalled();
-      // Event still fires because the re-read find() returns the existing row
+      // F3: emit-on-mutation. Nothing was inserted, so nothing may be emitted —
+      // a runner retry must not replay artifact.created to every consumer.
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('emits only for the genuinely-new rows in a partially-deduped batch (F3)', async () => {
+      const existingArtifact = makeArtifact({ runArtifactId: 'id-existing', vertexId: 'v1', checksum: 'abc', filename: 'out.csv' });
+      const insertedArtifact = makeArtifact({ runArtifactId: 'id-new', vertexId: 'v2', checksum: 'def', filename: 'new.csv' });
+      writeRepo.find
+        .mockResolvedValueOnce([existingArtifact]) // existence check
+        .mockResolvedValueOnce([existingArtifact, insertedArtifact]); // re-read returns both
+      writeRepo.save.mockResolvedValue([insertedArtifact]);
+
+      await service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto({ vertexId: 'v2', checksum: 'def', filename: 'new.csv' })]);
+
       expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('artifact.created', expect.objectContaining({ runArtifactId: 'id-new' }));
+      expect(events.emit).not.toHaveBeenCalledWith('artifact.created', expect.objectContaining({ runArtifactId: 'id-existing' }));
+    });
+
+    // -----------------------------------------------------------------------
+    // F4 — vertexId='run' is reserved by spec §7.3 for svc-side run-scoped
+    // artifacts (createInternal's step-trace sentinel). Accepting it from the
+    // runner/agent ingress path bypassed dedup entirely AND let a caller
+    // permanently suppress the real step-trace flush.
+    // -----------------------------------------------------------------------
+
+    it("rejects a batch containing the reserved vertexId='run' sentinel (F4)", async () => {
+      await expect(service.createBatch(ORG_A, RUN_ID, [makeDto({ vertexId: 'run' })])).rejects.toBeInstanceOf(BadRequestException);
+      expect(writeRepo.save).not.toHaveBeenCalled();
+      expect(writeRepo.find).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it("rejects the whole batch when only ONE record carries vertexId='run' (F4)", async () => {
+      await expect(service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto({ vertexId: 'run', checksum: 'zzz' })])).rejects.toBeInstanceOf(BadRequestException);
+      // Fails BEFORE any write — the legitimate sibling row is not half-applied.
+      expect(writeRepo.save).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it("rejects a forged step-trace sentinel that would suppress the real flush (F4 — the suppression scenario)", async () => {
+      // A caller-supplied vertexId='run' row with metadata {kind:'step-trace'}
+      // makes existsStepTrace() return true forever, so StepTraceFlushService
+      // permanently skips writing the genuine trace for this run.
+      const forged = makeDto({
+        vertexId: 'run',
+        metadata: { kind: 'step-trace' } as unknown as CreateRunArtifactDTO['metadata'],
+      });
+
+      await expect(service.createBatch(ORG_A, RUN_ID, [forged])).rejects.toBeInstanceOf(BadRequestException);
+      expect(writeRepo.save).not.toHaveBeenCalled();
+    });
+
+    it("negative control: a vertexId that merely CONTAINS 'run' is still accepted (F4)", async () => {
+      const saved = [makeArtifact({ vertexId: 'run-summary' })];
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce(saved);
+      writeRepo.save.mockResolvedValue(saved);
+
+      await expect(service.createBatch(ORG_A, RUN_ID, [makeDto({ vertexId: 'run-summary' })])).resolves.toBe(saved);
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
     });
 
     it('inserts genuinely new rows when some are duplicates', async () => {
-      const existingArtifact = makeArtifact({ vertexId: 'v1', checksum: 'abc', filename: 'out.csv' });
+      const existingArtifact = savedForDto();
+      const newArtifact = savedForDto({ runArtifactId: 'id2', vertexId: 'v2', checksum: 'def', filename: 'new.csv' });
       // Existence check: v1/abc/out.csv already exists; v2/def/new.csv does not
       writeRepo.find
         .mockResolvedValueOnce([existingArtifact]) // existence check
-        .mockResolvedValueOnce([existingArtifact, makeArtifact({ runArtifactId: 'id2', vertexId: 'v2' })]); // re-read
-      writeRepo.save.mockResolvedValue([makeArtifact({ runArtifactId: 'id2', vertexId: 'v2' })]);
+        .mockResolvedValueOnce([existingArtifact, newArtifact]); // re-read
+      writeRepo.save.mockResolvedValue([newArtifact]);
 
       const dtos = [makeDto(), makeDto({ vertexId: 'v2', checksum: 'def', filename: 'new.csv' })];
       await service.createBatch(ORG_A, RUN_ID, dtos);

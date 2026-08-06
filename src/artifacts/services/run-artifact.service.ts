@@ -1,4 +1,4 @@
-import { BadGatewayException, Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThan, MoreThan, Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
@@ -9,7 +9,7 @@ import type { ArtifactSubstitutionDTO } from '@kineticflux/shared-dto/run-artifa
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService, type S3CredsCache } from './signed-url.service.js';
-import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
+import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
 
 const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
@@ -29,6 +29,16 @@ const MAX_LIST_FOR_RUN = 200;
 // consecutive all-fail batches turns that into a fast, loud no-op; the next
 // scheduled sweep retries (and succeeds once the creds are fixed).
 const MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES = 3;
+
+/**
+ * The application-layer idempotency key for a batch-created artifact row —
+ * `ix_run_artifact_dedupe` covers exactly these columns. Used both to filter
+ * already-present rows out of the insert set and to decide which of the
+ * re-read rows this call actually created (and may therefore emit for).
+ */
+function dedupeKey(r: Pick<RunArtifact, 'flowRunId' | 'vertexId' | 'checksum' | 'filename'> | Partial<RunArtifact>): string {
+  return `${r.flowRunId as string}|${r.vertexId as string}|${r.checksum as string}|${r.filename as string}`;
+}
 
 /**
  * Core service for RunArtifact CRUD + sweep.
@@ -74,6 +84,25 @@ export class RunArtifactService {
    * to forge artifact rows attributed to a different run.
    */
   async createBatch(orgId: string, flowRunId: string, records: CreateRunArtifactDTO[]): Promise<RunArtifact[]> {
+    // F4: `vertexId` is validated at the SERVICE boundary, not on the DTO, so
+    // both ingress paths (the internal runner controller and
+    // AgentRuntimeService.batchCreateArtifacts) are covered by one check.
+    //
+    // RUN_SENTINEL_VERTEX_ID is reserved for run-scoped artifacts written by
+    // svc itself via createInternal (spec §7.3). Accepting it here was doubly
+    // broken:
+    //   1. Sentinel rows skipped the dedup check entirely and were
+    //      unconditionally re-saved, so every runner retry of a batch inserted
+    //      duplicate rows.
+    //   2. A caller-supplied sentinel row carrying metadata {kind:'step-trace'}
+    //      makes existsStepTrace() return true for the run forever, so
+    //      StepTraceFlushService permanently skips the REAL step-trace flush —
+    //      a caller could suppress its own run's audit trail.
+    // No legitimate runner or agent payload uses it, so reject the batch.
+    if (records.some((r) => r.vertexId === RUN_SENTINEL_VERTEX_ID)) {
+      throw new BadRequestException(`vertexId '${RUN_SENTINEL_VERTEX_ID}' is reserved for platform-generated run-scoped artifacts and cannot be supplied by a caller`);
+    }
+
     const now = new Date();
     const rows: Partial<RunArtifact>[] = records.map((dto) => {
       // Enforce metadata 8 KB cap. When over the cap, store an explicit
@@ -154,16 +183,15 @@ export class RunArtifactService {
     //       because the runner's sequential retry pattern makes the race extremely unlikely and
     //       the artifact query already de-dupes on read. This comment tracks the gap for
     //       revisit when we introduce the partition-aware unique index migration.
+    //       (createInternal, whose caller has a genuinely concurrent replay path,
+    //       DOES take that advisory lock — see below.)
     //
-    // Rows with vertexId='run' (step-trace sentinel) are always re-saved —
-    // their idempotency is handled by existsStepTrace in StepTraceFlushService.
-    const sentinelRows = rows.filter((r) => r.vertexId === 'run');
-    const artifactRows = rows.filter((r) => r.vertexId !== 'run');
-
-    let newArtifactRows = artifactRows;
-    if (artifactRows.length > 0) {
+    // The old vertexId='run' bypass is gone: those rows are rejected outright
+    // at the top of this method (F4), so every row here goes through dedup.
+    let newRows = rows;
+    if (rows.length > 0) {
       const existing = await this.artifactWrite.find({
-        where: artifactRows.map((r) => ({
+        where: rows.map((r) => ({
           flowRunId: r.flowRunId as string,
           vertexId: r.vertexId as string,
           checksum: r.checksum as string,
@@ -172,15 +200,12 @@ export class RunArtifactService {
         })),
         select: { flowRunId: true, vertexId: true, checksum: true, filename: true },
       });
-      const existingKeys = new Set(existing.map((e) => `${e.flowRunId}|${e.vertexId}|${e.checksum}|${e.filename}`));
-      newArtifactRows = artifactRows.filter((r) => !existingKeys.has(`${r.flowRunId as string}|${r.vertexId as string}|${r.checksum as string}|${r.filename as string}`));
+      const existingKeys = new Set(existing.map(dedupeKey));
+      newRows = rows.filter((r) => !existingKeys.has(dedupeKey(r)));
     }
 
-    if (newArtifactRows.length > 0) {
-      await this.artifactWrite.save(newArtifactRows as RunArtifact[]);
-    }
-    if (sentinelRows.length > 0) {
-      await this.artifactWrite.save(sentinelRows as RunArtifact[]);
+    if (newRows.length > 0) {
+      await this.artifactWrite.save(newRows as RunArtifact[]);
     }
 
     // Re-read rows to get stable PKs (upsert may return GeneratedValues in
@@ -195,7 +220,14 @@ export class RunArtifactService {
       })),
     });
 
+    // F3: emit ONLY for rows this call actually inserted. `saved` is the re-read
+    // of the whole batch's dedup keys, so it also contains rows a PREVIOUS call
+    // created — emitting for those made a runner retry replay artifact.created
+    // to every consumer (audit rows, notifications) with no mutation behind it,
+    // breaking the emit-on-mutation contract.
+    const insertedKeys = new Set(newRows.map(dedupeKey));
     for (const artifact of saved) {
+      if (!insertedKeys.has(dedupeKey(artifact))) continue;
       this.events.emit('artifact.created', {
         runArtifactId: artifact.runArtifactId,
         organizationId: artifact.organizationId,
