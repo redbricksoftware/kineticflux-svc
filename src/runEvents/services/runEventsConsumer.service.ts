@@ -12,11 +12,11 @@ import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource
 import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import { computeCostMicrosLocal } from '../../cost/compute-cost-micros.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
-import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
+import { DROPPED_USAGE_REASON, DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isPermanentTokenSvcError, tokenSvcStatus } from '../../token-svc/tokenSvcErrorClass.js';
-import { eventSeqToken, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
+import { connectorUsageIdempotencyKey, eventSeqToken, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
@@ -733,40 +733,60 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     }
   }
 
+  /**
+   * Forward each connector API call to token-svc, mirroring the LLM lane's
+   * failure handling.
+   *
+   * A PERMANENT rejection (400/422 — an unknown connectorSlug, a body token-svc
+   * will never accept) is parked as a durable, replayable reject record instead
+   * of being enqueued. It used to be enqueued like any other failure, which
+   * meant a rejection that could not possibly succeed burned all five BullMQ
+   * attempts, fired the `retry_exhausted` billing-integrity alarm — an alarm
+   * that is supposed to mean "we may have lost billable usage", raised here for
+   * a case nobody could act on — and then vanished under `removeOnFail` with no
+   * trace of the call anywhere. The LLM lane has done the right thing since
+   * ROULETTE-2B; this is the same treatment, on the same storage.
+   */
   async resolveConnectorUsage(calls: ConnectorApiCallWireDTO[], orgId: string, flowRunId: string): Promise<void> {
     for (const call of calls) {
+      // One body, built once: it is what is submitted, what the retry job
+      // carries, and what a parked reject record replays. Rebuilding it per use
+      // is how the submitted and replayed bodies drift apart.
+      const body = {
+        orgId,
+        connectorSlug: call.connectorSlug,
+        method: call.method,
+        endpoint: call.endpoint,
+        statusCode: call.statusCode,
+        occurredAt: call.occurredAt,
+        flowRunId,
+        vertexId: call.vertexId,
+        idempotencyKey: connectorUsageIdempotencyKey(flowRunId, call.vertexId, call.callSeq),
+      };
       try {
-        await this.tokenSvc.recordConnectorUsageAdmin({
-          orgId,
-          connectorSlug: call.connectorSlug,
-          method: call.method,
-          endpoint: call.endpoint,
-          statusCode: call.statusCode,
-          occurredAt: call.occurredAt,
-          flowRunId,
-          vertexId: call.vertexId,
-          idempotencyKey: `${flowRunId}:${call.vertexId}:${call.callSeq}`,
-        });
+        await this.tokenSvc.recordConnectorUsageAdmin(body);
         this.meteringEventsCounter.add(1, { status: 'success', type: 'connector', org_id: orgId });
       } catch (err) {
-        this.meteringEventsCounter.add(1, { status: 'failed', type: 'connector', org_id: orgId });
-        this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'connector', org_id: orgId });
-        await this.enqueueRetry(
-          'connector',
-          {
-            orgId,
-            connectorSlug: call.connectorSlug,
-            method: call.method,
-            endpoint: call.endpoint,
-            statusCode: call.statusCode,
-            occurredAt: call.occurredAt,
-            flowRunId,
-            vertexId: call.vertexId,
-            idempotencyKey: `${flowRunId}:${call.vertexId}:${call.callSeq}`,
-          },
-          flowRunId,
-          call.vertexId,
-        );
+        if (isPermanentTokenSvcError(err)) {
+          this.meteringEventsCounter.add(1, { status: 'dropped', type: 'connector', org_id: orgId });
+          this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'connector', org_id: orgId });
+          await this.droppedUsage
+            .insertRejection({
+              organizationId: orgId,
+              flowRunId,
+              vertexId: call.vertexId,
+              idempotencyKey: body.idempotencyKey,
+              reason: DROPPED_USAGE_REASON.CONNECTOR_UPSTREAM_REJECT,
+              submissionBody: body,
+            })
+            // Swallowed for the same reason the LLM lane swallows it: the run
+            // event must still ACK, and the entry stays re-sweepable if it does not.
+            .catch((e) => this.logger.warn(`connector reject-record persist failed run=${flowRunId} vertex=${call.vertexId}: ${(e as Error).message}`));
+        } else {
+          this.meteringEventsCounter.add(1, { status: 'failed', type: 'connector', org_id: orgId });
+          this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'connector', org_id: orgId });
+          await this.enqueueRetry('connector', body, flowRunId, call.vertexId);
+        }
       }
     }
   }

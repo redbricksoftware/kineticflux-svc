@@ -376,4 +376,95 @@ describe('UsageRetryProcessor', () => {
     await expect(processor.process(job)).rejects.toThrow();
     expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
   });
+
+  /**
+   * F3, retry half. The connector arm had no try/catch at all, so a permanent
+   * rejection propagated and BullMQ retried a body token-svc will never accept
+   * until the attempts ran out — firing the retry_exhausted billing-integrity
+   * alarm and then erasing the job under removeOnFail.
+   *
+   * This arm matters even though ingress now parks permanent rejections itself:
+   * the job only exists because the FIRST attempt failed transiently, and a
+   * later attempt coming back 400 is exactly the case ingress cannot see.
+   */
+  describe('connector arm — permanent rejection mid-retry', () => {
+    const CONNECTOR_BODY = {
+      orgId: 'org-1',
+      connectorSlug: 'github',
+      method: 'GET',
+      endpoint: '/repos',
+      statusCode: 200,
+      occurredAt: '2026-08-06T00:00:00Z',
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      idempotencyKey: 'run-1:v1:3',
+    };
+
+    function makeProcessor(connectorErr?: Error) {
+      const tokenSvc = makeTokenSvc();
+      if (connectorErr) tokenSvc.recordConnectorUsageAdmin.mockRejectedValue(connectorErr);
+      const vertexResultSvc = makeVertexResultSvc();
+      const droppedUsage = makeDroppedUsage();
+      const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+      return { processor, tokenSvc, vertexResultSvc, droppedUsage };
+    }
+
+    const job = () => makeJob({ type: 'connector', orgId: 'org-1', body: { ...CONNECTOR_BODY }, flowRunId: 'run-1', vertexId: 'v1' });
+
+    it('parks a reject record and COMPLETES the job on a 400 instead of burning attempts', async () => {
+      const { processor, droppedUsage } = makeProcessor(new BadRequestException('unknown connectorSlug'));
+
+      await expect(processor.process(job())).resolves.toBeUndefined();
+
+      expect(droppedUsage.insertRejection).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', flowRunId: 'run-1', vertexId: 'v1', idempotencyKey: 'run-1:v1:3', reason: 'connector_upstream_reject' }),
+      );
+    });
+
+    it('stores the job body as the replay source of truth', async () => {
+      const { processor, droppedUsage } = makeProcessor(new BadRequestException('nope'));
+      await processor.process(job());
+      expect((droppedUsage.insertRejection.mock.calls[0][0] as { submissionBody: unknown }).submissionBody).toEqual(CONNECTOR_BODY);
+    });
+
+    it('never parks an eventSeq — connector calls do not land in appliedEventSeqs', async () => {
+      const { processor, vertexResultSvc } = makeProcessor(new BadRequestException('nope'));
+      await processor.process(job());
+      expect(vertexResultSvc.parkEventSeq).not.toHaveBeenCalled();
+    });
+
+    it('still rethrows a TRANSIENT failure so BullMQ retries it', async () => {
+      const { processor, droppedUsage } = makeProcessor(new InternalServerErrorException('token-svc 500'));
+
+      await expect(processor.process(job())).rejects.toThrow();
+
+      expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
+    });
+
+    it('propagates a failed insertRejection so the job stays alive for another try', async () => {
+      const { processor, droppedUsage } = makeProcessor(new BadRequestException('nope'));
+      droppedUsage.insertRejection.mockRejectedValue(new Error('db down'));
+
+      await expect(processor.process(job())).rejects.toThrow('db down');
+    });
+
+    it('throws rather than persist a trace under a made-up key when the body has no idempotencyKey', async () => {
+      const { processor, droppedUsage } = makeProcessor(new BadRequestException('nope'));
+      const body = { ...CONNECTOR_BODY } as Record<string, unknown>;
+      delete body.idempotencyKey;
+
+      await expect(processor.process(makeJob({ type: 'connector', orgId: 'org-1', body, flowRunId: 'run-1', vertexId: 'v1' }))).rejects.toThrow(/idempotencyKey/);
+
+      expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
+    });
+
+    it('leaves the success path untouched', async () => {
+      const { processor, tokenSvc, droppedUsage } = makeProcessor();
+
+      await expect(processor.process(job())).resolves.toBeUndefined();
+
+      expect(tokenSvc.recordConnectorUsageAdmin).toHaveBeenCalledWith(CONNECTOR_BODY);
+      expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
+    });
+  });
 });

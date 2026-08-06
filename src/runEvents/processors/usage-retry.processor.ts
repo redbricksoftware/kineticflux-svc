@@ -7,7 +7,7 @@ import { TokenSvcClientService } from '../../token-svc/services/token-svc-client
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
-import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
+import { DROPPED_USAGE_REASON, DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 
 export interface UsageRetryJobData {
   type: 'llm' | 'connector';
@@ -119,7 +119,35 @@ export class UsageRetryProcessor extends WorkerHost {
       }
       this.logger.log(`usage-retry LLM success`, { flowRunId, vertexId, usageEventId: resp.id });
     } else if (type === 'connector') {
-      await this.tokenSvc.recordConnectorUsageAdmin(body as never);
+      try {
+        await this.tokenSvc.recordConnectorUsageAdmin(body as never);
+      } catch (err) {
+        if (isPermanentTokenSvcError(err)) {
+          // Same reasoning as the LLM arm above, and it applies here even though
+          // ingress now parks permanent rejections itself: a first attempt can
+          // fail transiently (a 5xx, a timeout) and a LATER attempt come back
+          // 400. Without this the job would keep retrying a body token-svc will
+          // never accept, exhaust its attempts, raise the retry_exhausted
+          // billing-integrity alarm and disappear under removeOnFail.
+          //
+          // insertRejection is deliberately NOT caught: if persisting the trace
+          // fails, the job must fail so BullMQ keeps it alive for another try.
+          // There is no eventSeq to park on the connector lane — connector calls
+          // are not applied to a vertex row's appliedEventSeqs — so parking is
+          // the reject record alone.
+          this.meteringFailuresCounter.add(1, { reason: 'upstream_rejected', type: 'connector', org_id: orgId });
+          await this.droppedUsage.insertRejection({
+            organizationId: orgId,
+            flowRunId,
+            vertexId,
+            idempotencyKey: this.requireConnectorIdempotencyKey(body, flowRunId, vertexId),
+            reason: DROPPED_USAGE_REASON.CONNECTOR_UPSTREAM_REJECT,
+            submissionBody: body,
+          });
+          return;
+        }
+        throw err; // transient → let BullMQ retry
+      }
       this.logger.log(`usage-retry connector success`, { flowRunId, vertexId });
     } else {
       this.logger.warn(`usage-retry unknown type: ${String(type)}; dropping job`);
@@ -143,6 +171,23 @@ export class UsageRetryProcessor extends WorkerHost {
       throw new Error(`usage-retry: cannot derive a reject idempotencyKey — job body has no idempotencyKey and no eventSeq (flowRunId=${flowRunId}, vertexId=${vertexId})`);
     }
     return usageIdempotencyKeyFromToken(flowRunId, vertexId, eventSeq);
+  }
+
+  /**
+   * The connector lane's reject dedup key.
+   *
+   * No derivation fallback exists here, unlike the LLM lane: the connector key
+   * is `<flowRunId>:<vertexId>:<callSeq>`, and `callSeq` is not carried on the
+   * job outside the body. Every connector job built by
+   * `RunEventsConsumerService.enqueueRetry` carries an idempotencyKey, so an
+   * absent one means a malformed job — throw and let BullMQ hold it rather than
+   * persist a trace under a key token-svc's dedup will never match, which is
+   * how the same call gets billed twice on replay.
+   */
+  private requireConnectorIdempotencyKey(body: Record<string, unknown>, flowRunId: string, vertexId: string): string {
+    const carried = body['idempotencyKey'];
+    if (typeof carried === 'string' && carried.length > 0) return carried;
+    throw new Error(`usage-retry: connector job body has no idempotencyKey; cannot persist a reject trace (flowRunId=${flowRunId}, vertexId=${vertexId})`);
   }
 
   @OnWorkerEvent('failed')

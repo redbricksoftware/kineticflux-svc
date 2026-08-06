@@ -79,6 +79,28 @@ export function usageIdempotencyKeyFromToken(flowRunId: string, vertexId: string
 }
 
 /**
+ * The idempotency key for one billable CONNECTOR API call.
+ *
+ * Grammar is `<flowRunId>:<vertexId>:<callSeq>` — deliberately identical in
+ * SHAPE to the LLM record-0 key, because it predates this module and token-svc
+ * has already stored keys in that form. Changing it would orphan every in-flight
+ * retry job and every key token-svc has deduped against, so it is reproduced
+ * here rather than renamed; centralising it stops the three writers (consumer
+ * ingress, the BullMQ retry job, the reject record) from drifting apart the way
+ * the LLM keys did before ROULETTE-2B-FU(a).
+ *
+ * The two key spaces share the `uq_dropped_llm_usage_reject_idem` unique index
+ * on parked reject rows, so the collision question is worth stating: an LLM key
+ * carries the folded stream id `ms * 1e5 + seq` (~1.7e17 for any real entry),
+ * while `callSeq` is a small per-vertex ordinal. A collision would need a run
+ * event whose entire folded stream id was a single-digit-ish integer, which
+ * would mean a Redis stream id from within a second of the epoch. Not reachable.
+ */
+export function connectorUsageIdempotencyKey(flowRunId: string, vertexId: string, callSeq: number): string {
+  return `${flowRunId}:${vertexId}:${callSeq}`;
+}
+
+/**
  * The final segment of an aggregate-trace key. Non-numeric by construction, so
  * an aggregate key can never collide with a `:<recordIndex>` per-record key.
  */

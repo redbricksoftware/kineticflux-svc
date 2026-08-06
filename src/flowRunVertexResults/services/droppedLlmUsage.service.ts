@@ -30,6 +30,14 @@ export const DROPPED_USAGE_REASON = {
    * per-record calls from the run's usage, not forwarding this body.
    */
   RETRY_AGE_OUT_UNREPLAYABLE: 'retry_age_out_unreplayable',
+  /**
+   * token-svc permanently rejected a CONNECTOR api-call submission (e.g. an
+   * unknown connectorSlug → 400). Same durable-trace treatment as the LLM
+   * lane's UPSTREAM_CATALOG_MISS; the separate spelling is what tells an
+   * operator (and `replayRejection`) which token-svc endpoint the stored body
+   * belongs to.
+   */
+  CONNECTOR_UPSTREAM_REJECT: 'connector_upstream_reject',
 } as const;
 
 /**
@@ -40,6 +48,29 @@ export const DROPPED_USAGE_REASON = {
  * a body is how the same tokens get billed twice.
  */
 const REPLAY_REQUIRED_BODY_FIELDS = ['orgId', 'llm', 'model', 'occurredAt', 'idempotencyKey'] as const;
+
+/**
+ * The same contract for `/v1/admin/connector-usage`. `statusCode` is deliberately
+ * absent: it is a number, not a string, so it cannot be checked by the shared
+ * non-empty-string test below, and unlike the fields listed here token-svc does
+ * not need it to route or dedup the submission.
+ */
+const CONNECTOR_REPLAY_REQUIRED_BODY_FIELDS = ['orgId', 'connectorSlug', 'method', 'endpoint', 'occurredAt', 'idempotencyKey'] as const;
+
+/**
+ * Which token-svc endpoint a stored reject body belongs to.
+ *
+ * Discriminated on the BODY rather than on `reason` or a new `source` value.
+ * The body is already the replay source of truth, so a body that carries a
+ * connectorSlug is a connector submission no matter what wrote it — including
+ * rows parked before this constant existed. Keying off `source` instead would
+ * have meant a new enum member, and the partial unique index that dedups reject
+ * rows is defined `WHERE "source" = 'TOKEN_SVC_REJECT'` — a new member would
+ * silently fall outside it and let duplicates through, for no gain.
+ */
+function isConnectorSubmissionBody(body: Record<string, unknown>): boolean {
+  return typeof body['connectorSlug'] === 'string' && body['connectorSlug'].length > 0;
+}
 
 export interface DroppedUsageRejectionInput {
   organizationId: string;
@@ -109,6 +140,13 @@ export class DroppedLlmUsageService {
    * idempotencyKey via the uq_dropped_llm_usage_reject_idem partial index.
    * Scalar token columns are derived from `submissionBody` so the JSONB stays the
    * single source of truth for replay. Returns true iff a NEW row was inserted.
+   *
+   * Hosts CONNECTOR rejections too, on the same `TOKEN_SVC_REJECT` source and
+   * with no schema change: a connector body carries no token counts, so the
+   * derived scalars land at 0/null, and `occurredAt` + `idempotencyKey` — the
+   * only two columns the reject lane actually reads back — are present on both
+   * body shapes. `reason` (CONNECTOR_UPSTREAM_REJECT) and the body's own
+   * `connectorSlug` are what distinguish the lanes; see `replayRejection`.
    */
   async insertRejection(input: DroppedUsageRejectionInput): Promise<boolean> {
     const b = input.submissionBody;
@@ -164,8 +202,19 @@ export class DroppedLlmUsageService {
    * the catalog is fixed. On success, stamp resolvedAt + the resulting usage event
    * id and emit metering.record_replayed. Reads/writes run under withPlatformContext
    * (cross-org platform surface — the record is looked up by PK, no org predicate).
+   *
+   * Handles both reject lanes. An LLM body goes back to `/v1/admin/usage`; a
+   * connector body (see `isConnectorSubmissionBody`) goes back to
+   * `/v1/admin/connector-usage`, which is why each has its own required-field
+   * list — a connector body has no `llm`/`model` and would fail the LLM contract
+   * on every field it does not carry.
+   *
+   * `usageEventId` is nullable because `recordConnectorUsageAdmin` may answer
+   * `{ skipped: true }` with no id (connector metering disabled for the org).
+   * That still resolves the record: the submission was accepted and there is
+   * nothing left to replay.
    */
-  async replayRejection(id: string): Promise<{ resolved: true; usageEventId: string }> {
+  async replayRejection(id: string): Promise<{ resolved: true; usageEventId: string | null }> {
     const record = await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.findOne({ where: { id } }));
     if (!record) throw new NotFoundException('dropped usage record not found');
     if (record.source !== DroppedUsageSourceENUM.TOKEN_SVC_REJECT) throw new BadRequestException('only TOKEN_SVC_REJECT records are replayable');
@@ -179,7 +228,9 @@ export class DroppedLlmUsageService {
     // Forwarding one of those produced a confusing upstream 400 from token-svc's
     // price lookup; fail here with the actual reason and the remedy instead.
     const body = record.submissionBody;
-    const missing = REPLAY_REQUIRED_BODY_FIELDS.filter((f) => {
+    const isConnector = isConnectorSubmissionBody(body);
+    const required = isConnector ? CONNECTOR_REPLAY_REQUIRED_BODY_FIELDS : REPLAY_REQUIRED_BODY_FIELDS;
+    const missing = required.filter((f) => {
       const v = body[f];
       return typeof v !== 'string' || v.length === 0;
     });
@@ -191,11 +242,11 @@ export class DroppedLlmUsageService {
       );
     }
 
-    const resp = await this.tokenSvc.recordUsageAdmin(record.submissionBody as never);
+    const usageEventId = isConnector ? ((await this.tokenSvc.recordConnectorUsageAdmin(body as never)).id ?? null) : (await this.tokenSvc.recordUsageAdmin(body as never)).id;
 
-    await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.update({ id }, { resolvedAt: new Date(), resolvedUsageEventId: resp.id }));
-    this.events.emit('metering.record_replayed', { id, organizationId: record.organizationId, usageEventId: resp.id });
-    return { resolved: true, usageEventId: resp.id };
+    await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.update({ id }, { resolvedAt: new Date(), resolvedUsageEventId: usageEventId }));
+    this.events.emit('metering.record_replayed', { id, organizationId: record.organizationId, usageEventId });
+    return { resolved: true, usageEventId };
   }
 
   /** Read-replica: dropped records for one run, org-scoped (404 if run not in org). */

@@ -44,14 +44,19 @@ export class PlatformDroppedUsageController {
   }
 
   @ApiOperation({ summary: 'Replay a TOKEN_SVC_REJECT dropped record to token-svc after the catalog is fixed' })
-  @ApiResponse({ status: 200, description: '{ resolved: true, usageEventId }' })
+  @ApiResponse({
+    status: 200,
+    description:
+      '{ resolved: true, usageEventId }. usageEventId is null when a connector-usage replay was accepted but minted no event ' +
+      '(token-svc answers { skipped: true } when connector metering is off for the org) — the record is resolved either way.',
+  })
   @ApiResponse({ status: 400, description: 'Record is not a TOKEN_SVC_REJECT / has no body.' })
   @ApiResponse({ status: 404, description: 'Dropped record not found.' })
   @ApiResponse({ status: 409, description: 'Record already resolved.' })
   @AuditPlatformAccess({ action: 'metering.record_replayed', targetResourceType: 'dropped_llm_usage', targetResourceIdParam: 'id' })
   @HttpCode(200)
   @Post('dropped-usage/:id/replay')
-  replay(@Param('id', new ParseUUIDPipe()) id: string): Promise<{ resolved: true; usageEventId: string }> {
+  replay(@Param('id', new ParseUUIDPipe()) id: string): Promise<{ resolved: true; usageEventId: string | null }> {
     return this.svc.replayRejection(id);
   }
 }
