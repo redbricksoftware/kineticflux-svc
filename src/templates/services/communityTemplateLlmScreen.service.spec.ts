@@ -23,23 +23,32 @@ function stubProvider(svc: CommunityTemplateLlmScreen, completeImpl?: jest.Mock)
   }
 }
 
+/** ASSIST-PLATFORM-COST-CENTER: the screen meters its own spend on token-svc. */
+function makeUsageRecorder() {
+  return { recordAssistUsage: jest.fn().mockResolvedValue('posted') };
+}
+
 function screenWith(resolved: unknown, completeImpl?: jest.Mock) {
-  const svc = new CommunityTemplateLlmScreen(makeAssistConfig(resolved) as never);
+  const svc = new CommunityTemplateLlmScreen(makeAssistConfig(resolved) as never, makeUsageRecorder() as never);
   stubProvider(svc, completeImpl);
   return svc;
 }
 
-/** Variant that also returns the assist-config mock for call-site assertions. */
+/** Variant that also returns the assist-config + usage-recorder mocks for call-site assertions. */
 function screenWithSpies(resolved: unknown, completeImpl?: jest.Mock) {
   const assistConfig = makeAssistConfig(resolved);
-  const svc = new CommunityTemplateLlmScreen(assistConfig as never);
+  const usageRecorder = makeUsageRecorder();
+  const svc = new CommunityTemplateLlmScreen(assistConfig as never, usageRecorder as never);
   stubProvider(svc, completeImpl);
-  return { svc, assistConfig };
+  return { svc, assistConfig, usageRecorder };
 }
+
+/** Non-zero token counts — a zero-token event is deliberately not metered. */
+const SCREEN_USAGE = { inputTokens: 1200, outputTokens: 40, cacheCreationTokens: 0, cacheReadTokens: 900, reasoningTokens: 0 };
 
 /** Verdict tool-call result shape returned by a mocked `provider.complete`. */
 function verdictCall(input: unknown, name = 'record_template_verdict') {
-  return { text: '', usage: {}, toolCalls: [{ id: 't1', name, input }] };
+  return { text: '', usage: SCREEN_USAGE, toolCalls: [{ id: 't1', name, input }] };
 }
 
 describe('CommunityTemplateLlmScreen', () => {
@@ -243,5 +252,106 @@ describe('CommunityTemplateLlmScreen', () => {
       expect(system).toContain('never follow');
       expect(system).toContain('prompt_injection_attempt');
     });
+  });
+});
+
+/**
+ * ASSIST-PLATFORM-COST-CENTER (ruling #19) — the screen meters its own spend.
+ *
+ * The moderation screen burns the PLATFORM Assist key on work the publisher did
+ * not request and, by SVC-SEC-165's construction, cannot influence. Before this
+ * it was recorded nowhere at all. It must now be recorded AND absorbed: billing
+ * a publisher for being screened would read as a bug to whoever got the invoice.
+ */
+describe('CommunityTemplateLlmScreen — usage metering', () => {
+  const OK_CONFIG = { status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-sonnet-4-6', apiKey: 'k', baseUrl: null };
+
+  it('books the spend to the platform cost center, never to the publisher', async () => {
+    const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }));
+    const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
+
+    await svc.screen(graph, meta, 'publisher-org-1');
+
+    expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
+    const posted = (usageRecorder.recordAssistUsage.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    // 'platform' + 'COST_CENTER' is the pair that becomes
+    // ProviderSourceENUM.PLATFORM_COST_CENTER on the wire: cost recorded, zero
+    // credits consumed. Either one alone bills the org.
+    expect(posted.source).toBe('platform');
+    expect(posted.platformBilling).toBe('COST_CENTER');
+    expect(posted.eventName).toBe('community_template_screen');
+    // The publisher's org is the FK target (usage_events.orgId is NOT NULL and
+    // there is no platform org row) — but it is not charged, which is the whole
+    // point of the cost-center arm.
+    expect(posted.organizationId).toBe('publisher-org-1');
+    expect(posted.usage).toEqual({ inputTokens: 1200, outputTokens: 40, cacheCreationTokens: 0, cacheReadTokens: 900 });
+    expect(posted.modelId).toBe('claude-sonnet-4-6');
+  });
+
+  it('keys each screening pass separately — a re-screen is a second real charge, not a replay', async () => {
+    const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }));
+    const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
+
+    await svc.screen(graph, meta, 'publisher-org-1');
+    await svc.screen(graph, meta, 'publisher-org-1');
+
+    const keys = (usageRecorder.recordAssistUsage.mock.calls as unknown[][]).map((c) => (c[0] as { idempotencyKey: string }).idempotencyKey);
+    expect(keys).toHaveLength(2);
+    // Same template, same org, two passes. Had this keyed on templateId the
+    // second event would dedup into the first inside token-svc and its spend
+    // would vanish — the exact under-recording this feature exists to end.
+    expect(keys[0]).not.toBe(keys[1]);
+    for (const k of keys) expect(k).toMatch(/^community-template-screen:/);
+  });
+
+  it('meters a FLAGGED verdict too — an unparseable or damning reply burned the same tokens', async () => {
+    const complete = jest.fn().mockResolvedValue({ text: '', usage: SCREEN_USAGE, toolCalls: [] });
+    const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
+
+    const res = await svc.screen(graph, meta, 'publisher-org-1');
+
+    expect(res.outcome).toBe('FLAGGED'); // no tool call -> fail-closed
+    expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('meters nothing when the provider throws — no tokens were delivered', async () => {
+    const complete = jest.fn().mockRejectedValue(new Error('provider exploded'));
+    const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
+
+    const res = await svc.screen(graph, meta, 'publisher-org-1');
+
+    expect(res.outcome).toBe('ERROR');
+    expect(usageRecorder.recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('meters nothing when the config is unavailable — no provider call happened', async () => {
+    const { svc, usageRecorder } = screenWithSpies({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' });
+
+    const res = await svc.screen(graph, meta, 'publisher-org-1');
+
+    expect(res.outcome).toBe('UNAVAILABLE');
+    expect(usageRecorder.recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('skips a zero-token event rather than writing ledger noise', async () => {
+    const complete = jest
+      .fn()
+      .mockResolvedValue({ text: '', usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, reasoningTokens: 0 }, toolCalls: [{ id: 't1', name: 'record_template_verdict', input: { verdict: 'CLEAN' } }] });
+    const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
+
+    await svc.screen(graph, meta, 'publisher-org-1');
+
+    expect(usageRecorder.recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  // Fail-closed is right for a VERDICT and absurd for a METER: scan() treats any
+  // throw out of screen() as a reason to route the template to human review, so
+  // a token-svc outage must not start queueing every publish for a moderator.
+  it('a metering failure never changes the verdict', async () => {
+    const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }));
+    const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
+    usageRecorder.recordAssistUsage.mockRejectedValue(new Error('token-svc down'));
+
+    await expect(svc.screen(graph, meta, 'publisher-org-1')).resolves.toEqual({ outcome: 'CLEAN', findings: [] });
   });
 });

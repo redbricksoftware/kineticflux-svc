@@ -8,7 +8,7 @@ import { CostCalculatorService } from './cost-calculator.service.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
 import type { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { AssistUsageRecorder } from './assistUsageRecorder.service.js';
+import type { AssistUsageRecorder } from '../usage/assistUsageRecorder.service.js';
 import type { SseSink } from './assist-stream.service.js';
 
 const ORG = 'org-1';

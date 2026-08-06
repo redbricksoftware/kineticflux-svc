@@ -111,11 +111,33 @@ describe('svc → token-svc assist usage body ⟷ PostAdminUsageWithHoldsDTO con
     expect(buildAssistUsageBody(input({ source })).providerSource).toBe('BYO');
   });
 
+  /**
+   * ASSIST-PLATFORM-COST-CENTER (ruling #19). The cost-center arm is the newest
+   * enum member on this wire, and it is the one most likely to be silently lost:
+   * a shared-dto pin rollback, or a token-svc that has not yet deployed the
+   * member, turns it into an @IsEnum failure — a 400 on the whole post, which
+   * the fire-and-forget recorder swallows. That is why it is pinned here on the
+   * exact axis SVC-DIAG-16 was missed on.
+   */
+  it('the cost-center body validates on the wire — the value is a real enum member, not a hopeful string', () => {
+    const body = buildAssistUsageBody(input({ source: 'platform', platformBilling: 'COST_CENTER' }));
+    expect(body.providerSource).toBe('PLATFORM_COST_CENTER');
+    expect(validateSync(plainToInstance(PostAdminUsageWithHoldsDTO, body), VALIDATION_OPTS)).toHaveLength(0);
+  });
+
+  // The absorbed arm must NOT reach for `assistant` either. Both waive credits,
+  // so it would appear to work — and would mislabel the row as bundled giveaway
+  // in token-svc's credit-recon readout, which is the reason a distinct waiver
+  // reason exists at all.
+  it('the cost-center body still never sets the credit-waiving `assistant` flag', () => {
+    expect('assistant' in buildAssistUsageBody(input({ source: 'platform', platformBilling: 'COST_CENTER' }))).toBe(false);
+  });
+
   // Every call site's label rides the same `name` field, which token-svc validates
   // as @IsNotEmpty @IsString @MaxLength(200). A label that failed validation would
   // 400 the whole post and silently drop that site's spend, so each one is pinned
   // against the real DTO rather than assumed safe because it "looks like a string".
-  it.each(['assist_turn', 'assist_title', 'component_assist', 'pro_service_quote'] as const)('event name %s validates on the wire', (eventName) => {
+  it.each(['assist_turn', 'assist_title', 'component_assist', 'pro_service_quote', 'community_template_screen'] as const)('event name %s validates on the wire', (eventName) => {
     const body = buildAssistUsageBody(input({ eventName }));
     expect(body.name).toBe(eventName);
     expect(validateSync(plainToInstance(PostAdminUsageWithHoldsDTO, body), VALIDATION_OPTS)).toHaveLength(0);

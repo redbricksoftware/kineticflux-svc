@@ -55,8 +55,8 @@ import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
-import { AssistUsageRecorder } from './assistUsageRecorder.service.js';
-import { assistTurnUsageKey } from './assistUsageIdempotencyKey.js';
+import { AssistUsageRecorder } from '../usage/assistUsageRecorder.service.js';
+import { assistTurnUsageKey } from '../usage/assistUsageIdempotencyKey.js';
 import { OrgConversationTitleService } from './org-conversation-title.service.js';
 import { recordPricingMiss } from '../../cost/pricingMiss.js';
 // Message-repair passes (tool_use<->tool_result pairing) moved into AnthropicProvider.

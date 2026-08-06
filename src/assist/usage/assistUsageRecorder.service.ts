@@ -25,7 +25,32 @@ export type AssistUsageEventName =
    * config, so a platform-funded org spends the platform key here exactly as it
    * does on a panel turn, and the spend belongs on the same ledger.
    */
-  | 'pro_service_quote';
+  | 'pro_service_quote'
+  /**
+   * The community-template LLM moderation screen. Like the quote draft, not an
+   * Assist *surface* — the publisher never sees an assistant — but it runs on
+   * the PLATFORM Assist config (`resolveForPlatform`, SVC-SEC-165) and its spend
+   * belongs on the same ledger.
+   */
+  | 'community_template_screen';
+
+/**
+ * For platform-funded calls only (`source === 'platform'`): whether the org on
+ * the row is charged for it.
+ *
+ * - `'CHARGE_ORG'` (default) — `ProviderSourceENUM.PLATFORM`. We fronted the
+ *   provider cost on our key and recover it in flux credits, priced from the
+ *   actual cost at the credit peg. This is what an Assist turn does: the org
+ *   asked for the work and got the product.
+ * - `'COST_CENTER'` — `ProviderSourceENUM.PLATFORM_COST_CENTER`. We fronted the
+ *   cost and ABSORB it. Reserved for work the org did not ask for, or asked for
+ *   in the course of trying to pay us (ASSIST-PLATFORM-COST-CENTER, ruling #19).
+ *
+ * Irrelevant when the org's or user's own key paid (`source` is `'org'`/`'user'`
+ * → `BYO`): they already paid the provider directly, so there is nothing to
+ * charge back and nothing to absorb.
+ */
+export type AssistPlatformBilling = 'CHARGE_ORG' | 'COST_CENTER';
 
 export interface AssistUsageInput {
   organizationId: string;
@@ -38,6 +63,13 @@ export interface AssistUsageInput {
   idempotencyKey: string;
   /** Which key actually paid the provider — the whole billing decision. */
   source: 'user' | 'org' | 'platform';
+  /**
+   * Whether platform-funded spend is recovered from the org or absorbed.
+   * Defaults to `'CHARGE_ORG'`, which is the behaviour every site had before the
+   * cost center existed — so omitting it can never silently start absorbing
+   * revenue. Only `'COST_CENTER'` is a deliberate act.
+   */
+  platformBilling?: AssistPlatformBilling;
   provider: AssistProviderENUM;
   modelId: string;
   usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
@@ -55,16 +87,22 @@ export interface AssistUsageInput {
  * hand-copied fixture that can drift away from it silently.
  *
  * ── providerSource is the billing decision ────────────────────────────────
- *   - `source === 'platform'` → `PLATFORM`. The platform's key funded the call,
- *     so token-svc records the cost AND consumes flux credits for it, priced
- *     from that actual cost at the credit peg.
+ *   - `source === 'platform'`, `platformBilling` default → `PLATFORM`. The
+ *     platform's key funded the call, so token-svc records the cost AND consumes
+ *     flux credits for it, priced from that actual cost at the credit peg.
+ *   - `source === 'platform'`, `platformBilling === 'COST_CENTER'` →
+ *     `PLATFORM_COST_CENTER`. Same key, same recorded cost, but the platform
+ *     absorbs it and no credits are consumed. See `AssistPlatformBilling`.
  *   - `source === 'org' | 'user'` → `BYO`. The org's (or the user's) own API key
  *     paid the provider directly; credits are waived and only the cost is
  *     recorded. There is nothing to charge back — but a `creditReservationId`
  *     MAY still ride along (bryced ruling 2026-08-06): BYO turns now take a
  *     pre-flight hold against the org's allotment too, so the caller settles
  *     it here the same way a PLATFORM turn does, and it nets to zero because
- *     the BYO charge itself is zero.
+ *     the BYO charge itself is zero. `platformBilling` is ignored on this arm
+ *     by design: a BYO call is already free to the org, so a cost-center site
+ *     that happens to resolve an org key needs no special handling and must not
+ *     be relabelled as platform spend we absorbed.
  *
  * ── Why `assistant` is deliberately NEVER set ─────────────────────────────
  * shared-dto's `PostAdminUsageDTO.assistant` means "this is the bundled
@@ -90,6 +128,7 @@ export interface AssistUsageInput {
  */
 export function buildAssistUsageBody(input: AssistUsageInput): PostAdminUsageWithHoldsDTO {
   const platformFunded = input.source === 'platform';
+  const absorbed = platformFunded && input.platformBilling === 'COST_CENTER';
   const { usage } = input;
   return {
     orgId: input.organizationId,
@@ -103,7 +142,7 @@ export function buildAssistUsageBody(input: AssistUsageInput): PostAdminUsageWit
     cacheWriteTokens: String(usage.cacheCreationTokens),
     cacheReadTokens: String(usage.cacheReadTokens),
     idempotencyKey: input.idempotencyKey,
-    providerSource: platformFunded ? ProviderSourceENUM.PLATFORM : ProviderSourceENUM.BYO,
+    providerSource: absorbed ? ProviderSourceENUM.PLATFORM_COST_CENTER : platformFunded ? ProviderSourceENUM.PLATFORM : ProviderSourceENUM.BYO,
     // Spread conditionally so a fail-open reserve (null id) sends no key at all
     // rather than an explicit `undefined` — the body must be byte-identical to
     // the hold-less shape whenever there is no hold to name.

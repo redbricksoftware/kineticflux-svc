@@ -6,8 +6,8 @@ import type { LlmProvider, LlmMessage, LlmToolDef, LlmTurnRequest } from '../../
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
-import { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
-import { componentAssistUsageKey } from '../../assist/services/assistUsageIdempotencyKey.js';
+import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
+import { componentAssistUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
 import { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import { recordPricingMiss } from '../../cost/pricingMiss.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';

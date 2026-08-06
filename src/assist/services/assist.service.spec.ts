@@ -30,7 +30,7 @@ import type { RunsCancelService } from '../../runs/services/runsCancel.service.j
 import type { RunInspectorService } from '../../runs/services/runInspector.service.js';
 import type { AssistUndoService } from './assist-undo.service.js';
 import type { AssistCompactionService } from './assist-compaction.service.js';
-import type { AssistUsageRecorder } from './assistUsageRecorder.service.js';
+import type { AssistUsageRecorder } from '../usage/assistUsageRecorder.service.js';
 import type { CreditHoldHeartbeat } from '../../budget/services/creditHoldHeartbeat.service.js';
 import type { OrgConversationTitleService } from './org-conversation-title.service.js';
 import { AnthropicProvider } from '../llm/anthropic.provider.js';

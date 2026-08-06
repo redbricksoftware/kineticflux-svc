@@ -35,7 +35,7 @@ import { CostCalculatorService } from './services/cost-calculator.service.js';
 import { FlowTemplateContextService } from './services/flow-template-context.service.js';
 import { SecretFromFormService } from './services/secret-from-form.service.js';
 import { AssistCompactionService } from './services/assist-compaction.service.js';
-import { AssistUsageRecorder } from './services/assistUsageRecorder.service.js';
+import { AssistUsageModule } from './usage/assistUsage.module.js';
 import { OrgConversationTitleService } from './services/org-conversation-title.service.js';
 
 @Module({
@@ -52,9 +52,15 @@ import { OrgConversationTitleService } from './services/org-conversation-title.s
     ConnectorsModule,
     CostModule,
     BudgetModule,
-    // Assist meters every LLM call it makes on token-svc (AssistUsageRecorder).
+    // Assist meters every LLM call it makes on token-svc. The recorder moved out
+    // to its own tiny module so TemplatesModule can reach it too — AssistModule
+    // imports TemplatesModule, so the reverse edge would be a cycle. See
+    // usage/assistUsage.module.ts.
+    AssistUsageModule,
     // TokenSvcModule exports TokenSvcClientService and imports neither
-    // AssistModule nor AssistConfigModule, so this edge adds no cycle.
+    // AssistModule nor AssistConfigModule, so this edge adds no cycle. Still
+    // needed directly: services here inject TokenSvcClientService for
+    // non-metering calls (balance/budget reads).
     TokenSvcModule,
     RunsModule,
   ],
@@ -68,7 +74,6 @@ import { OrgConversationTitleService } from './services/org-conversation-title.s
     AssistService,
     AssistUndoService,
     AssistCompactionService,
-    AssistUsageRecorder,
     OrgConversationTitleService,
     SecretFromFormService,
     // String-token bindings: AssistService injects cross-module services via
@@ -83,10 +88,11 @@ import { OrgConversationTitleService } from './services/org-conversation-title.s
     { provide: 'ConnectorInstanceService', useExisting: ConnectorInstanceService },
     { provide: 'ConnectorRegistryService', useExisting: ConnectorRegistryService },
   ],
-  // AssistUsageRecorder is exported for ComponentAssistModule (which already
-  // imports AssistModule) so the popover surface meters through the same wire
-  // builder. AssistModule does not import ComponentAssistModule, so re-using it
-  // this way keeps the recorder in one place without introducing a cycle.
-  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService, AssistService, AssistUndoService, AssistUsageRecorder],
+  // AssistUsageModule is RE-EXPORTED rather than merely imported: consumers that
+  // already import AssistModule for other reasons (ComponentAssistModule, the
+  // pro-service-quote module) keep resolving AssistUsageRecorder unchanged, so
+  // the extraction is invisible to them. New consumers that need only metering
+  // — TemplatesModule — import AssistUsageModule directly instead.
+  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService, AssistService, AssistUndoService, AssistUsageModule],
 })
 export class AssistModule {}

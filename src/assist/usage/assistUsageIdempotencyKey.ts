@@ -42,12 +42,13 @@
  * which exist precisely so this module can never quietly start emitting
  * different values.
  *
- * ── Sites not yet represented here ────────────────────────────────────────
- * Two further Assist-config-funded LLM sites are unmetered pending a billing
- * ruling — the pro-service quote draft and the community-template LLM screen
- * (see `todo_and_plans/2026-08-03-assist-platform-cost-center.md`). Their key
- * derivations belong in THIS module when they land, not inline at the call
- * site. That is the whole point of the file existing before they arrive.
+ * ── The two platform-cost-center sites ────────────────────────────────────
+ * The pro-service quote draft and the community-template LLM screen landed with
+ * ASSIST-PLATFORM-COST-CENTER (ruling #19) and are represented below. Both are
+ * PREFIXED, unlike the two bare-UUID shapes above: they are new key spaces with
+ * nothing yet written against them, so namespacing them costs nothing here,
+ * whereas retrofitting it onto the existing shapes would orphan live ledger
+ * rows. New shapes get the prefix; that is the direction this module moves in.
  */
 
 /**
@@ -84,4 +85,37 @@ export function assistTitleUsageKey(conversationId: string): string {
  */
 export function componentAssistUsageKey(messageId: string): string {
   return messageId;
+}
+
+/**
+ * One pro-service quote draft, keyed by the request that asked for it.
+ *
+ * The preview endpoint persists no draft row — the quote the user eventually
+ * submits is a separate, later write — so there is no durable id to key on. The
+ * request id is minted once per HTTP request and is therefore exactly one value
+ * per unit of billable work, on the popover's precedent: a crash loses the
+ * request too, so there is nothing left to replay.
+ *
+ * NOT keyed on `flowId`. A user may legitimately preview a quote for the same
+ * flow more than once (they edited the flow, or re-opened the dialog), and each
+ * preview is a separate LLM call that really was paid for. Keying on the flow
+ * would dedup the second one into the first and silently lose its spend.
+ */
+export function proServiceQuoteUsageKey(requestId: string): string {
+  return `pro-service-quote:${requestId}`;
+}
+
+/**
+ * One community-template LLM moderation screen, keyed by the screening pass.
+ *
+ * `screenId` is minted per `CommunityTemplateLlmScreen.screen()` call rather
+ * than derived from the template, because a template is screened MORE THAN ONCE
+ * over its life: on first publish, again on a pending update, and again after a
+ * stale-SCANNING reconcile hands it back to the pipeline. Every one of those is
+ * a real provider call that was really paid for, so keying on `templateId`
+ * would dedup all later passes into the first and under-record the cost of
+ * exactly the templates that needed the most moderation.
+ */
+export function communityTemplateScreenUsageKey(screenId: string): string {
+  return `community-template-screen:${screenId}`;
 }

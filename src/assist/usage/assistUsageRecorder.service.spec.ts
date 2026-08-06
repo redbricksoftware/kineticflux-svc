@@ -1,5 +1,5 @@
 import { BadRequestException, Logger } from '@nestjs/common';
-import { AssistProviderENUM } from '@kineticflux/shared-dto';
+import { AssistProviderENUM, ProviderSourceENUM } from '@kineticflux/shared-dto';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { AssistUsageRecorder, buildAssistUsageBody, type AssistUsageInput } from './assistUsageRecorder.service.js';
 
@@ -77,6 +77,47 @@ describe('buildAssistUsageBody', () => {
 
     const byo = buildAssistUsageBody(input({ source: 'org', metadata: { conversationId: 'conv-1' } }));
     expect(byo.metadata).toEqual({ conversationId: 'conv-1' });
+  });
+});
+
+/**
+ * ASSIST-PLATFORM-COST-CENTER (ruling #19) — the third providerSource outcome.
+ *
+ * `platformBilling` splits what used to be one arm: platform-funded spend the
+ * org is charged for (PLATFORM — token-svc consumes credits priced from actual
+ * cost at the peg) vs. platform-funded spend the platform absorbs
+ * (PLATFORM_COST_CENTER — cost recorded, zero credits). Two sites need the
+ * second: the pro-service quote draft and the community-template screen.
+ */
+describe('buildAssistUsageBody — platformBilling', () => {
+  it('defaults to charging the org, so a site that omits it can never silently start absorbing revenue', () => {
+    expect(buildAssistUsageBody(input()).providerSource).toBe(ProviderSourceENUM.PLATFORM);
+    expect(buildAssistUsageBody(input({ platformBilling: 'CHARGE_ORG' })).providerSource).toBe(ProviderSourceENUM.PLATFORM);
+  });
+
+  it("'COST_CENTER' on a platform-funded call books to the absorbed arm", () => {
+    expect(buildAssistUsageBody(input({ platformBilling: 'COST_CENTER' })).providerSource).toBe(ProviderSourceENUM.PLATFORM_COST_CENTER);
+  });
+
+  // Negative control for the flag itself. Were `absorbed` computed from
+  // `platformBilling` alone (dropping the `source === 'platform'` conjunct), a
+  // BYO call from a cost-center site would be relabelled as platform spend we
+  // absorbed — inventing platform cost out of a call the client paid for.
+  it("is inert for a BYO call — the client's own key paid, so there is nothing to absorb", () => {
+    for (const source of ['org', 'user'] as const) {
+      expect(buildAssistUsageBody(input({ source, platformBilling: 'COST_CENTER' })).providerSource).toBe(ProviderSourceENUM.BYO);
+    }
+  });
+
+  // The two platform arms must stay distinguishable on the wire: one charges the
+  // org's flux credits, the other does not. Same body otherwise.
+  it('the two platform arms emit different providerSource values', () => {
+    const charged = buildAssistUsageBody(input({ platformBilling: 'CHARGE_ORG' }));
+    const absorbed = buildAssistUsageBody(input({ platformBilling: 'COST_CENTER' }));
+    expect(charged.providerSource).not.toBe(absorbed.providerSource);
+    // Both were funded by the platform key, so both carry the durable metadata
+    // stamp — that fact is independent of how token-svc billed it.
+    expect(absorbed.metadata).toMatchObject({ assistPlatformKey: true });
   });
 });
 

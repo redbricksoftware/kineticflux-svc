@@ -5,7 +5,7 @@
  */
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
-import type { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
+import type { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import type { LlmProvider, LlmUsage } from '../../assist/llm/types.js';
 import { AssistConfigProServiceLLMProvider } from './assist-config-pro-service-llm.provider.js';
 import type { QuoteTextInput } from './pro-service-llm-provider.interface.js';
@@ -89,7 +89,8 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     });
     // The whole point of the finding: the funding source reaches the recorder.
     // A key that is absent/undefined would silently bill as BYO.
-    expect(firstPost().idempotencyKey).toEqual(expect.any(String));
+    // Derived by the shared Assist key module, never hand-rolled here.
+    expect(firstPost().idempotencyKey).toMatch(/^pro-service-quote:/);
   });
 
   it('meters a platform-funded draft with source=platform — the spend the finding said left no trace', async () => {
@@ -98,6 +99,31 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     await svc.generateQuoteText(input());
 
     expect(firstPost()).toMatchObject({ source: 'platform', eventName: 'pro_service_quote' });
+  });
+
+  /**
+   * ASSIST-PLATFORM-COST-CENTER (ruling #19). Before this, the site sent
+   * `providerSource: PLATFORM`, which token-svc implements as "record the cost
+   * AND consume the org's flux credits at the peg". A customer would have paid
+   * credits to receive a sales quote from us — and at zero balance we would have
+   * failed them precisely when they were trying to give us money.
+   */
+  it('never charges the customer for a platform-funded quote — it books to the cost center', async () => {
+    resolvedOk('platform');
+
+    await svc.generateQuoteText(input());
+
+    expect(firstPost().platformBilling).toBe('COST_CENTER');
+  });
+
+  it('a BYO draft still bills as BYO — platformBilling is inert when the org key paid', async () => {
+    resolvedOk('org');
+
+    await svc.generateQuoteText(input());
+
+    // Both are passed; only `source` decides here. An org that paid its own
+    // provider is already free, so nothing to absorb and nothing to charge back.
+    expect(firstPost()).toMatchObject({ source: 'org', platformBilling: 'COST_CENTER' });
   });
 
   it('still meters when the reply is unparseable — the tokens burned either way', async () => {

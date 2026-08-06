@@ -3,7 +3,7 @@ import { ForbiddenException, Logger, NotFoundException, ServiceUnavailableExcept
 import { AssistStreamService } from '../../assist/services/assist-stream.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
-import type { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
+import type { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import type { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { CreditHoldHeartbeat, CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';

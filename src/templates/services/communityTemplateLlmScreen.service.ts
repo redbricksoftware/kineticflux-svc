@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import type { FlowEdge, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
@@ -6,7 +6,9 @@ import type { TemplateScanFinding } from '@kineticflux/shared-dto/templates/temp
 import { AssistProviderENUM } from '@kineticflux/shared-dto/enums/assistProvider.enum';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { apiKeyCredential, buildLlmProvider } from '../../assist/llm/provider.factory.js';
-import type { LlmProvider, LlmToolCall } from '../../assist/llm/types.js';
+import type { LlmProvider, LlmToolCall, LlmUsage } from '../../assist/llm/types.js';
+import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
+import { communityTemplateScreenUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
 
 export interface LlmScreenResult {
   outcome: 'CLEAN' | 'FLAGGED' | 'UNAVAILABLE' | 'ERROR';
@@ -98,7 +100,10 @@ You MUST call ${RECORD_VERDICT_TOOL_NAME} exactly once with your decision. Call 
 export class CommunityTemplateLlmScreen {
   private readonly logger = new Logger(CommunityTemplateLlmScreen.name);
 
-  constructor(private readonly assistConfig: AssistConfigService) {}
+  constructor(
+    private readonly assistConfig: AssistConfigService,
+    private readonly usageRecorder: AssistUsageRecorder,
+  ) {}
 
   /** Test seam — spec'd via direct property override in unit tests. */
   protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> => buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) });
@@ -120,6 +125,12 @@ export class CommunityTemplateLlmScreen {
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), LLM_SCREEN_TIMEOUT_MS);
+    // Captured the moment the provider returns, so the `finally` meters a call
+    // whose verdict then failed to PARSE just as readily as a clean one — an
+    // unparseable reply burned exactly the same tokens. Stays null when
+    // `complete` throws (timeout, transport, auth), where nothing was delivered
+    // and there is nothing to bill. Same idiom as the quote draft's meter.
+    let usage: LlmUsage | null = null;
     try {
       const provider = await this.buildProvider(resolved);
       const dataBlock = fenceTemplateData({ name: meta.name, description: meta.description, graph });
@@ -134,6 +145,7 @@ export class CommunityTemplateLlmScreen {
         },
         controller.signal,
       );
+      usage = result.usage;
       return this.parseVerdict(result.toolCalls[0]);
     } catch (err) {
       // Security review Fix 2 (Minor): this used to swallow every failure
@@ -147,6 +159,66 @@ export class CommunityTemplateLlmScreen {
       return { outcome: 'ERROR', findings: [{ code: 'scan_error', detail: 'LLM screen failed — routed to human review.' }] };
     } finally {
       clearTimeout(timer);
+      if (usage) await this.meterScreenSpend(publisherOrgId, resolved, usage);
+    }
+  }
+
+  /**
+   * Meter one moderation screen's spend on token-svc.
+   *
+   * ── Why the publisher's org is on the row but is not charged ──────────────
+   * The screen runs on the PLATFORM Assist config by construction (SVC-SEC-165),
+   * so this is platform-funded spend on work the publisher did not request and
+   * cannot influence — billing them for it would read as a bug to whoever got
+   * the invoice. `platformBilling: 'COST_CENTER'` books it to the platform cost
+   * center: cost recorded, zero credits, `waivedReason = PLATFORM_COST_CENTER`.
+   *
+   * `usage_events.orgId` is a non-null FK to an organization and there is NO
+   * platform organization row to book against (the platform Assist config is
+   * org-agnostic — `resolveForPlatform` audits under `organizationId = null`).
+   * The publisher's org is therefore the only valid target, which the ruling
+   * anticipated as the fallback. It is not misleading here precisely because of
+   * the cost-center arm: the row is explicitly labelled as absorbed spend rather
+   * than appearing as an unexplained charge on their usage page. Were it booked
+   * as plain PLATFORM it WOULD consume their credits, which is the outcome this
+   * whole change exists to prevent.
+   *
+   * Guarded and never rethrown: it runs in the screen's `finally`, so a throw
+   * here would replace the real verdict with a billing failure — and worse,
+   * `CommunityTemplateScanService.scan` treats any throw as fail-closed, so a
+   * metering outage would route every template to human review. Fail-closed is
+   * right for a verdict and absurd for a meter. `recordAssistUsage` already
+   * promises not to throw; this exists so a regression in that promise degrades
+   * to an unbilled screen.
+   */
+  private async meterScreenSpend(publisherOrgId: string, resolved: { provider: AssistProviderENUM; modelId: string }, usage: LlmUsage): Promise<void> {
+    // A provider that reported nothing has nothing to bill; a zero-token event
+    // is ledger noise.
+    if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
+    try {
+      await this.usageRecorder.recordAssistUsage({
+        organizationId: publisherOrgId,
+        eventName: 'community_template_screen',
+        // Minted per screening pass: a template is screened again on a pending
+        // update and again after a stale-SCANNING reconcile, and each of those
+        // is a separate paid call. See communityTemplateScreenUsageKey.
+        idempotencyKey: communityTemplateScreenUsageKey(randomUUID()),
+        // Always 'platform' — resolveForPlatform is the only config this service
+        // reads, and that is a security property, not a default.
+        source: 'platform',
+        platformBilling: 'COST_CENTER',
+        provider: resolved.provider,
+        modelId: resolved.modelId,
+        usage: {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheCreationTokens: usage.cacheCreationTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+        },
+        occurredAt: new Date(),
+      });
+    } catch (e) {
+      this.logger.warn(`community-template screen usage metering threw for publisherOrg=${publisherOrgId}: ${e instanceof Error ? e.message : String(e)} — the verdict stands, the spend is unbilled`);
     }
   }
 

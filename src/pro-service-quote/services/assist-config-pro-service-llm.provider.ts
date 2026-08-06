@@ -3,7 +3,8 @@ import { AssistProviderENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
 import type { LlmProvider, LlmUsage } from '../../assist/llm/types.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
-import { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
+import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
+import { proServiceQuoteUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
 import { ProServiceLLMProvider, QuoteText, QuoteTextInput } from './pro-service-llm-provider.interface.js';
 
 const CANNED_FALLBACK: QuoteText = {
@@ -119,9 +120,10 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
    * to an unbilled draft.
    *
    * No credit GATE accompanies this (unlike the panel turn and the popover, which
-   * both call `assertCreditsAvailable`). SVC-ARCH-023 is an *attribution* finding
-   * — gating a quote preview on credits would refuse work that is allowed today,
-   * which is a product decision, not a gap closure. Flagged for a ruling.
+   * both call `assertCreditsAvailable`). RULED (ruling #19, ASSIST-PLATFORM-COST-
+   * CENTER): the gating question is moot now that no org is charged. Gating a
+   * quote preview on a balance would refuse the customer at zero credits —
+   * precisely when they are trying to give us money for paid implementation work.
    */
   private async meterQuoteSpend(ctx: { organizationId: string; flowId?: string; requestId: string; resolved: { provider: AssistProviderENUM; modelId: string; source: 'user' | 'org' | 'platform' } }, usage: LlmUsage): Promise<void> {
     // A provider that reported nothing has nothing to bill; a zero-token event is
@@ -131,8 +133,13 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
       await this.usageRecorder.recordAssistUsage({
         organizationId: ctx.organizationId,
         eventName: 'pro_service_quote',
-        idempotencyKey: ctx.requestId,
+        idempotencyKey: proServiceQuoteUsageKey(ctx.requestId),
         source: ctx.resolved.source,
+        // Ruling #19: a customer must never spend flux credits to receive a sales
+        // quote from us. Platform-funded drafts are recorded at cost and absorbed
+        // by the platform cost center rather than charged back. (Inert when the
+        // org's own key resolved — that is BYO, already free to them.)
+        platformBilling: 'COST_CENTER',
         provider: ctx.resolved.provider,
         modelId: ctx.resolved.modelId,
         usage: {

@@ -7,8 +7,8 @@ import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { CostCalculatorService } from './cost-calculator.service.js';
-import { AssistUsageRecorder } from './assistUsageRecorder.service.js';
-import { assistTitleUsageKey } from './assistUsageIdempotencyKey.js';
+import { AssistUsageRecorder } from '../usage/assistUsageRecorder.service.js';
+import { assistTitleUsageKey } from '../usage/assistUsageIdempotencyKey.js';
 import { recordPricingMiss } from '../../cost/pricingMiss.js';
 import type { SseSink } from './assist-stream.service.js';
 

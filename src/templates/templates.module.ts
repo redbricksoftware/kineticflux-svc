@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
 import { Category, Flow, FlowRun, FlowVersion, Template, TemplateRating, TemplateReport } from '@kineticflux/shared-dto';
 import { AssistConfigModule } from '../assist-config/assist-config.module.js';
+import { AssistUsageModule } from '../assist/usage/assistUsage.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { BudgetModule } from '../budget/budget.module.js';
 import { ComponentsModule } from '../components/components.module.js';
@@ -35,7 +36,14 @@ const ENTITIES = [Template, TemplateReport, TemplateRating, Category, Flow, Flow
   // itself, because it calls kickoffWithinTransaction directly and so bypasses
   // the gate that enqueue()/enqueuePartial() apply. RunsModule imports
   // BudgetModule but does not re-export BudgetGate, so it is imported here.
-  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule, BudgetModule, AssistConfigModule, ComponentsModule],
+  //
+  // AssistUsageModule (ASSIST-PLATFORM-COST-CENTER): CommunityTemplateLlmScreen
+  // meters its moderation-screen spend through the same recorder every Assist
+  // site uses. It CANNOT come from AssistModule — AssistModule imports THIS
+  // module, so that edge would be a cycle. The recorder was extracted into its
+  // own TokenSvcModule-only module for exactly this reason; see
+  // ../assist/usage/assistUsage.module.ts.
+  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule, BudgetModule, AssistConfigModule, ComponentsModule, AssistUsageModule],
   controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController, TemplateTestRunController, CommunityTemplateController, CommunityTemplateAdminController],
   providers: [
     TemplateService,
