@@ -213,7 +213,17 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap, OnApplicati
         creds = await this.connectorInstanceInternal.resolveCredentialsEnvelope(connectorInstanceId, t.organizationId);
       }
 
-      const session = await fn({ vendor, componentName, config: t.config }, creds, {
+      // RUN-BUG-061: fold triggerId into the stream-function config so the
+      // runner's default kafka consumer-group derivation can distinguish two
+      // otherwise-identically-configured triggers (same connectorInstance +
+      // topic, different flow/vertex) — without it, both bind the SAME
+      // default group id and the broker silently splits the topic's
+      // partitions between them. Spread onto a NEW object rather than
+      // mutating t.config: configHash (used by reconcile()'s change
+      // detection above) was already computed from the pristine authored
+      // config, and must keep describing only what the user configured, not
+      // this injected identity field.
+      const session = await fn({ vendor, componentName, config: { ...t.config, triggerId: t.triggerId } }, creds, {
         signal: abort.signal,
         onMessage: async (msg) => {
           await this.ingest.ingest({ triggerId: t.triggerId, organizationId: t.organizationId, flowId: t.flowId, vertexId: t.vertexId }, msg, RunTriggerENUM.STREAMING);

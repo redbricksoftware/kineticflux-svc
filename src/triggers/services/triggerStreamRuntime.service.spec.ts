@@ -52,6 +52,21 @@ describe('TriggerStreamRuntime', () => {
     expect(opts.signal.aborted).toBe(false);
   });
 
+  // RUN-BUG-061 svc leg — contract test pinning the wire body runner's
+  // kafkaStreamFunction reads: config.config.triggerId (falls back to
+  // flowId+vertexId when absent, per runner d2523773's triggerIdentity()).
+  // Without this, two identically-configured triggers on different flows
+  // silently share ONE kafka consumer group and split the topic's messages
+  // between them.
+  it('folds triggerId into the stream-function config, alongside — not replacing — the authored config', async () => {
+    const { runtime } = makeDeps();
+    const fn = jest.fn().mockResolvedValue(makeSession());
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    const [cfg] = fn.mock.calls[0] as [{ vendor: string; componentName: string; config: Record<string, unknown> }];
+    expect(cfg.config).toEqual({ ...ROW.trigger_config, triggerId: ROW.trigger_triggerId });
+  });
+
   it('reconcile is idempotent — an unchanged trigger keeps its session', async () => {
     const { runtime } = makeDeps();
     const fn = jest.fn().mockResolvedValue(makeSession());
