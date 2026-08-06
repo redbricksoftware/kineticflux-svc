@@ -2344,7 +2344,67 @@ describe('SecretRefService', () => {
 
     it('throws NotFoundException when no active ref matches the variable name in this org', async () => {
       h.repos.secretRefRead.findOne.mockResolvedValue(null);
+      h.repos.secretRefWrite.findOne.mockResolvedValue(null);
       await expect(h.service.resolveByVariableName(ORG_ID, 'KF_VAR_missing')).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // resolveByVariableName — writer fallback on replica lag. Same hazard F5 fixed
+  // inside resolve(), one level up: this method's own name → secretRefId lookup
+  // is replica-only, and the Assist credential flow CREATES a ref and
+  // dereferences it moments later (collect the value → create_connector_instance
+  // / test_credentials pass `{ variableName }`), so a lagging replica 404s a ref
+  // that certainly exists. F5's fallback inside resolve() cannot help — the miss
+  // happens before resolve() is ever reached.
+  // -------------------------------------------------------------------------
+
+  describe('resolveByVariableName — writer fallback on replica lag', () => {
+    const REF = { secretRefId: 'ref-lagged', organizationId: ORG_ID, name: 'KF_VAR_fresh', isActive: true } as unknown as SecretRef;
+
+    it('replica MISS → re-reads from the writer and resolves (a just-created variable no longer 404s)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(null); // replica has not caught up
+      h.repos.secretRefWrite.findOne.mockResolvedValue(REF);
+      const resolveSpy = jest.spyOn(h.service, 'resolve').mockResolvedValue('decrypted-value');
+
+      await expect(h.service.resolveByVariableName(ORG_ID, 'KF_VAR_fresh')).resolves.toBe('decrypted-value');
+
+      // The writer fallback must carry the SAME org + isActive scoping as the
+      // replica read — a fallback that dropped either would be a tenancy hole.
+      expect(h.repos.secretRefWrite.findOne).toHaveBeenCalledWith({
+        where: { organizationId: ORG_ID, name: 'KF_VAR_fresh', isActive: true },
+      });
+      expect(resolveSpy).toHaveBeenCalledWith(ORG_ID, 'ref-lagged', 'assist-creds-ref-resolver');
+    });
+
+    it('replica miss AND writer miss → still NotFoundException, and resolve() is never reached (the fallback is not a bypass)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(null);
+      h.repos.secretRefWrite.findOne.mockResolvedValue(null);
+      const resolveSpy = jest.spyOn(h.service, 'resolve');
+
+      await expect(h.service.resolveByVariableName(ORG_ID, 'KF_VAR_missing')).rejects.toThrow(NotFoundException);
+      expect(resolveSpy).not.toHaveBeenCalled();
+    });
+
+    it('replica HIT → does NOT touch the writer (the hot path stays on the replica)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(REF);
+      jest.spyOn(h.service, 'resolve').mockResolvedValue('decrypted-value');
+
+      await expect(h.service.resolveByVariableName(ORG_ID, 'KF_VAR_fresh')).resolves.toBe('decrypted-value');
+
+      expect(h.repos.secretRefWrite.findOne).not.toHaveBeenCalled();
+    });
+
+    it('resolves the WRITER row’s secretRefId, not a stale one — an inactive replica row is a miss, so the fallback wins', async () => {
+      // Rotation flips the old ref inactive and inserts the replacement under the
+      // same name in ONE txn; a replica that has neither change yet is a miss on
+      // the isActive predicate, and the writer holds the row that must be used.
+      h.repos.secretRefRead.findOne.mockResolvedValue(null);
+      h.repos.secretRefWrite.findOne.mockResolvedValue({ ...REF, secretRefId: 'ref-rotated-in' });
+      const resolveSpy = jest.spyOn(h.service, 'resolve').mockResolvedValue('post-rotation-value');
+
+      await expect(h.service.resolveByVariableName(ORG_ID, 'KF_VAR_fresh', 'test-caller')).resolves.toBe('post-rotation-value');
+      expect(resolveSpy).toHaveBeenCalledWith(ORG_ID, 'ref-rotated-in', 'test-caller');
     });
   });
 

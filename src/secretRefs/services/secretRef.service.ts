@@ -63,6 +63,10 @@ export class SecretRefService {
     // kekVersion reports VAULT_LOCKED for a perfectly healthy secret. resolve()
     // therefore falls back to `repo` (the WRITER) on exactly those two signals —
     // a replica miss, and a K_derived cache miss for the replica's kekVersion.
+    // `resolveByVariableName` carries the same miss-fallback for its own
+    // name → secretRefId lookup (Assist creates a ref and dereferences it moments
+    // later), so `list` and `listVariableNamesForFlow` are the only pure-replica
+    // readers left — both are display-only and tolerate lag.
     // The trade-off: one extra writer round-trip on paths that were about to
     // throw, in exchange for not failing correct requests. The fallback carries
     // the identical (secretRefId, organizationId, isActive) predicate, so it is
@@ -932,7 +936,20 @@ export class SecretRefService {
    * @throws NotFoundException when no active SecretRef with that name exists in the org.
    */
   async resolveByVariableName(organizationId: string, variableName: string, callerContext = 'assist-creds-ref-resolver'): Promise<string> {
-    const ref = await this.readRepo.findOne({ where: { organizationId, name: variableName, isActive: true } });
+    // F5, one level up: the name → secretRefId map stays on the REPLICA, but a
+    // replica MISS falls back to the writer. The Assist credential flow creates a
+    // ref and dereferences it moments later (the user supplies a value, then
+    // create_connector_instance / test_credentials passes the `{ variableName }`
+    // back), so a lagging replica 404s a ref that certainly exists — and resolve()'s
+    // own F5 fallback cannot rescue it, because the miss happens here, before
+    // resolve() is ever reached. The kekVersion half of F5 needs no mirror: this
+    // method hands off a secretRefId and resolve() owns the row read from there.
+    // Not a scoping bypass — the writer query carries the identical
+    // (organizationId, name, isActive) predicate.
+    let ref = await this.readRepo.findOne({ where: { organizationId, name: variableName, isActive: true } });
+    if (!ref) {
+      ref = await this.repo.findOne({ where: { organizationId, name: variableName, isActive: true } });
+    }
     if (!ref) throw new NotFoundException(`SecretRef variable "${variableName}" not found or inactive`);
     return this.resolve(organizationId, ref.secretRefId, callerContext);
   }
