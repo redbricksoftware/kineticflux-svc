@@ -77,6 +77,7 @@ import { AddAgentsOrgActivePendingUniqueIndex1780510000000 } from './17805100000
 import { AddFlowSecretBindingFlowVersionId1780520000000 } from './1780520000000-AddFlowSecretBindingFlowVersionId.js';
 import { AddOrganizationsAssistDisallowUserByoKey1780530000000 } from './1780530000000-AddOrganizationsAssistDisallowUserByoKey.js';
 import { AddTemplatesPendingMetadata1780540000000 } from './1780540000000-AddTemplatesPendingMetadata.js';
+import { AddChallengeWebhookDeliveryResultEnumValue1780550000000 } from './1780550000000-AddChallengeWebhookDeliveryResultEnumValue.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -164,4 +165,5 @@ export const MIGRATIONS = [
   AddFlowSecretBindingFlowVersionId1780520000000,
   AddOrganizationsAssistDisallowUserByoKey1780530000000,
   AddTemplatesPendingMetadata1780540000000,
+  AddChallengeWebhookDeliveryResultEnumValue1780550000000,
 ];

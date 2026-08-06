@@ -1,11 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { WebhookDelivery } from '@kineticflux/shared-dto';
+import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { InboundKpiDTO, InboundRollupBucketDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { Repository } from 'typeorm';
 import { withPlatformContext } from '../../helpers/withPlatformContext.js';
 
-type RawRow = { hour: Date; isAccepted: boolean; n: string };
+type RawRow = { hour: Date; isAccepted: boolean; result: WebhookDeliveryResultENUM; n: string };
 
 function truncateToHourUTC(d: Date): string {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours())).toISOString();
@@ -33,13 +33,19 @@ export class InboundRollupProbe {
         // LOCAL timezone, shifting the JS bucket key by the local offset on a non-UTC
         // process (truncateToHourUTC reads getUTC* off the mis-parsed Date). Returning
         // a timestamptz makes the JS key correct regardless of the process TZ.
+        // CHALLENGE-AUDIT-TRAIL: excluded for the same reason as
+        // vendorBreakdown.probe.ts — a CHALLENGE row is a successfully-
+        // answered vendor handshake, not a run-path delivery, so it belongs
+        // in neither this KPI's accepted nor rejected bucket.
         `SELECT date_trunc('hour', "receivedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS hour,
                   (result = 'ACCEPTED')             AS "isAccepted",
+                  result,
                   count(*)                          AS n
            FROM webhook_deliveries
            WHERE direction = 'inbound'
+             AND result != 'CHALLENGE'
              AND "receivedAt" > now() - interval '24 hours'
-           GROUP BY hour, "isAccepted"`,
+           GROUP BY hour, "isAccepted", result`,
       ),
     );
 
@@ -54,6 +60,9 @@ export class InboundRollupProbe {
     let accepted = 0;
     let rejected = 0;
     for (const row of rows) {
+      // Defense in depth alongside the SQL exclusion above — see
+      // vendorBreakdown.probe.ts's identical guard.
+      if (row.result === WebhookDeliveryResultENUM.CHALLENGE) continue;
       const key = truncateToHourUTC(new Date(row.hour));
       const bucket = buckets.get(key);
       const n = Number(row.n);

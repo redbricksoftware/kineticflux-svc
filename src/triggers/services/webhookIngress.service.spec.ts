@@ -1336,6 +1336,35 @@ describe('WebhookIngressService — vendor endpoint-ownership challenge', () => 
     expect(enqueueMock).not.toHaveBeenCalled();
   });
 
+  // ── CHALLENGE audit trail (ruling #15) ──────────────────────────────────
+
+  it('writes a webhook_deliveries row with result=CHALLENGE for a verified Zoom challenge — no dedup claim taken', async () => {
+    const { delivery } = makeClaimTable();
+    const { svc } = zoomSvc({ delivery });
+
+    await svc.ingress({ ...baseArgs, rawBody: zoomValidationBody('tok') });
+
+    expect(delivery.record).toHaveBeenCalledTimes(1);
+    expect(delivery.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: TRIGGER_ID,
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        result: WebhookDeliveryResultENUM.CHALLENGE,
+        flowRunId: null,
+        status: 200,
+      }),
+    );
+    // Nothing secret persisted: neither the plainToken nor the HMAC'd echo body.
+    const recorded = (delivery.record.mock.calls as unknown as Array<[{ errorMessage: string | null; sigHeader: string | null }]>)[0][0];
+    expect(recorded.errorMessage).toBeNull();
+    expect(JSON.stringify(recorded)).not.toContain(ZOOM_SECRET);
+    // The claim trio is the dedup arbiter — a challenge must never reach it.
+    expect(delivery.claimAccepted).not.toHaveBeenCalled();
+    expect(delivery.attachRunToClaim).not.toHaveBeenCalled();
+    expect(delivery.releaseClaim).not.toHaveBeenCalled();
+  });
+
   it('rejects a Zoom validation request whose signature does not verify (401, no echo)', async () => {
     const { svc } = zoomSvc({ signatures: { verify: jest.fn().mockReturnValue({ ok: false, reason: 'SIGNATURE_INVALID' }) } });
 
@@ -1405,6 +1434,59 @@ describe('WebhookIngressService — vendor endpoint-ownership challenge', () => 
     expect(result.challenge.body).toBe('{"challenge":"abc-123"}');
     // No secret resolved, no signature attempted, no run enqueued.
     expect(verify).not.toHaveBeenCalled();
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it('writes a webhook_deliveries row with result=CHALLENGE for a monday unsigned challenge — no dedup claim taken', async () => {
+    const { delivery } = makeClaimTable();
+    const { svc } = mondaySvc({ delivery });
+
+    await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) });
+
+    expect(delivery.record).toHaveBeenCalledTimes(1);
+    expect(delivery.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerId: TRIGGER_ID,
+        flowId: 'flow-1',
+        organizationId: 'org-1',
+        result: WebhookDeliveryResultENUM.CHALLENGE,
+        flowRunId: null,
+        status: 200,
+      }),
+    );
+    expect(delivery.claimAccepted).not.toHaveBeenCalled();
+    expect(delivery.attachRunToClaim).not.toHaveBeenCalled();
+    expect(delivery.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  // Negative control (constraint: "real delivery afterwards still dedups
+  // correctly"). Proves the challenge write path genuinely never touches the
+  // claim table — not just that its own request skips it, but that a REAL
+  // delivery sent right after, on the same trigger and the same svc instance
+  // (so it shares the same claim-table state), claims and dedups exactly as
+  // if no challenge had ever happened.
+  it('a real delivery after a challenge still claims + dedups normally — the challenge never touched the arbiter', async () => {
+    const { delivery } = makeClaimTable();
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = zoomSvc({ delivery, enqueue: { enqueue: enqueueMock } });
+
+    // The challenge — must not touch the claim table.
+    await svc.ingress({ ...baseArgs, rawBody: zoomValidationBody('tok') });
+    expect(delivery.claimAccepted).not.toHaveBeenCalled();
+
+    // An ordinary Zoom event delivery right after, on the same trigger.
+    const eventBody = Buffer.from(JSON.stringify({ event: 'meeting.started', payload: { object: { id: 1 } } }));
+    const result = await ingressRun(svc, { ...baseArgs, rawBody: eventBody });
+    expect(result.flowRunId).toBe('run-1');
+    expect(delivery.claimAccepted).toHaveBeenCalledTimes(1);
+    expect(delivery.attachRunToClaim).toHaveBeenCalledTimes(1);
+
+    // A retry of that SAME real delivery still dedups: it claims again (and
+    // loses, since the prior claim is live), but does not enqueue a second run.
+    enqueueMock.mockClear();
+    const dupResult = await ingressRun(svc, { ...baseArgs, rawBody: eventBody });
+    expect(dupResult.flowRunId).toBe('run-1');
+    expect(delivery.claimAccepted).toHaveBeenCalledTimes(2);
     expect(enqueueMock).not.toHaveBeenCalled();
   });
 

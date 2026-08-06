@@ -54,4 +54,31 @@ describe('VendorBreakdownProbe', () => {
     const result = await probe.probe();
     expect(result[0].topRejectReason).toBeNull();
   });
+
+  // CHALLENGE-AUDIT-TRAIL: a CHALLENGE row is a successfully-answered vendor
+  // handshake, not a run-path delivery — it must not surface as a vendor's
+  // topRejectReason, and must not inflate `total` or `rejected`. This
+  // exercises the JS-side defense-in-depth guard, since the mocked repo
+  // bypasses the SQL `result != 'CHALLENGE'` exclusion.
+  it('excludes CHALLENGE rows entirely — never counted, never the topRejectReason', async () => {
+    const probe = new VendorBreakdownProbe(
+      makeRepo([
+        { userAgent: 'Stripe/1.0', result: 'ACCEPTED', n: '3' },
+        { userAgent: 'Stripe/1.0', result: 'SIGNATURE_INVALID', n: '1' },
+        // Deliberately the LARGEST count, so if the guard were missing this
+        // would win topRejectReason and inflate total/rejected — proving the
+        // assertions below are not vacuous.
+        { userAgent: 'Stripe/1.0', result: 'CHALLENGE', n: '50' },
+      ]),
+    );
+    const result = await probe.probe();
+
+    expect(result[0]).toEqual({
+      vendor: 'Stripe',
+      total: 4,
+      accepted: 3,
+      rejected: 1,
+      topRejectReason: WebhookDeliveryResultENUM.SIGNATURE_INVALID,
+    });
+  });
 });

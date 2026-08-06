@@ -26,9 +26,16 @@ export class VendorBreakdownProbe {
   async probe(): Promise<VendorRowDTO[]> {
     const rows = await withPlatformContext({ actorUserId: '__webhook_deliverability__', actorRole: 'PLATFORM_ADMIN' }, () =>
       this.repo.query<RawRow[]>(
+        // CHALLENGE-AUDIT-TRAIL: a CHALLENGE row is a successfully-answered
+        // vendor endpoint-ownership handshake, not a run-path delivery — it is
+        // neither an acceptance nor a rejection in this dashboard's sense, so
+        // it is excluded here rather than falling into "rejected" by the
+        // catch-all else branch below (which would surface it as a vendor's
+        // topRejectReason, actively misleading an operator).
         `SELECT "userAgent", result, count(*) AS n
            FROM webhook_deliveries
            WHERE direction = 'inbound'
+             AND result != 'CHALLENGE'
              AND "receivedAt" > now() - interval '24 hours'
            GROUP BY "userAgent", result`,
       ),
@@ -36,6 +43,10 @@ export class VendorBreakdownProbe {
 
     const buckets = new Map<string, Bucket>();
     for (const r of rows) {
+      // Defense in depth alongside the SQL exclusion above: a CHALLENGE row
+      // reaching this loop (a query regression, a mocked repo in a test) must
+      // still not fall into the catch-all "rejected" arm below.
+      if (r.result === WebhookDeliveryResultENUM.CHALLENGE) continue;
       const vendor = parseVendor(r.userAgent);
       const n = Number(r.n);
       let bucket = buckets.get(vendor);

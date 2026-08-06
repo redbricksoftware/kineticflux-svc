@@ -125,7 +125,10 @@ const DUPLICATE_INFLIGHT_POLL_INTERVAL_MS = 40;
  * Every reject path writes its own WebhookDelivery row (NOT_FOUND,
  * SIGNATURE_INVALID, REPLAY_WINDOW_EXPIRED, PAYLOAD_TOO_LARGE,
  * TRIGGER_DISABLED, BAD_REQUEST, ERROR) and re-throws an `HttpException` so
- * the controller maps to the correct status code.
+ * the controller maps to the correct status code. A recognized vendor
+ * endpoint-ownership challenge (Zoom/monday) also writes its own row
+ * (CHALLENGE, ruling #15) but returns a `WebhookChallengeResult` instead of
+ * throwing — see `challengeResult`.
  *
  * Logging: redactSecrets-style discipline — the signature header is
  * truncated to its prefix; the secret never logs.
@@ -336,7 +339,7 @@ export class WebhookIngressService {
       // cannot leak whether one exists and cannot be used as an HMAC oracle.
       const answered = probeBody === null ? null : challenger.respond({ raw: probeBody, headers: args.headers, secret: '' });
       if (answered) {
-        return this.challengeResult(trigger, challenger, answered, { signatureVerified: false });
+        return this.challengeResult(trigger, challenger, answered, { signatureVerified: false, startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
       }
     }
 
@@ -596,7 +599,7 @@ export class WebhookIngressService {
     if (challenger?.requiresVerifiedSignature) {
       const answered = challenger.respond({ raw: body, headers: args.headers, secret });
       if (answered) {
-        return this.challengeResult(trigger, challenger, answered, { signatureVerified: true });
+        return this.challengeResult(trigger, challenger, answered, { signatureVerified: true, startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
       }
     }
 
@@ -767,28 +770,61 @@ export class WebhookIngressService {
    * Package a recognized challenge as the ingress result, and leave an operator
    * trail for it.
    *
-   * NO `webhook_deliveries` row is written. Every value of
-   * `WebhookDeliveryResultENUM` is a run-path outcome, and the only one that
-   * could plausibly be reused — ACCEPTED — is the key of the partial unique
+   * Writes a `webhook_deliveries` row with `result: CHALLENGE` — a distinct
+   * member from every run-path outcome (ruling #15). The only one that could
+   * plausibly have been reused — ACCEPTED — is the key of the partial unique
    * index `UNIQUE ("triggerId","bodyHash") WHERE result = 'ACCEPTED'`: writing
    * it for a challenge would leave a claim with a null `flowRunId` and 409 the
-   * next genuine delivery of that body. An honest `CHALLENGE` member needs a
-   * Postgres `ALTER TYPE` migration, which is centrally allocated; until that
-   * lands, this log line is the audit trail.
+   * next genuine delivery of that body. `recordChallenge` writes through
+   * `WebhookDeliveryService.record` — the same append-only path every reject
+   * uses — and NEVER through `claimAccepted`/`attachRunToClaim`/`releaseClaim`,
+   * so a challenge never touches the dedup arbiter.
    *
    * Logged at WARN for the unsigned case specifically because that branch
    * answered an UNAUTHENTICATED caller — operators should be able to grep it.
-   * Nothing secret is logged: not the secret, not the echoed token, not the
-   * response body.
+   * Nothing secret is logged or persisted: not the secret, not the echoed
+   * token, not the response body.
    */
-  private challengeResult(trigger: Trigger, challenger: ChallengeResponderSpec, answered: { status: number; body: string }, opts: { signatureVerified: boolean }): WebhookChallengeResult {
+  private async challengeResult(
+    trigger: Trigger,
+    challenger: ChallengeResponderSpec,
+    answered: { status: number; body: string },
+    opts: { signatureVerified: boolean; startedAt: number; bodyHash: string; sigHeaderRaw: string | undefined; sourceIp: string | null; userAgent: string | null },
+  ): Promise<WebhookChallengeResult> {
     const detail = { triggerId: trigger.triggerId, flowId: trigger.flowId, org_id: trigger.organizationId, component_id: challenger.componentId, status: answered.status, signature_verified: opts.signatureVerified };
     if (opts.signatureVerified) {
       this.logger.log('Answered vendor endpoint-ownership challenge (signature verified); no run enqueued', detail);
     } else {
       this.logger.warn('Answered vendor endpoint-ownership challenge on the UNSIGNED path (vendor sends no signature for this handshake); no run enqueued', detail);
     }
+    await this.recordChallenge(trigger, answered.status, opts);
     return { challenge: answered };
+  }
+
+  /**
+   * Write the CHALLENGE audit row. Deliberately NOT `recordReject`: that
+   * helper also emits `webhook.rejected`, and a successfully-answered
+   * challenge is not a rejection — it is the vendor handshake succeeding.
+   * `flowRunId` is always null (a challenge never enqueues a run), and this
+   * calls `WebhookDeliveryService.record` directly — never the claim trio —
+   * so no dedup claim is taken or consumed. Fire-and-forget from the caller's
+   * perspective: `record()` already swallows its own write failures.
+   */
+  private async recordChallenge(trigger: Trigger, status: number, opts: { startedAt: number; bodyHash: string; sigHeaderRaw: string | undefined; sourceIp: string | null; userAgent: string | null }): Promise<void> {
+    await this.delivery.record({
+      organizationId: trigger.organizationId,
+      triggerId: trigger.triggerId,
+      flowId: trigger.flowId,
+      flowRunId: null,
+      result: WebhookDeliveryResultENUM.CHALLENGE,
+      status,
+      latencyMs: Date.now() - opts.startedAt,
+      sourceIp: opts.sourceIp,
+      userAgent: opts.userAgent,
+      bodyHash: opts.bodyHash,
+      sigHeader: this.redactSig(opts.sigHeaderRaw),
+      errorMessage: null,
+    });
   }
 
   /**
