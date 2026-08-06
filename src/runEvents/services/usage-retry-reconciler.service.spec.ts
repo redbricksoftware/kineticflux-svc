@@ -126,9 +126,12 @@ describe('UsageRetryReconciler', () => {
         costMicros: '9000',
         eventSeq: '5',
         // Non-null slugs — the exact scenario the old null-check inference
-        // could not catch: the folded records happen to share ONE model, so
-        // aggregateUsageResults does NOT null modelSlug/providerSlug even
-        // though the tokens are still a sum across 3 distinct billable calls.
+        // could not catch: modelSlug/providerSlug are COALESCE-written per
+        // applied event, so a non-null value set by an earlier event survives
+        // even once a later event pushes recordCount ahead of
+        // appliedEventSeqs.length (see the reconciler's own comment on this
+        // check for the full mechanism) — the row still isn't per-record
+        // replayable even though it isn't carrying null slugs.
         modelSlug: 'claude-sonnet-4-6',
         providerSlug: 'anthropic',
         inputTokens: '300',

@@ -97,12 +97,19 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
       // isUsageRecordUnreplayable for the full rationale, shared with the
       // sibling 5-minute cron (usage-event-retry.schedule.ts) so the two paths
       // cannot drift on this rule. This is the EXPLICIT signal and must run
-      // BEFORE the modelSlug/providerSlug check below: a multi-record row
-      // whose folded calls all happen to share ONE model has non-null slugs
-      // (aggregateUsageResults only nulls them when the models differ), so the
-      // null-check alone would wave it through and this scan would re-enqueue
-      // it under record 0's idempotency key — double-billing whichever
-      // record's own per-record trace survives elsewhere.
+      // BEFORE the modelSlug/providerSlug check below: modelSlug/providerSlug
+      // are written via COALESCE(new, "existing") on every applied event
+      // (flowRunVertexResult.service.ts's upsert), so once an EARLIER event
+      // sets a non-null slug it survives every LATER event on the same row —
+      // including a later event whose OWN resolution nulled it (aggregateUsageResults
+      // unconditionally nulls modelSlug/providerSlug for any event that itself
+      // folded 2+ records). recordCount keeps accumulating across every applied
+      // event regardless. So a row can end up per-record-UNREPLAYABLE
+      // (recordCount != appliedEventSeqs.length) while still carrying a non-null
+      // slug from an earlier single-record event — the null-check alone would
+      // wave it through and this scan would re-enqueue it under record 0's
+      // idempotency key, double-billing whichever record's own per-record
+      // trace survives elsewhere.
       if (isUsageRecordUnreplayable(row.recordCount, row.appliedEventSeqs.length)) {
         this.logger.warn(`UsageRetryReconciler skipping orphan flowRunId=${row.flowRunId} vertexId=${row.vertexId}: not per-record replayable (recordCount=${row.recordCount}, appliedEventSeqs=${row.appliedEventSeqs.length})`);
         continue;
