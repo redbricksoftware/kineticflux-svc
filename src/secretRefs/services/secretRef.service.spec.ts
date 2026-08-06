@@ -117,6 +117,8 @@ interface Harness {
   };
   vault: VaultClientMock;
   dataSource: { query: jest.MockedFunction<DataSource['query']>; createQueryRunner: jest.Mock; transaction: jest.Mock };
+  /** The most recently created (mock) QueryRunner — the one the shared rotation lock pinned. */
+  lastQueryRunner: () => { release: jest.Mock; releasePostgresConnection: jest.Mock; query: jest.Mock };
   em: { findOne: jest.Mock; update: jest.Mock; save: jest.Mock; remove: jest.Mock };
   events: { sendMessage: jest.MockedFunction<KFEventEmitterV2['sendMessage']> };
 }
@@ -156,13 +158,21 @@ async function createHarness(): Promise<Harness> {
   };
   // The held shared lock pins a dedicated QueryRunner; route its query through
   // the same jest mock so per-test lock overrides still take effect.
+  // `releasePostgresConnection` mirrors TypeORM's PostgresQueryRunner: passing it
+  // an Error makes pg-pool DESTROY the client instead of reusing it (F6).
+  const queryRunners: Array<{ release: jest.Mock; releasePostgresConnection: jest.Mock; query: jest.Mock }> = [];
   const dataSource = {
     query,
-    createQueryRunner: jest.fn().mockImplementation(() => ({
-      connect: jest.fn().mockResolvedValue(undefined),
-      release: jest.fn().mockResolvedValue(undefined),
-      query,
-    })),
+    createQueryRunner: jest.fn().mockImplementation(() => {
+      const runner = {
+        connect: jest.fn().mockResolvedValue(undefined),
+        release: jest.fn().mockResolvedValue(undefined),
+        releasePostgresConnection: jest.fn().mockResolvedValue(undefined),
+        query,
+      };
+      queryRunners.push(runner);
+      return runner;
+    }),
     // reissueActive(no em) opens its own txn — run the callback with the em mock.
     transaction: jest.fn().mockImplementation((cb: (mgr: typeof em) => Promise<unknown>) => cb(em)),
   };
@@ -192,6 +202,11 @@ async function createHarness(): Promise<Harness> {
     repos: { secretRefWrite, secretRefRead, orgVaultRead, orgVaultWrite, bindingRepo, secretAccessLogWrite },
     vault,
     dataSource,
+    lastQueryRunner: () => {
+      const runner = queryRunners[queryRunners.length - 1];
+      if (!runner) throw new Error('lastQueryRunner: no QueryRunner was created');
+      return runner;
+    },
     em,
     events,
   };
@@ -562,6 +577,207 @@ describe('SecretRefService', () => {
       const unlockCall = queryCalls.find(([sql]) => sql.includes('pg_advisory_unlock'));
       expect(lockCall).toBeDefined();
       expect(unlockCall).toBeDefined();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // F4 — the org-vault snapshot (status + kekVersion) must be taken INSIDE the
+  // shared rotation lock. Capturing it before the lock leaves a window in which
+  // a rotation completes: the pre-lock kekVersion is then stale, so
+  // getForKekVersion(stale) misses the cache and the write fails with a
+  // misleading VAULT_LOCKED 409 ("admin must run /verify-token") when nothing is
+  // locked and the correct answer is simply to wrap under the new version.
+  //
+  // F6 — withRotationSharedLock's finally-unlock must not (a) replace the body's
+  // outcome with the unlock's rejection, nor (b) return a session still holding
+  // a shared advisory lock to the pool, where it would block the exclusive
+  // rotation lock for that org indefinitely.
+  // -------------------------------------------------------------------------
+
+  describe('withRotationSharedLock — snapshot inside the lock (F4) + unlock safety (F6)', () => {
+    /** Seed an ACTIVE vault at `preLockKek` on the writer; K_derived cached only for `cachedKek`. */
+    function seedRotatingVault(preLockKek: number, postLockKek: number, cachedKek: number): void {
+      let call = 0;
+      h.repos.orgVaultWrite.findOne.mockImplementation(() => {
+        // First read is the pre-lock routing read; every read after the lock is
+        // taken sees the state a concurrent rotation just committed.
+        call += 1;
+        return Promise.resolve(makeActiveVault({ kekVersion: call === 1 ? preLockKek : postLockKek }));
+      });
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: cachedKek, populatedAt: new Date(), populatedBy: 'rotate' });
+    }
+
+    it('createPhase2 — a rotation landing in the pre-lock window no longer produces a spurious VAULT_LOCKED', async () => {
+      // Vault was at kekVersion 1 when create() read it for routing; a rotation
+      // committed to kekVersion 2 before the lock was taken, and the cache holds
+      // only K_derived@2. Pre-fix: getForKekVersion(org, 1) misses → VAULT_LOCKED.
+      seedRotatingVault(1, 2, 2);
+
+      const ref = await h.service.create(ORG_ID, BASE_DTO, USER_ID);
+
+      // The ref is wrapped under the version that is actually current.
+      const savedArg = callArg<SecretRef>(h.repos.secretRefWrite.save);
+      expect(savedArg.kekVersion).toBe(2);
+      expect(ref.secretRefId).toBeDefined();
+    });
+
+    it('createPhase2 — the org-vault row is re-read AFTER the lock is acquired', async () => {
+      seedRotatingVault(1, 2, 2);
+      const order: string[] = [];
+      h.dataSource.query.mockImplementation((sql: string) => {
+        if (sql.includes('pg_try_advisory_lock_shared')) {
+          order.push('lock');
+          return Promise.resolve([{ acquired: true }]);
+        }
+        if (sql.includes('pg_advisory_unlock_shared')) {
+          order.push('unlock');
+          return Promise.resolve([{}]);
+        }
+        return Promise.resolve([]);
+      });
+      h.repos.orgVaultWrite.findOne.mockImplementation(() => {
+        order.push('vaultRead');
+        return Promise.resolve(makeActiveVault({ kekVersion: 2 }));
+      });
+
+      await h.service.create(ORG_ID, BASE_DTO, USER_ID);
+
+      // Pre-lock routing read, then the lock, then the authoritative re-read.
+      expect(order.slice(0, 3)).toEqual(['vaultRead', 'lock', 'vaultRead']);
+    });
+
+    it('update() Phase-2 — a rotation landing in the pre-lock window no longer produces a spurious VAULT_LOCKED', async () => {
+      const existingRef: SecretRef = {
+        secretRefId: 'ref-f4',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'my-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-f4`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        wrappedDek: 'vault:v1:old',
+        kekVersion: 1,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(existingRef);
+      seedRotatingVault(1, 2, 2);
+
+      await h.service.update(ORG_ID, 'ref-f4', { value: 'v2' }, USER_ID);
+
+      const refSave = (h.em.save.mock.calls as ReadonlyArray<readonly [unknown, SecretRef]>).find(([e]) => e === SecretRef);
+      expect(refSave![1].kekVersion).toBe(2);
+    });
+
+    it('the vault becoming LOCKED inside the lock window still hard-fails (the re-read is a gate, not just a refresh)', async () => {
+      let call = 0;
+      h.repos.orgVaultWrite.findOne.mockImplementation(() => {
+        call += 1;
+        // ACTIVE at routing time; an admin lock committed before we got the lock.
+        return Promise.resolve(makeActiveVault(call === 1 ? {} : { status: OrgVaultStatusENUM.LOCKED }));
+      });
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(/VAULT_LOCKED/i);
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('the vault becoming STRANDED inside the lock window hard-fails rather than writing under a dead KEK', async () => {
+      let call = 0;
+      h.repos.orgVaultWrite.findOne.mockImplementation(() => {
+        call += 1;
+        return Promise.resolve(makeActiveVault(call === 1 ? {} : { status: OrgVaultStatusENUM.STRANDED }));
+      });
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(/VAULT_STRANDED/i);
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // F6
+    // -----------------------------------------------------------------------
+
+    it('a failing unlock does NOT replace the body result — the create still returns', async () => {
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      h.dataSource.query.mockImplementation((sql: string) => {
+        if (sql.includes('pg_try_advisory_lock_shared')) return Promise.resolve([{ acquired: true }]);
+        if (sql.includes('pg_advisory_unlock_shared')) return Promise.reject(new Error('connection reset during unlock'));
+        return Promise.resolve([]);
+      });
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      // Pre-fix the finally's rejection replaced the successful create's result.
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).resolves.toBeDefined();
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('advisory unlock failed'), expect.objectContaining({ organizationId: ORG_ID }));
+      errorSpy.mockRestore();
+    });
+
+    it('a failing unlock does NOT mask the body error either', async () => {
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      h.dataSource.query.mockImplementation((sql: string) => {
+        if (sql.includes('pg_try_advisory_lock_shared')) return Promise.resolve([{ acquired: true }]);
+        if (sql.includes('pg_advisory_unlock_shared')) return Promise.reject(new Error('connection reset during unlock'));
+        return Promise.resolve([]);
+      });
+      const bodyErr = new Error('kv write failed');
+      h.vault.kvWriteVersion.mockRejectedValue(bodyErr);
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      // The caller must see the REAL failure, not the unlock's.
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toBe(bodyErr);
+      errorSpy.mockRestore();
+    });
+
+    it('a failing unlock DESTROYS the pooled connection instead of returning a lock-holding session to the pool', async () => {
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      const unlockErr = new Error('connection reset during unlock');
+      h.dataSource.query.mockImplementation((sql: string) => {
+        if (sql.includes('pg_try_advisory_lock_shared')) return Promise.resolve([{ acquired: true }]);
+        if (sql.includes('pg_advisory_unlock_shared')) return Promise.reject(unlockErr);
+        return Promise.resolve([]);
+      });
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).resolves.toBeDefined();
+
+      // TypeORM's PostgresQueryRunner.releasePostgresConnection(err) forwards the
+      // error to pg-pool, which DESTROYS the client rather than reusing it —
+      // ending the session and, with it, every advisory lock it still held. The
+      // plain release() would hand the lock-holding session straight back.
+      const runner = h.lastQueryRunner();
+      expect(runner.releasePostgresConnection).toHaveBeenCalledWith(unlockErr);
+      expect(runner.release).not.toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it('a SUCCESSFUL unlock releases the connection normally (never destroys a healthy pooled client)', async () => {
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+
+      await h.service.create(ORG_ID, BASE_DTO, USER_ID);
+
+      const runner = h.lastQueryRunner();
+      expect(runner.release).toHaveBeenCalledTimes(1);
+      expect(runner.releasePostgresConnection).not.toHaveBeenCalled();
+    });
+
+    it('a failed lock PROBE still releases the connection normally (no lock was ever held)', async () => {
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      h.dataSource.query.mockImplementation((sql: string) => {
+        if (sql.includes('pg_try_advisory_lock_shared')) return Promise.resolve([{ acquired: false }]);
+        return Promise.resolve([]);
+      });
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(/ROTATION_IN_PROGRESS/i);
+      const runner = h.lastQueryRunner();
+      expect(runner.release).toHaveBeenCalledTimes(1);
+      expect(runner.releasePostgresConnection).not.toHaveBeenCalled();
     });
   });
 

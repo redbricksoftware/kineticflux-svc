@@ -144,7 +144,7 @@ export class SecretRefService {
     const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
 
     if (isPhase2) {
-      return this.createPhase2(organizationId, secretRefId, vaultPath, dto, actorUserId, orgVault, em);
+      return this.createPhase2(organizationId, secretRefId, vaultPath, dto, actorUserId, em);
     }
 
     // Phase 1 fallback: write plaintext to Vault KV.
@@ -183,6 +183,9 @@ export class SecretRefService {
     const rotationLockKey = computeAdvisoryLockKey(organizationId, 'rotation');
     const runner = this.dataSource.createQueryRunner();
     await runner.connect();
+    // F6: set when the unlock itself failed, so the outer finally destroys the
+    // connection rather than releasing it. See the comment on that branch.
+    let unlockError: unknown;
     try {
       const probe = (await runner.query('SELECT pg_try_advisory_lock_shared($1) AS acquired', [rotationLockKey])) as Array<{ acquired: boolean }>;
       if (!probe[0].acquired) {
@@ -191,20 +194,82 @@ export class SecretRefService {
       try {
         return await body();
       } finally {
-        await runner.query('SELECT pg_advisory_unlock_shared($1)', [rotationLockKey]);
+        // F6: an unlock that throws from a `finally` REPLACES the body's outcome —
+        // a successful create would surface as the unlock's error, and a real
+        // failure would be masked by it. Catch and record instead; the body's
+        // result (or error) propagates untouched either way.
+        try {
+          await runner.query('SELECT pg_advisory_unlock_shared($1)', [rotationLockKey]);
+        } catch (err) {
+          unlockError = err;
+          this.logger.error('Shared rotation advisory unlock failed — destroying the pooled connection so the lock cannot outlive it', {
+            organizationId,
+            message: (err as Error)?.message,
+          });
+        }
       }
     } finally {
-      await runner.release();
+      // F6: advisory locks are SESSION-scoped. Returning a session that still
+      // holds the shared lock to the pool leaks it for the life of that pooled
+      // client — and the shared lock blocks the EXCLUSIVE rotation lock, so the
+      // org can never be rotated again. TypeORM's PostgresQueryRunner exposes
+      // `releasePostgresConnection(err)`, which forwards the error to pg-pool;
+      // pg-pool then DESTROYS the client instead of reusing it. Destroying ends
+      // the backend session, and Postgres frees every advisory lock the session
+      // held. That is the strongest guarantee the driver offers — there is no
+      // QueryRunner.destroy(). A healthy runner still takes the ordinary
+      // release() path, so this costs nothing when the unlock succeeded.
+      const destroyable = runner as typeof runner & { releasePostgresConnection?: (err?: unknown) => Promise<void> };
+      if (unlockError !== undefined && typeof destroyable.releasePostgresConnection === 'function') {
+        await destroyable.releasePostgresConnection(unlockError);
+      } else {
+        await runner.release();
+      }
     }
   }
 
-  private async createPhase2(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, orgVault: OrganizationVault, em?: EntityManager): Promise<SecretRef> {
+  /**
+   * Re-read the org-vault row from the WRITER while the shared rotation lock is
+   * held, and re-assert that it is still writable.
+   *
+   * F4: create()/update() read the vault row for phase ROUTING before taking the
+   * lock. A rotation that commits in that window bumps `kekVersion`, so the
+   * pre-lock snapshot is stale by the time the crypto runs —
+   * `getForKekVersion(staleVersion)` misses the cache and the write dies with
+   * "VAULT_LOCKED — admin must run /verify-token", which is both wrong (nothing
+   * is locked) and unactionable (verifying the token would not have helped). The
+   * lock is what makes a snapshot trustworthy, so the authoritative read has to
+   * happen inside it.
+   *
+   * The re-read is also a GATE, not just a refresh: an admin lock or a
+   * reconciler STRANDED marking that landed in the same window must stop the
+   * write here rather than let it proceed under a key that is gone.
+   */
+  private async readOrgVaultUnderLock(organizationId: string): Promise<OrganizationVault> {
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId } });
+    if (orgVault?.status === OrgVaultStatusENUM.STRANDED) {
+      throw new ConflictException("VAULT_STRANDED — the organization's KEK is gone from Vault; secrets cannot be written (see runbooks/vault-dev-reinit.md)");
+    }
+    if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
+      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+    }
+    return orgVault;
+  }
+
+  private async createPhase2(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, em?: EntityManager): Promise<SecretRef> {
     // Hold the shared rotation lock across the entire encrypt + KV-write + row
     // insert so a create cannot slip between a rotation's rewrap snapshot and
     // finalizeRotation (see withRotationSharedLock for the full rationale).
     return this.withRotationSharedLock(organizationId, async () => {
+      // F4: create()'s org-vault read happened BEFORE the lock and is only good
+      // enough for phase routing — createPhase2 deliberately takes no vault
+      // argument so it cannot use it. Read under the lock for the values the
+      // crypto actually depends on (kekVersion, transitKeyName) — see
+      // readOrgVaultUnderLock.
+      const lockedVault = await this.readOrgVaultUnderLock(organizationId);
+
       // Require K_derived in cache — admin must run /verify-token first.
-      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
+      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion);
       if (!kDerived) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
       }
@@ -215,7 +280,7 @@ export class SecretRefService {
       const valueCtPacked = packAesGcm(valueCt);
       const innerBlob = aesGcmEncrypt(dek, kDerived);
       const innerBlobPacked = packAesGcm(innerBlob);
-      const wrappedDek = await this.vault.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
+      const wrappedDek = await this.vault.transitEncrypt(lockedVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
 
       // Write the encrypted value blob to Vault KV (never the plaintext).
       await this.vault.kvWriteVersion(vaultPath, valueCtPacked);
@@ -230,7 +295,7 @@ export class SecretRefService {
         kind: dto.kind,
         vaultPath,
         wrappedDek,
-        kekVersion: orgVault.kekVersion,
+        kekVersion: lockedVault.kekVersion,
         migrationState: SecretRefMigrationStateENUM.PHASE2,
         isActive: true,
       };
@@ -429,7 +494,11 @@ export class SecretRefService {
         // snapshot and finalizeRotation (TOCTOU). The previous probe-and-release
         // ran all the writes unlocked. See withRotationSharedLock.
         return this.withRotationSharedLock(organizationId, async () => {
-          const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
+          // F4: `orgVault` above was read before the lock and only routed the
+          // phase decision; re-read under the lock for the crypto inputs.
+          const lockedVault = await this.readOrgVaultUnderLock(organizationId);
+
+          const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion);
           if (!kDerived) {
             throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
           }
@@ -439,7 +508,7 @@ export class SecretRefService {
           const valueCtPacked = packAesGcm(valueCt);
           const innerBlob = aesGcmEncrypt(dek, kDerived);
           const innerBlobPacked = packAesGcm(innerBlob);
-          const wrappedDek = await this.vault.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
+          const wrappedDek = await this.vault.transitEncrypt(lockedVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
 
           // Capture the current KV version BEFORE overwriting it, so we can
           // restore it if the row save fails. Without this, a save failure
@@ -458,7 +527,7 @@ export class SecretRefService {
           await this.vault.kvWriteVersion(ref.vaultPath, valueCtPacked);
 
           ref.wrappedDek = wrappedDek;
-          ref.kekVersion = orgVault.kekVersion;
+          ref.kekVersion = lockedVault.kekVersion;
           ref.migrationState = SecretRefMigrationStateENUM.PHASE2;
 
           try {
