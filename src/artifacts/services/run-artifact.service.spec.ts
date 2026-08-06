@@ -1,4 +1,4 @@
-import { MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
 import { type FindManyOptions, type Relation } from 'typeorm';
@@ -238,6 +238,58 @@ describe('RunArtifactService', () => {
       const [savedRows] = writeRepo.save.mock.calls[0] as [Array<{ metadataJson: unknown }>];
       expect(savedRows[0].metadataJson).toEqual(small);
     });
+
+    // -----------------------------------------------------------------------
+    // F7 — MAX_METADATA_BYTES is a BYTE cap, not a UTF-16 code-unit cap.
+    // -----------------------------------------------------------------------
+
+    it('truncates multi-byte metadata that is under the cap in UTF-16 units but over it in bytes (F7 — emoji)', async () => {
+      // 2500 × '😀' = 5000 UTF-16 code units (under 8192) but 10000 UTF-8 bytes
+      // (over 8192). A `raw.length` check passes this straight into the column.
+      const emoji = { blob: '😀'.repeat(2500) };
+      const raw = JSON.stringify(emoji);
+      expect(raw.length).toBeLessThan(8 * 1024);
+      expect(Buffer.byteLength(raw, 'utf8')).toBeGreaterThan(8 * 1024);
+
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([makeArtifact()]);
+      writeRepo.save.mockResolvedValue([makeArtifact()]);
+
+      await service.createBatch(ORG_A, RUN_ID, [makeDto({ metadata: emoji as unknown as CreateRunArtifactDTO['metadata'] })]);
+
+      const [savedRows] = writeRepo.save.mock.calls[0] as [Array<{ metadataJson: { truncated?: boolean; originalBytes?: number } | null }>];
+      expect(savedRows[0].metadataJson).toMatchObject({ truncated: true });
+      // originalBytes must report BYTES, not code units.
+      expect(savedRows[0].metadataJson?.originalBytes).toBe(Buffer.byteLength(raw, 'utf8'));
+    });
+
+    it('truncates multi-byte metadata that is under the cap in UTF-16 units but over it in bytes (F7 — CJK)', async () => {
+      // '中' is 1 UTF-16 code unit but 3 UTF-8 bytes.
+      const cjk = { blob: '中'.repeat(4000) };
+      const raw = JSON.stringify(cjk);
+      expect(raw.length).toBeLessThan(8 * 1024);
+      expect(Buffer.byteLength(raw, 'utf8')).toBeGreaterThan(8 * 1024);
+
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([makeArtifact()]);
+      writeRepo.save.mockResolvedValue([makeArtifact()]);
+
+      await service.createBatch(ORG_A, RUN_ID, [makeDto({ metadata: cjk as unknown as CreateRunArtifactDTO['metadata'] })]);
+
+      const [savedRows] = writeRepo.save.mock.calls[0] as [Array<{ metadataJson: unknown }>];
+      expect(savedRows[0].metadataJson).toMatchObject({ truncated: true });
+    });
+
+    it('negative control: ASCII metadata just under the byte cap is still stored verbatim (F7)', async () => {
+      const ascii = { blob: 'x'.repeat(8 * 1024 - 32) };
+      expect(Buffer.byteLength(JSON.stringify(ascii), 'utf8')).toBeLessThan(8 * 1024);
+
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([makeArtifact()]);
+      writeRepo.save.mockResolvedValue([makeArtifact()]);
+
+      await service.createBatch(ORG_A, RUN_ID, [makeDto({ metadata: ascii as unknown as CreateRunArtifactDTO['metadata'] })]);
+
+      const [savedRows] = writeRepo.save.mock.calls[0] as [Array<{ metadataJson: unknown }>];
+      expect(savedRows[0].metadataJson).toEqual(ascii);
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -386,6 +438,44 @@ describe('RunArtifactService', () => {
     it('throws 404 when artifact not found', async () => {
       readRepo.findOne.mockResolvedValue(null);
       await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toThrow(NotFoundException);
+    });
+
+    // -----------------------------------------------------------------------
+    // F8 — a failed S3 DeleteObject must NOT drop the metadata row. The row is
+    // the only pointer to those bytes; deleting it orphans them permanently and
+    // inverts the retention sweep's stated invariant.
+    // -----------------------------------------------------------------------
+
+    it('does NOT delete the row (and 502s) when S3 DeleteObject throws (F8)', async () => {
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.S3 }));
+      signedUrlService.deleteObject.mockRejectedValue(new Error('AccessDenied'));
+
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toBeInstanceOf(BadGatewayException);
+
+      expect(writeRepo.delete).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it("treats 'not_found' as success — the bytes are already gone (F8 negative control)", async () => {
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.S3 }));
+      signedUrlService.deleteObject.mockResolvedValue('not_found');
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      await service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1');
+
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
+      expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.any(Object));
+    });
+
+    it("still removes the row on 'creds_failed' — deliberate carve-out, no retry can ever reach the object (F8)", async () => {
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.S3 }));
+      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      await service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1');
+
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
+      expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.any(Object));
     });
   });
 
