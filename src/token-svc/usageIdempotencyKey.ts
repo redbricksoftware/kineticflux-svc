@@ -99,3 +99,38 @@ export const AGGREGATE_KEY_SEGMENT = 'aggregate';
 export function aggregateUsageTraceKey(flowRunId: string, vertexId: string, eventSeq: string): string {
   return `${flowRunId}:${vertexId}:${eventSeq}:${AGGREGATE_KEY_SEGMENT}`;
 }
+
+/**
+ * True when a usage row's stored tokens are NOT a faithful sum of per-record
+ * submissions — i.e. `recordCount` (how many individual billable LLM calls
+ * were folded into the row) does not equal `appliedEventCount` (how many
+ * distinct run events contributed to it). Every path that can re-submit a
+ * row's tokens to token-svc must check this BEFORE building a per-record
+ * body keyed off one applied seq: re-submitting under record 0's key while
+ * unreplayable claims a sum across several distinct billable calls (e.g.
+ * RAG's embed + chat) as if it were one record, double-billing whichever of
+ * those calls already has a surviving per-record trace elsewhere.
+ *
+ * `recordCount = appliedEventCount = 0` (a row predating the `recordCount`
+ * column) is deliberately UNREPLAYABLE-by-omission at the caller: this
+ * function alone returns `false` (0 === 0 reads as "replayable"), so callers
+ * that can reach a genuinely empty row (no applied events at all) must guard
+ * that case themselves before calling this — this predicate only expresses
+ * the recordCount-vs-appliedEventCount comparison, not "was there any usage
+ * at all". Both current callers already filter to rows with `costMicros`/
+ * `inputTokens+outputTokens` > 0, which cannot occur with zero applied events.
+ *
+ * ROULETTE-2B-FU(e) introduced this as a private method on the cron sweep
+ * (`UsageEventRetrySchedule.isUnreplayable`), decided from the EXPLICIT
+ * `recordCount` column rather than inferred from a null `modelSlug`/
+ * `providerSlug` (which conflated "multi-record aggregate" with "legacy row
+ * predating the column" and with "non-LLM vertex"). Lifted here so the
+ * boot-scan reconciler (`UsageRetryReconciler`) can share the SAME check
+ * instead of re-deriving it — the reconciler's row shape carries a scalar
+ * `eventSeq`, not the cron's `appliedEventSeqs[]` array, so both callers pass
+ * normalized `(recordCount, appliedEventCount)` inputs rather than a shared
+ * row type.
+ */
+export function isUsageRecordUnreplayable(recordCount: number, appliedEventCount: number): boolean {
+  return recordCount !== appliedEventCount;
+}

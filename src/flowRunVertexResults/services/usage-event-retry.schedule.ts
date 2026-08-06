@@ -7,7 +7,7 @@ import type { Counter } from '@opentelemetry/api';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
-import { aggregateUsageTraceKey, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
+import { aggregateUsageTraceKey, isUsageRecordUnreplayable, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
 import { DroppedLlmUsageService, DROPPED_USAGE_REASON } from './droppedLlmUsage.service.js';
 import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 
@@ -76,23 +76,13 @@ export class UsageEventRetrySchedule {
 
   /**
    * True when the row cannot be replayed as a faithful per-record submission.
-   *
-   * ROULETTE-2B-FU(e): decided from the EXPLICIT `recordCount` column, not
-   * inferred from a null `modelSlug`/`providerSlug`. A row is per-record
-   * replayable only when every applied event contributed exactly one usage
-   * record — `recordCount === appliedEventSeqs.length`. Anything else means at
-   * least one seq's stored tokens are a SUM across distinct billable calls
-   * (RAG's embed + chat): there is no single model to price it under, and
-   * submitting it under record 0's key would double-bill against the surviving
-   * per-record trace.
-   *
-   * `recordCount = 0` (a row predating the column) is deliberately NOT
-   * replayable: an unknown row is traced durably rather than re-billed on a
-   * guess. The old inference could not tell that case apart from a genuine
-   * aggregate, which is exactly why ops could not read a trace and know why.
+   * Thin row-shape adapter over the shared `isUsageRecordUnreplayable` — see
+   * that function for the full rationale. The boot-scan reconciler
+   * (`UsageRetryReconciler`) calls the same shared predicate with its own
+   * normalized inputs, so the two paths cannot drift on this rule.
    */
   private isUnreplayable(row: RetryRow): boolean {
-    return row.recordCount !== row.appliedEventSeqs.length;
+    return isUsageRecordUnreplayable(row.recordCount, row.appliedEventSeqs.length);
   }
 
   /** Per-seq token-svc admin-usage bodies for a row, splitting aggregate tokens

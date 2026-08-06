@@ -5,7 +5,7 @@ import { IsNull, MoreThan, Repository } from 'typeorm';
 import { Queue } from 'bullmq';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { UsageRetryJobData } from '../processors/usage-retry.processor.js';
-import { usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
+import { isUsageRecordUnreplayable, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
 import { isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 
 /**
@@ -74,6 +74,14 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
         providerSource: true,
         tierKey: true,
         tierVersion: true,
+        // reconciler-recordcount-divergence: needed to detect a row this scan
+        // cannot faithfully replay under record 0's key — see the
+        // isUsageRecordUnreplayable check in the loop below. Same structural
+        // lesson as providerSource/tierKey/tierVersion above: an unselected
+        // column reads as `undefined`/falls to the type default, which is
+        // exactly what made this check inferrable-but-wrong before.
+        recordCount: true,
+        appliedEventSeqs: true,
       },
     });
 
@@ -84,15 +92,28 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
     this.logger.log(`UsageRetryReconciler found ${llmOrphans.length} orphaned LLM usage rows; enqueuing retries`);
 
     for (const row of llmOrphans) {
-      // SVC-BUG-006: an aggregated multi-record (multi-model) vertex has
-      // modelSlug/providerSlug set to null (aggregateUsageResults,
-      // flowRunVertexResult.service.ts) because summed cross-model tokens
-      // can't be faithfully re-priced under one model/provider. The sibling
-      // 5-minute cron (usage-event-retry.schedule.ts) explicitly skips these
-      // rows for the same reason — mirror that guard here so the boot-time
-      // reconciler doesn't re-POST them to token-svc with an empty model/llm.
+      // reconciler-recordcount-divergence: a row is per-record replayable only
+      // when every applied event contributed exactly one usage record — see
+      // isUsageRecordUnreplayable for the full rationale, shared with the
+      // sibling 5-minute cron (usage-event-retry.schedule.ts) so the two paths
+      // cannot drift on this rule. This is the EXPLICIT signal and must run
+      // BEFORE the modelSlug/providerSlug check below: a multi-record row
+      // whose folded calls all happen to share ONE model has non-null slugs
+      // (aggregateUsageResults only nulls them when the models differ), so the
+      // null-check alone would wave it through and this scan would re-enqueue
+      // it under record 0's idempotency key — double-billing whichever
+      // record's own per-record trace survives elsewhere.
+      if (isUsageRecordUnreplayable(row.recordCount, row.appliedEventSeqs.length)) {
+        this.logger.warn(`UsageRetryReconciler skipping orphan flowRunId=${row.flowRunId} vertexId=${row.vertexId}: not per-record replayable (recordCount=${row.recordCount}, appliedEventSeqs=${row.appliedEventSeqs.length})`);
+        continue;
+      }
+      // SVC-BUG-006: a DISTINCT, second reason to skip — a genuinely
+      // per-record-replayable row that still has no model/provider (e.g. a
+      // non-LLM vertex that slipped past the costMicros filter, or a legacy
+      // row). token-svc's resolvePriceAt cannot price an empty model, so
+      // enqueueing would only earn a permanent 400 round-trip for nothing.
       if (!row.modelSlug || !row.providerSlug) {
-        this.logger.warn(`UsageRetryReconciler skipping orphan flowRunId=${row.flowRunId} vertexId=${row.vertexId}: missing model/provider (aggregated multi-model row)`);
+        this.logger.warn(`UsageRetryReconciler skipping orphan flowRunId=${row.flowRunId} vertexId=${row.vertexId}: missing model/provider`);
         continue;
       }
       try {

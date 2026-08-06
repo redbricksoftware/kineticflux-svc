@@ -1,4 +1,4 @@
-import { AGGREGATE_KEY_SEGMENT, aggregateUsageTraceKey, bareEventSeq, eventSeqToken, isPlainEventSeqToken, usageIdempotencyKey, usageIdempotencyKeyFromToken } from './usageIdempotencyKey.js';
+import { AGGREGATE_KEY_SEGMENT, aggregateUsageTraceKey, bareEventSeq, eventSeqToken, isPlainEventSeqToken, isUsageRecordUnreplayable, usageIdempotencyKey, usageIdempotencyKeyFromToken } from './usageIdempotencyKey.js';
 
 const RUN = 'fr-1';
 const VERTEX = 'v-abc';
@@ -68,5 +68,36 @@ describe('bareEventSeq / isPlainEventSeqToken', () => {
     const lossySeq = '170000000000000123';
     expect(lossySeq).not.toBe(String(Number(lossySeq))); // sanity
     expect(bareEventSeq(`${lossySeq}:9`)).toBe(lossySeq);
+  });
+});
+
+// reconciler-recordcount-divergence: shared by UsageEventRetrySchedule (the
+// cron) and UsageRetryReconciler (the boot scan) so the two paths cannot
+// drift on what "replayable" means.
+describe('isUsageRecordUnreplayable', () => {
+  it('is replayable when every applied event contributed exactly one record (the common case)', () => {
+    expect(isUsageRecordUnreplayable(1, 1)).toBe(false);
+  });
+
+  it('is replayable across multiple applied events, one record each', () => {
+    expect(isUsageRecordUnreplayable(3, 3)).toBe(false);
+  });
+
+  it('is unreplayable when one applied event folded several distinct billable calls (e.g. RAG embed + chat)', () => {
+    expect(isUsageRecordUnreplayable(2, 1)).toBe(true);
+  });
+
+  it('is unreplayable when recordCount is LESS than appliedEventCount too — any mismatch, not just "more records than events"', () => {
+    // Not a realistic production shape (recordCount only ever accumulates
+    // alongside appliedEventSeqs), but the predicate is a strict equality
+    // check, not a one-directional "at least" comparison — pin that it
+    // actually is.
+    expect(isUsageRecordUnreplayable(1, 2)).toBe(true);
+  });
+
+  // Negative control for the two tests above — proves TRUE isn't returned
+  // unconditionally.
+  it('negative control: equal counts above 1 are replayable, not vacuously unreplayable', () => {
+    expect(isUsageRecordUnreplayable(5, 5)).toBe(false);
   });
 });

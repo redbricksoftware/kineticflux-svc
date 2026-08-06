@@ -114,6 +114,10 @@ function reconcilerRow(overrides: Record<string, unknown> = {}) {
     cacheCreationTokens: '0',
     cacheReadTokens: '0',
     usageOccurredAt: new Date('2026-05-24T00:00:00Z'),
+    // One record from one applied event ⇒ per-record replayable (reconciler-
+    // recordcount-divergence). Matches cronRow()'s default above.
+    appliedEventSeqs: ['1700000000000001'],
+    recordCount: 1,
     ...overrides,
   };
 }
