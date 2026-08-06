@@ -9,12 +9,13 @@ import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/c
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService } from './signed-url.service.js';
-import { internalArtifactLockKey, RunArtifactService } from './run-artifact.service.js';
+import { internalArtifactLockKey, RunArtifactService, SWEEP_CROSS_ORG_COMMENT } from './run-artifact.service.js';
+import { CROSS_ORG_MARKER_RX, ORG_PREDICATE_RX } from '../../assist/guards/missing-org-filter.guard.js';
 
 // Typed mock bags so unbound-method does not fire and `.mock.calls` reads typed.
 interface WriteRepoMock {
   save: jest.Mock<Promise<RunArtifact[]>, [RunArtifact[]]>;
-  delete: jest.Mock;
+  delete: jest.Mock<Promise<{ affected: number }>, [Record<string, unknown>]>;
   find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
   findOne: jest.Mock;
   manager: { transaction: jest.Mock };
@@ -48,6 +49,7 @@ function makeQueryBuilderMock(getOne: jest.Mock<Promise<RunArtifact | null>, []>
 interface ReadRepoMock {
   find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
   findOne: jest.Mock;
+  createQueryBuilder: jest.Mock;
 }
 interface EventsMock {
   emit: jest.Mock;
@@ -121,7 +123,7 @@ describe('RunArtifactService', () => {
     };
     writeRepo = {
       save: jest.fn() as WriteRepoMock['save'],
-      delete: jest.fn(),
+      delete: jest.fn() as WriteRepoMock['delete'],
       find: jest.fn() as WriteRepoMock['find'],
       findOne: jest.fn(),
       manager: {
@@ -143,6 +145,8 @@ describe('RunArtifactService', () => {
     readRepo = {
       find: jest.fn() as ReadRepoMock['find'],
       findOne: jest.fn(),
+      // Overridden per-suite by the sweep specs; unused elsewhere.
+      createQueryBuilder: jest.fn(),
     };
     events = {
       emit: jest.fn().mockReturnValue(true),
@@ -713,15 +717,162 @@ describe('RunArtifactService', () => {
 
   // -------------------------------------------------------------------------
   // sweepExpired
+  //
+  // F1: `run_artifacts` is in TENANT_SCOPED_TABLES and the sweep is cross-org by
+  // design, so every candidate query MUST carry the `@cross-org:` marker or the
+  // MissingOrgFilter guard throws on the first SELECT in every non-production
+  // environment — which the scheduler catches and logs, silently turning the
+  // whole sweep into a no-op. The per-row DELETEs must carry organizationId.
   // -------------------------------------------------------------------------
   describe('sweepExpired', () => {
+    /** Recorded shape of one fetchSweepPage() query-builder invocation. */
+    interface SweepQuery {
+      comment?: string;
+      predicates: string[];
+      params: Record<string, unknown>;
+      orderBy: string[];
+      limit?: number;
+    }
+    let sweepQueries: SweepQuery[];
+
+    /**
+     * Pages returned in order, keyed by destination kind — the service walks S3
+     * first, then SFTP, then LOCAL_FS.
+     */
+    let pagesByKind: Map<DestinationKindENUM, RunArtifact[][]>;
+
+    /**
+     * Stand-in for the read-replica query builder used by fetchSweepPage.
+     * Records the built query, then serves the next queued page for whichever
+     * destinationKind the query bound — so the specs can drive multi-page walks
+     * without caring about call ordering across phases.
+     */
+    interface SweepQbMock {
+      comment: (c: string) => SweepQbMock;
+      addSelect: (expr: string, alias: string) => SweepQbMock;
+      where: (sql: string, params?: Record<string, unknown>) => SweepQbMock;
+      andWhere: (sql: string, params?: Record<string, unknown>) => SweepQbMock;
+      orderBy: (col: string, dir: string) => SweepQbMock;
+      addOrderBy: (col: string, dir: string) => SweepQbMock;
+      limit: (n: number) => SweepQbMock;
+      getRawAndEntities: () => Promise<{ entities: RunArtifact[]; raw: Array<Record<string, string>> }>;
+    }
+
+    function installSweepQueryBuilder(): void {
+      sweepQueries = [];
+      readRepo.createQueryBuilder = jest.fn(() => {
+        const q: SweepQuery = { predicates: [], params: {}, orderBy: [] };
+        sweepQueries.push(q);
+        const qb: SweepQbMock = {
+          comment: jest.fn((c: string) => {
+            q.comment = c;
+            return qb;
+          }),
+          addSelect: jest.fn(() => qb),
+          where: jest.fn((sql: string, params?: Record<string, unknown>) => {
+            q.predicates.push(sql);
+            Object.assign(q.params, params ?? {});
+            return qb;
+          }),
+          andWhere: jest.fn((sql: string, params?: Record<string, unknown>) => {
+            q.predicates.push(sql);
+            Object.assign(q.params, params ?? {});
+            return qb;
+          }),
+          orderBy: jest.fn((c: string) => {
+            q.orderBy.push(c);
+            return qb;
+          }),
+          addOrderBy: jest.fn((c: string) => {
+            q.orderBy.push(c);
+            return qb;
+          }),
+          limit: jest.fn((n: number) => {
+            q.limit = n;
+            return qb;
+          }),
+          getRawAndEntities: jest.fn(() => {
+            const kind = q.params.kind as DestinationKindENUM;
+            const entities = pagesByKind.get(kind)?.shift() ?? [];
+            // Mirror the DB: the raw alias carries microsecond precision that
+            // the entity's JS Date cannot represent.
+            const raw = entities.map((e) => ({ sweep_cursor_created_at: `${e.createdAt.toISOString().replace('Z', '')}123+00` }));
+            return Promise.resolve({ entities, raw });
+          }),
+        };
+        return qb;
+      });
+    }
+
+    /** Queue `pages` as the successive result sets for one destination kind. */
+    function queuePages(kind: DestinationKindENUM, pages: RunArtifact[][]): void {
+      pagesByKind.set(kind, pages);
+    }
+
+    const s3Queries = (): SweepQuery[] => sweepQueries.filter((q) => q.params.kind === DestinationKindENUM.S3);
+
+    beforeEach(() => {
+      pagesByKind = new Map();
+      installSweepQueryBuilder();
+    });
+
+    // -----------------------------------------------------------------------
+    // F1 — the sweep must survive the MissingOrgFilter guard.
+    // -----------------------------------------------------------------------
+
+    it('marks EVERY candidate query @cross-org so the org-filter guard does not kill the sweep (F1)', async () => {
+      await service.sweepExpired();
+
+      // One query per phase: S3 + SFTP + LOCAL_FS.
+      expect(sweepQueries).toHaveLength(3);
+      for (const q of sweepQueries) {
+        expect(q.comment).toBeDefined();
+        // Bind to the guard's own marker contract, not a copy of the string.
+        expect(CROSS_ORG_MARKER_RX.test(q.comment as string)).toBe(true);
+      }
+      expect(SWEEP_CROSS_ORG_COMMENT).toMatch(CROSS_ORG_MARKER_RX);
+    });
+
+    it('scopes every per-row DELETE by organizationId so it satisfies the guard too (F1)', async () => {
+      const s3Artifact = makeArtifact({ organizationId: ORG_B, expiresAt: new Date(Date.now() - 1000) });
+      queuePages(DestinationKindENUM.S3, [[s3Artifact]]);
+      signedUrlService.deleteObject.mockResolvedValue('deleted');
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      await service.sweepExpired();
+
+      const criteria = writeRepo.delete.mock.calls[0][0];
+      expect(criteria).toEqual({ runArtifactId: ARTIFACT_ID, organizationId: ORG_B });
+      // The org comes from the swept ROW, not from any ambient context — the
+      // sweep spans orgs.
+      expect(ORG_PREDICATE_RX.test(`WHERE "organizationId" = $1`)).toBe(true);
+    });
+
+    it('sweeps rows belonging to DIFFERENT orgs in one pass (cross-org is the point)', async () => {
+      const a = makeArtifact({ runArtifactId: 'a', organizationId: ORG_A, expiresAt: new Date(Date.now() - 1000) });
+      const b = makeArtifact({ runArtifactId: 'b', organizationId: ORG_B, expiresAt: new Date(Date.now() - 1000) });
+      queuePages(DestinationKindENUM.S3, [[a, b]]);
+      signedUrlService.deleteObject.mockResolvedValue('deleted');
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      const result = await service.sweepExpired();
+
+      expect(result.deletedCount).toBe(2);
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: 'a', organizationId: ORG_A });
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: 'b', organizationId: ORG_B });
+      // No query carries an organizationId predicate — that is what the marker buys.
+      for (const q of s3Queries()) {
+        expect(q.predicates.some((p) => p.includes('organizationId'))).toBe(false);
+      }
+    });
+
+    // -----------------------------------------------------------------------
+    // Behaviour preserved from before the query-builder conversion.
+    // -----------------------------------------------------------------------
+
     it('deletes expired S3 rows after S3 object deletion', async () => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
-      readRepo.find
-        .mockResolvedValueOnce([s3Artifact]) // S3 sweep
-        .mockResolvedValueOnce([]) // SFTP sweep
-        .mockResolvedValueOnce([]); // LOCAL_FS sweep
-
+      queuePages(DestinationKindENUM.S3, [[s3Artifact]]);
       signedUrlService.deleteObject.mockResolvedValue('deleted');
       writeRepo.delete.mockResolvedValue({ affected: 1 });
 
@@ -729,15 +880,14 @@ describe('RunArtifactService', () => {
 
       // SVC-PERF-004: sweepExpired threads a shared per-sweep creds cache into deleteObject().
       expect(signedUrlService.deleteObject).toHaveBeenCalledWith(ORG_A, s3Artifact, expect.any(Map));
-      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID });
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
       expect(events.emit).toHaveBeenCalledWith('artifact.expired', expect.any(Object));
       expect(result.deletedCount).toBe(1);
     });
 
     it('leaves S3 row in place when creds fail, emits sweep_failed', async () => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
-      readRepo.find.mockResolvedValueOnce([s3Artifact]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
-
+      queuePages(DestinationKindENUM.S3, [[s3Artifact]]);
       signedUrlService.deleteObject.mockResolvedValue('creds_failed');
 
       const result = await service.sweepExpired();
@@ -756,27 +906,27 @@ describe('RunArtifactService', () => {
     it('deletes SFTP rows older than retention window (row only, no destination call)', async () => {
       const old = new Date(Date.now() - 366 * 24 * 60 * 60 * 1000);
       const sftpArtifact = makeArtifact({ destinationKind: DestinationKindENUM.SFTP, createdAt: old, expiresAt: null });
-      readRepo.find
-        .mockResolvedValueOnce([]) // S3
-        .mockResolvedValueOnce([sftpArtifact]) // SFTP
-        .mockResolvedValueOnce([]); // LOCAL_FS
-
+      queuePages(DestinationKindENUM.SFTP, [[sftpArtifact]]);
       writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       const result = await service.sweepExpired();
 
       expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
-      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID });
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
       expect(result.deletedCount).toBe(1);
     });
 
-    it('uses LessThan predicate for S3 sweep', async () => {
-      readRepo.find.mockResolvedValue([]);
+    it('bounds the S3 phase by expiresAt < now and the passive phase by createdAt < cutoff', async () => {
       await service.sweepExpired();
-      const s3Call = readRepo.find.mock.calls[0][0] as { where: { expiresAt: unknown } };
-      // TypeORM's LessThan helper serializes with _type='lessThan' in the object
-      const serialized = JSON.stringify(s3Call.where);
-      expect(serialized).toContain('lessThan');
+
+      const s3 = s3Queries()[0];
+      expect(s3.predicates.some((p) => p.includes('"expiresAt" <'))).toBe(true);
+      expect(s3.params.expiredBefore).toBeInstanceOf(Date);
+      expect(s3.limit).toBe(500);
+
+      const sftp = sweepQueries.find((q) => q.params.kind === DestinationKindENUM.SFTP) as SweepQuery;
+      expect(sftp.predicates.some((p) => p.includes('"createdAt" <'))).toBe(true);
+      expect(sftp.params.passiveCutoff).toBeInstanceOf(Date);
     });
 
     // -----------------------------------------------------------------------
@@ -784,40 +934,31 @@ describe('RunArtifactService', () => {
     // rows must not re-query the identical page forever.
     // -----------------------------------------------------------------------
 
-    /** A full S3_BATCH-sized page where every row will fail creds resolution. */
+    /**
+     * A full S3_BATCH-sized page where every row will fail creds resolution.
+     * Every row in a batch shares one createdAt MILLISECOND — that is the real
+     * shape (a single createBatch() insert) and the case F6's tie-break has to
+     * survive.
+     */
     function makeFullFailingS3Batch(batchIndex: number): RunArtifact[] {
+      const sharedCreatedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, batchIndex));
       return Array.from({ length: 500 }, (_, i) =>
         makeArtifact({
           runArtifactId: `batch-${batchIndex}-row-${i}`,
-          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, batchIndex * 1000 + i)),
+          createdAt: sharedCreatedAt,
           expiresAt: new Date(Date.now() - 1000),
         }),
       );
     }
 
-    function isS3Where(where: unknown): boolean {
-      const w: unknown = Array.isArray(where) ? (where as unknown[])[0] : where;
-      return (w as { destinationKind?: string } | undefined)?.destinationKind === DestinationKindENUM.S3;
-    }
-
     it('aborts the S3 sweep after N consecutive fully-failed batches instead of looping forever', async () => {
-      let s3CallCount = 0;
-      readRepo.find.mockImplementation((opts?: FindManyOptions<RunArtifact>) => {
-        if (isS3Where(opts?.where)) {
-          // Every call returns a FULL (500-row) batch — if the service naively
-          // re-queried the same page, this would never terminate.
-          const page = makeFullFailingS3Batch(s3CallCount);
-          s3CallCount++;
-          return Promise.resolve(page);
-        }
-        return Promise.resolve([]); // SFTP / LOCAL_FS drain immediately
-      });
+      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1), makeFullFailingS3Batch(2), makeFullFailingS3Batch(3)]);
       signedUrlService.deleteObject.mockResolvedValue('creds_failed');
 
       const result = await service.sweepExpired();
 
       // Terminates (no livelock) — bounded number of S3 pages fetched.
-      expect(s3CallCount).toBe(3); // MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES
+      expect(s3Queries()).toHaveLength(3); // MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES
       expect(result.deletedCount).toBe(0);
       expect(result.s3SweepAborted).toBe(true);
       expect(writeRepo.delete).not.toHaveBeenCalled();
@@ -832,40 +973,60 @@ describe('RunArtifactService', () => {
     });
 
     it('advances the keyset cursor between S3 pages rather than re-issuing the identical query', async () => {
-      let s3CallCount = 0;
-      const wheres: unknown[] = [];
-      readRepo.find.mockImplementation((opts?: FindManyOptions<RunArtifact>) => {
-        if (isS3Where(opts?.where)) {
-          wheres.push(opts?.where);
-          const page = makeFullFailingS3Batch(s3CallCount);
-          s3CallCount++;
-          return Promise.resolve(page);
-        }
-        return Promise.resolve([]);
-      });
+      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1), makeFullFailingS3Batch(2)]);
       signedUrlService.deleteObject.mockResolvedValue('creds_failed');
 
       await service.sweepExpired();
 
-      // First page: no cursor yet — a plain (non-array) where.
-      expect(Array.isArray(wheres[0])).toBe(false);
-      // Every subsequent page carries a MoreThan-based cursor (OR'd array),
-      // proving the query changed to exclude already-attempted rows instead of
-      // repeating the exact same page.
-      for (let i = 1; i < wheres.length; i++) {
-        expect(Array.isArray(wheres[i])).toBe(true);
-        expect(JSON.stringify(wheres[i])).toContain('moreThan');
+      const queries = s3Queries();
+      // First page: no cursor yet.
+      expect(queries[0].predicates.some((p) => p.includes('cursorCreatedAt'))).toBe(false);
+      // Every later page is bounded strictly past the previous page's last row.
+      for (let i = 1; i < queries.length; i++) {
+        expect(queries[i].predicates.some((p) => p.includes('cursorCreatedAt') && p.includes('cursorId'))).toBe(true);
+        expect(queries[i].params.cursorId).toBe(`batch-${i - 1}-row-499`);
       }
     });
 
+    // -----------------------------------------------------------------------
+    // F6 — the (createdAt, runArtifactId) tie-break must be a REAL comparison.
+    // -----------------------------------------------------------------------
+
+    it('carries the cursor timestamp at full DB precision, not through a JS Date (F6)', async () => {
+      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1)]);
+      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+
+      await service.sweepExpired();
+
+      const secondPage = s3Queries()[1];
+      const cursorTs = secondPage.params.cursorCreatedAt;
+      // A JS Date here would have silently truncated microseconds — the exact
+      // bug. The value must be the DB's own rendering.
+      expect(cursorTs).not.toBeInstanceOf(Date);
+      expect(typeof cursorTs).toBe('string');
+      expect(cursorTs as string).toMatch(/123\+00$/);
+    });
+
+    it('uses a SQL row comparison so same-millisecond rows are broken by runArtifactId (F6)', async () => {
+      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1)]);
+      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+
+      await service.sweepExpired();
+
+      const cursorPredicate = s3Queries()[1].predicates.find((p) => p.includes('cursorCreatedAt')) as string;
+      // Tuple comparison — NOT an OR of "later createdAt" / "same createdAt and
+      // later id", which could not fire once the timestamp lost precision.
+      expect(cursorPredicate.replace(/\s+/g, ' ')).toContain('(a."createdAt", a."runArtifactId") > (:cursorCreatedAt::timestamptz, :cursorId::uuid)');
+      // And the ordering it depends on is the matching composite.
+      expect(s3Queries()[1].orderBy).toEqual(['a."createdAt"', 'a."runArtifactId"']);
+    });
+
     it('resets the consecutive-failure counter on a batch with at least one success, and does not abort', async () => {
-      const failingBatch = makeFullFailingS3Batch(0);
       const succeedingArtifact = makeArtifact({ runArtifactId: 'ok-row', expiresAt: new Date(Date.now() - 1000) });
-      readRepo.find
-        .mockResolvedValueOnce(failingBatch) // S3 page 1: all fail (full page)
-        .mockResolvedValueOnce([succeedingArtifact]) // S3 page 2: one success, short page — loop exits naturally
-        .mockResolvedValueOnce([]) // SFTP
-        .mockResolvedValueOnce([]); // LOCAL_FS
+      queuePages(DestinationKindENUM.S3, [
+        makeFullFailingS3Batch(0), // page 1: all fail (full page)
+        [succeedingArtifact], // page 2: one success, short page — loop exits naturally
+      ]);
       // Every row fails except the lone second-page row.
       signedUrlService.deleteObject.mockImplementation((_orgId: string, artifact: RunArtifact) => Promise.resolve(artifact.runArtifactId === 'ok-row' ? 'deleted' : 'creds_failed'));
       writeRepo.delete.mockResolvedValue({ affected: 1 });
@@ -875,6 +1036,53 @@ describe('RunArtifactService', () => {
       expect(result.s3SweepAborted).toBe(false);
       expect(result.deletedCount).toBe(1);
       expect(events.emit).not.toHaveBeenCalledWith('artifact.sweep_aborted', expect.anything());
+    });
+
+    // -----------------------------------------------------------------------
+    // F5 — the passive phase needs the same cursor. Its rows are always
+    // deleted, but the fetch reads the REPLICA and the deletes go to the
+    // WRITER: until replication catches up the identical query returns the
+    // identical rows, so the old "re-fetch page 1 until it comes back short"
+    // loop spun, re-emitting artifact.expired, until the 4h lock expired.
+    // -----------------------------------------------------------------------
+
+    it('advances a keyset cursor through the passive phase so replica lag cannot livelock it (F5)', async () => {
+      const old = new Date(Date.UTC(2020, 0, 1));
+      const fullPage = (batch: number): RunArtifact[] =>
+        Array.from({ length: 500 }, (_, i) =>
+          makeArtifact({
+            runArtifactId: `sftp-${batch}-${i}`,
+            destinationKind: DestinationKindENUM.SFTP,
+            createdAt: old,
+            expiresAt: null,
+          }),
+        );
+      // Three FULL pages: a cursor-less loop would keep re-fetching page 1
+      // forever because the writer's deletes are not visible on the replica.
+      queuePages(DestinationKindENUM.SFTP, [fullPage(0), fullPage(1), []]);
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      const result = await service.sweepExpired();
+
+      const sftpQueries = sweepQueries.filter((q) => q.params.kind === DestinationKindENUM.SFTP);
+      expect(sftpQueries).toHaveLength(3);
+      expect(sftpQueries[0].predicates.some((p) => p.includes('cursorCreatedAt'))).toBe(false);
+      expect(sftpQueries[1].params.cursorId).toBe('sftp-0-499');
+      expect(sftpQueries[2].params.cursorId).toBe('sftp-1-499');
+      expect(result.deletedCount).toBe(1000);
+    });
+
+    it('restarts the cursor for each passive destination kind (F5)', async () => {
+      const old = new Date(Date.UTC(2020, 0, 1));
+      queuePages(DestinationKindENUM.SFTP, [[makeArtifact({ runArtifactId: 'sftp-1', destinationKind: DestinationKindENUM.SFTP, createdAt: old, expiresAt: null })]]);
+      queuePages(DestinationKindENUM.LOCAL_FS, [[makeArtifact({ runArtifactId: 'local-1', destinationKind: DestinationKindENUM.LOCAL_FS, createdAt: old, expiresAt: null })]]);
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      await service.sweepExpired();
+
+      // LOCAL_FS must not inherit SFTP's cursor — they are separate scans.
+      const localQuery = sweepQueries.find((q) => q.params.kind === DestinationKindENUM.LOCAL_FS) as SweepQuery;
+      expect(localQuery.predicates.some((p) => p.includes('cursorCreatedAt'))).toBe(false);
     });
   });
 });

@@ -73,7 +73,7 @@ export const TENANT_SCOPED_TABLES = [
 // Compensating controls: org-scoping is independently enforced at the service layer
 // and covered by per-service unit tests. Adding a structural SQL parser here is
 // deferred — the guard's primary value is catching *obvious* missing-where oversights.
-const ORG_PREDICATE_RX = /["']?\borganizationId\b["']?\s*(=|IN|IS\s+NULL)/i;
+export const ORG_PREDICATE_RX = /["']?\borganizationId\b["']?\s*(=|IN|IS\s+NULL)/i;
 
 // Strips leading whitespace and SQL comments (`/* ... */` and `-- ... \n`) so
 // we can correctly classify statements that TypeORM prefixes with a comment via
@@ -86,7 +86,10 @@ const LEADING_COMMENTS_RX = /^\s*(?:\/\*[\s\S]*?\*\/\s*|--[^\n]*\n\s*)*/;
 // log — the guard does not parse it. Use sparingly: only for identity-layer
 // roll-ups (login, profile) and platform maintenance (TTL pruning) where the
 // query is cross-org by design.
-const CROSS_ORG_MARKER_RX = /@cross-org:/i;
+// Exported so cross-org callers can PIN their marker against the real contract
+// in their own specs rather than against a copied string literal (a copy drifts
+// silently, and the cost of drift is a query that throws in every non-prod env).
+export const CROSS_ORG_MARKER_RX = /@cross-org:/i;
 
 // TypeORM's internal cascade machinery emits its own SELECT-by-PK before
 // every save() of an existing entity (SubjectDatabaseEntityLoader.load — see

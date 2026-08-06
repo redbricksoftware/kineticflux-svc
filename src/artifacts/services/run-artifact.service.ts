@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, LessThan, MoreThan, Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
@@ -87,6 +87,45 @@ export const INTERNAL_ARTIFACT_STATEMENT_TIMEOUT_MS = requirePosIntEnv('INTERNAL
  * lock, which is the wait being bounded.
  */
 export const INTERNAL_ARTIFACT_TIMEOUTS_SQL = `SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`;
+
+/**
+ * Opts every retention-sweep candidate query out of the MissingOrgFilter guard.
+ *
+ * `run_artifacts` is in TENANT_SCOPED_TABLES and the sweep has no organizationId
+ * predicate by design (it is platform maintenance under a leader lock, not a
+ * request). `main.ts` installs the guard on BOTH DataSources whenever
+ * NODE_ENV !== 'production', so without this marker the sweep's first SELECT
+ * throws MissingOrgFilterError, ArtifactRetentionScheduler catches and logs it,
+ * and the whole sweep silently no-ops in dev, test, CI and staging.
+ *
+ * The guard only looks for the `@cross-org:` prefix; the reason text is for the
+ * SQL audit trail. Same sanctioned pattern as `AlertsRetentionService`.
+ */
+export const SWEEP_CROSS_ORG_COMMENT = '@cross-org: artifact retention sweep — expired S3 objects and aged passive metadata are pruned across every org (leader-locked daily cron)';
+
+/** Raw-result alias carrying the exact (microsecond) `createdAt` for the keyset cursor. */
+const SWEEP_CURSOR_ALIAS = 'sweep_cursor_created_at';
+
+/**
+ * Keyset position within one sweep scan. `createdAt` is deliberately the DB's
+ * own `::text` rendering, NOT a JS `Date` — see `fetchSweepPage`.
+ */
+interface SweepCursor {
+  createdAt: string;
+  runArtifactId: string;
+}
+
+/** One sweep candidate plus the exact cursor value that row sits at. */
+interface SweepPageRow {
+  row: RunArtifact;
+  cursorCreatedAt: string;
+}
+
+/** The keyset position just past the last row of a page. */
+function cursorFromPage(page: SweepPageRow[]): SweepCursor {
+  const last = page[page.length - 1];
+  return { createdAt: last.cursorCreatedAt, runArtifactId: last.row.runArtifactId };
+}
 
 /**
  * The application-layer idempotency key for a batch-created artifact row —
@@ -466,30 +505,38 @@ export class RunArtifactService {
    *     On 404: delete row. On creds failure: log warn + emit sweep_failed.
    *   - SFTP/LOCAL_FS rows older than retention window: delete row (metadata only).
    *
-   * SVC-PERF-001: the S3 phase pages via a (createdAt, runArtifactId) keyset
-   * cursor rather than re-issuing the identical `take 500 ORDER BY createdAt`
-   * query. Re-querying the same page would return the SAME 500 rows forever
-   * when a full batch persistently fails creds resolution (e.g. an org deleted
-   * its S3 connector while still holding >=500 expired artifacts) — a row is
-   * only ever removed from the result set by the cursor advancing past it,
-   * regardless of whether it was deleted or left in place, so every page is a
-   * genuinely new page and the loop is guaranteed to terminate. On top of
-   * that, a circuit breaker aborts the S3 phase after
-   * MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES consecutive fully-failed batches —
-   * forward progress alone would still let one org's dead credentials burn
-   * through every remaining expired S3 row in a single cron tick (each
-   * attempt doomed to fail); bailing loudly instead lets the next scheduled
-   * sweep retry from scratch, which succeeds once the creds are fixed.
+   * SVC-PERF-001: BOTH phases page via a strictly-advancing (createdAt,
+   * runArtifactId) keyset cursor rather than re-issuing the identical
+   * `take 500 ORDER BY createdAt` query. Re-querying the same page would return
+   * the SAME 500 rows forever when a full batch persistently fails (dead S3
+   * creds, or — on the passive side — replica lag that has not yet caught up
+   * with the writer's deletes). A row leaves the result set only when the
+   * cursor advances past it, so every page is genuinely new and both loops
+   * terminate regardless of replica lag. On top of that, a circuit breaker
+   * aborts the S3 phase after MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES consecutive
+   * fully-failed batches — forward progress alone would still let one org's
+   * dead credentials burn through every remaining expired S3 row in a single
+   * cron tick (each attempt doomed to fail); bailing loudly instead lets the
+   * next scheduled sweep retry from scratch, which succeeds once the creds are
+   * fixed. The breaker is the practical bound on wasted work; the cursor is
+   * what bounds the loop itself.
+   *
+   * CROSS-ORG BY DESIGN: this is platform maintenance running under a leader
+   * lock on a cron, not a request. Every candidate query therefore carries the
+   * `@cross-org:` marker that opts it out of the MissingOrgFilter guard (see
+   * `assist/guards/missing-org-filter.guard.ts`); `run_artifacts` is a
+   * tenant-scoped table, so WITHOUT that marker the guard throws on the very
+   * first SELECT in any non-production environment, the scheduler swallows it,
+   * and the whole sweep silently no-ops. The per-row DELETEs need no marker —
+   * they carry the row's own organizationId, which is both a real org
+   * predicate and a defence-in-depth check that we delete what we read.
    */
   async sweepExpired(): Promise<{ deletedCount: number; s3SweepAborted: boolean }> {
     const now = new Date();
     let deletedCount = 0;
 
-    // Sweep S3 rows — paginate via a strictly-advancing keyset cursor until
-    // fully drained so the daily cron clears ALL expired rows rather than
-    // silently stopping at a fixed cap. Each page deletes its rows before the
-    // next page is fetched, so the ORDER BY is stable (newly-expired rows
-    // aren't interleaved).
+    // Sweep S3 rows — paginate until fully drained so the daily cron clears ALL
+    // expired rows rather than silently stopping at a fixed cap.
     //
     // Deliberate replica read: we read from the read replica then delete via
     // the writer. A small lag window means a row that expired in the last few
@@ -497,8 +544,8 @@ export class RunArtifactService {
     // sweep. The important invariant is that we never delete without the S3
     // object removal step, which this loop preserves.
     const S3_BATCH = 500;
-    let s3Page: RunArtifact[];
-    let cursor: { createdAt: Date; runArtifactId: string } | null = null;
+    let s3PageLength: number;
+    let cursor: SweepCursor | null = null;
     let consecutiveAllFailBatches = 0;
     let s3SweepAborted = false;
     // SVC-PERF-004: one cache for the ENTIRE sweep (spans every page), since
@@ -507,26 +554,16 @@ export class RunArtifactService {
     // the whole run, not just within a single 500-row page.
     const credsCache: S3CredsCache = new Map();
     do {
-      const baseWhere = { destinationKind: DestinationKindENUM.S3, expiresAt: LessThan(now) };
-      s3Page = await this.artifactRead.find({
-        // No cursor yet (first page): a plain equality/range where. Once a
-        // cursor exists, OR together "strictly later createdAt" with "same
-        // createdAt, strictly later runArtifactId" — the standard keyset
-        // pagination tie-break for a (createdAt ASC, runArtifactId ASC) order,
-        // needed because a single createBatch() call can insert many rows
-        // sharing the exact same createdAt timestamp.
-        where: cursor
-          ? [
-              { ...baseWhere, createdAt: MoreThan(cursor.createdAt) },
-              { ...baseWhere, createdAt: cursor.createdAt, runArtifactId: MoreThan(cursor.runArtifactId) },
-            ]
-          : baseWhere,
-        order: { createdAt: 'ASC', runArtifactId: 'ASC' },
+      const s3Page = await this.fetchSweepPage({
+        kind: DestinationKindENUM.S3,
+        agePredicate: { sql: 'a."expiresAt" < :expiredBefore', params: { expiredBefore: now } },
+        cursor,
         take: S3_BATCH,
       });
+      s3PageLength = s3Page.length;
 
       let deletedInPage = 0;
-      for (const artifact of s3Page) {
+      for (const { row: artifact } of s3Page) {
         try {
           const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact, credsCache);
           if (result === 'creds_failed') {
@@ -550,7 +587,7 @@ export class RunArtifactService {
           continue;
         }
 
-        await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId });
+        await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId, organizationId: artifact.organizationId });
         this.events.emit('artifact.expired', {
           runArtifactId: artifact.runArtifactId,
           organizationId: artifact.organizationId,
@@ -561,8 +598,7 @@ export class RunArtifactService {
       }
 
       if (s3Page.length > 0) {
-        const last = s3Page[s3Page.length - 1];
-        cursor = { createdAt: last.createdAt, runArtifactId: last.runArtifactId };
+        cursor = cursorFromPage(s3Page);
         consecutiveAllFailBatches = deletedInPage === 0 ? consecutiveAllFailBatches + 1 : 0;
       }
 
@@ -581,28 +617,38 @@ export class RunArtifactService {
         });
         break;
       }
-    } while (s3Page.length === S3_BATCH);
+    } while (s3PageLength === S3_BATCH);
 
     // Sweep SFTP + LOCAL_FS rows past the passive metadata retention window.
-    // Paginate until drained for the same reason as the S3 sweep above.
+    //
+    // This phase needs the same keyset cursor as the S3 phase, for a different
+    // reason. Its rows are always deleted, so the previous "re-fetch page 1
+    // until it comes back short" loop looked safe — but the fetch reads the
+    // REPLICA while the deletes go to the WRITER. Until replication catches up,
+    // the identical query returns the identical rows, so the loop re-deleted
+    // (no-op) and re-emitted artifact.expired for the same rows, spinning until
+    // the 4h leader lock expired. The cursor makes progress independent of
+    // replication: each page starts strictly after the previous page's last
+    // row whether or not the deletes are visible yet.
     const passiveDays = this.passiveRetentionDays();
     const passiveCutoff = new Date(now.getTime() - passiveDays * 24 * 60 * 60 * 1000);
     const PASSIVE_BATCH = 500;
 
     for (const kind of [DestinationKindENUM.SFTP, DestinationKindENUM.LOCAL_FS]) {
-      let passivePage: RunArtifact[];
+      let passivePageLength: number;
+      // Per-kind cursor: each kind is its own ordered scan.
+      let passiveCursor: SweepCursor | null = null;
       do {
-        passivePage = await this.artifactRead.find({
-          where: {
-            destinationKind: kind,
-            createdAt: LessThan(passiveCutoff),
-          },
-          order: { createdAt: 'ASC' },
+        const passivePage = await this.fetchSweepPage({
+          kind,
+          agePredicate: { sql: 'a."createdAt" < :passiveCutoff', params: { passiveCutoff } },
+          cursor: passiveCursor,
           take: PASSIVE_BATCH,
         });
+        passivePageLength = passivePage.length;
 
-        for (const artifact of passivePage) {
-          await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId });
+        for (const { row: artifact } of passivePage) {
+          await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId, organizationId: artifact.organizationId });
           this.events.emit('artifact.expired', {
             runArtifactId: artifact.runArtifactId,
             organizationId: artifact.organizationId,
@@ -610,10 +656,61 @@ export class RunArtifactService {
           });
           deletedCount++;
         }
-      } while (passivePage.length === PASSIVE_BATCH);
+
+        if (passivePage.length > 0) {
+          passiveCursor = cursorFromPage(passivePage);
+        }
+      } while (passivePageLength === PASSIVE_BATCH);
     }
 
     return { deletedCount, s3SweepAborted };
+  }
+
+  /**
+   * Fetch one keyset page of sweep candidates for a destination kind.
+   *
+   * Query-builder rather than `find()` for two reasons:
+   *
+   *  1. It is the only way to attach the `@cross-org:` comment that opts the
+   *     query out of the MissingOrgFilter guard. `run_artifacts` is
+   *     tenant-scoped and this query has no organizationId predicate by design,
+   *     so without the marker the guard throws before a single row is read.
+   *
+   *  2. The cursor tie-break has to be a real SQL row comparison. The previous
+   *     `MoreThan(cursor.createdAt)` OR `createdAt = cursor.createdAt AND
+   *     runArtifactId > …` form could not work: `createdAt` is `timestamptz`
+   *     (microsecond precision) but round-trips through a JS `Date`, which is
+   *     millisecond-precision — so the value sent back was almost never equal
+   *     to any stored row, the equality arm never matched, and `MoreThan` on
+   *     the truncated millisecond re-matched every row in the same millisecond
+   *     group. Rows written by one `createBatch()` share a `createdAt` to the
+   *     millisecond, so that group could be re-fetched indefinitely. Here the
+   *     cursor value is carried as the DB's own `::text` rendering and compared
+   *     as `(createdAt, runArtifactId) > (:ts::timestamptz, :id::uuid)`, so no
+   *     precision is lost and the tie-break actually fires.
+   */
+  private async fetchSweepPage(args: { kind: DestinationKindENUM; agePredicate: { sql: string; params: Record<string, unknown> }; cursor: SweepCursor | null; take: number }): Promise<SweepPageRow[]> {
+    const qb = this.artifactRead
+      .createQueryBuilder('a')
+      .comment(SWEEP_CROSS_ORG_COMMENT)
+      // Exact, driver-independent cursor value for the NEXT page (see above).
+      .addSelect('a."createdAt"::text', SWEEP_CURSOR_ALIAS)
+      .where('a."destinationKind" = :kind', { kind: args.kind })
+      .andWhere(args.agePredicate.sql, args.agePredicate.params)
+      .orderBy('a."createdAt"', 'ASC')
+      .addOrderBy('a."runArtifactId"', 'ASC')
+      .limit(args.take);
+
+    if (args.cursor) {
+      qb.andWhere(`(a."createdAt", a."runArtifactId") > (:cursorCreatedAt::timestamptz, :cursorId::uuid)`, {
+        cursorCreatedAt: args.cursor.createdAt,
+        cursorId: args.cursor.runArtifactId,
+      });
+    }
+
+    // No joins, so raw rows are 1:1 with entities and in the same order.
+    const { entities, raw } = await qb.getRawAndEntities<Record<string, string>>();
+    return entities.map((row, i) => ({ row, cursorCreatedAt: raw[i][SWEEP_CURSOR_ALIAS] }));
   }
 
   private async toResponse(orgId: string, row: RunArtifact, credsCache?: S3CredsCache): Promise<RunArtifactResponseDTO> {
