@@ -555,8 +555,42 @@ export class SecretRefService {
     // VAULT_LOCKED throw in THIS service is a 409, and callers already handle that
     // contract. Both are non-retryable-by-the-caller; an admin must /verify-token.
     if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
-      await this.recordVaultLockedRefusalAudit(organizationId, secretRefId, callerContext);
+      await this.recordResolveRefusalAudit(organizationId, secretRefId, callerContext, 'vault-locked-on-resolve');
       throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
+    }
+
+    // FAIL CLOSED when the ref is Phase-2 but the Phase-2 read cannot be performed.
+    //
+    // A PHASE2 ref's KV path holds the aes-gcm-packed CIPHERTEXT written by
+    // kvWriteVersion — NOT a secret anyone can use. The Phase-1 fallback at the
+    // bottom of this method is a raw vault.read() of that SAME path, so every
+    // condition that makes `isPhase2` false for a Phase-2 ref (a STRANDED vault
+    // after a Vault storage wipe, a vault row that regressed to UNINITIALIZED, a
+    // half-migrated row whose wrappedDek went missing) used to fall straight
+    // through and hand that ciphertext blob back to the caller AS the secret.
+    // resolve()'s ~18 call sites do not — and cannot — tell the difference: the
+    // connector credential resolver, the ADP mTLS proxy, the webhook HMAC
+    // verifier and the S3 signed-URL signer all forward the returned string to a
+    // third party as an API key / signing secret. Silent auth failures against
+    // vendors, or worse a ciphertext blob written into an outbound request, are
+    // the observable result.
+    //
+    // The write side of this invariant is the in-file BUG-011 note (createPhase1
+    // must never plaintext-write a STRANDED vault); this is its read-side twin.
+    // A ref counts as Phase-2 if EITHER marker is set, so a row with only one of
+    // the two also refuses rather than guessing.
+    const refIsPhase2 = ref.migrationState === SecretRefMigrationStateENUM.PHASE2 || ref.wrappedDek != null;
+    const canReadPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE && ref.migrationState === SecretRefMigrationStateENUM.PHASE2 && ref.wrappedDek != null;
+    if (refIsPhase2 && !canReadPhase2) {
+      await this.recordResolveRefusalAudit(organizationId, secretRefId, callerContext, 'phase2-ref-unreadable-on-resolve');
+      // ConflictException (409) matches the VAULT_LOCKED gate above so callers'
+      // existing catch/envelope handling is unchanged — every one of them
+      // log-and-rethrows. The message names the actual condition so an operator
+      // can tell "run the vault-dev-reinit cascade" from "this row is corrupt".
+      if (orgVault?.status === OrgVaultStatusENUM.STRANDED) {
+        throw new ConflictException(`VAULT_STRANDED — the organization's KEK is gone from Vault; PHASE2 secret ${secretRefId} cannot be decrypted (see runbooks/vault-dev-reinit.md)`);
+      }
+      throw new ConflictException(`SECRET_REF_UNREADABLE — secret ${secretRefId} is PHASE2 but its vault is ${orgVault?.status ?? 'absent'} and/or its wrapped DEK is missing; refusing to return the stored ciphertext`);
     }
 
     // Phase 2 read requires all three — vault ACTIVE, ref already migrated to PHASE2, and DEK
@@ -564,7 +598,7 @@ export class SecretRefService {
     // PHASE2; the redundancy is defense in depth against transient migration states where one but
     // not the other might be temporarily set. See orgVault.service.ts Step 4f (atomic update) and
     // Step 4i (rollback nulls wrappedDek atomically with state reset to PHASE1).
-    const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE && ref.migrationState === SecretRefMigrationStateENUM.PHASE2 && ref.wrappedDek != null;
+    const isPhase2 = canReadPhase2;
 
     if (isPhase2) {
       // Phase 2: transit-decrypt the wrapped DEK, then AES-GCM decrypt the value blob.
@@ -647,10 +681,12 @@ export class SecretRefService {
   }
 
   /**
-   * Write the Phase-2 read audit row (DEK_UNWRAP). Read-side analog of the
-   * DEK_WRAP audit in createPhase2 — SYSTEM actor + caller-supplied actorId so
-   * each resolve() call site is attributable, matching the Phase-1 vault.read
-   * access-log shape.
+   * Write a resolve()-refusal audit row (KEK_VERIFY, succeeded=false). Shared by
+   * the two fail-closed read gates: the LOCKED-vault gate (SVC-SEC-131) and the
+   * PHASE2-ref-on-a-non-ACTIVE-vault gate (F1). Both refuse a credential read on
+   * vault state, so both must leave the same shape of trail. SYSTEM actor +
+   * caller-supplied actorId so each resolve() call site is attributable,
+   * matching the Phase-1 vault.read access-log shape.
    *
    * Reliability (SVC-SEC-012): the write is AWAITED so a persistence failure is
    * observed synchronously rather than silently fire-and-forget dropped, but it
@@ -661,7 +697,7 @@ export class SecretRefService {
    * hot resolve loop's added latency to one bounded round-trip, same as the
    * DEK_WRAP write path.
    */
-  private async recordVaultLockedRefusalAudit(organizationId: string, secretRefId: string, actorId: string): Promise<void> {
+  private async recordResolveRefusalAudit(organizationId: string, secretRefId: string, actorId: string, errorReason: string): Promise<void> {
     try {
       await this.secretAccessLogWrite.save({
         organizationId,
@@ -669,17 +705,18 @@ export class SecretRefService {
         actorType: SecretAccessActorTypeENUM.SYSTEM,
         actorId,
         source: SecretAccessSourceENUM.SVC,
-        // KEK_VERIFY + 'vault-locked-on-resolve' deliberately mirrors the SVC-SEC-129
-        // gate in orgVault.service so ONE audit query surfaces every lock refusal
-        // across both secret-read paths.
+        // KEK_VERIFY deliberately mirrors the SVC-SEC-129 gate in orgVault.service
+        // so ONE audit query surfaces every vault-state refusal across both
+        // secret-read paths; `errorReason` distinguishes which gate fired
+        // ('vault-locked-on-resolve' vs 'phase2-ref-unreadable-on-resolve').
         action: SecretAccessActionENUM.KEK_VERIFY,
         succeeded: false,
-        errorReason: 'vault-locked-on-resolve',
+        errorReason,
       });
     } catch (auditErr) {
       // Same policy as recordDekUnwrapAudit: never silently drop, never let the
       // audit sink change the outcome — the refusal below throws regardless.
-      this.logger.error('SecretAccessLog vault-locked refusal insert failed — audit entry dropped', {
+      this.logger.error('SecretAccessLog resolve-refusal insert failed — audit entry dropped', {
         message: (auditErr as Error)?.message,
         // WS-4b: `refId`, not `secretRefId` — the latter is close enough to
         // KFLogger's redaction key patterns to risk being scrubbed (or to
@@ -687,6 +724,7 @@ export class SecretRefService {
         // value is a SecretRef row id, never the plaintext secret.
         refId: secretRefId,
         organizationId,
+        errorReason,
       });
     }
   }

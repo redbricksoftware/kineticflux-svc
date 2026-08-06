@@ -1219,8 +1219,8 @@ describe('SecretRefService', () => {
       await expect(h.service.resolve(ORG_ID, SECRET_REF_ID, 'runner-credential-resolver')).rejects.toThrow(/VAULT_LOCKED/i);
 
       expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('vault-locked refusal insert failed'),
-        expect.objectContaining({ refId: SECRET_REF_ID, organizationId: ORG_ID }),
+        expect.stringContaining('resolve-refusal insert failed'),
+        expect.objectContaining({ refId: SECRET_REF_ID, organizationId: ORG_ID, errorReason: 'vault-locked-on-resolve' }),
       );
       const [, meta] = errorSpy.mock.calls[0] as [string, Record<string, unknown>];
       expect(meta).not.toHaveProperty('secretRefId');
@@ -1236,6 +1236,136 @@ describe('SecretRefService', () => {
 
         await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe('plaintext-ok');
       }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // resolve — PHASE2 ref on a non-ACTIVE vault must FAIL CLOSED (F1).
+  //
+  // A PHASE2 ref's KV path holds the aes-gcm-packed CIPHERTEXT written by
+  // kvWriteVersion. `isPhase2` requires the vault to be ACTIVE, so a STRANDED
+  // vault (or a PHASE2 row whose wrappedDek went missing) made isPhase2 false
+  // and resolve() fell through to the Phase-1 branch — vault.read() of that same
+  // path — handing the raw ciphertext blob back to the caller AS the secret.
+  // ~18 call sites then ship it to third parties as an API key / HMAC secret /
+  // mTLS client secret. The in-file BUG-011 note covered only the write side.
+  // -------------------------------------------------------------------------
+
+  describe('resolve — PHASE2 ref on a non-ACTIVE vault fails closed (F1)', () => {
+    const SECRET_REF_ID = 'ref-stranded-test';
+    const VAULT_PATH = `orgs/${ORG_ID}/${SECRET_REF_ID}`;
+
+    function makePhase2Ref(overrides?: Partial<SecretRef>): SecretRef {
+      return {
+        secretRefId: SECRET_REF_ID,
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'stranded-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: VAULT_PATH,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        wrappedDek: 'vault:v1:wrapped-dek',
+        kekVersion: KEK_VERSION,
+        ...overrides,
+      };
+    }
+
+    it('STRANDED vault + PHASE2 ref — throws VAULT_STRANDED and NEVER reads the ciphertext KV path', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase2Ref());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.STRANDED }));
+      // The KV path holds ciphertext; vault.read would hand it back verbatim.
+      h.vault.read.mockResolvedValue('AAAAAAAA-this-is-the-aes-gcm-packed-ciphertext');
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toBeInstanceOf(ConflictException);
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/VAULT_STRANDED/i);
+
+      // The load-bearing assertion: the ciphertext was never fetched, so it can
+      // never have been returned.
+      expect(h.vault.read).not.toHaveBeenCalled();
+      expect(h.vault.kvReadVersion).not.toHaveBeenCalled();
+    });
+
+    it('UNINITIALIZED vault + PHASE2 ref — throws a secret-integrity ConflictException, no plaintext read', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase2Ref());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.UNINITIALIZED }));
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toBeInstanceOf(ConflictException);
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/SECRET_REF_UNREADABLE/i);
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('missing org-vault row + PHASE2 ref — fails closed (a PHASE2 ref cannot exist without a vault)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase2Ref());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toBeInstanceOf(ConflictException);
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('ACTIVE vault + PHASE2 ref whose wrappedDek is NULL — fails closed instead of reading the ciphertext', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase2Ref({ wrappedDek: undefined }));
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toBeInstanceOf(ConflictException);
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/SECRET_REF_UNREADABLE/i);
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('a wrappedDek present on a row still marked PHASE1 — fails closed (half-migrated row)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase2Ref({ migrationState: SecretRefMigrationStateENUM.PHASE1 }));
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toBeInstanceOf(ConflictException);
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('audits the refusal (succeeded=false) so a ciphertext-leak refusal is never invisible', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase2Ref());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.STRANDED }));
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID, 'adp-proxy')).rejects.toThrow(/VAULT_STRANDED/i);
+
+      expect(h.repos.secretAccessLogWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: ORG_ID,
+          secretRefId: SECRET_REF_ID,
+          actorId: 'adp-proxy',
+          succeeded: false,
+          errorReason: 'phase2-ref-unreadable-on-resolve',
+        }),
+      );
+    });
+
+    // NEGATIVE CONTROLS — the guard must be narrow. A genuine PHASE1 ref (no
+    // wrappedDek, migrationState PHASE1) keeps resolving on every non-LOCKED
+    // vault status, including STRANDED: its KV path holds real plaintext, and
+    // refusing it would break every un-migrated org the moment Vault's storage
+    // is re-inited in dev.
+    it('PHASE1 ref + STRANDED vault still resolves (guard is scoped to PHASE2 refs only)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase2Ref({ migrationState: SecretRefMigrationStateENUM.PHASE1, wrappedDek: undefined, kekVersion: undefined }));
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.STRANDED }));
+      h.vault.read.mockResolvedValue('genuine-phase1-plaintext');
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe('genuine-phase1-plaintext');
+    });
+
+    it('PHASE2 ref + ACTIVE vault + wrappedDek still decrypts (guard does not touch the happy path)', async () => {
+      const kDerived = Buffer.alloc(32, 0xcd);
+      const dek = Buffer.alloc(32, 0xef);
+      const plaintext = 'happy-path-phase2';
+      const valueCtPacked = packAesGcm(aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek));
+      const innerBlobPacked = packAesGcm(aesGcmEncrypt(dek, kDerived));
+
+      h.repos.secretRefRead.findOne.mockResolvedValue(makePhase2Ref());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      h.vault.tokenCreate.mockResolvedValue({ clientToken: 'child-tok' });
+      h.vault.transitDecrypt.mockResolvedValue(Buffer.from(innerBlobPacked, 'utf8'));
+      h.vault.kvReadVersion.mockResolvedValue({ value: valueCtPacked, version: 1 });
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe(plaintext);
     });
   });
 
