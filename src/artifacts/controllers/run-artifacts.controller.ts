@@ -1,5 +1,5 @@
 import { Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiForbiddenResponse, ApiMethodNotAllowedResponse } from '@nestjs/swagger';
+import { ApiBadGatewayResponse, ApiBearerAuth, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiForbiddenResponse, ApiMethodNotAllowedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto/run-artifact.response.dto';
 import { ListRunArtifactsResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto/list-run-artifacts.response.dto';
@@ -65,13 +65,19 @@ export class RunArtifactsController {
   @HttpCode(204)
   @ApiOperation({
     summary: 'Delete an S3 artifact',
-    description: 'Issues DeleteObject against S3 and removes the metadata row. ' + 'SFTP and LOCAL_FS artifacts return 405 — those destinations are customer-owned. ' + 'Requires FLOW_EDIT.',
+    description:
+      'Issues DeleteObject against S3 and removes the metadata row. ' +
+      'The object is removed BEFORE the row: if DeleteObject fails the row is left in place and the call 502s, ' +
+      'because the row is the only pointer to those bytes. Retry is safe. ' +
+      'SFTP and LOCAL_FS artifacts return 405 — those destinations are customer-owned. ' +
+      'Requires FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'runArtifactId', type: String, format: 'uuid', description: 'Artifact id' })
   @ApiNoContentResponse({ description: 'Artifact deleted (S3 object + row removed).' })
   @ApiNotFoundResponse({ description: 'Artifact not found in this organization.' })
   @ApiMethodNotAllowedResponse({ description: 'Artifact destination is SFTP or LOCAL_FS — customer-owned, cannot delete via platform.' })
+  @ApiBadGatewayResponse({ description: 'S3 DeleteObject failed; nothing was removed and the artifact is unchanged. Retry.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async deleteOne(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('runArtifactId', ParseUUIDPipe) runArtifactId: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.artifactService.deleteOne(orgId, runArtifactId, user.sub);
