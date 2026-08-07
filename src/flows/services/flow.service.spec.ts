@@ -274,6 +274,28 @@ describe('FlowService.create', () => {
     expect(result.basedOnTemplateId).toBe(TEMPLATE_ID);
   });
 
+  // Roulette F1 (defense in depth): the DTO validator (IsBoundedFlowGraph) rejects a
+  // malformed graph at the HTTP boundary, but an internal caller can reach
+  // enforceSizeLimits with a graph that never passed the validator. A graph missing
+  // `nodes`/`edges` (or where they are not arrays) must surface as a 422-class
+  // graph-validation error, NOT a TypeError -> HTTP 500 from the `.length` reads.
+  it('rejects a graph missing nodes/edges with a 422, not a 500 (F1 guard)', async () => {
+    const { sut, em } = build(buildFlow());
+    // `{}` is truthy, so create() passes it straight through (no empty-graph default).
+    await expect(
+      sut.create(ORG, { name: 'Malformed', data: {} as unknown as FlowGraph }, ACTOR),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+    // Never persisted — the guard fires before the Flow row is saved.
+    expect(em.save).not.toHaveBeenCalled();
+  });
+
+  it('rejects a graph whose nodes is a non-array with a 422 (F1 guard)', async () => {
+    const { sut } = build(buildFlow());
+    await expect(
+      sut.create(ORG, { name: 'Malformed', data: { nodes: 'oops', edges: [] } as unknown as FlowGraph }, ACTOR),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+  });
+
   it('creates v1 FlowVersion and wires both pointers', async () => {
     const flow = buildFlow();
     const { sut, flowVersionService, em } = build(flow);

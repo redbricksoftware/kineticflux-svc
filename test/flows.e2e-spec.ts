@@ -431,6 +431,48 @@ describe('Flows CRUD (e2e)', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // 6c. Malformed-graph rejection (roulette F1)
+  // Before the fix, a `data` graph missing `nodes`/`edges` (e.g. `{}`) passed the
+  // DTO validator, then svc's enforceSizeLimits dereferenced `data.nodes.length`
+  // and TypeError'd into an HTTP 500. Now IsBoundedFlowGraph rejects it at the DTO
+  // boundary. The ValidationPipe maps class-validator failures to 400 (its default
+  // errorHttpStatusCode), so the client-facing code is 400 — the point of this test
+  // is that it is a deterministic 4xx, NOT a 500. (svc's belt-and-braces 422 guard
+  // in enforceSizeLimits covers internal callers that bypass the DTO; unit-tested.)
+  // ---------------------------------------------------------------------------
+  describe('malformed graph rejection (F1)', () => {
+    it('POST /flows with data:{} returns 400, not 500', async () => {
+      const res = await request(httpServer(app))
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'malformed-empty-graph', data: {} });
+      expect(res.status).toBe(400);
+    });
+
+    it('POST /flows with a graph missing edges returns 400, not 500', async () => {
+      const res = await request(httpServer(app))
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'malformed-no-edges', data: { nodes: [] } });
+      expect(res.status).toBe(400);
+    });
+
+    it('PATCH /flows with data:{} returns 400, not 500', async () => {
+      const created = await request(httpServer(app))
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'patch-malformed-target' })
+        .expect(201);
+      const flowId = jsonBody<FlowBody>(created).flowId;
+      const res = await request(httpServer(app))
+        .patch(`/organizations/${orgAId}/flows/${flowId}`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ data: {} });
+      expect(res.status).toBe(400);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // 7. Event emission
   // ---------------------------------------------------------------------------
 

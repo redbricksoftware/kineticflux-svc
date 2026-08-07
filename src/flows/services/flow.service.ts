@@ -352,8 +352,8 @@ export class FlowService {
     // GET /flows/:flowId responses include `data` at the top level. The Flow
     // table has no `data` column post-versioning; the API contract still
     // exposes it for the editor and downstream consumers.
-    const draftData = (flow.draftVersion as FlowVersion | null)?.data;
-    const publishedData = (flow.publishedVersion as FlowVersion | null)?.data;
+    const draftData = flow.draftVersion?.data;
+    const publishedData = flow.publishedVersion?.data;
     (flow as Flow & { data?: FlowGraph }).data = draftData ?? publishedData ?? undefined;
     return flow;
   }
@@ -366,8 +366,8 @@ export class FlowService {
    */
   async getById(organizationId: string, flowId: string): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
     const flow = await this.findOne(organizationId, flowId);
-    const draftData = (flow.draftVersion as FlowVersion | null)?.data;
-    const publishedData = (flow.publishedVersion as FlowVersion | null)?.data;
+    const draftData = flow.draftVersion?.data;
+    const publishedData = flow.publishedVersion?.data;
     return {
       id: flow.flowId,
       data: draftData ?? publishedData ?? null,
@@ -1005,6 +1005,19 @@ export class FlowService {
   }
 
   private enforceSizeLimits(data: FlowGraph): void {
+    // Defense in depth (roulette F1): IsBoundedFlowGraph already rejects a graph
+    // whose `nodes`/`edges` are not present arrays with a 422 at the DTO boundary,
+    // but internal callers can hand us a FlowGraph that never passed through the
+    // DTO validator. Without this guard the unconditional `.length` reads below
+    // would dereference undefined and TypeError into an HTTP 500. Surface the same
+    // 422-class graph-validation error svc uses instead.
+    const graph = data as { nodes?: unknown; edges?: unknown } | null | undefined;
+    if (!graph || typeof graph !== 'object' || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) {
+      throw new UnprocessableEntityException({
+        code: 'FLOW_GRAPH_MALFORMED',
+        message: 'Flow graph must be an object with `nodes` and `edges` arrays',
+      });
+    }
     const limits = getFlowSizeLimits();
     if (data.nodes.length > limits.maxNodes) {
       throw new PayloadTooLargeException(`Flow exceeds FLOW_MAX_NODES (${limits.maxNodes})`);
