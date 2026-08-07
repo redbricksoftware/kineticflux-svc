@@ -375,23 +375,12 @@ export class RunsEnqueueService {
     // pass through untouched.
     const inputsForRun: Record<string, unknown> = firedFlowInputTrigger && flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
 
-    // The ONLY enqueue gate, since FLUX-UX-1 C3 retired the cents dimension.
-    // It is unconditional by design (flow-compute billing, bryced ruling
-    // 2026-08-01 #3): every run that starts is charged for its compute time,
-    // LLM or not, so gating it on the graph containing a cost-incurring
-    // component would let an org with a zero balance run pure-integration flows
-    // for free forever.
-    //
-    // Check-then-act, no reservation (ruled): overshoot is bounded at roughly
-    // one credit per concurrent run. Bounded-overshoot semantics live entirely
-    // in BudgetGate.assertCreditsAvailable — not re-wrapped here.
-    //
-    // ADMISSION → 'deny' (SVC-SEC-054 ruling #18). No run row exists yet and
-    // nothing has been dispatched, so the answer to "has billable work already
-    // started?" is no. A token-svc outage therefore refuses the enqueue with a
-    // 503 rather than starting an unmeterable, uncappable run. This is the
-    // ruling's accepted cost: a token-svc outage IS a run-enqueue outage.
-    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
+    // Guard ordering (roulette F2): the cheap, deterministic LOCAL guards
+    // (KF-tier, artifact) run BEFORE the network budget gate below, so a
+    // structurally-invalid flow is rejected with its accurate 400/409 without a
+    // token-svc round-trip — and, during a token-svc outage, still gets that
+    // deterministic rejection rather than a misleading 503. (Input-interface
+    // validation above keeps its position — already correctly before the gate.)
 
     // KF-tier / on-prem guardrail: fail fast, before any transaction opens, so
     // a rejected enqueue never touches the DB. kickoffWithinTransaction below
@@ -412,6 +401,24 @@ export class RunsEnqueueService {
         message: 'Flow contains artifact destinations incompatible with the target runner.',
       });
     }
+
+    // The ONLY enqueue gate, since FLUX-UX-1 C3 retired the cents dimension.
+    // It is unconditional by design (flow-compute billing, bryced ruling
+    // 2026-08-01 #3): every run that starts is charged for its compute time,
+    // LLM or not, so gating it on the graph containing a cost-incurring
+    // component would let an org with a zero balance run pure-integration flows
+    // for free forever.
+    //
+    // Check-then-act, no reservation (ruled): overshoot is bounded at roughly
+    // one credit per concurrent run. Bounded-overshoot semantics live entirely
+    // in BudgetGate.assertCreditsAvailable — not re-wrapped here.
+    //
+    // ADMISSION → 'deny' (SVC-SEC-054 ruling #18). No run row exists yet and
+    // nothing has been dispatched, so the answer to "has billable work already
+    // started?" is no. A token-svc outage therefore refuses the enqueue with a
+    // 503 rather than starting an unmeterable, uncappable run. This is the
+    // ruling's accepted cost: a token-svc outage IS a run-enqueue outage.
+    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     const tier = input.priorityTier ?? org.runsPriorityTier;
     const maxRetries = input.maxRetries ?? 3;
@@ -604,11 +611,6 @@ export class RunsEnqueueService {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
     }
 
-    // Unconditional credits gate — see enqueue() for why it does not ask
-    // whether the graph is cost-incurring, and for why a degraded token-svc
-    // denies (ADMISSION: no run row yet, nothing dispatched).
-    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
-
     // KF-tier / on-prem guardrail: see enqueue() for rationale.
     if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
@@ -624,6 +626,14 @@ export class RunsEnqueueService {
         message: `Vertex ${input.targetVertexId} is not a component node.`,
       });
     }
+
+    // Unconditional credits gate — see enqueue() for why it does not ask
+    // whether the graph is cost-incurring, and for why a degraded token-svc
+    // denies (ADMISSION: no run row yet, nothing dispatched). Runs AFTER the
+    // deterministic local guards above (KF-tier, invalid-target) so those cheap
+    // rejections never pay a token-svc round-trip (roulette F2), and before the
+    // reuse preview so an over-budget org doesn't do that walk-back for nothing.
+    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     const tier = input.priorityTier ?? org.runsPriorityTier;
     const maxRetries = input.maxRetries ?? 3;
@@ -772,11 +782,6 @@ export class RunsEnqueueService {
       edges: [],
     };
 
-    // The credits gate is graph-independent — a single-vertex test run still
-    // consumes compute time. ADMISSION → 'deny', same as enqueue(): the vertex
-    // has not executed yet.
-    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
-
     if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, singleVertexGraph)) {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
@@ -789,6 +794,13 @@ export class RunsEnqueueService {
         errors: artifactValidation.errors,
       });
     }
+
+    // The credits gate is graph-independent — a single-vertex test run still
+    // consumes compute time. ADMISSION → 'deny', same as enqueue(): the vertex
+    // has not executed yet. Runs AFTER the deterministic local guards above
+    // (invalid-target, KF-tier, artifact) so those cheap rejections never pay a
+    // token-svc round-trip (roulette F2).
+    await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
       this.kickoffWithinTransaction(em, {

@@ -1338,6 +1338,9 @@ describe('RunsEnqueueService', () => {
 
       await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toThrow(/KF capability tier.*cloud only/);
       expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      // Ordering (F2): the local KF-tier guard rejects before the network budget
+      // gate is ever reached.
+      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
     });
 
     it('allows enqueue() when the LLM vertex is BYO even though the flow targets an on-prem agent (happy path)', async () => {
@@ -1364,6 +1367,8 @@ describe('RunsEnqueueService', () => {
 
       await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'n-llm' })).rejects.toThrow(/KF capability tier.*cloud only/);
       expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      // Ordering (F2): the local KF-tier guard rejects before the budget gate.
+      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
     });
 
     it('allows enqueuePartial() when the LLM vertex is BYO even though the flow targets an on-prem agent (happy path)', async () => {
@@ -1533,6 +1538,49 @@ describe('RunsEnqueueService', () => {
 
       const saved = savedFlowRun();
       expect(saved.seedOutputs).toBeNull();
+    });
+  });
+
+  describe('guard ordering — local deterministic guards precede the budget gate (roulette F2)', () => {
+    // The budget gate is a token-svc network round-trip; the KF-tier and
+    // artifact guards are pure in-memory checks. A structurally-invalid flow
+    // must be rejected with its accurate 400/409/422 WITHOUT paying that round
+    // trip (and without a 503 masking the real reason during a token-svc
+    // outage). These tests assert the budget mock is never touched on rejection.
+    const KF_TIER_SINGLE_VERTEX_DATA = {
+      nodes: [{ id: 'n-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'KF_TIER' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    it('enqueue() rejects a bad-artifact flow with 409 without a budget round-trip', async () => {
+      artifactValidationMock.validateForEnqueue.mockResolvedValueOnce({
+        errors: [{ type: 'destination_capability_missing', vertexId: 'n1', kind: 'LOCAL_FS' }],
+      });
+
+      await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toMatchObject({ response: { code: 'destination_capability_missing' } });
+      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('enqueueSingleVertex() rejects a bad-artifact vertex with 422 without a budget round-trip', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('v-1') }));
+      artifactValidationMock.validateForEnqueue.mockResolvedValueOnce({
+        errors: [{ type: 'destination_capability_missing', vertexId: 'v-1', kind: 'LOCAL_FS' }],
+      });
+
+      await expect(service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'v-1' })).rejects.toMatchObject({ response: { code: 'ARTIFACT_VALIDATION_FAILED' } });
+      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('enqueueSingleVertex() rejects a KF-tier vertex on an on-prem agent with 400 without a budget round-trip', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: KF_TIER_SINGLE_VERTEX_DATA }));
+
+      await expect(service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'n-llm' })).rejects.toThrow(/KF capability tier.*cloud only/);
+      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
     });
   });
 
