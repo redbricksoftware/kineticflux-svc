@@ -46,7 +46,12 @@ const CREATE_SCHEMA_SQL = `
   );
 
   CREATE TABLE IF NOT EXISTS "flow_run_vertex_results" (
-    "flowRunVertexResultId" uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
+    -- PK default MIRRORS production (@PrimaryUuidV7Column → DEFAULT uuidv7()).
+    -- uuidv7() is a Postgres 18 core built-in (RFC 9562); the container below is
+    -- pinned to 18 so this resolves natively. This default is LOAD-BEARING for
+    -- the upsertWithCost INSERT since 2026-08-07-flowrunverte-1-1 removed the
+    -- explicit gen_random_uuid() — the id now comes from THIS default.
+    "flowRunVertexResultId" uuid DEFAULT uuidv7() PRIMARY KEY,
     "organizationId"        uuid NOT NULL,
     "flowRunId"             uuid NOT NULL REFERENCES "flow_runs"("flowRunId") ON DELETE CASCADE,
     "vertexId"              text NOT NULL,
@@ -132,6 +137,18 @@ async function readFlowRun(ds: DataSource, flowRunId: string): Promise<RunRow | 
   return rows[0] ?? null;
 }
 
+async function readVertexPk(ds: DataSource, flowRunId: string, vertexId: string): Promise<string | null> {
+  const rows: Array<{ flowRunVertexResultId: string }> = await ds.query(`SELECT "flowRunVertexResultId" FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2`, [flowRunId, vertexId]);
+  return rows[0]?.flowRunVertexResultId ?? null;
+}
+
+// The version nibble of a canonical UUID string (8-4-4-4-12) is the first hex
+// digit of the 3rd group, i.e. index 14: "018f1a2b-3c4d-7e5f-...". v7 → '7',
+// v4 → '4'. Kept dependency-free so the assertion reads plainly.
+function uuidVersionNibble(uuid: string): string {
+  return uuid.charAt(14);
+}
+
 // ---------------------------------------------------------------------------
 // Container / DataSource lifecycle (shared across all tests in this file)
 // ---------------------------------------------------------------------------
@@ -144,8 +161,10 @@ let flowRunId: string;
 const now = new Date('2026-05-21T00:00:00.000Z');
 
 beforeAll(async () => {
-  // Start a throwaway Postgres 16 container.
-  container = await new GenericContainer('postgres:16-alpine')
+  // Start a throwaway Postgres 18 container. Pinned to 18 (not 16) because the
+  // PK column's production default is uuidv7(), a Postgres 18 core built-in that
+  // the upsertWithCost INSERT now relies on (2026-08-07-flowrunverte-1-1).
+  container = await new GenericContainer('postgres:18-alpine')
     .withExposedPorts(5432)
     .withEnvironment({
       POSTGRES_DB: 'kf_test',
@@ -495,5 +514,69 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
 
     const run = await readFlowRun(ds, flowRunId);
     expect(BigInt(run!.totalCostMicros)).toBe(500n);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PK uuidv7 contract (2026-08-07-flowrunverte-1-1)
+//
+// flowRunVertexResult.entity.ts documents that this high-insert, RANGE-partitioned
+// table's PK MUST use uuidv7() for time-ordered btree locality, and forbids
+// diverging to random v4. The raw INSERT previously supplied gen_random_uuid()
+// (v4), overriding the entity's DEFAULT uuidv7() and reintroducing exactly that
+// fragmentation. These tests assert the generated PK is version-7 and its ids are
+// time-ordered — RED before the fix (v4, nibble '4'), GREEN after (default fires).
+// ---------------------------------------------------------------------------
+describe('FlowRunVertexResultService.upsertWithCost — PK uuidv7 contract', () => {
+  it('INSERT-branch: the generated PK is a version-7 UUID (entity DEFAULT uuidv7() fires, not v4)', async () => {
+    const vertexId = 'v-pk-v7';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n) });
+
+    const pk = await readVertexPk(ds, flowRunId, vertexId);
+    expect(pk).not.toBeNull();
+    // Pre-fix this was '4' (gen_random_uuid → uuidv4), defeating the PK contract.
+    expect(uuidVersionNibble(pk!)).toBe('7');
+    // Sanity: the RFC-4122/9562 variant nibble (index 19) is 8/9/a/b.
+    expect(pk!.charAt(19)).toMatch(/[89ab]/);
+  });
+
+  it('INSERT-branch: two rows inserted in sequence get time-ordered (monotonic) PKs', async () => {
+    // Two distinct vertices → two INSERT-branch rows on the same run. A ~3ms gap
+    // guarantees distinct millisecond timestamps, so uuidv7's leading 48-bit
+    // timestamp makes the canonical strings strictly lexicographically ordered.
+    // A random-v4 PK would order arbitrarily — this is the locality property the
+    // PK contract exists to preserve.
+    await svc.upsertWithCost({ ...baseInput('v-pk-order-1', '100'), usage: makeUsage(1000n) });
+    await new Promise((resolve) => setTimeout(resolve, 3));
+    await svc.upsertWithCost({ ...baseInput('v-pk-order-2', '100'), usage: makeUsage(1000n) });
+
+    const pk1 = await readVertexPk(ds, flowRunId, 'v-pk-order-1');
+    const pk2 = await readVertexPk(ds, flowRunId, 'v-pk-order-2');
+    expect(pk1).not.toBeNull();
+    expect(pk2).not.toBeNull();
+    expect(uuidVersionNibble(pk1!)).toBe('7');
+    expect(uuidVersionNibble(pk2!)).toBe('7');
+    // Later insert → lexicographically greater id (time-ordered append).
+    expect(pk2! > pk1!).toBe(true);
+  });
+
+  // The payload-write HTTP path (upsertPayload) inserts via TypeORM's
+  // mgr.insert(), which skips @BeforeInsert and never sets the PK, so it too must
+  // land on the DEFAULT uuidv7(). This path was already correct — the test locks
+  // in that BOTH writers honor the contract.
+  it('payload-write branch (mgr.insert stub) also gets a version-7 PK', async () => {
+    // A raw INSERT that mirrors upsertPayload's mgr.insert stub: PK omitted, so
+    // the entity DEFAULT uuidv7() supplies it. (This int-spec constructs the svc
+    // without the snapshot cache / read repos upsertPayload needs, so we exercise
+    // the same DB-default mechanism directly rather than through that method.)
+    const vertexId = 'v-pk-payload-stub';
+    await ds.query(
+      `INSERT INTO "flow_run_vertex_results" ("organizationId", "flowRunId", "vertexId", "componentId", "status", "eventSeq")
+       VALUES ($1, $2, $3, $4, 'BUILDING', 0)`,
+      [organizationId, flowRunId, vertexId, '__pending_event_sync__'],
+    );
+    const pk = await readVertexPk(ds, flowRunId, vertexId);
+    expect(pk).not.toBeNull();
+    expect(uuidVersionNibble(pk!)).toBe('7');
   });
 });

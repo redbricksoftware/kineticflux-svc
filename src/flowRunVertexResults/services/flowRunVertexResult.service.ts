@@ -839,8 +839,17 @@ export class FlowRunVertexResultService {
       if (!rowExists) {
         await mgr.query(
           `
+          -- flowRunVertexResultId (PK) is INTENTIONALLY OMITTED so the entity's
+          -- DB-side DEFAULT uuidv7() fires (@PrimaryUuidV7Column). This table is
+          -- RANGE-partitioned on createdAt and extremely high-insert, so its PK
+          -- contract mandates time-ordered uuidv7() ids for btree right-edge
+          -- locality (no random page splits) — see flowRunVertexResult.entity.ts,
+          -- which forbids diverging to gen_random_uuid()/uuidv4 "as it previously
+          -- did." Supplying gen_random_uuid() here (random v4) overrode that
+          -- default and reintroduced exactly that fragmentation; the ON CONFLICT
+          -- key is the (flowRunId, vertexId, loopIterationPath) triple, never the
+          -- surrogate PK, so defaulting the id is safe. (2026-08-07-flowrunverte-1-1)
           INSERT INTO "flow_run_vertex_results" (
-            "flowRunVertexResultId",
             "organizationId", "flowRunId", "vertexId", "loopVertexId", "iterationIndex", "iterationTotal",
             "componentId", "vendor",
             "status", "startedAt", "finishedAt",
@@ -854,7 +863,6 @@ export class FlowRunVertexResultService {
             "recordCount",
             "loopIterationPath"
           ) VALUES (
-            gen_random_uuid(),
             $1, $2, $3, $4, $5, $6,
             $7, $8,
             $9, $10, $11,
