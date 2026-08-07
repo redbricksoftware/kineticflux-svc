@@ -99,12 +99,19 @@ describe('SecretRef CRUD (e2e)', () => {
   }, 60_000);
 
   afterAll(async () => {
-    if (userEdit) await deleteBootstrappedUser(ds, userEdit);
+    // Order matters: one test in this file stamps a manually-created
+    // FlowVersion's createdByUserId with userEdit's id (line ~278). That FK
+    // (FK_94fc26fc94a4f8b96f09bb0b79e, InitialSchema, no ON DELETE) blocks
+    // deleting a user still referenced by a flow_versions row, so userEdit
+    // must survive until deleteSeededOrg has removed it — same hazard
+    // seedFixtures.ts's seedOrgAndFlow doc comment warns about, same fix as
+    // flow-binding-version-scope.e2e-spec.ts.
     if (org) {
       // Delete audit logs before org teardown (FK constraint)
       await ds.getRepository(SecretAccessLog).delete({ organizationId: org.org.organizationId });
       await deleteSeededOrg(ds, org.org.organizationId);
     }
+    if (userEdit) await deleteBootstrappedUser(ds, userEdit);
     await app.close();
   });
 
