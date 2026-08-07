@@ -1419,7 +1419,51 @@ describe('RunsEnqueueService', () => {
 
       const saved = savedFlowRun();
       expect(saved.seedOutputs).toMatchObject({ A: { value: 1 }, B: { value: 2 } });
+      // Single-source reuse (both outputs from one run) → that run is an honest
+      // parent. This is the unchanged case; the multi-source case below is F4.
       expect(saved.parentFlowRunId).toBe(priorRunId);
+    });
+
+    it('records NO parent (parentFlowRunId null) when reused outputs span >1 distinct source run (F4 lineage)', async () => {
+      const graphData = makeChain('A', 'B', 'C');
+      const hashes = computeHashesFor(graphData);
+
+      flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphData }));
+
+      // Two prior runs, DESC by enqueuedAt (the query orders that way). The newer
+      // run supplies A's output but NOT B's; the older run supplies B's. The
+      // per-vertex walk-back therefore seeds A from fr-newer and B from fr-older
+      // — reuse legitimately spans two runs, so no single parent is honest.
+      recentRunsGetMany.mockResolvedValueOnce([
+        {
+          flowRunId: 'fr-newer',
+          status: RunStatusENUM.SUCCEEDED,
+          result: { outputs: { A: { value: 1 } } },
+          vertexConfigHashes: hashes,
+          enqueuedAt: new Date('2026-05-04T00:00:00Z'),
+        } as unknown as FlowRun,
+        {
+          flowRunId: 'fr-older',
+          status: RunStatusENUM.SUCCEEDED,
+          result: { outputs: { A: { value: 9 }, B: { value: 2 } } },
+          vertexConfigHashes: hashes,
+          enqueuedAt: new Date('2026-05-03T00:00:00Z'),
+        } as unknown as FlowRun,
+      ]);
+
+      await service.enqueuePartial({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        targetVertexId: 'C',
+        reuseStrategy: 'REUSE',
+      });
+
+      const saved = savedFlowRun();
+      // Both vertices are seeded — A from fr-newer, B from fr-older…
+      expect(saved.seedOutputs).toMatchObject({ A: { value: 1 }, B: { value: 2 } });
+      // …but provenance spans >1 run, so parentFlowRunId is null, NOT the
+      // arbitrary most-recent contributor (fr-newer).
+      expect(saved.parentFlowRunId).toBeNull();
     });
 
     it('leaves seedOutputs null when reuseStrategy is RERUN_ALL', async () => {

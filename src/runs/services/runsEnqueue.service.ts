@@ -919,18 +919,32 @@ export class RunsEnqueueService {
     const reusable = [...reusableSet];
     const mustReExecute = [...subgraphIds].filter((id) => !reusableSet.has(id));
 
-    // 6. Build seedOutputs + lastRunAt
+    // 6. Build seedOutputs + lastRunAt, and decide lineage.
+    //
+    // `primarySourceRunId` becomes the partial run's `parentFlowRunId` — a
+    // single-value FK meaning "the ONE prior run this run descends from" (see
+    // FlowRun.parentFlowRunId and RunsChainService, which treats it as a one-hop
+    // parent in the rerun chain). The per-vertex walk-back in step 4 picks each
+    // reusable vertex's source run INDEPENDENTLY, so seedOutputs can legitimately
+    // draw from several distinct prior runs. When it spans >1 run, no single id
+    // can represent that provenance without misattributing the others, so we
+    // record NONE (parentFlowRunId stays null) rather than the arbitrary
+    // most-recent contributor. When every reused output comes from one run, that
+    // run is an honest single parent and is recorded. The seeded outputs
+    // themselves are individually correct in both cases — only the lineage
+    // attribution changes.
     const seedOutputs: Record<string, unknown> = {};
     let lastRunAt: Date | null = null;
-    let primarySourceRunId: string | undefined;
+    const contributingRunIds = new Set<string>();
     for (const id of reusable) {
       const cand = candidateByVertex.get(id)!;
       seedOutputs[id] = cand.output;
+      contributingRunIds.add(cand.run.flowRunId);
       if (!lastRunAt || cand.run.enqueuedAt > lastRunAt) {
         lastRunAt = cand.run.enqueuedAt;
-        primarySourceRunId = cand.run.flowRunId;
       }
     }
+    const primarySourceRunId = contributingRunIds.size === 1 ? [...contributingRunIds][0] : undefined;
 
     return {
       reusable,
