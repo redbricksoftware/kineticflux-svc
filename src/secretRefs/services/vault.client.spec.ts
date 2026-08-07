@@ -412,6 +412,59 @@ describe('VaultClient', () => {
     });
   });
 
+  // ---------------------------------------------------------------------------
+  // transitListKeys — exercises the REAL parsing (consumers mock VaultClient, so
+  // these branches — the LIST alias, 404→[], null/absent-keys→[], and the
+  // string[]-shape rejection — otherwise ship with zero coverage). (F1)
+  // ---------------------------------------------------------------------------
+  describe('transitListKeys', () => {
+    it('GET /v1/transit/keys?list=true (LIST alias) returns the key names using the parent token', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(200, { data: { keys: ['org-1-kek', 'org-2-kek'] } });
+
+      await expect(client.transitListKeys()).resolves.toEqual(['org-1-kek', 'org-2-kek']);
+      expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/transit/keys?list=true', expect.objectContaining({ method: 'GET' }));
+      expectVaultToken('hvs.parent');
+    });
+
+    it('returns [] on a 404 (Vault 404s when the mount holds zero keys — "listed nothing", not an error)', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(404, {});
+
+      await expect(client.transitListKeys()).resolves.toEqual([]);
+    });
+
+    it('returns [] when data.keys is null or absent (empty-list shapes)', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(200, { data: { keys: null } });
+      await expect(client.transitListKeys()).resolves.toEqual([]);
+
+      mockJson(200, { data: {} }); // keys absent entirely
+      await expect(client.transitListKeys()).resolves.toEqual([]);
+    });
+
+    it('rejects a malformed keys shape (non-string[] / non-array) with a typed 500 rather than returning garbage', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(200, { data: { keys: ['org-1-kek', 123] } }); // an array with a non-string element
+      await expect(client.transitListKeys()).rejects.toMatchObject({ status: 500 });
+
+      mockJson(200, { data: { keys: 'not-an-array' } }); // keys present but not an array
+      await expect(client.transitListKeys()).rejects.toMatchObject({ status: 500 });
+    });
+
+    it('throws InternalServerErrorException on a non-404 Vault failure', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(503, {});
+
+      await expect(client.transitListKeys()).rejects.toMatchObject({ status: 500 });
+    });
+  });
+
   describe('writePolicy', () => {
     it('PUT /v1/sys/policies/acl/<name> with the policy body and parent token (#33)', async () => {
       const recordAccess = makeRecordAccess();
@@ -583,6 +636,81 @@ describe('VaultClient', () => {
           body: JSON.stringify({ versions: [1, 2, 3] }),
         }),
       );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // custom_metadata read/write — the migration sweeper's durable prev-version
+  // record. Consumers (migrationSweeper) mock VaultClient, so the write body, the
+  // 404→{} branch, the null/absent→{} branches, and the per-key non-string filter
+  // otherwise have zero coverage. (F1)
+  // ---------------------------------------------------------------------------
+  describe('kvWriteCustomMetadata', () => {
+    it('POST /v1/secret/metadata/<path> with a custom_metadata body (non-secret routing data)', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(204, {});
+
+      await expect(client.kvWriteCustomMetadata('orgs/org-1/sr-1', { prevVersion: '4' })).resolves.toBeUndefined();
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'http://v/v1/secret/metadata/orgs/org-1/sr-1',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ custom_metadata: { prevVersion: '4' } }) }),
+      );
+      expectVaultToken('hvs.parent');
+    });
+
+    it('throws InternalServerErrorException on a non-2xx response', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(500, {});
+
+      await expect(client.kvWriteCustomMetadata('orgs/org-1/sr-1', { prevVersion: '4' })).rejects.toMatchObject({ status: 500 });
+    });
+  });
+
+  describe('kvReadCustomMetadata', () => {
+    it('GET /v1/secret/metadata/<path> returns the custom_metadata map', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(200, { data: { custom_metadata: { prevVersion: '3', kind: 'phase2' } } });
+
+      await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).resolves.toEqual({ prevVersion: '3', kind: 'phase2' });
+      expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/secret/metadata/orgs/org-1/sr-1', expect.objectContaining({ method: 'GET' }));
+      expectVaultToken('hvs.parent');
+    });
+
+    it('returns {} on a 404 (no metadata written yet)', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(404, {});
+
+      await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).resolves.toEqual({});
+    });
+
+    it('returns {} when custom_metadata is null or absent', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(200, { data: { custom_metadata: null } });
+      await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).resolves.toEqual({});
+
+      mockJson(200, { data: {} }); // custom_metadata absent
+      await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).resolves.toEqual({});
+    });
+
+    it('filters out non-string metadata values (keeps only string→string pairs)', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(200, { data: { custom_metadata: { keepStr: 'ok', dropNum: 7, dropObj: { a: 1 }, keepStr2: 'yes' } } });
+
+      await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).resolves.toEqual({ keepStr: 'ok', keepStr2: 'yes' });
+    });
+
+    it('throws InternalServerErrorException on a non-404 Vault failure', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(503, {});
+
+      await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 500 });
     });
   });
 
