@@ -184,14 +184,24 @@ function makeDeleteDataSource(affected: number): { dataSource: DataSource; em: M
 
 function build(savedEntity: Flow, draftVersion?: FlowVersion) {
   const { dataSource, em, installQb, templateRepo } = makeDataSource(savedEntity);
-  // getOwningOrgId() reads org via a QueryBuilder (so it can carry the
-  // `@cross-org:` comment that opts out of the MissingOrgFilter guard). Expose a
-  // chainable QB whose getRawOne resolves to the saved flow's org by default.
+  // flowReadRepo.createQueryBuilder('f') backs TWO callers, both keyed on alias
+  // 'f' so a single chainable QB serves both:
+  //  - getOwningOrgId(): `.comment().select().where().getRawOne()` (the org read
+  //    carrying the `@cross-org:` comment that opts out of the MissingOrgFilter guard).
+  //  - listForOrg() (roulette-F4 keyset): `.select().where().orderBy().addOrderBy()
+  //    .andWhere().take().getMany()`.
+  // getRawOne resolves the saved flow's org by default; getMany resolves the
+  // saved flow row (list tests override it via owningOrgQb.getMany.mockResolvedValue).
   const owningOrgQb = {
     comment: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    addOrderBy: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    take: jest.fn().mockReturnThis(),
     getRawOne: jest.fn().mockResolvedValue(savedEntity ? { organizationId: savedEntity.organizationId } : undefined),
+    getMany: jest.fn().mockResolvedValue(savedEntity ? [savedEntity] : []),
   };
   const flowReadRepo = {
     findOne: jest.fn().mockResolvedValue(savedEntity),
@@ -488,6 +498,30 @@ describe('FlowService.update with data patch', () => {
         hasPublishedVersion: true,
       }),
     );
+    expect(events.sendMessage).not.toHaveBeenCalledWith('flow.updated', expect.anything());
+  });
+
+  it('F3: a combined header+graph patch emits BOTH flow.updated (header audit) AND flow.draft.updated (graph)', async () => {
+    // The graph branch previously emitted only flow.draft.updated, so a rename
+    // bundled with a graph save was persisted but never produced the flow.updated
+    // row mutation-audit.consumer records a header change from — the header edit
+    // vanished from the audit trail.
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID });
+    const { sut, events } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'Renamed AND saved', data: EMPTY_GRAPH }, ACTOR);
+
+    expect(events.emit).toHaveBeenCalledWith('flow.draft.updated', expect.objectContaining({ flowId: FLOW_ID }));
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.updated', expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG, actorUserId: ACTOR }));
+  });
+
+  it('F3: a data-only patch (no header field) emits ONLY flow.draft.updated', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID });
+    const { sut, events } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
+
+    expect(events.emit).toHaveBeenCalledWith('flow.draft.updated', expect.anything());
     expect(events.sendMessage).not.toHaveBeenCalledWith('flow.updated', expect.anything());
   });
 
@@ -1223,44 +1257,23 @@ describe('FlowService.listForOrg', () => {
       },
     });
 
-    const { dataSource } = makeDataSource(flowA);
-    const flowReadRepo = {
-      findOne: jest.fn().mockResolvedValue(flowA),
-      find: jest.fn().mockResolvedValue([flowA, flowB]),
-      findBy: jest.fn().mockResolvedValue([draftV]),
-    };
-    const versionRead = {
-      findBy: jest.fn().mockResolvedValue([draftV]),
-      find: jest.fn().mockResolvedValue([draftV]),
-    };
-    const validator = { validate: jest.fn().mockResolvedValue([]) };
-    const events = { sendMessage: jest.fn() };
-    const flowVersionService = { createNewVersion: jest.fn() };
-    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
-
-    const sut = new FlowService(
-      flowReadRepo as unknown as Repository<Flow>,
-      versionRead as unknown as Repository<FlowVersion>,
-      dataSource,
-      validator as unknown as FlowGraphValidator,
-      events as unknown as KFEventEmitterV2,
-      flowVersionService as unknown as FlowVersionService,
-      mockArtifactValidation,
-      triggerSync as unknown as TriggerSyncService,
-      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
-    );
+    const { sut, owningOrgQb, versionRead } = build(flowA);
+    // roulette-F4: listForOrg reads through the keyset QueryBuilder now.
+    owningOrgQb.getMany.mockResolvedValue([flowA, flowB]);
+    versionRead.find.mockResolvedValue([draftV]);
 
     const result = await sut.listForOrg(ORG);
 
     // The `select` clause MUST include draftVersionId — otherwise TypeORM
     // returns it as undefined at runtime and componentIds is always [].
-    const findCalls = flowReadRepo.find.mock.calls as Array<[{ where?: Record<string, unknown>; select?: Record<string, unknown> }]>;
-    const findArg = findCalls[0][0];
-    // N3: no explicit deletedAt predicate — the deletedDate @DeleteDateColumn
-    // auto-filter excludes soft-deleted flows from find().
-    expect(findArg.where).toMatchObject({ organizationId: ORG });
-    expect(findArg.where).not.toHaveProperty('deletedAt');
-    expect(findArg.select).toMatchObject({ draftVersionId: true });
+    const selectArg = owningOrgQb.select.mock.calls[0][0] as string[];
+    expect(selectArg).toContain('f.draftVersionId');
+    // Org-scoped WHERE. N3: no explicit deletedDate predicate — the QB applies the
+    // @DeleteDateColumn soft-delete filter automatically (asserted separately).
+    expect(owningOrgQb.where).toHaveBeenCalledWith('f.organizationId = :organizationId', { organizationId: ORG });
+    // Total order for stable keyset paging: (updatedDate DESC, flowId DESC).
+    expect(owningOrgQb.orderBy).toHaveBeenCalledWith('f."updatedDate"', 'DESC');
+    expect(owningOrgQb.addOrderBy).toHaveBeenCalledWith('f."flowId"', 'DESC');
     // XC-org-scoping-F1: the FlowVersion FK-follow MUST include organizationId so
     // the dev/CI MissingOrgFilterGuard doesn't trip and defense-in-depth is held.
     // SVC-BUG-perf: trimmed select — only flowVersionId + data are hydrated,
@@ -1481,14 +1494,23 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
     expect(findOneArg.where).not.toHaveProperty('deletedAt');
   });
 
-  it('listForOrg relies on the deletedDate auto-filter (N3)', async () => {
+  it('listForOrg relies on the deletedDate auto-filter (N3) and never opts into soft-deleted rows', async () => {
+    // roulette-F4: listForOrg reads via a QueryBuilder. TypeORM applies the
+    // @DeleteDateColumn soft-delete filter automatically on a QB unless
+    // .withDeleted() is called — assert we never call it, and never add a manual
+    // deletedDate predicate, so the auto-filter holds.
     const flow = buildFlow();
-    const { sut, flowReadRepo } = build(flow);
+    const { sut, owningOrgQb } = build(flow);
 
     await sut.listForOrg(ORG);
 
-    const findArg = (flowReadRepo.find.mock.calls as Array<[{ where?: Record<string, unknown> }]>)[0][0];
-    expect(findArg.where).not.toHaveProperty('deletedAt');
+    expect((owningOrgQb as Record<string, unknown>).withDeleted).toBeUndefined();
+    // The only where/andWhere predicates are the org scope + (when a cursor is
+    // supplied) the keyset tuple — never a deletedDate/deletedAt clause.
+    const whereClauses = [...owningOrgQb.where.mock.calls, ...owningOrgQb.andWhere.mock.calls].map((c) => String(c[0]));
+    for (const clause of whereClauses) {
+      expect(clause).not.toMatch(/deleted/i);
+    }
   });
 
   it('getOwningOrgId relies on the deletedDate auto-filter (N3) and never opts into soft-deleted rows', async () => {
@@ -2066,64 +2088,204 @@ describe('FlowService — version-scoped FlowSecretBindings', () => {
   });
 });
 
-// ─── FlowService.listForOrg — pagination (XC-dos-limits-F2) ──────────────────
+// ─── roulette-F1: lenient bindings for trusted stored graphs ─────────────────
 
-describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
-  function makeListBuild(flowRows: Flow[], versions: FlowVersion[] = []) {
-    // Override flowReadRepo.find to return the supplied rows, and
-    // versionRead.find to return the supplied versions.
+describe('FlowService — F1: trusted-graph callers drop (not 422) inactive secret refs', () => {
+  it('duplicate() of a flow referencing a soft-deleted (inactive) secret SUCCEEDS, dropping the inactive ref', async () => {
+    // The source graph wires a node to SECRET_REF_ID, but that ref was soft-deleted
+    // (isActive=false) after authoring — the org owns no ACTIVE match. duplicate()
+    // copies a trusted, already-persisted graph, so it must drop+log the ref, not
+    // 422 the copy (which was the bug: rebuildBindings threw on every path).
+    const source = buildFlow({ draftVersion: buildVersion({ data: secretGraph() }) } as unknown as Partial<Flow>);
+    const { sut, em } = build(source);
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([]); // ref inactive → membership check finds nothing
+      return Promise.resolve([]); // no pre-existing bindings
+    });
+
+    await expect(sut.duplicate(ORG, FLOW_ID, ACTOR)).resolves.toBeDefined();
+
+    // Non-vacuous: the membership check DID run (the graph derived a secret row),
+    // yet the ref was dropped — no 422, no binding insert.
+    expect(em.find.mock.calls.find((c) => c[0] === SecretRef)).toBeDefined();
+    expect(em.insert.mock.calls.filter((c) => c[0] === FlowSecretBinding)).toHaveLength(0);
+  });
+
+  it('revert() to a version referencing a soft-deleted (inactive) secret SUCCEEDS, dropping the inactive ref', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const targetVersionId = 'old-version-id';
+    const targetVersion = buildVersion({ flowVersionId: targetVersionId, data: secretGraph() });
+    const { sut, em } = build(flow);
+    em.findOne.mockImplementation((cls: unknown) => {
+      if (cls === FlowVersion) return Promise.resolve(targetVersion);
+      return Promise.resolve(flow);
+    });
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([]); // inactive
+      return Promise.resolve([]); // no pre-existing bindings
+    });
+
+    await expect(sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR)).resolves.toBeDefined();
+
+    expect(em.find.mock.calls.find((c) => c[0] === SecretRef)).toBeDefined();
+    expect(em.insert.mock.calls.filter((c) => c[0] === FlowSecretBinding)).toHaveLength(0);
+  });
+
+  it('NEGATIVE CONTROL: a user update() referencing an inactive/unknown ref still 422s (strict path unchanged)', async () => {
     const flow = buildFlow();
-    const { sut, flowReadRepo, versionRead } = build(flow);
-    flowReadRepo.find.mockResolvedValue(flowRows);
-    versionRead.find.mockResolvedValue(versions);
-    return { sut, flowReadRepo, versionRead };
+    const { sut, em } = build(flow);
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([]); // not found
+      return Promise.resolve([]);
+    });
+
+    await expect(sut.update(ORG, FLOW_ID, { data: secretGraph() }, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(em.insert.mock.calls.filter((c) => c[0] === FlowSecretBinding)).toHaveLength(0);
+  });
+});
+
+// ─── roulette-F2: events emit ONLY after the transaction commits ─────────────
+
+describe('FlowService — F2: no event fires when the transaction rolls back', () => {
+  /** Make the end-of-update reload (findOne Flow WITH relations) reject. */
+  function rejectReload(em: MockEntityManager, flow: Flow): void {
+    em.findOne.mockImplementation((cls: unknown, opts?: FindOneArg) => {
+      if (cls === Flow && opts?.relations) return Promise.reject(new Error('reload boom'));
+      if (cls === Flow) return Promise.resolve(flow);
+      return Promise.resolve(buildVersion());
+    });
   }
 
-  it('passes take+1 and skip=0 to the repo when no cursor/limit supplied', async () => {
-    const { sut, flowReadRepo } = makeListBuild([]);
+  it('update: a throwing post-write reload flushes ZERO events (domain + header + binding all suppressed)', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID });
+    const { sut, em, events } = build(flow);
+    // A valid active ref so a binding.created is COLLECTED inside the txn — it must
+    // still not reach the emitter once the txn rolls back.
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
+      return Promise.resolve([]); // no pre-existing bindings
+    });
+    rejectReload(em, flow);
+
+    await expect(sut.update(ORG, FLOW_ID, { name: 'renamed', data: secretGraph() }, ACTOR)).rejects.toThrow('reload boom');
+
+    // Old behavior emitted flow.draft.updated / flow.updated / flow_secret_binding.*
+    // INSIDE the txn, before the reload throw. Post-fix, nothing is flushed.
+    expect(events.emit).not.toHaveBeenCalled();
+    expect(events.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('update: on success the collected events DO flush post-commit with unchanged payloads', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID });
+    const { sut, events } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'renamed', data: EMPTY_GRAPH }, ACTOR);
+
+    // Same payload shapes as before the hoist — the txn committed, so they fire.
+    expect(events.emit).toHaveBeenCalledWith('flow.draft.updated', expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG }));
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.updated', expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG, actorUserId: ACTOR }));
+  });
+});
+
+// ─── FlowService.listForOrg — keyset pagination (roulette-F4) ────────────────
+
+describe('FlowService.listForOrg keyset pagination (roulette-F4)', () => {
+  const U1 = new Date('2024-03-01T10:00:00.000Z');
+  const U2 = new Date('2024-03-01T09:00:00.000Z');
+  const U3 = new Date('2024-03-01T08:00:00.000Z');
+
+  /** A flow row carrying a distinct (updatedDate, flowId) for keyset assertions. */
+  function listFlow(flowId: string, updatedDate: Date): Flow {
+    return buildFlow({ flowId, standardFields: { createdDate: updatedDate, updatedDate } } as Partial<Flow>);
+  }
+
+  function makeListBuild(flowRows: Flow[], versions: FlowVersion[] = []) {
+    const { sut, owningOrgQb, versionRead } = build(buildFlow());
+    owningOrgQb.getMany.mockResolvedValue(flowRows);
+    versionRead.find.mockResolvedValue(versions);
+    return { sut, owningOrgQb, versionRead };
+  }
+
+  it('passes take+1 to the QB, orders by (updatedDate DESC, flowId DESC), and adds NO keyset predicate when no cursor supplied', async () => {
+    const { sut, owningOrgQb } = makeListBuild([]);
     await sut.listForOrg(ORG);
-    const call = (flowReadRepo.find.mock.calls[0] as [{ take?: number; skip?: number }])[0];
-    expect(call.take).toBe(201); // 200 + 1 (hasMore probe)
-    expect(call.skip).toBe(0);
+    expect(owningOrgQb.take).toHaveBeenCalledWith(201); // 200 + 1 (hasMore probe)
+    expect(owningOrgQb.orderBy).toHaveBeenCalledWith('f."updatedDate"', 'DESC');
+    expect(owningOrgQb.addOrderBy).toHaveBeenCalledWith('f."flowId"', 'DESC');
+    // First page: only the org-scope WHERE, no keyset andWhere.
+    expect(owningOrgQb.andWhere).not.toHaveBeenCalled();
   });
 
   it('caps take at 200 even when caller requests more', async () => {
-    const { sut, flowReadRepo } = makeListBuild([]);
+    const { sut, owningOrgQb } = makeListBuild([]);
     await sut.listForOrg(ORG, 9999);
-    const call = (flowReadRepo.find.mock.calls[0] as [{ take?: number }])[0];
-    expect(call.take).toBe(201); // cap=200 + 1
+    expect(owningOrgQb.take).toHaveBeenCalledWith(201); // cap=200 + 1
   });
 
   it('returns nextCursor=null when result fits in one page', async () => {
-    const row = buildFlow();
-    const { sut } = makeListBuild([row]); // 1 row < take=200+1
+    const { sut } = makeListBuild([listFlow('id-1', U1)]); // 1 row < take=200+1
     const result = await sut.listForOrg(ORG);
     expect(result.nextCursor).toBeNull();
     expect(result.items).toHaveLength(1);
   });
 
-  it('returns a nextCursor and trims items when a full page+1 is returned', async () => {
-    // Simulate 3 rows returned when take=3 (limit=2 → take=3 for hasMore probe).
-    const rows = [buildFlow({ flowId: 'id-1' }), buildFlow({ flowId: 'id-2' }), buildFlow({ flowId: 'id-3' })];
+  it('returns a nextCursor encoding the LAST page row and trims items to the page', async () => {
+    // 3 rows returned when take=3 (limit=2 → take=3 for the hasMore probe).
+    const rows = [listFlow('id-1', U1), listFlow('id-2', U2), listFlow('id-3', U3)];
     const { sut } = makeListBuild(rows);
     const result = await sut.listForOrg(ORG, 2);
-    expect(result.items).toHaveLength(2); // sliced
+    expect(result.items).toHaveLength(2); // sliced to the page
+    expect(result.items.map((r) => r.flowId)).toEqual(['id-1', 'id-2']);
     expect(result.nextCursor).not.toBeNull();
-    // The cursor should decode to offset=2 (next page starts at item 2).
-    const decodedOffset = parseInt(Buffer.from(result.nextCursor!, 'base64').toString('utf8'), 10);
-    expect(decodedOffset).toBe(2);
+    // The cursor encodes the LAST PAGE ROW's (updatedDate, flowId) — id-2/U2,
+    // NOT the probe row id-3. This is the seek key the next page continues after.
+    const decoded = JSON.parse(Buffer.from(result.nextCursor!, 'base64').toString('utf8')) as { u: string; id: string };
+    expect(decoded).toEqual({ u: U2.toISOString(), id: 'id-2' });
   });
 
-  it('decodes a supplied cursor into skip offset', async () => {
-    const cursor = Buffer.from('50', 'utf8').toString('base64'); // offset=50
-    const { sut, flowReadRepo } = makeListBuild([]);
+  it('decodes a supplied cursor into the (updatedDate, flowId) keyset predicate', async () => {
+    const cursor = Buffer.from(JSON.stringify({ u: U2.toISOString(), id: 'id-cursor' }), 'utf8').toString('base64');
+    const { sut, owningOrgQb } = makeListBuild([]);
     await sut.listForOrg(ORG, 10, cursor);
-    const call = (flowReadRepo.find.mock.calls[0] as [{ skip?: number }])[0];
-    expect(call.skip).toBe(50);
+    // Seek predicate: strictly-smaller tuple under the DESC order = the rows that
+    // follow the cursor. Passed as a Postgres row-value comparison with the
+    // decoded Date + uuid bound as params.
+    const keysetCall = owningOrgQb.andWhere.mock.calls.find((c) => String(c[0]).includes('<'));
+    expect(keysetCall).toBeDefined();
+    expect(String(keysetCall![0])).toContain('(f."updatedDate", f."flowId") <');
+    const params = keysetCall![1] as { cursorUpdated: Date; cursorId: string };
+    expect(params.cursorUpdated).toEqual(U2);
+    expect(params.cursorId).toBe('id-cursor');
+  });
+
+  it('a malformed cursor is treated as absent (first page), never a 500', async () => {
+    const { sut, owningOrgQb } = makeListBuild([]);
+    await expect(sut.listForOrg(ORG, 10, 'not-valid-base64-json!!')).resolves.toEqual({ items: [], nextCursor: null });
+    expect(owningOrgQb.andWhere).not.toHaveBeenCalled(); // no keyset filter added
+  });
+
+  it('a cursor edited between pages does NOT duplicate or skip the moved row (keyset stability)', async () => {
+    // Page 1 ends on (U2, id-2). Its cursor seeks strictly after that tuple.
+    // Between pages, id-1 (U1, above the cursor) is edited so its updatedDate
+    // jumps to U0 (even newer) — under OFFSET paging that shift would slide a
+    // fresh row into the skip window and duplicate/skip a row. Under keyset, the
+    // WHERE (updatedDate, flowId) < (U2, id-2) excludes anything at/above the
+    // cursor tuple regardless of edits above it, so id-1 can never reappear on
+    // page 2. We assert the emitted predicate is anchored to the cursor tuple.
+    const page1Cursor = Buffer.from(JSON.stringify({ u: U2.toISOString(), id: 'id-2' }), 'utf8').toString('base64');
+    const { sut, owningOrgQb } = makeListBuild([listFlow('id-3', U3)]);
+    const result = await sut.listForOrg(ORG, 2, page1Cursor);
+    const keysetCall = owningOrgQb.andWhere.mock.calls.find((c) => String(c[0]).includes('<'))!;
+    const params = keysetCall[1] as { cursorUpdated: Date; cursorId: string };
+    // The seek is anchored to the page-1 boundary, independent of any row edited
+    // above it — that is what makes an interleaved edit non-duplicating.
+    expect(params.cursorUpdated).toEqual(U2);
+    expect(params.cursorId).toBe('id-2');
+    expect(result.items.map((r) => r.flowId)).toEqual(['id-3']);
   });
 
   it('org-scopes the FlowVersion find call (XC-org-scoping-F1)', async () => {
-    const row = buildFlow();
+    const row = listFlow('id-1', U1);
     const version = buildVersion();
     const { sut, versionRead } = makeListBuild([row], [version]);
     await sut.listForOrg(ORG);
