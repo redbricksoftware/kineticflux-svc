@@ -486,14 +486,38 @@ describe('AgentRuntimeService', () => {
       expect(events.emit).toHaveBeenCalledWith('run.retrying', expect.objectContaining({ flowRunId: 'run-1', organizationId: 'org-1' }));
     });
 
-    it('retry is a no-op (no run.retrying) when the compare-and-swap UPDATE affects 0 rows', async () => {
-      // SVC-BUG-001 regression guard: simulates the run having already moved to
-      // a terminal status on the PRIMARY (e.g. a server-initiated CANCELLED)
-      // between our replica read and this UPDATE.
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
-      qbMock.execute.mockResolvedValue({ affected: 0 });
+    it('F1: the retry CAS pins the EXACT prior state — status=RUNNING + observed attempt + this agent workerId (not merely status NOT IN terminal)', async () => {
+      // Negative control against a vacuous mocked-QB test: the criteria OBJECT
+      // passed to .where() is what makes the transition idempotent against a
+      // re-dispatched RUNNING row, so assert its contents (and the SQL fragment)
+      // directly — not just that some UPDATE ran.
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 5, workerId: 'agent:agent-1' }));
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
+
+      const [whereSql, params] = qbMock.where.mock.calls[0] as [string, { running?: unknown; expectedAttempt?: unknown; expectedWorkerId?: unknown; terminal?: unknown }];
+      expect(whereSql).toContain('status = :running');
+      expect(whereSql).toContain('attempt = :expectedAttempt');
+      expect(whereSql).toContain('"workerId" = :expectedWorkerId');
+      // The loose terminal-set guard must be GONE from the retry CAS.
+      expect(whereSql).not.toContain('status NOT IN');
+      expect(params.running).toBe(RunStatusENUM.RUNNING);
+      // Observed attempt = the value read at the top of applyTerminal (2), so the
+      // re-queue increments to 3 only if the row is still that same attempt.
+      expect(params.expectedAttempt).toBe(2);
+      expect(params.expectedWorkerId).toBe('agent:agent-1');
+    });
+
+    it('F1: a late-duplicate/re-dispatched terminal POST is a no-op (affected 0 → no run.retrying, no field reset)', async () => {
+      // The first POST already re-queued the run and the dispatcher re-dispatched
+      // it onto a fresh RUNNING attempt; the row this stale POST observed is no
+      // longer the attempt it terminated, so the CAS matches 0 rows. The service
+      // must return success WITHOUT re-emitting run.retrying (which would release
+      // a second concurrency slot) and WITHOUT resetting workerId/attempt.
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3, workerId: 'agent:agent-1' }));
+      qbMock.execute.mockResolvedValue({ affected: 0 });
+
+      await expect(svc.applyTerminal('run-1', agentCtx, failedDto)).resolves.toBeUndefined();
 
       expect(events.emit).not.toHaveBeenCalled();
     });

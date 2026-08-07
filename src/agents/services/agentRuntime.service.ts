@@ -418,13 +418,22 @@ export class AgentRuntimeService {
 
       const retryAvailableAt = new Date(Date.now() + delaySeconds * 1000);
 
-      // SVC-BUG-001: compare-and-swap, not an unconditional write. The status
-      // read above came from the READ REPLICA; between that read and this
-      // UPDATE a server-initiated cancel (or a concurrent duplicate terminal
-      // POST) can have already moved the run to a terminal status on the
-      // PRIMARY. Guarding the WHERE with `status NOT IN (terminal)` makes this
-      // an atomic transition (same pattern as claimStart's `status = QUEUED`
-      // guard) instead of a blind clobber.
+      // F1 (extends SVC-BUG-001): the retry branch re-queues the run to a
+      // NON-terminal status (QUEUED), so the prior `status NOT IN (terminal)`
+      // guard was too loose — it also matched the QUEUED row a first POST had
+      // just written AND a re-dispatched RUNNING row on a fresh attempt. A
+      // concurrent or client-retried duplicate terminal POST could therefore
+      // re-queue the run a second time (a duplicate run.retrying → double
+      // concurrency-slot release) and strand an in-flight later attempt (double
+      // side effects). Guard on the EXACT prior state this POST observed
+      // instead: `status = RUNNING` (mirroring claimStart's `status = QUEUED`
+      // CAS) AND the identity of the attempt that is reporting — its attempt
+      // number and this agent's workerId. Only the attempt that observed this
+      // RUNNING row can re-queue itself; any other observer (the QUEUED
+      // post-first-requeue row, or a newer RUNNING attempt whose number differs)
+      // affects 0 rows and returns success WITHOUT re-emitting run.retrying or
+      // re-releasing the slot.
+      const expectedWorkerId = `agent:${agentCtx.agentId}`;
       const retryResult = await this.ds.manager
         .createQueryBuilder()
         .update(FlowRun)
@@ -436,17 +445,22 @@ export class AgentRuntimeService {
           startedAt: null,
           heartbeatAt: null,
         })
-        .where('"flowRunId" = :flowRunId AND "organizationId" = :orgId AND status NOT IN (:...terminal)', {
+        .where('"flowRunId" = :flowRunId AND "organizationId" = :orgId AND status = :running AND attempt = :expectedAttempt AND "workerId" = :expectedWorkerId', {
           flowRunId,
           orgId: agentCtx.organizationId,
-          terminal: [...TERMINAL_STATUSES],
+          running: RunStatusENUM.RUNNING,
+          expectedAttempt: flowRun.attempt,
+          expectedWorkerId,
         })
         .execute();
 
       if (retryResult.affected === 0) {
-        // Idempotent no-op: the run already reached a terminal status (e.g. a
-        // server-initiated cancel) between our replica read and this UPDATE —
-        // do not fire run.retrying for a transition that didn't happen.
+        // Idempotent no-op: the row this POST observed is no longer the RUNNING
+        // attempt it terminated — it was already re-queued (and possibly
+        // re-dispatched onto a newer attempt), or reached a terminal status
+        // (e.g. a server-initiated cancel) between our replica read and this
+        // UPDATE. Do not re-emit run.retrying or re-release the slot for a
+        // transition that didn't happen.
         return;
       }
 
