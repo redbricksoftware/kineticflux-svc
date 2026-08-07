@@ -375,7 +375,7 @@ describe('AgentRuntimeService', () => {
       // a prior replica read. The heartbeatAt value is the DB clock (() => now()),
       // matching claimStart.
       expect(flowRunsWrite.update).not.toHaveBeenCalled();
-      const setPatch = qbMock.set.mock.calls[0][0] as { heartbeatAt?: unknown };
+      const setPatch = (qbMock.set.mock.calls as unknown[][])[0][0] as { heartbeatAt?: unknown };
       expect(typeof setPatch.heartbeatAt).toBe('function');
       const [whereSql, params] = qbMock.where.mock.calls[0] as [string, { flowRunId: string; orgId: string; agentId: string; running: string }];
       expect(whereSql).toContain('status = :running');
@@ -617,7 +617,7 @@ describe('AgentRuntimeService', () => {
     // value is whatever the terminal-write .set() receives.
     // MAX_RESULT_DEPTH=10, MAX_RESULT_KEYS=200, MAX_RESULT_BYTES=64KB.
     // -----------------------------------------------------------------------
-    const terminalSetPatch = () => qbMock.set.mock.calls[0][0] as { result?: unknown; error?: unknown };
+    const terminalSetPatch = () => (qbMock.set.mock.calls as unknown[][])[0][0] as { result?: unknown; error?: unknown };
 
     it('F2: replaces an oversized terminal result (>64KB) with the _truncated sentinel', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
@@ -625,7 +625,7 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: huge });
 
-      expect(terminalSetPatch().result).toEqual({ _truncated: true, _reason: 'too_large', _originalBytes: expect.any(Number) });
+      expect(terminalSetPatch().result).toEqual({ _truncated: true, _reason: 'too_large', _originalBytes: expect.any(Number) as unknown });
       // Truncation must NOT block completion — the terminal write + event still fire.
       expect(events.emit).toHaveBeenCalledWith('run.completed', expect.objectContaining({ status: RunStatusENUM.SUCCEEDED }));
     });

@@ -129,7 +129,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
     const svc = new AgentRuntimeService(
       flowRunWrite,
       readRepo,
-      flowRepo as unknown as Repository<Flow>,
+      flowRepo,
       dataSource,
       { emit } as unknown as KFEventEmitterV2,
       {} as unknown as BudgetGate,
@@ -161,7 +161,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
       expect(row.startedAt).toBeNull();
       expect(row.heartbeatAt).toBeNull();
       expect(row.retryAvailableAt).toBeInstanceOf(Date);
-      expect(emit.mock.calls.filter((c) => c[0] === 'run.retrying')).toHaveLength(1);
+      expect((emit.mock.calls as unknown[][]).filter((c) => c[0] === 'run.retrying')).toHaveLength(1);
 
       // Duplicate terminal POST while the run sits QUEUED (pre-redispatch). The
       // old `status NOT IN (terminal)` guard matched the QUEUED row and re-queued
@@ -172,7 +172,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
       row = await reload(seed);
       expect(row.status).toBe(RunStatusENUM.QUEUED);
       expect(row.attempt).toBe(2); // NOT 3
-      expect(emit.mock.calls.filter((c) => c[0] === 'run.retrying')).toHaveLength(1); // still exactly one
+      expect((emit.mock.calls as unknown[][]).filter((c) => c[0] === 'run.retrying')).toHaveLength(1); // still exactly one
     } finally {
       await teardown(seed);
     }
