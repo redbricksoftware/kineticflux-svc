@@ -59,15 +59,7 @@ describe('TemplateService — DB-enforced optimistic lock (real DB)', () => {
     // Reads and writes both point at the same real connection for this spec — the
     // read-your-writes reload (F3) is trivially satisfied, which keeps the focus
     // on the WRITE-side version enforcement.
-    service = new TemplateService(
-      templateRepo,
-      templateRepo,
-      dataSource.getRepository(Flow),
-      dataSource.getRepository(FlowVersion),
-      dataSource.getRepository(Category),
-      dataSource,
-      events as never,
-    );
+    service = new TemplateService(templateRepo, templateRepo, dataSource.getRepository(Flow), dataSource.getRepository(FlowVersion), dataSource.getRepository(Category), dataSource, events as never);
   });
 
   afterAll(async () => {
@@ -80,7 +72,12 @@ describe('TemplateService — DB-enforced optimistic lock (real DB)', () => {
   async function cleanup(): Promise<void> {
     // deletedDate is a @DeleteDateColumn — use a hard delete via query builder so
     // leftover rows never accumulate across runs.
-    await templateRepo.createQueryBuilder().delete().from(Template).where('name LIKE :p', { p: `${NAME_PREFIX}%` }).execute();
+    await templateRepo
+      .createQueryBuilder()
+      .delete()
+      .from(Template)
+      .where('name LIKE :p', { p: `${NAME_PREFIX}%` })
+      .execute();
   }
 
   async function seedPlatformTemplate(name: string): Promise<Template> {
@@ -135,7 +132,7 @@ describe('TemplateService — DB-enforced optimistic lock (real DB)', () => {
     const realFindOne = templateRepo.findOne.bind(templateRepo);
     const spy = jest
       .spyOn(templateRepo, 'findOne')
-      .mockImplementationOnce(async () => staleSnapshot)
+      .mockImplementationOnce(() => Promise.resolve(staleSnapshot))
       .mockImplementation((opts) => realFindOne(opts));
 
     try {
@@ -163,7 +160,7 @@ describe('TemplateService — DB-enforced optimistic lock (real DB)', () => {
     const realFindOne = templateRepo.findOne.bind(templateRepo);
     const spy = jest
       .spyOn(templateRepo, 'findOne')
-      .mockImplementationOnce(async () => staleSnapshot)
+      .mockImplementationOnce(() => Promise.resolve(staleSnapshot))
       .mockImplementation((opts) => realFindOne(opts));
     await templateRepo.delete({ templateId: seeded.templateId });
 

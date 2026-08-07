@@ -200,7 +200,7 @@ interface FakeTxEm {
   };
   captured: { setValues?: Record<string, unknown>; addAndRemove?: unknown[]; whereParams?: unknown };
 }
-function makeTxEm(opts: { affected?: number; executeError?: unknown } = {}): FakeTxEm {
+function makeTxEm(opts: { affected?: number; executeError?: Error } = {}): FakeTxEm {
   const captured: FakeTxEm['captured'] = {};
   const qb: Record<string, jest.Mock> = {
     update: jest.fn(),
@@ -1222,11 +1222,7 @@ describe('TemplateService', () => {
       const tx = makeTxEm({ affected: 1 });
       dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
-      await service.update(
-        TPL_ID,
-        { name: 'edited', graph: { nodes: [], edges: [] }, blankedFields: [], lockVersion: 1, aiSummary: 'fresh summary' },
-        makePlatformAdminCaller(),
-      );
+      await service.update(TPL_ID, { name: 'edited', graph: { nodes: [], edges: [] }, blankedFields: [], lockVersion: 1, aiSummary: 'fresh summary' }, makePlatformAdminCaller());
 
       // The version-predicated UPDATE's SET carries the new metadata.
       expect(tx.captured.setValues?.aiSummary).toBe('fresh summary');
@@ -1377,9 +1373,7 @@ describe('TemplateService', () => {
 
       dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ affected: 0 }).em));
 
-      await expect(
-        service.update(TPL_ID, { name: 'race', graph: { nodes: [], edges: [] }, blankedFields: [], lockVersion: 3 }, makePlatformAdminCaller()),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.update(TPL_ID, { name: 'race', graph: { nodes: [], edges: [] }, blankedFields: [], lockVersion: 3 }, makePlatformAdminCaller())).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 
