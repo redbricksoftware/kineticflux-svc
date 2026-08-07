@@ -888,7 +888,7 @@ describe('AssistService — sendUserMessage', () => {
       // gate itself, so a fail-open null-id response keeps them on the same
       // "proceeds normally, falls back to the read-only check" path they took
       // before the hoist.
-      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
       releaseCredits: jest.fn().mockResolvedValue(undefined),
     } as unknown as BudgetGate;
     assistUndoMock = fakeAssistUndoService();
@@ -1103,7 +1103,7 @@ describe('AssistService — sendUserMessage', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // authorized assist user (see AUTHORIZED_ASSIST_PERMS) — request_user_input requires FLOW_EDIT
@@ -1189,7 +1189,7 @@ describe('AssistService — sendUserMessage', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
@@ -1288,7 +1288,7 @@ describe('AssistService — sendUserMessage', () => {
           // gate itself, so a fail-open null-id response keeps them on the same
           // "proceeds normally, falls back to the read-only check" path they took
           // before the hoist.
-          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
           releaseCredits: jest.fn().mockResolvedValue(undefined),
         } as unknown as BudgetGate,
         fakeUserService(AUTHORIZED_ASSIST_PERMS),
@@ -1517,7 +1517,7 @@ describe('AssistService — sendUserMessage', () => {
           // gate itself, so a fail-open null-id response keeps them on the same
           // "proceeds normally, falls back to the read-only check" path they took
           // before the hoist.
-          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
           releaseCredits: jest.fn().mockResolvedValue(undefined),
         } as unknown as BudgetGate,
         fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EDIT] }]),
@@ -1772,7 +1772,7 @@ describe('AssistService — sendUserMessage', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
@@ -1851,7 +1851,7 @@ describe('AssistService — sendUserMessage', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
@@ -2378,7 +2378,7 @@ describe('AssistService — sendUserMessage', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate;
       const s = new AssistService(
@@ -2723,7 +2723,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
@@ -2861,7 +2861,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
@@ -3025,7 +3025,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
@@ -3119,7 +3119,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
@@ -3241,7 +3241,7 @@ describe('AssistService — config resolver gates', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService(),
@@ -3360,7 +3360,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     events.length = 0;
     anthropicMock.messages.stream = jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]>;
     budgetGateMock.release ??= jest.fn().mockResolvedValue(undefined);
-    budgetGateMock.reserveCreditsForPlatformCost ??= jest.fn().mockResolvedValue({ reservationId: 'cr-1', refusedBy: null });
+    budgetGateMock.reserveCreditsForPlatformCost ??= jest.fn().mockResolvedValue({ reservationId: 'cr-1' });
     budgetGateMock.releaseCredits ??= jest.fn().mockResolvedValue(undefined);
     budgetGateMock.assertCreditsAvailable ??= jest.fn().mockResolvedValue(undefined);
 
@@ -3513,7 +3513,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
   });
 
   it('(c) fail-open reservation (null id) → no BUDGET_EXCEEDED error, proceeds normally', async () => {
-    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }) };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }) };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -3525,7 +3525,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
   });
 
   it('(d) reserve once per turn (not per dispatch iteration) — ASMISC-2/ASMISC-9', async () => {
-    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-1', refusedBy: null }) };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-1' }) };
     const svc = buildSvc(budgetGate);
     // Two-iteration turn: first stream emits a tool_use, second a final text.
     anthropicMock.messages.stream
@@ -3547,7 +3547,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
 
   it('(e) stream error releases the reservation before rethrow — ASMISC-2', async () => {
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-99', refusedBy: null }), releaseCredits };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-99' }), releaseCredits };
     const svc = buildSvc(budgetGate);
     // Reject mid-iteration (NOT abort) — like the SDK on a transient error. The
     // dispatch loop's try/catch must release the reservation, then rethrow.
@@ -3566,7 +3566,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
   // SVC-BUG-165: a mid-turn provider error AFTER an earlier iteration completed must not forfeit
   // the usage that iteration accrued nor orphan the placeholder assistant row empty.
   it('(e2) SVC-BUG-165: mid-turn error after a completed iteration finalizes — records usage + an error block, still rethrows', async () => {
-    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-1', refusedBy: null }), releaseCredits: jest.fn().mockResolvedValue(undefined) };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-1' }), releaseCredits: jest.fn().mockResolvedValue(undefined) };
     const svc = buildSvc(budgetGate);
     // Iteration 1 COMPLETES with a tool_use + usage; iteration 2 (after the tool result) rejects.
     anthropicMock.messages.stream
@@ -3605,7 +3605,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
   // left the hold alive until TTL.
   it('(f) successful turn releases the reservation after usage is recorded — ASMISC-2-GAP2', async () => {
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-ok', refusedBy: null }), releaseCredits };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-ok' }), releaseCredits };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -3618,7 +3618,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
 
   it('(g) form-prompt suspend releases the reservation after usage is recorded — ASMISC-2-GAP2', async () => {
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-form', refusedBy: null }), releaseCredits };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-form' }), releaseCredits };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
@@ -3643,7 +3643,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
 
   it('(h) a release that rejects does not surface into the response path — ASMISC-2-GAP2', async () => {
     const releaseCredits = jest.fn().mockRejectedValue(new Error('token-svc down'));
-    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-throw', refusedBy: null }), releaseCredits };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-throw' }), releaseCredits };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -3668,7 +3668,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     ['user', 'sk-usr-test'],
     ['org', 'sk-org-test'],
   ] as const)('(T4) source:%s (BYO) now takes a credit hold and settles it — parity with the platform arm', async (source, apiKey) => {
-    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-byo-1', refusedBy: null });
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-byo-1' });
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const budgetGate = { reserveCreditsForPlatformCost, releaseCredits, assertCreditsAvailable };
@@ -3691,7 +3691,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
   // answer (unpriceable model, missing peg) — the credits GATE must not vanish
   // along with the hold, same as the platform arm.
   it('(T4-fallback) BYO falls back to the read-only credit gate when no hold could be taken', async () => {
-    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null });
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: null });
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const budgetGate = { reserveCreditsForPlatformCost, assertCreditsAvailable, releaseCredits: jest.fn().mockResolvedValue(undefined) };
     const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
@@ -3740,13 +3740,13 @@ describe('AssistService — sendUserMessage budget gate', () => {
   // other gate. Both arms run from the same construction so the control also
   // still proves the platform arm is untouched by this change.
   it('(T4-neg) BOTH platform and BYO now call reserveCreditsForPlatformCost — the BYO block test above is not vacuous', async () => {
-    const platformHold = jest.fn().mockResolvedValue({ reservationId: 'cr-plat', refusedBy: null });
+    const platformHold = jest.fn().mockResolvedValue({ reservationId: 'cr-plat' });
     const platformSvc = buildSvc({ reserveCreditsForPlatformCost: platformHold });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     await platformSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'platform funded hi' }, fakeSink());
 
     // buildSvc re-seeds repos + the anthropic mock, so the second arm starts clean.
-    const byoHold = jest.fn().mockResolvedValue({ reservationId: 'cr-byo', refusedBy: null });
+    const byoHold = jest.fn().mockResolvedValue({ reservationId: 'cr-byo' });
     const byoSvc = buildSvc({ reserveCreditsForPlatformCost: byoHold }, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     await byoSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, fakeSink());
@@ -3815,7 +3815,7 @@ describe('AssistService — turn usage metering (site A)', () => {
     const recordAssistUsage = opts.recordAssistUsage ?? jest.fn().mockResolvedValue('posted');
     const heartbeat = opts.heartbeat ?? fakeCreditHeartbeat();
     const budgetGate = {
-      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'credit-res-1', refusedBy: null }),
+      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'credit-res-1' }),
       releaseCredits: jest.fn().mockResolvedValue(undefined),
       assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
       ...opts.budgetGate,
@@ -3957,7 +3957,7 @@ describe('AssistService — turn usage metering (site A)', () => {
   it('falls back to the read-only credit gate when no credit hold could be taken', async () => {
     const { svc, recordAssistUsage, budgetGate } = build({
       source: 'platform',
-      budgetGate: { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }) },
+      budgetGate: { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }) },
     });
     anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
 
@@ -4268,7 +4268,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       userSvc,
@@ -4383,7 +4383,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
           // gate itself, so a fail-open null-id response keeps them on the same
           // "proceeds normally, falls back to the read-only check" path they took
           // before the hoist.
-          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+          reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
           releaseCredits: jest.fn().mockResolvedValue(undefined),
         } as unknown as BudgetGate,
         fakeUserService(perms),
@@ -4624,7 +4624,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
@@ -4987,7 +4987,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-b1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
@@ -5161,7 +5161,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
         // gate itself, so a fail-open null-id response keeps them on the same
         // "proceeds normally, falls back to the read-only check" path they took
         // before the hoist.
-        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+        reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
         releaseCredits: jest.fn().mockResolvedValue(undefined),
       } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-bypass', permissions: [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE] }]),
@@ -5467,7 +5467,7 @@ describe('AssistService — org surface (O4)', () => {
       // gate itself, so a fail-open null-id response keeps them on the same
       // "proceeds normally, falls back to the read-only check" path they took
       // before the hoist.
-      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
       releaseCredits: jest.fn().mockResolvedValue(undefined),
     } as unknown as BudgetGate;
     const svc = new AssistService(

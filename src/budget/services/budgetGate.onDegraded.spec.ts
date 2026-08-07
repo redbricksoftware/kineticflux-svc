@@ -359,7 +359,7 @@ describe('BudgetGate onDegraded posture (SVC-SEC-054 ruling #18)', () => {
       const { gate, tokenSvc, failClosed } = await makeGate();
       tokenSvc.getCreditPeg.mockResolvedValue({ creditValueMicroCents: '0' });
 
-      await expect(gate.reserveCreditsForPlatformCost(ORG, '250', 'deny')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCreditsForPlatformCost(ORG, '250', 'deny')).resolves.toEqual({ reservationId: null });
       expect(failClosed).toEqual([]);
       expect(tokenSvc.reserveCredits).not.toHaveBeenCalled();
     });
@@ -367,7 +367,7 @@ describe('BudgetGate onDegraded posture (SVC-SEC-054 ruling #18)', () => {
     it("'deny' does not block an unpriceable model — no round-trip is even made", async () => {
       const { gate, tokenSvc, failClosed } = await makeGate();
 
-      await expect(gate.reserveCreditsForPlatformCost(ORG, '0', 'deny')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCreditsForPlatformCost(ORG, '0', 'deny')).resolves.toEqual({ reservationId: null });
       expect(failClosed).toEqual([]);
       expect(tokenSvc.getCreditPeg).not.toHaveBeenCalled();
     });
@@ -384,6 +384,58 @@ describe('BudgetGate onDegraded posture (SVC-SEC-054 ruling #18)', () => {
       await expect(invoke(gate)).resolves.toBe('unknown');
 
       expect(failOpen).toEqual([{ op, gate: 'settlement', reason: 'error' }]);
+      expect(failClosed).toEqual([]);
+    });
+
+    /**
+     * F1 (svc-09-F3 parity) — `releaseCredits` was the ONE token-svc round-trip
+     * that skipped the 2s race+abort cap, so on a TCP-hung release it idled the
+     * full axios default (10s) while being AWAITED in turn/diagnosis `finally`
+     * cleanup. These pin that it is now capped exactly like the others:
+     * counted on the SETTLEMENT side, never throwing, and — the non-vacuous part
+     * — the AbortController it creates is real and is actually aborted at 2s and
+     * threaded to the token-svc call, so the abort cancels the HTTP request
+     * rather than only unblocking svc.
+     */
+    it('credit_release aborts a hung release at ~2s (reason=timeout), threading the signal to token-svc, and never throws', async () => {
+      jest.useFakeTimers();
+      const { gate, tokenSvc, failOpen, failClosed } = await makeGate();
+      let captured: AbortSignal | undefined;
+      tokenSvc.releaseCredits.mockImplementation((_org: string, _res: string, signal: AbortSignal) => {
+        captured = signal;
+        return new Promise(() => {}); // never settles — TCP hang
+      });
+
+      const pending = gate.releaseCredits(ORG, 'res-1');
+      await jest.advanceTimersByTimeAsync(2_000);
+      await expect(pending).resolves.toBeUndefined();
+
+      // The signal is real, was passed through, and the 2s race aborted it — so
+      // the underlying HTTP call is cancelled, not merely orphaned.
+      expect(captured).toBeInstanceOf(AbortSignal);
+      expect(captured?.aborted).toBe(true);
+      expect(failOpen).toEqual([{ op: 'credit_release', gate: 'settlement', reason: 'timeout' }]);
+      expect(failClosed).toEqual([]);
+    });
+
+    it('credit_release counts an error as a SETTLEMENT fail-open and never throws', async () => {
+      const { gate, tokenSvc, failOpen, failClosed } = await makeGate();
+      tokenSvc.releaseCredits.mockRejectedValue(new Error('nope'));
+
+      await expect(gate.releaseCredits(ORG, 'res-1')).resolves.toBeUndefined();
+
+      expect(failOpen).toEqual([{ op: 'credit_release', gate: 'settlement', reason: 'error' }]);
+      expect(failClosed).toEqual([]);
+    });
+
+    it('a successful release counts nothing and still hands the hold back', async () => {
+      const { gate, tokenSvc, failOpen, failClosed } = await makeGate();
+      tokenSvc.releaseCredits.mockResolvedValue({ released: true, status: 'released' });
+
+      await expect(gate.releaseCredits(ORG, 'res-1')).resolves.toBeUndefined();
+
+      expect(tokenSvc.releaseCredits).toHaveBeenCalledWith(ORG, 'res-1', expect.any(AbortSignal));
+      expect(failOpen).toEqual([]);
       expect(failClosed).toEqual([]);
     });
   });

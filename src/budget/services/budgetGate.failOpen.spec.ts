@@ -82,7 +82,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('counts a credit_reserve failure as an ENFORCEMENT fail-open and proceeds unheld', async () => {
     tokenSvc.reserveCredits.mockRejectedValue(new Error('503'));
 
-    await expect(gate.reserveCredits('org-1', '1000', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
+    await expect(gate.reserveCredits('org-1', '1000', 'allow')).resolves.toEqual({ reservationId: null });
 
     expect(addCalls).toEqual([[1, { op: 'credit_reserve', gate: 'enforcement', reason: 'error' }]]);
   });
@@ -90,7 +90,7 @@ describe('BudgetGate fail-open observability (SVC-SEC-054)', () => {
   it('counts a credit_peg fetch failure as an ENFORCEMENT fail-open (no hold priced, no reserve attempted)', async () => {
     tokenSvc.getCreditPeg.mockRejectedValue(new Error('boom'));
 
-    await expect(gate.reserveCreditsForPlatformCost('org-1', '250', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
+    await expect(gate.reserveCreditsForPlatformCost('org-1', '250', 'allow')).resolves.toEqual({ reservationId: null });
 
     expect(addCalls).toEqual([[1, { op: 'credit_peg', gate: 'enforcement', reason: 'error' }]]);
     expect(tokenSvc.reserveCredits).not.toHaveBeenCalled();

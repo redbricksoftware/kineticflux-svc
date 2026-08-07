@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { BadGatewayException } from '@nestjs/common';
+import type { AxiosInstance, AxiosResponse } from 'axios';
 import nock from 'nock';
 import { TokenSvcClientService, type ReserveCreditResponse } from './token-svc-client.service.js';
 
@@ -159,6 +160,18 @@ describe('TokenSvcClientService credit reservation lifecycle', () => {
 
       expect((await svc.releaseCredits('org-1', 'res-1')).status).toBe('released');
       expect(scope.isDone()).toBe(true);
+    });
+
+    it('forwards the AbortSignal into the axios request config (F1 — svc-09-F3 parity, so BudgetGate.releaseCredits can 2s-race and actually cancel a hung call)', async () => {
+      const ac = new AbortController();
+      const client = (svc as unknown as { client: AxiosInstance }).client;
+      const requestSpy = jest.spyOn(client, 'request').mockResolvedValue({ status: 200, data: { released: true, status: 'released' } } as unknown as AxiosResponse);
+
+      await svc.releaseCredits('org-1', 'res-1', ac.signal);
+
+      // The exact object identity — not just "a signal" — proves the caller's
+      // controller reaches undici, so aborting it cancels the in-flight request.
+      expect(requestSpy).toHaveBeenCalledWith(expect.objectContaining({ signal: ac.signal }));
     });
   });
 });

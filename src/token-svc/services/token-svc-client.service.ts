@@ -242,9 +242,16 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return this.adminPost<CreditConsumeResponse>(`/v1/admin/organizations/${orgId}/credit/consume`, { reservationId }, undefined, signal);
   }
 
-  /** WS-D/R4 — hand a hold's capacity back on abort/failure. Idempotent. */
-  releaseCredits(orgId: string, reservationId: string): Promise<CreditReleaseResponse> {
-    return this.adminPost<CreditReleaseResponse>(`/v1/admin/organizations/${orgId}/credit/release`, { reservationId });
+  /**
+   * WS-D/R4 — hand a hold's capacity back on abort/failure. Idempotent.
+   *
+   * svc-09-F3 (F1): accepts an `AbortSignal` like the other credit round-trips so
+   * `BudgetGate.releaseCredits` can 2s-race it and have the abort actually cancel
+   * the HTTP call — release is awaited on turn/diagnosis cleanup paths, so
+   * without this a TCP-hung release idled the full axios default (10s).
+   */
+  releaseCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditReleaseResponse> {
+    return this.adminPost<CreditReleaseResponse>(`/v1/admin/organizations/${orgId}/credit/release`, { reservationId }, undefined, signal);
   }
 
   recordConnectorUsageAdmin(body: PostConnectorUsageDTO): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {

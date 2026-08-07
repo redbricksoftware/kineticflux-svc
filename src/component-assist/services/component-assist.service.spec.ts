@@ -103,7 +103,7 @@ describe('ComponentAssistService', () => {
   const passingBudget = {
     assertCanProceed: jest.fn().mockResolvedValue(undefined),
     assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
-    reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'cr-passing', refusedBy: null }),
+    reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'cr-passing' }),
     releaseCredits: jest.fn().mockResolvedValue(undefined),
   } as unknown as BudgetGate;
 
@@ -503,7 +503,7 @@ describe('ComponentAssistService', () => {
   }
 
   it.each(['user', 'org', 'platform'] as const)('reserves credits for source:%s — every funding arm is credit-gated by a hold', async (source) => {
-    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-1', refusedBy: null });
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-1' });
     const { svc, releaseCredits } = creditGateSetup(source, reserveCreditsForPlatformCost);
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
     expect(reserveCreditsForPlatformCost).toHaveBeenCalledWith('org-1', expect.stringMatching(/^\d+$/), 'deny');
@@ -584,7 +584,7 @@ describe('ComponentAssistService', () => {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
     } as unknown as AssistConfigService;
     const budget = {
-      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }),
+      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
       assertCreditsAvailable,
       releaseCredits: jest.fn().mockResolvedValue(undefined),
     } as unknown as BudgetGate;
@@ -647,7 +647,7 @@ describe('ComponentAssistService', () => {
   // the usage POST too, same as the panel — this is true for a BYO source
   // ('org' here) same as a platform one, since the reserve is unconditional.
   it('settles its credit hold by naming it on the usage POST, then releases it', async () => {
-    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-popover-1', refusedBy: null });
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-popover-1' });
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
     const budget = { reserveCreditsForPlatformCost, releaseCredits, assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();

@@ -68,17 +68,20 @@ export class BudgetCheckTimeoutError extends Error {
 }
 
 /**
- * WS-D/R4 — outcome of a credit reservation. `refusedBy` exists because
+ * WS-D/R4 — outcome of a credit reservation. A non-null `reservationId` is a
+ * live hold the caller must settle ({@link consumeCredits} / name it on the
+ * usage POST) or release ({@link releaseCredits}); a null id means proceed
+ * WITHOUT a hold and fall back to the read-only credit gate.
+ *
  * token-svc's credit-reserve path can refuse for reasons that are NOT the org
  * running out of credits (a reused idempotency key, or a stalled reaper). Those
- * must not block the customer, but they must not be silent either, so the
- * refusal travels back with the null id.
- *
- * `reservationId` and `refusedBy` are never both non-null.
+ * must not block the customer, but they must not be silent either — the
+ * non-silence is the warn/error log inside {@link handleCreditRefusal}, which
+ * names the specific blocker. No caller branches on the reason (every one reads
+ * only `reservationId`), so the reason is not carried on this type.
  */
 export interface CreditReservation {
   reservationId: string | null;
-  refusedBy: CreditReserveBlockerENUM | null;
 }
 
 /**
@@ -246,12 +249,12 @@ export class BudgetGate {
       res = await this.race(this.tokenSvc.reserveCredits(orgId, amountCreditsMicro, idempotencyKey, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/reserve', ac);
     } catch (err) {
       this.recordDegraded('credit_reserve', orgId, err, onDegraded);
-      return { reservationId: null, refusedBy: null };
+      return { reservationId: null };
     }
 
     // An unconfigured org has no allotment to hold against; a granted hold
     // carries its id. Both proceed.
-    if (!res.configured || res.canProceed) return { reservationId: res.reservationId, refusedBy: null };
+    if (!res.configured || res.canProceed) return { reservationId: res.reservationId };
 
     return this.handleCreditRefusal(orgId, res);
   }
@@ -289,13 +292,13 @@ export class BudgetGate {
         throw this.creditExceeded(TokenBudgetBlockerENUM.BILLING, res.remainingCredits, res.effectiveLimitCredits);
       case CreditReserveBlockerENUM.IDEMPOTENCY_REPLAYED:
         this.log.warn(`credit-reserve replayed orgId=${orgId} — a hold for this idempotency key has already settled; proceeding WITHOUT a hold rather than double-reserving`);
-        return { reservationId: null, refusedBy: CreditReserveBlockerENUM.IDEMPOTENCY_REPLAYED };
+        return { reservationId: null };
       case CreditReserveBlockerENUM.IDEMPOTENCY_MISMATCH:
         this.log.error(`credit-reserve idempotency mismatch orgId=${orgId} — the same key was reused for a different amount; the caller's key is not unique per unit of work. Proceeding WITHOUT a hold.`);
-        return { reservationId: null, refusedBy: CreditReserveBlockerENUM.IDEMPOTENCY_MISMATCH };
+        return { reservationId: null };
       case CreditReserveBlockerENUM.STALE_PERIOD:
         this.log.error(`credit-reserve stale period orgId=${orgId} — token-svc matched a hold from a previous billing period, which means its reservation reaper is not running. Proceeding WITHOUT a hold (this is our fault, not the org's).`);
-        return { reservationId: null, refusedBy: CreditReserveBlockerENUM.STALE_PERIOD };
+        return { reservationId: null };
       default:
         this.log.error(`credit-reserve refused orgId=${orgId} with an unrecognised blockedBy=${String(res.blockedBy)} — treating as a credit refusal (fail-closed). Teach BudgetGate this value if token-svc added one.`);
         throw this.creditExceeded(TokenBudgetBlockerENUM.CREDITS, res.remainingCredits, res.effectiveLimitCredits);
@@ -325,7 +328,7 @@ export class BudgetGate {
    *  - the peg is missing, non-positive or unreadable — that is a token-svc
    *    misconfiguration, never the org's fault.
    *
-   * In both cases the caller gets `{ reservationId: null, refusedBy: null }` and
+   * In both cases the caller gets `{ reservationId: null }` and
    * should fall back to the read-only credit gate so the gate itself is not lost
    * along with the hold. A genuine over-allotment still throws.
    *
@@ -338,7 +341,7 @@ export class BudgetGate {
     const costCents = this.parseNonNegativeBigInt(estimatedCostCents);
     if (costCents === null || costCents === 0n) {
       this.log.debug(`credit-reserve skipped orgId=${orgId} — no usable cost estimate (${estimatedCostCents}); no hold taken`);
-      return { reservationId: null, refusedBy: null };
+      return { reservationId: null };
     }
 
     const ac = new AbortController();
@@ -348,11 +351,11 @@ export class BudgetGate {
       peg = this.parseNonNegativeBigInt(res?.creditValueMicroCents);
     } catch (err) {
       this.recordDegraded('credit_peg', orgId, err, onDegraded);
-      return { reservationId: null, refusedBy: null };
+      return { reservationId: null };
     }
     if (peg === null || peg === 0n) {
       this.log.error(`credit peg is missing or non-positive — cannot price a PLATFORM credit hold for orgId=${orgId}; no hold taken. token-svc will 400 the usage post for the same reason, so fix the peg.`);
-      return { reservationId: null, refusedBy: null };
+      return { reservationId: null };
     }
 
     return this.reserveCredits(orgId, platformCreditsMicroForCostCents(costCents, peg).toString(), onDegraded, idempotencyKey);
@@ -431,11 +434,20 @@ export class BudgetGate {
    * WS-D/R4 — give a credit hold back. Fire-and-forget: a failed
    * release is a temporary over-reservation that token-svc's TTL reaps, so it
    * must never surface to the user. No-ops on a null id.
+   *
+   * svc-09-F3 (F1): capped by the same 2s `race` + AbortController as every other
+   * token-svc round-trip. This is awaited in turn-completion / diagnosis-lease
+   * `finally` blocks, so during exactly the token-svc incident this class exists
+   * to survive, an uncapped release could block cleanup for the full axios
+   * default (10s). On timeout/abort — as on any error — we still swallow and let
+   * the hold lapse via its TTL, and record it on the SETTLEMENT side of the
+   * degradation counters ('allow', so it never throws into the finally block).
    */
   async releaseCredits(orgId: string, reservationId: string | null): Promise<void> {
     if (!reservationId) return;
+    const ac = new AbortController();
     try {
-      await this.tokenSvc.releaseCredits(orgId, reservationId);
+      await this.race(this.tokenSvc.releaseCredits(orgId, reservationId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/release', ac);
     } catch (err) {
       this.recordDegraded('credit_release', orgId, err, 'allow', ` reservationId=${reservationId} (reservation will expire via TTL)`);
     }

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { BudgetGate } from './budgetGate.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
@@ -51,7 +52,7 @@ describe('BudgetGate credit reservation lifecycle', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue(GRANTED);
 
-      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: RES_ID, refusedBy: null });
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: RES_ID });
       expect(tokenSvc.reserveCredits).toHaveBeenCalledWith(ORG, '60000000', undefined, expect.anything());
     });
 
@@ -67,14 +68,14 @@ describe('BudgetGate credit reservation lifecycle', () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue({ ...GRANTED, configured: false, reservationId: null });
 
-      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: null });
     });
 
     it('FAILS OPEN when token-svc is down — availability is not gated on the credit service', async () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockRejectedValue(new Error('ECONNREFUSED'));
 
-      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: null, refusedBy: null });
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow')).resolves.toEqual({ reservationId: null });
     });
   });
 
@@ -100,15 +101,23 @@ describe('BudgetGate credit reservation lifecycle', () => {
       [CreditReserveBlockerENUM.IDEMPOTENCY_REPLAYED, 'a settled hold already exists for this key'],
       [CreditReserveBlockerENUM.IDEMPOTENCY_MISMATCH, 'the key was reused for a different amount'],
       [CreditReserveBlockerENUM.STALE_PERIOD, "token-svc's reaper has not run"],
-    ])('does NOT throw on the non-financial blocker %s — proceeds unheld and reports it', async (blocker) => {
+    ])('does NOT throw on the non-financial blocker %s — proceeds unheld and reports it via a log', async (blocker) => {
+      // The refusal reason is no longer carried on the return type (no caller
+      // ever read it); non-silence is the warn/error log inside
+      // handleCreditRefusal. Assert that log fires, so the "must not be silent"
+      // contract still has a test after the dead `refusedBy` field was dropped.
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       const { gate, tokenSvc } = makeGate();
       tokenSvc.reserveCredits.mockResolvedValue(refused(blocker));
 
       // The org has done nothing wrong on any of these three; blocking a
       // customer on an idempotency-key defect or a stalled reaper would be a
       // self-inflicted outage. Proceed with NO hold and make it loud.
-      await expect(gate.reserveCredits(ORG, '60000000', 'allow', 'dup-key')).resolves.toEqual({ reservationId: null, refusedBy: blocker });
-      expect(String(blocker)).toBeTruthy();
+      await expect(gate.reserveCredits(ORG, '60000000', 'allow', 'dup-key')).resolves.toEqual({ reservationId: null });
+
+      const logged = [...warnSpy.mock.calls, ...errorSpy.mock.calls].map((c) => String(c[0]));
+      expect(logged.some((m) => m.includes(ORG))).toBe(true);
     });
 
     it('never re-reserves under a fresh key after IDEMPOTENCY_REPLAYED (that would double-charge a unit of work that already settled)', async () => {
@@ -189,12 +198,20 @@ describe('BudgetGate credit reservation lifecycle', () => {
       expect(tokenSvc.releaseCredits).not.toHaveBeenCalled();
     });
 
+    it('releases the hold and threads an AbortSignal through (svc-09-F3 / F1 — the release is now 2s-capped like every other call)', async () => {
+      const { gate, tokenSvc } = makeGate();
+      tokenSvc.releaseCredits.mockResolvedValue({ released: true, status: 'released' });
+
+      await expect(gate.releaseCredits(ORG, RES_ID)).resolves.toBeUndefined();
+      expect(tokenSvc.releaseCredits).toHaveBeenCalledWith(ORG, RES_ID, expect.any(AbortSignal));
+    });
+
     it('swallows a failed release — the hold lapses via its TTL and must never surface to the user', async () => {
       const { gate, tokenSvc } = makeGate();
       tokenSvc.releaseCredits.mockRejectedValue(new Error('502'));
 
       await expect(gate.releaseCredits(ORG, RES_ID)).resolves.toBeUndefined();
-      expect(tokenSvc.releaseCredits).toHaveBeenCalledWith(ORG, RES_ID);
+      expect(tokenSvc.releaseCredits).toHaveBeenCalledWith(ORG, RES_ID, expect.any(AbortSignal));
     });
   });
 });

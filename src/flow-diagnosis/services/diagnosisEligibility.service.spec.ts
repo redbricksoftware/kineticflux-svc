@@ -89,7 +89,7 @@ function build() {
     // R4b: the credits dimension takes an ATOMIC hold on the platform-key path,
     // where R1 made a diagnosis genuinely consume credits. Org-key diagnoses
     // still only get the read-only check (token-svc waives BYO credits).
-    reserveCreditsForPlatformCost: jest.fn<Promise<CreditReservation>, [string, string, (string | undefined)?]>(() => Promise.resolve({ reservationId: 'cred-1', refusedBy: null })),
+    reserveCreditsForPlatformCost: jest.fn<Promise<CreditReservation>, [string, string, (string | undefined)?]>(() => Promise.resolve({ reservationId: 'cred-1' })),
     releaseCredits: jest.fn(() => Promise.resolve(undefined)),
   };
   const events = { emit: jest.fn(() => true) };
@@ -484,7 +484,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       // A HEALTHY token-svc that granted no hold (unpriceable model, bad peg, or
       // a non-financial refusal) — none of which are the org's fault, and none
       // of which are a degradation, so 'deny' does not turn them into a skip.
-      budget.reserveCreditsForPlatformCost.mockResolvedValue({ reservationId: null, refusedBy: null });
+      budget.reserveCreditsForPlatformCost.mockResolvedValue({ reservationId: null });
 
       const res = await service.evaluateAndCreate(PAYLOAD);
 
