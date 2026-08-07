@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
-import { ConflictException, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
-import { Flow, FlowVersion, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { ConflictException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import { Flow, FlowRun, FlowVersion, RunStatusENUM, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import { WebhookIngressService, WebhookIngressArgs, WebhookIngressResult, isWebhookChallengeResult } from './webhookIngress.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -106,6 +106,7 @@ function makeSvc(
     secretRefsRead: unknown;
     flowsRead: unknown;
     flowVersionsRead: unknown;
+    flowRunsRead: unknown;
     vault: unknown;
     secretRefService: unknown;
     enqueue: unknown;
@@ -125,6 +126,11 @@ function makeSvc(
   const flowVersionsRead = overrides.flowVersionsRead ?? {
     findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-1' }] } }),
   };
+  // Default: the prior-run lookup used only by the duplicate-delivery path finds
+  // nothing, so that path falls back to QUEUED — which is what the existing
+  // dedup tests (sequential/concurrent redelivery) expect. Tests that assert the
+  // real advanced status override this with a run row carrying that status.
+  const flowRunsRead = overrides.flowRunsRead ?? { findOne: jest.fn().mockResolvedValue(null) };
   const vault = overrides.vault ?? { read: jest.fn() };
   const secretRefService = overrides.secretRefService ?? { resolve: jest.fn() };
   const enqueue = overrides.enqueue ?? { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1' }) };
@@ -143,6 +149,7 @@ function makeSvc(
       secretRefsRead as unknown as Repository<SecretRef>,
       flowsRead as unknown as Repository<Flow>,
       flowVersionsRead as unknown as Repository<FlowVersion>,
+      flowRunsRead as unknown as Repository<FlowRun>,
       vault as unknown as VaultClient,
       secretRefService as unknown as SecretRefService,
       enqueue as unknown as RunsEnqueueService,
@@ -1531,12 +1538,15 @@ describe('WebhookIngressService — vendor endpoint-ownership challenge', () => 
     expect(err).toBeInstanceOf(UnauthorizedException);
   });
 
-  it('does not echo for a body over the per-trigger size cap', async () => {
+  it('does not echo for a body over the per-trigger size cap — rejects with the oracle-closed uniform 401 (F1)', async () => {
     const { svc } = mondaySvc({ triggersRead: { findOne: jest.fn().mockResolvedValue({ ...mondayTrigger, config: { ...mondayTrigger.config, maxBodyBytes: 8 } }) } });
 
     const err: unknown = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ challenge: 'abc-123' })) }).catch((e: unknown) => e);
 
-    expect(err).toBeInstanceOf(PayloadTooLargeException);
+    // F1: an oversize body is rejected with a uniform 401 (not a distinguishable
+    // 413) so it cannot be told apart from any other unauthenticated failure.
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect((err as UnauthorizedException).getStatus()).toBe(401);
   });
 
   // ── Negative control: every other trigger keeps the unchanged 202 ─────────
@@ -1572,5 +1582,194 @@ describe('WebhookIngressService — vendor endpoint-ownership challenge', () => 
 
     expect(result.flowRunId).toBe('run-1');
     expect(enqueueMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WebhookIngressService — oversize body is the oracle-closed uniform 401 (F1 / audit I4-W10)', () => {
+  // A body between the per-trigger cap and the express global webhook limit used
+  // to 413 for a live PUBLISHED trigger but 401 for a non-existent / deleted /
+  // unpublished one — a liveness oracle against the uniform-401 anti-enumeration
+  // posture (I4/W10). The fix answers a uniform 401 for the oversize case too,
+  // while KEEPING the early rejection (DoS defense: no signature/Vault/enqueue
+  // work on an oversize body) and the operator-facing PAYLOAD_TOO_LARGE row.
+
+  // A tiny per-trigger cap makes any ordinary test body "oversize" without
+  // allocating megabytes — the check compares byte length against this cap.
+  function smallCapTrigger() {
+    return { ...makeHappyTrigger(), config: { signatureStrategy: SignatureStrategyENUM.NONE, maxBodyBytes: 4 } };
+  }
+  const OVERSIZE = Buffer.from(JSON.stringify({ some: 'payload well over four bytes' }));
+
+  it('a live PUBLISHED trigger returns 401 for an oversize body (was 413)', async () => {
+    const { svc } = makeSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue(smallCapTrigger()) } });
+    const err = await svc.ingress({ ...baseArgs, rawBody: OVERSIZE }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect((err as UnauthorizedException).getStatus()).toBe(401);
+  });
+
+  it('ORACLE CLOSED: a live published trigger and a non-existent trigger return the SAME status + body for an oversize body', async () => {
+    // Live published trigger, oversize body.
+    const live = makeSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue(smallCapTrigger()) } });
+    const liveErr = await live.svc.ingress({ ...baseArgs, rawBody: OVERSIZE }).catch((e: unknown) => e);
+
+    // Non-existent trigger, SAME oversize body.
+    const missing = makeSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue(null) } });
+    const missingErr = await missing.svc.ingress({ ...baseArgs, rawBody: OVERSIZE }).catch((e: unknown) => e);
+
+    expect(liveErr).toBeInstanceOf(UnauthorizedException);
+    expect(missingErr).toBeInstanceOf(UnauthorizedException);
+    expect((liveErr as UnauthorizedException).getStatus()).toBe((missingErr as UnauthorizedException).getStatus());
+    // The caller-visible body is identical too — no liveness signal leaks.
+    expect((liveErr as UnauthorizedException).getResponse()).toEqual((missingErr as UnauthorizedException).getResponse());
+  });
+
+  it('DoS defense preserved: the oversize path rejects BEFORE signature verify / Vault resolve / enqueue', async () => {
+    const verify = jest.fn().mockReturnValue({ ok: true });
+    const resolve = jest.fn().mockResolvedValue('secret');
+    const enqueue = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(smallCapTrigger()) },
+      secretRefService: { resolve },
+      signatures: { verify },
+      enqueue: { enqueue },
+    });
+    await svc.ingress({ ...baseArgs, rawBody: OVERSIZE }).catch(() => {});
+    expect(verify).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('still records PAYLOAD_TOO_LARGE / status 413 in the delivery log (operator grep-ability) despite the 401 wire response', async () => {
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(smallCapTrigger()) },
+      delivery,
+    });
+    await svc.ingress({ ...baseArgs, rawBody: OVERSIZE }).catch(() => {});
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.PAYLOAD_TOO_LARGE, status: 413 }));
+  });
+
+  it('a normal-sized body is unaffected — it proceeds to enqueue', async () => {
+    const enqueue = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      // Default cap (1MB from DEFAULT_WEBHOOK_TRIGGER_CONFIG); baseArgs body is a few bytes.
+      triggersRead: { findOne: jest.fn().mockResolvedValue(makeHappyTrigger()) },
+      enqueue: { enqueue },
+    });
+    const result = await ingressRun(svc, baseArgs);
+    expect(result.status).toBe('QUEUED');
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WebhookIngressService — Vault resolve failure is ERROR/500 (F2)', () => {
+  function secretTrigger() {
+    return {
+      triggerId: TRIGGER_ID,
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      enabled: true,
+      vertexId: 'v-1',
+      config: { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256 },
+      signingSecretRefId: 'sr-ok',
+    };
+  }
+
+  it('when secretRefService.resolve REJECTS (Vault down), records a distinct ERROR/500 row and throws InternalServerErrorException', async () => {
+    const verify = jest.fn().mockReturnValue({ ok: true });
+    const enqueue = jest.fn();
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(secretTrigger()) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-ok', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockRejectedValue(new Error('vault unreachable')) },
+      signatures: { verify },
+      enqueue: { enqueue },
+      delivery,
+    });
+
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+
+    // The distinct ERROR/500 delivery row (NOT SIGNATURE_INVALID) is written...
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 500 }));
+    const recorded = (delivery.record.mock.calls as unknown as Array<[{ errorMessage: string }]>)[0][0];
+    expect(recorded.errorMessage).toContain('resolve trigger signing secret');
+    // ...and the InternalServerErrorException propagates with status 500 — never
+    // verifying against a partial secret, never enqueuing.
+    expect(err).toBeInstanceOf(InternalServerErrorException);
+    expect((err as InternalServerErrorException).getStatus()).toBe(500);
+    expect(verify).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('WebhookIngressService — lastTriggeredAt update is org-scoped (F3)', () => {
+  it('scopes the triggers.update WHERE clause by organizationId (belt-and-braces org convention)', async () => {
+    const update = jest.fn().mockResolvedValue(undefined);
+    const enqueue = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(makeHappyTrigger()) },
+      triggers: { update },
+      enqueue: { enqueue },
+    });
+
+    await ingressRun(svc, baseArgs);
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ triggerId: TRIGGER_ID, organizationId: 'org-1' }),
+      expect.objectContaining({ lastTriggeredAt: expect.any(Date) }),
+    );
+  });
+});
+
+describe('WebhookIngressService — duplicate-delivery envelope reports the prior run’s REAL current status (F4)', () => {
+  const TRIGGER_ROW = {
+    triggerId: 'trigger-1',
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    enabled: true,
+    vertexId: 'v-1',
+    config: { signatureStrategy: SignatureStrategyENUM.NONE },
+    signingSecretRefId: null,
+  };
+
+  it('a duplicate reports RUNNING when the prior run has advanced within the dedup window (not a hardcoded QUEUED)', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { delivery } = makeClaimTable();
+    // The prior run has since advanced to RUNNING within the dedup window.
+    const flowRunsRead = { findOne: jest.fn().mockResolvedValue({ flowRunId: 'run-1', status: RunStatusENUM.RUNNING }) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      flowRunsRead,
+      delivery,
+    });
+
+    await ingressRun(svc, baseArgs); // wins the claim, enqueues run-1
+    const dup = await ingressRun(svc, baseArgs); // loses the claim → duplicate path
+
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    expect(dup.flowRunId).toBe('run-1');
+    expect(dup.status).toBe(RunStatusENUM.RUNNING);
+    // The status lookup is org-scoped to the resolved trigger's org.
+    expect(flowRunsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ flowRunId: 'run-1', organizationId: 'org-1' }) }));
+  });
+
+  it('falls back to QUEUED when the prior run is not visible on the replica yet (lag on a just-created run)', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { delivery } = makeClaimTable();
+    const flowRunsRead = { findOne: jest.fn().mockResolvedValue(null) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      flowRunsRead,
+      delivery,
+    });
+
+    await ingressRun(svc, baseArgs);
+    const dup = await ingressRun(svc, baseArgs);
+
+    expect(dup.flowRunId).toBe('run-1');
+    expect(dup.status).toBe(RunStatusENUM.QUEUED);
   });
 });

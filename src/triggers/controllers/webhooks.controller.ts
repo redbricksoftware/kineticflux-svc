@@ -10,7 +10,6 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiParam,
-  ApiPayloadTooLargeResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -73,7 +72,7 @@ export class WebhooksController {
       '',
       'The handler reads the raw body bytes (populated by the `express.json verify` callback in `main.ts`), computes the digest, and compares in constant time. Header keys are normalized to lowercase before lookup.',
       '',
-      'Returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 409 (a concurrent delivery of the same body is mid-enqueue — retry), 410 (trigger disabled), 413 (body exceeds the per-trigger size cap).',
+      'Returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 409 (a concurrent delivery of the same body is mid-enqueue — retry), 410 (trigger disabled). A body exceeding the per-trigger size cap is rejected with a uniform 401 (NOT a distinguishable 413) so an unauthenticated oversize probe cannot enumerate live triggers; the delivery log records PAYLOAD_TOO_LARGE for operators.',
       '',
       'A vendor endpoint-ownership challenge answers 200 with the vendor-specific body instead of the 202 envelope, and enqueues no run — see the 200 response below.',
       '',
@@ -132,14 +131,16 @@ export class WebhooksController {
     schema: { type: 'object', additionalProperties: true },
   })
   @ApiBadRequestResponse({ description: 'Body missing/malformed, or required signature/timestamp headers absent.' })
-  @ApiUnauthorizedResponse({ description: 'Signature did not verify, timestamp outside the configured replay window, or no matching Trigger for the URL params (uniform response by design — the delivery log distinguishes the cases for operators).' })
+  @ApiUnauthorizedResponse({
+    description:
+      'Signature did not verify, timestamp outside the configured replay window, no matching Trigger for the URL params, or a body exceeding the per-trigger `maxBodyBytes` cap (uniform response by design — the delivery log distinguishes the cases, e.g. PAYLOAD_TOO_LARGE, for operators).',
+  })
   @ApiForbiddenResponse({ description: 'Reserved for vendor-specific authorization failures.' })
   @ApiGoneResponse({ description: 'Trigger row exists but is disabled (`enabled = false`).' })
   @ApiConflictResponse({
     description:
       'SVC-BUG-251: another delivery of this exact body (same `bodyHash`) holds the dedup claim for this trigger and is still being enqueued, so there is no run id to return yet. Retry — the retry receives the ordinary 202 carrying that run id. Never returned for a completed duplicate, which is answered 202 with the original run.',
   })
-  @ApiPayloadTooLargeResponse({ description: 'Body exceeded the per-trigger `maxBodyBytes` cap.' })
   async handle(
     @Param('flowId', ParseUUIDPipe) flowId: string,
     @Param('triggerId', ParseUUIDPipe) triggerId: string,

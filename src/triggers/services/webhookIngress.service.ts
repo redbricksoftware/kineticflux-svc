@@ -1,6 +1,6 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { challengeResponderFor, type ChallengeResponderSpec } from '@kineticflux/runner/challenges';
@@ -143,6 +143,10 @@ export class WebhookIngressService {
     @InjectRepository(SecretRef, 'read') private readonly secretRefsRead: Repository<SecretRef>,
     @InjectRepository(Flow, 'read') private readonly flowsRead: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly flowVersionsRead: Repository<FlowVersion>,
+    // Read-replica only: used by the duplicate-delivery path to report the prior
+    // run's CURRENT status in the 202 envelope (it may have advanced past QUEUED
+    // within the dedup window). Never mutated from here.
+    @InjectRepository(FlowRun, 'read') private readonly flowRunsRead: Repository<FlowRun>,
     private readonly vault: VaultClient,
     private readonly secretRefService: SecretRefService,
     private readonly enqueue: RunsEnqueueService,
@@ -292,6 +296,22 @@ export class WebhookIngressService {
     sigHeaderRaw = args.headers[cfg.signatureHeader.toLowerCase()];
 
     if (args.rawBody.length > cfg.maxBodyBytes) {
+      // SECURITY (audit I4/W10): the per-trigger body-size cap is enforced BEFORE
+      // signature verification — a deliberate DoS defense that rejects an
+      // oversize payload before any crypto / Vault / enqueue work. But the caller
+      // is UNAUTHENTICATED at this point (signature unverified), and a
+      // distinguishable 413 here — versus the uniform 401 that NOT_FOUND /
+      // FLOW_DELETED / TRIGGER_UNPUBLISHED return above — leaks that the
+      // (flowId, triggerId) pair is a live PUBLISHED trigger: the express webhook
+      // body limit (2MB) exceeds the default per-trigger cap (1MB), so a body in
+      // that gap 413s for a real published trigger but 401s for a non-existent /
+      // deleted / unpublished one. That is exactly the liveness oracle I4/W10
+      // close everywhere else on this route. Answer the same uniform 401 so an
+      // unauthenticated oversize request is indistinguishable from any other
+      // unauthenticated failure — the early rejection (DoS defense) is preserved,
+      // and the delivery log below still records PAYLOAD_TOO_LARGE / status 413
+      // for operator grep-ability (the same split NOT_FOUND uses to keep 404 in
+      // the log while returning 401 to the caller).
       await this.recordReject({
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
@@ -305,7 +325,8 @@ export class WebhookIngressService {
         userAgent: args.userAgent,
         errorMessage: `Body ${args.rawBody.length}B exceeds cap ${cfg.maxBodyBytes}B.`,
       });
-      throw new PayloadTooLargeException({ error: 'payload_too_large' });
+      // Uniform 401 — same as every other pre-auth reject on this route.
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     // ── Endpoint-ownership challenge, UNSIGNED half ──────────────────────────
@@ -723,7 +744,12 @@ export class WebhookIngressService {
       throw err;
     }
 
-    await this.triggers.update({ triggerId: trigger.triggerId }, { lastTriggeredAt: new Date() });
+    // Belt-and-braces org-scoping: triggerId is the globally-unique PK so the
+    // organizationId predicate is redundant for correctness, but every other
+    // query in this file scopes by organizationId — keep this mutation
+    // consistent with that convention. The org is already in hand (resolved
+    // trigger), so there is no extra lookup.
+    await this.triggers.update({ triggerId: trigger.triggerId, organizationId: trigger.organizationId }, { lastTriggeredAt: new Date() });
 
     // Complete the reservation: the row already exists (it IS the claim), so
     // this stamps the run id + latency onto it rather than inserting a second
@@ -860,6 +886,19 @@ export class WebhookIngressService {
       throw new ConflictException({ error: 'duplicate_in_progress' });
     }
 
+    // Report the prior run's CURRENT status, not a hardcoded QUEUED: within the
+    // dedup window the winner may have advanced to RUNNING/SUCCEEDED/FAILED, so a
+    // fixed QUEUED asserts a value that is stale (the links point at the real
+    // run, but the inline status would contradict it). Read-replica, org-scoped.
+    // This is the duplicate (sender-retry) path — not the happy path — and it
+    // already polled the claim above, so one more indexed lookup is negligible.
+    // If the run is not visible on the replica yet (lag on a just-created run),
+    // fall back to QUEUED, which is a fresh run's status anyway.
+    const priorRun = await this.flowRunsRead.findOne({
+      where: { flowRunId: claimRow.flowRunId, organizationId: trigger.organizationId },
+      select: { flowRunId: true, status: true },
+    });
+
     this.logger.debug(`Webhook dedup: suppressed duplicate delivery for trigger=${trigger.triggerId} bodyHash=${bodyHash.slice(0, 12)}… — returning prior run ${claimRow.flowRunId}`, {
       triggerId: trigger.triggerId,
       org_id: trigger.organizationId,
@@ -875,7 +914,7 @@ export class WebhookIngressService {
       organizationId: trigger.organizationId,
       flowId: trigger.flowId,
       triggerId: trigger.triggerId,
-      status: RunStatusENUM.QUEUED,
+      status: priorRun?.status ?? RunStatusENUM.QUEUED,
       enqueuedAt: claimRow.receivedAt.toISOString(),
       links,
     };
