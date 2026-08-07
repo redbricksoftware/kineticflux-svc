@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { AdminCommunityTemplateRowDTO, PermissionENUM, RejectCommunityTemplateDTO, Template, TemplateReportRowDTO } from '@kineticflux/shared-dto';
+import { AdminCommunityTemplateRowDTO, PermissionENUM, RejectCommunityTemplateDTO, TemplateReportRowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -43,8 +43,8 @@ export class CommunityTemplateAdminController {
     description: 'Initial mode: PENDING_REVIEW -> LIVE. Pending-update mode: promotes the staged graph onto the live one and clears the pending columns.',
   })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: Template })
-  async approve(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<Template> {
+  @ApiOkResponse({ type: AdminCommunityTemplateRowDTO })
+  async approve(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<AdminCommunityTemplateRowDTO> {
     return this.review.approve(templateId, user.sub);
   }
 
@@ -55,24 +55,24 @@ export class CommunityTemplateAdminController {
   })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
   @ApiBody({ type: RejectCommunityTemplateDTO })
-  @ApiOkResponse({ type: Template })
-  async reject(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: RejectCommunityTemplateDTO, @CurrentUser() user: RequestUser): Promise<Template> {
+  @ApiOkResponse({ type: AdminCommunityTemplateRowDTO })
+  async reject(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: RejectCommunityTemplateDTO, @CurrentUser() user: RequestUser): Promise<AdminCommunityTemplateRowDTO> {
     return this.review.reject(templateId, user.sub, body.reason);
   }
 
   @Post(':templateId/suspend')
   @ApiOperation({ summary: 'Suspend a LIVE community template' })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: Template })
-  async suspend(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<Template> {
+  @ApiOkResponse({ type: AdminCommunityTemplateRowDTO })
+  async suspend(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<AdminCommunityTemplateRowDTO> {
     return this.review.suspend(templateId, user.sub);
   }
 
   @Post(':templateId/reinstate')
   @ApiOperation({ summary: 'Reinstate a SUSPENDED community template' })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: Template })
-  async reinstate(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<Template> {
+  @ApiOkResponse({ type: AdminCommunityTemplateRowDTO })
+  async reinstate(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<AdminCommunityTemplateRowDTO> {
     return this.review.reinstate(templateId, user.sub);
   }
 

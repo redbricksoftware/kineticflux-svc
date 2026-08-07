@@ -571,6 +571,53 @@ describe('TemplateService', () => {
       expect(capturedNodes).toEqual(nodes);
     });
 
+    // F1: aiSummary/aiUsageNotes must actually be persisted (they were declared
+    // writable on the DTO but the service never copied them, leaving the columns
+    // permanently NULL and the Assist template-context feature inert).
+    it('persists aiSummary and aiUsageNotes from the DTO', async () => {
+      const caller = makeCaller({
+        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
+      });
+
+      let created: Record<string, unknown> | undefined;
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          create: jest.fn().mockImplementation((_cls: unknown, data: Record<string, unknown>) => {
+            created = data;
+            return { ...makeTemplate(), templateId: TPL_ID };
+          }),
+          save: jest.fn().mockResolvedValue({ ...makeTemplate(), templateId: TPL_ID }),
+        };
+        return cb(fakeEm);
+      });
+
+      await service.create(makeCreateDTO({ aiSummary: 'short summary', aiUsageNotes: 'longer usage notes' }), caller);
+
+      expect(created).toMatchObject({ aiSummary: 'short summary', aiUsageNotes: 'longer usage notes' });
+    });
+
+    it('defaults aiSummary/aiUsageNotes to null when absent from the DTO', async () => {
+      const caller = makeCaller({
+        hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
+      });
+
+      let created: Record<string, unknown> | undefined;
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          create: jest.fn().mockImplementation((_cls: unknown, data: Record<string, unknown>) => {
+            created = data;
+            return { ...makeTemplate(), templateId: TPL_ID };
+          }),
+          save: jest.fn().mockResolvedValue({ ...makeTemplate(), templateId: TPL_ID }),
+        };
+        return cb(fakeEm);
+      });
+
+      await service.create(makeCreateDTO(), caller);
+
+      expect(created).toMatchObject({ aiSummary: null, aiUsageNotes: null });
+    });
+
     it('PLATFORM scope without TEMPLATE_CREATE_PLATFORM → ForbiddenException', async () => {
       const caller = makeCaller({ hasPlatformPermission: jest.fn().mockReturnValue(false) });
       await expect(service.create(makeCreateDTO({ scope: TemplateScopeENUM.PLATFORM }), caller)).rejects.toBeInstanceOf(ForbiddenException);
@@ -851,6 +898,60 @@ describe('TemplateService', () => {
 
       expect(savedArg?.description).toBeNull();
     });
+
+    // F1: PATCH must persist aiSummary/aiUsageNotes with the same
+    // null-clears / absent-leaves-alone semantics as description.
+    it('patch updates aiSummary and aiUsageNotes to new values', async () => {
+      const existing = makeTemplate({ aiSummary: 'old summary', aiUsageNotes: 'old notes' });
+      templateWrite.findOne.mockResolvedValue(existing);
+
+      let saved: Partial<Template> | undefined;
+      templateWrite.save.mockImplementation((entity) => {
+        saved = entity as Template;
+        return Promise.resolve(entity as Template);
+      });
+
+      await service.patch(TPL_ID, { aiSummary: 'new summary', aiUsageNotes: 'new notes' }, makePlatformAdminCaller());
+
+      expect(saved?.aiSummary).toBe('new summary');
+      expect(saved?.aiUsageNotes).toBe('new notes');
+    });
+
+    it('patch explicit null clears aiSummary and aiUsageNotes', async () => {
+      const dto = plainToInstance(PatchTemplateDTO, { aiSummary: null, aiUsageNotes: null });
+      const existing = makeTemplate({ aiSummary: 'has value', aiUsageNotes: 'also has value' });
+      templateWrite.findOne.mockResolvedValue(existing);
+      templateRead.findOne.mockResolvedValue(existing);
+
+      let saved: Partial<Template> | undefined;
+      templateWrite.save.mockImplementation((entity) => {
+        saved = entity as Template;
+        return Promise.resolve(entity as Template);
+      });
+
+      await service.patch(existing.templateId, dto, makePlatformAdminCaller());
+
+      expect(saved?.aiSummary).toBeNull();
+      expect(saved?.aiUsageNotes).toBeNull();
+    });
+
+    it('patch leaves aiSummary/aiUsageNotes untouched when absent (via ValidationPipe plainToInstance)', async () => {
+      const dto = plainToInstance(PatchTemplateDTO, { name: 'Renamed' });
+      const existing = makeTemplate({ aiSummary: 'keep summary', aiUsageNotes: 'keep notes' });
+      templateWrite.findOne.mockResolvedValue(existing);
+      templateRead.findOne.mockResolvedValue(existing);
+
+      let saved: Partial<Template> | undefined;
+      templateWrite.save.mockImplementation((entity) => {
+        saved = entity as Template;
+        return Promise.resolve(entity as Template);
+      });
+
+      await service.patch(existing.templateId, dto, makePlatformAdminCaller());
+
+      expect(saved?.aiSummary).toBe('keep summary');
+      expect(saved?.aiUsageNotes).toBe('keep notes');
+    });
   });
 
   // ─── archive / unarchive ──────────────────────────────────────────────────
@@ -1098,6 +1199,35 @@ describe('TemplateService', () => {
           mode: 'inline',
         }),
       );
+    });
+
+    // F1: updateInline must persist aiSummary/aiUsageNotes from the DTO too.
+    it('persists aiSummary/aiUsageNotes from the DTO (null when absent)', async () => {
+      const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 1, aiSummary: 'old', aiUsageNotes: 'old notes' });
+      templateWrite.findOne.mockResolvedValue(template);
+
+      let savedEntity: Partial<Template> | undefined;
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => {
+            savedEntity = entity as Template;
+            return Promise.resolve({ ...(entity as Template), lockVersion: 2 });
+          }),
+        };
+        return cb(fakeEm);
+      });
+      templateRead.findOne.mockResolvedValue({ ...template, lockVersion: 2 });
+
+      await service.update(
+        TPL_ID,
+        { name: 'edited', graph: { nodes: [], edges: [] }, blankedFields: [], lockVersion: 1, aiSummary: 'fresh summary' },
+        makePlatformAdminCaller(),
+      );
+
+      expect(savedEntity?.aiSummary).toBe('fresh summary');
+      // aiUsageNotes absent from the DTO → cleared to null (UpdateTemplateDTO is a
+      // full replace, matching how description/icon/gradient behave here).
+      expect(savedEntity?.aiUsageNotes).toBeNull();
     });
   });
 

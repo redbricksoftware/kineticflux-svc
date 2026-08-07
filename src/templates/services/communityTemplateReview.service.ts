@@ -107,7 +107,7 @@ export class CommunityTemplateReviewService {
    *
    * initial mode (first-publish row flagged for review): PENDING_REVIEW → LIVE.
    */
-  async approve(templateId: string, adminUserId: string): Promise<Template> {
+  async approve(templateId: string, adminUserId: string): Promise<AdminCommunityTemplateRowDTO> {
     const row = await this.loadOrThrow(templateId);
     const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW && row.reviewStatus === TemplateReviewStatusENUM.LIVE;
     if (!pendingMode && row.reviewStatus !== TemplateReviewStatusENUM.PENDING_REVIEW) {
@@ -153,7 +153,7 @@ export class CommunityTemplateReviewService {
       actorUserId: adminUserId,
     } satisfies TemplateApprovedPayload);
 
-    return this.reload(templateId);
+    return this.reloadAsAdminRow(templateId);
   }
 
   // ─── reject ──────────────────────────────────────────────────────────────
@@ -169,7 +169,7 @@ export class CommunityTemplateReviewService {
    * discarding the update (and emitting `template.rejected`) on a row that
    * isn't actually LIVE.
    */
-  async reject(templateId: string, adminUserId: string, reason: string): Promise<Template> {
+  async reject(templateId: string, adminUserId: string, reason: string): Promise<AdminCommunityTemplateRowDTO> {
     const row = await this.loadOrThrow(templateId);
     const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW && row.reviewStatus === TemplateReviewStatusENUM.LIVE;
     if (!pendingMode && row.reviewStatus !== TemplateReviewStatusENUM.PENDING_REVIEW) {
@@ -209,12 +209,12 @@ export class CommunityTemplateReviewService {
       actorUserId: adminUserId,
     } satisfies TemplateRejectedPayload);
 
-    return this.reload(templateId);
+    return this.reloadAsAdminRow(templateId);
   }
 
   // ─── suspend ─────────────────────────────────────────────────────────────
 
-  async suspend(templateId: string, adminUserId: string): Promise<Template> {
+  async suspend(templateId: string, adminUserId: string): Promise<AdminCommunityTemplateRowDTO> {
     const row = await this.loadOrThrow(templateId);
     if (row.reviewStatus !== TemplateReviewStatusENUM.LIVE) {
       throw this.wrongStateConflict(templateId, row);
@@ -239,12 +239,12 @@ export class CommunityTemplateReviewService {
       actorUserId: adminUserId,
     } satisfies TemplateSuspendedPayload);
 
-    return this.reload(templateId);
+    return this.reloadAsAdminRow(templateId);
   }
 
   // ─── reinstate ───────────────────────────────────────────────────────────
 
-  async reinstate(templateId: string, adminUserId: string): Promise<Template> {
+  async reinstate(templateId: string, adminUserId: string): Promise<AdminCommunityTemplateRowDTO> {
     const row = await this.loadOrThrow(templateId);
     if (row.reviewStatus !== TemplateReviewStatusENUM.SUSPENDED) {
       throw this.wrongStateConflict(templateId, row);
@@ -268,7 +268,7 @@ export class CommunityTemplateReviewService {
       actorUserId: adminUserId,
     } satisfies TemplateReinstatedPayload);
 
-    return this.reload(templateId);
+    return this.reloadAsAdminRow(templateId);
   }
 
   // ─── listReports ─────────────────────────────────────────────────────────
@@ -376,10 +376,36 @@ export class CommunityTemplateReviewService {
     throw this.wrongStateConflict(templateId, fresh);
   }
 
-  private async reload(templateId: string): Promise<Template> {
-    return (await this.templateWrite.findOne({
-      where: { templateId },
-      comment: '@cross-org: platform-admin community review — post-mutation reload',
-    }))!;
+  /**
+   * Post-mutation reload projected to the admin review-queue DTO — the SAME
+   * shape (and the same admin-only fields: scanVerdict / pendingScanVerdict /
+   * pendingMetadata / publisher identity) `listQueue` returns, so a moderator
+   * action's response is a proper DTO consistent with the queue and never a raw
+   * `Template`. Returning the DTO (not the entity) is also what keeps the F3
+   * `@Exclude` backstop from silently stripping fields the moderation UI needs:
+   * the mapper produces a plain object, immune to the entity-scoped decorators.
+   *
+   * Reads via the WRITE datasource so it reflects the mutation just committed
+   * (the replica may lag). Reuses `listQueue`'s org-name JOIN + correlated
+   * OPEN-report COUNT(DISTINCT organizationId).
+   */
+  private async reloadAsAdminRow(templateId: string): Promise<AdminCommunityTemplateRowDTO> {
+    const { entities, raw } = await this.templateWrite
+      .createQueryBuilder('t')
+      .comment('@cross-org: platform-admin community review — post-mutation reload')
+      .leftJoin(Organization, 'org', 'org."organizationId" = t."organizationId"')
+      .addSelect('org.name', 'orgName')
+      .addSelect((sub) => sub.select('COUNT(DISTINCT r."organizationId")').from(TemplateReport, 'r').where(`r."templateId" = t."templateId" AND r."status" = 'OPEN'`), 'openReportOrgCount')
+      .where('t."templateId" = :templateId', { templateId })
+      .getRawAndEntities<AdminQueueRawRow>();
+
+    const template = entities[0];
+    if (!template) {
+      throw new NotFoundException(`Community template ${templateId} not found`);
+    }
+    return toAdminCommunityTemplateRowDTO(template, {
+      organizationName: raw[0]?.orgName ?? '',
+      openReportOrgCount: Number(raw[0]?.openReportOrgCount ?? 0),
+    });
   }
 }

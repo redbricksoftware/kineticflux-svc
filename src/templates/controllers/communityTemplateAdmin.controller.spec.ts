@@ -9,10 +9,7 @@ import {
   TemplateReportReasonENUM,
   TemplateReportStatusENUM,
   TemplateReviewStatusENUM,
-  TemplateScopeENUM,
-  TemplateStatusENUM,
   type AdminCommunityTemplateRowDTO,
-  type Template,
   type TemplateReportRowDTO,
 } from '@kineticflux/shared-dto';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
@@ -51,45 +48,6 @@ function makeAdminRow(overrides: Partial<AdminCommunityTemplateRowDTO> = {}): Ad
     openReportOrgCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
-    ...overrides,
-  };
-}
-
-function makeTemplate(overrides: Partial<Template> = {}): Template {
-  return {
-    templateId: TPL_ID,
-    scope: TemplateScopeENUM.COMMUNITY,
-    organizationId: ORG_ID,
-    organization: null,
-    name: 'Community Template',
-    description: null,
-    icon: null,
-    gradient: null,
-    nodes: [],
-    edges: [],
-    createdBy: PUBLISHER_ID,
-    updatedBy: null,
-    status: TemplateStatusENUM.ACTIVE,
-    categories: [],
-    createdAt: new Date('2026-01-01'),
-    updatedAt: new Date('2026-01-01'),
-    lockVersion: 1,
-    aiSummary: null,
-    aiUsageNotes: null,
-    publishedByUserId: PUBLISHER_ID,
-    attribution: TemplateAttributionENUM.ANONYMOUS,
-    reviewStatus: TemplateReviewStatusENUM.LIVE,
-    scanVerdict: null,
-    sourceFlowId: 'flow-1',
-    installCount: 0,
-    reportCount: 0,
-    reviewNote: null,
-    pendingNodes: null,
-    pendingEdges: null,
-    pendingScanVerdict: null,
-    pendingMetadata: null,
-    pendingReviewStatus: null,
-    approvedAt: null,
     ...overrides,
   };
 }
@@ -201,7 +159,7 @@ describe('CommunityTemplateAdminController', () => {
 
   describe('approve()', () => {
     it('delegates to service.approve(templateId, user.sub)', async () => {
-      const saved = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE });
+      const saved = makeAdminRow({ reviewStatus: TemplateReviewStatusENUM.LIVE });
       service.approve.mockResolvedValue(saved);
 
       const result = await controller.approve(TPL_ID, makeUser());
@@ -223,7 +181,7 @@ describe('CommunityTemplateAdminController', () => {
 
   describe('reject()', () => {
     it('delegates to service.reject(templateId, user.sub, body.reason)', async () => {
-      const saved = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.REJECTED, reviewNote: 'bad flow' });
+      const saved = makeAdminRow({ reviewStatus: TemplateReviewStatusENUM.REJECTED, reviewNote: 'bad flow' });
       service.reject.mockResolvedValue(saved);
 
       const result = await controller.reject(TPL_ID, { reason: 'bad flow' }, makeUser());
@@ -240,7 +198,7 @@ describe('CommunityTemplateAdminController', () => {
 
   describe('suspend()', () => {
     it('delegates to service.suspend(templateId, user.sub)', async () => {
-      const saved = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.SUSPENDED });
+      const saved = makeAdminRow({ reviewStatus: TemplateReviewStatusENUM.SUSPENDED });
       service.suspend.mockResolvedValue(saved);
 
       const result = await controller.suspend(TPL_ID, makeUser());
@@ -257,7 +215,7 @@ describe('CommunityTemplateAdminController', () => {
 
   describe('reinstate()', () => {
     it('delegates to service.reinstate(templateId, user.sub)', async () => {
-      const saved = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE });
+      const saved = makeAdminRow({ reviewStatus: TemplateReviewStatusENUM.LIVE });
       service.reinstate.mockResolvedValue(saved);
 
       const result = await controller.reinstate(TPL_ID, makeUser());

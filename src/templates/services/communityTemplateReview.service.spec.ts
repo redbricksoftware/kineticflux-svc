@@ -71,20 +71,33 @@ function makeReport(overrides: Partial<TemplateReport> = {}): TemplateReport {
 }
 
 /**
- * Chainable UPDATE QueryBuilder mock matching
- * `.createQueryBuilder().comment().update(Entity).set(...).where(...).execute()`.
+ * Chainable QueryBuilder mock for the mutation methods. It doubles as BOTH the
+ * guarded UPDATE (`.comment().update(Entity).set(...).where(...).execute()`)
+ * AND the post-mutation `reloadAsAdminRow` SELECT
+ * (`.comment().leftJoin().addSelect().where().getRawAndEntities()`), because
+ * each mutation now issues both through the same `templateWrite.createQueryBuilder`
+ * — the guarded write, then the admin-row reload (F3: the endpoints return
+ * `AdminCommunityTemplateRowDTO`, never a raw `Template`). A single
+ * `createQueryBuilder.mockReturnValue(qb)` therefore serves both calls; the
+ * shared `where`/`comment` fns accumulate call 0 = the UPDATE (what `whereArg`
+ * reads) then call 1 = the reload. `reload` overrides the getRawAndEntities
+ * result when a test asserts the returned DTO shape.
+ *
  * Literal-property object (not `Record<string, jest.Mock>` + a loop) so the
  * inferred type structurally satisfies `{ set: jest.Mock }`/`{ where: jest.Mock }`
  * for `setArg`/`whereArg` below — mirrors communityTemplateScan.service.spec.ts's
  * `makeSvc()` qb shape rather than templateReport.service.spec.ts's looped variant.
  */
-function makeUpdateQb(result: { affected?: number }) {
+function makeUpdateQb(result: { affected?: number }, reload?: { entities: Template[]; raw: Array<Record<string, unknown>> }) {
   const qb = {
     comment: jest.fn().mockReturnThis(),
     update: jest.fn().mockReturnThis(),
     set: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     execute: jest.fn().mockResolvedValue(result),
+    leftJoin: jest.fn().mockReturnThis(),
+    addSelect: jest.fn().mockReturnThis(),
+    getRawAndEntities: jest.fn().mockResolvedValue(reload ?? { entities: [makeTemplate()], raw: [{ orgName: '', openReportOrgCount: '0' }] }),
   };
   return qb;
 }
@@ -266,6 +279,31 @@ describe('CommunityTemplateReviewService', () => {
       const comments = (qb.comment.mock.calls as unknown[][]).map((c) => c[0]);
       expect(comments.some((c) => typeof c === 'string' && c.startsWith('@cross-org:'))).toBe(true);
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_APPROVED, { templateId: TPL_ID, organizationId: ORG_A, actorUserId: ADMIN_ID });
+    });
+
+    // F3: mutation endpoints return AdminCommunityTemplateRowDTO (never a raw
+    // Template) via reloadAsAdminRow. This proves the admin path STILL surfaces
+    // the sensitive fields the moderation UI needs (scanVerdict + publisher
+    // identity + org name + open-report count) even though the entity's
+    // @Exclude backstop would strip them from a raw-Template serialization.
+    it('returns the admin review-queue DTO, surfacing scanVerdict + publisher identity via the reload projection', async () => {
+      const verdict = { scannerVersion: 1, scannedAt: '2026-01-01T00:00:00.000Z', findings: [{ code: 'pii_email', detail: 'x@y.example' }], llm: 'FLAGGED' as const };
+      const row = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW, pendingReviewStatus: null });
+      const reloaded = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, scanVerdict: verdict });
+      templateWrite.findOne.mockResolvedValueOnce(row);
+      templateWrite.createQueryBuilder.mockReturnValue(makeUpdateQb({ affected: 1 }, { entities: [reloaded], raw: [{ orgName: 'Acme Rockets', openReportOrgCount: '3' }] }));
+
+      const result = await service.approve(TPL_ID, ADMIN_ID);
+
+      expect(result).toMatchObject({
+        templateId: TPL_ID,
+        reviewStatus: TemplateReviewStatusENUM.LIVE,
+        organizationId: ORG_A,
+        organizationName: 'Acme Rockets',
+        publishedByUserId: PUBLISHER_ID,
+        scanVerdict: verdict,
+        openReportOrgCount: 3,
+      });
     });
 
     it('pending-update mode: promotion set shape — nodes<-pendingNodes, edges<-pendingEdges, scanVerdict<-pendingScanVerdict, pending cols cleared, reviewStatus untouched', async () => {

@@ -309,6 +309,8 @@ export class TemplateService {
         description: dto.description ?? null,
         icon: dto.icon ?? null,
         gradient: dto.gradient ?? null,
+        aiSummary: dto.aiSummary ?? null,
+        aiUsageNotes: dto.aiUsageNotes ?? null,
         nodes,
         edges,
         createdBy: caller.userId,
@@ -384,6 +386,8 @@ export class TemplateService {
     template.description = dto.description ?? null;
     template.icon = dto.icon ?? null;
     template.gradient = dto.gradient ?? null;
+    template.aiSummary = dto.aiSummary ?? null;
+    template.aiUsageNotes = dto.aiUsageNotes ?? null;
     template.nodes = nodes;
     template.edges = edges;
     template.updatedBy = caller.userId;
@@ -432,6 +436,8 @@ export class TemplateService {
     template.description = dto.description ?? null;
     template.icon = dto.icon ?? null;
     template.gradient = dto.gradient ?? null;
+    template.aiSummary = dto.aiSummary ?? null;
+    template.aiUsageNotes = dto.aiUsageNotes ?? null;
     template.nodes = nodes;
     template.edges = edges;
     template.updatedBy = caller.userId;
@@ -486,6 +492,12 @@ export class TemplateService {
     }
     if (dto.gradient !== undefined) {
       template.gradient = dto.gradient;
+    }
+    if (dto.aiSummary !== undefined) {
+      template.aiSummary = dto.aiSummary; // null clears, string assigns
+    }
+    if (dto.aiUsageNotes !== undefined) {
+      template.aiUsageNotes = dto.aiUsageNotes;
     }
 
     if (dto.categoryIds !== undefined) {
