@@ -1715,10 +1715,12 @@ describe('WebhookIngressService — lastTriggeredAt update is org-scoped (F3)', 
 
     await ingressRun(svc, baseArgs);
 
-    expect(update).toHaveBeenCalledWith(
-      expect.objectContaining({ triggerId: TRIGGER_ID, organizationId: 'org-1' }),
-      expect.objectContaining({ lastTriggeredAt: expect.any(Date) }),
-    );
+    // The load-bearing F3 assertion is the org predicate in the update criteria
+    // (first arg); the payload (second arg) is asserted loosely as anything.
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ triggerId: TRIGGER_ID, organizationId: 'org-1' }), expect.anything());
+    const [criteria, patch] = (update.mock.calls as unknown as Array<[Record<string, unknown>, { lastTriggeredAt?: unknown }]>)[0];
+    expect(criteria.organizationId).toBe('org-1');
+    expect(patch.lastTriggeredAt).toBeInstanceOf(Date);
   });
 });
 
@@ -1752,7 +1754,9 @@ describe('WebhookIngressService — duplicate-delivery envelope reports the prio
     expect(dup.flowRunId).toBe('run-1');
     expect(dup.status).toBe(RunStatusENUM.RUNNING);
     // The status lookup is org-scoped to the resolved trigger's org.
-    expect(flowRunsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ flowRunId: 'run-1', organizationId: 'org-1' }) }));
+    const findOneArg = (flowRunsRead.findOne.mock.calls as unknown as Array<[{ where?: { flowRunId?: string; organizationId?: string } }]>)[0][0];
+    expect(findOneArg.where?.flowRunId).toBe('run-1');
+    expect(findOneArg.where?.organizationId).toBe('org-1');
   });
 
   it('falls back to QUEUED when the prior run is not visible on the replica yet (lag on a just-created run)', async () => {
