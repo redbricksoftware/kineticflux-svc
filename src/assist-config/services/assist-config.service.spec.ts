@@ -426,6 +426,69 @@ describe('AssistConfigService.updatePlatformConfig', () => {
       expect(modelRegistry.assertKnown).not.toHaveBeenCalled();
     });
   });
+
+  // ─── F2: write-time SSRF validation of an admin-supplied Ollama baseUrl
+  // (parity with AssistUserConfigService.upsertMyConfig / SVC-SEC-095) ───────
+  describe('baseUrl write-time SSRF validation (F2)', () => {
+    it('rejects a private/blocked-host Ollama baseUrl in a DEPLOYED env BEFORE any vault write or save', async () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+      try {
+        const { svc, vault, platformRepo } = buildSvc({ existing: null });
+        await expect(
+          svc.updatePlatformConfig(actorUserId, actorPerms, {
+            provider: AssistProviderENUM.OLLAMA,
+            modelId: 'gemma4:latest',
+            baseUrl: 'http://169.254.169.254',
+          }),
+        ).rejects.toThrow(/host not allowed/i);
+        expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
+        expect(vault.write).not.toHaveBeenCalled();
+        expect(platformRepo.save).not.toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+        assertPublicUrlAsync.mockReset();
+        assertPublicUrlAsync.mockResolvedValue(undefined);
+      }
+    });
+
+    it('accepts a public Ollama baseUrl in a DEPLOYED env (validated, then persisted)', async () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockResolvedValue(undefined);
+      try {
+        const { svc, platformRepo } = buildSvc({ existing: null });
+        await svc.updatePlatformConfig(actorUserId, actorPerms, {
+          provider: AssistProviderENUM.OLLAMA,
+          modelId: 'gemma4:latest',
+          baseUrl: 'https://ollama.public.example.com',
+        });
+        expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://ollama.public.example.com', 'baseUrl');
+        expect(platformRepo.save).toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+        assertPublicUrlAsync.mockReset();
+        assertPublicUrlAsync.mockResolvedValue(undefined);
+      }
+    });
+
+    it('dev-loopback Ollama baseUrl saves without the SSRF check (ASSIST-OLLAMA-LOCAL carve-out)', async () => {
+      // NODE_ENV=test (non-deployed) → assertAssistBaseUrlAllowed skips assertPublicUrlAsync.
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockResolvedValue(undefined);
+      const { svc, platformRepo } = buildSvc({ existing: null });
+      await svc.updatePlatformConfig(actorUserId, actorPerms, {
+        provider: AssistProviderENUM.OLLAMA,
+        modelId: 'gemma4:latest',
+        baseUrl: 'http://localhost:11434',
+      });
+      expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+      expect(platformRepo.save).toHaveBeenCalled();
+    });
+  });
 });
 
 describe('AssistConfigService.updateOrgConfig', () => {
@@ -608,6 +671,95 @@ describe('AssistConfigService.updateOrgConfig', () => {
       await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-2' });
 
       expect(modelRegistry.isKnown).not.toHaveBeenCalled();
+    });
+
+    // F1: an ORG_KEY Ollama config whose model is uncatalogued must SAVE — the
+    // pricing-catalog gate is skipped for OLLAMA. De-stubbed negative control:
+    // isKnown() returns false (Ollama models are never catalogued), so before
+    // the fix assertKnown fired and 400'd the save; after, it is skipped.
+    it('F1: saves an ORG_KEY Ollama config even though its model is absent from the pricing catalog (assertKnown skipped for OLLAMA)', async () => {
+      const { svc, modelRegistry, events, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+      modelRegistry.isKnown.mockReturnValue(false);
+
+      await expect(
+        svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+          mode: AssistModeENUM.ORG_KEY,
+          provider: AssistProviderENUM.OLLAMA,
+          modelId: 'gemma4:latest',
+          baseUrl: 'http://localhost:11434',
+        }),
+      ).resolves.toBeDefined();
+
+      expect(modelRegistry.assertKnown).not.toHaveBeenCalled();
+      expect(dataSource.transaction).toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith('assist.org_config.updated', expect.objectContaining({ provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest' }));
+    });
+  });
+
+  // ─── F2: write-time SSRF validation of an admin-supplied Ollama baseUrl
+  // (parity with AssistUserConfigService.upsertMyConfig / SVC-SEC-095) ───────
+  describe('baseUrl write-time SSRF validation (F2)', () => {
+    it('rejects a private/blocked-host Ollama baseUrl in a DEPLOYED env BEFORE any vault write, secret create, or transaction', async () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+      try {
+        const { svc, vault, dataSource, secretRefCreateFn } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig: null, existingSecretRef: null });
+        await expect(
+          svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+            mode: AssistModeENUM.ORG_KEY,
+            provider: AssistProviderENUM.OLLAMA,
+            modelId: 'gemma4:latest',
+            baseUrl: 'http://169.254.169.254',
+          }),
+        ).rejects.toThrow(/host not allowed/i);
+        expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
+        expect(vault.write).not.toHaveBeenCalled();
+        expect(secretRefCreateFn).not.toHaveBeenCalled();
+        expect(dataSource.transaction).not.toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+        assertPublicUrlAsync.mockReset();
+        assertPublicUrlAsync.mockResolvedValue(undefined);
+      }
+    });
+
+    it('accepts a public Ollama baseUrl in a DEPLOYED env (validated, then persisted in the transaction)', async () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockResolvedValue(undefined);
+      try {
+        const { svc, dataSource } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig: null, existingSecretRef: null });
+        await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+          mode: AssistModeENUM.ORG_KEY,
+          provider: AssistProviderENUM.OLLAMA,
+          modelId: 'gemma4:latest',
+          baseUrl: 'https://ollama.public.example.com',
+        });
+        expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://ollama.public.example.com', 'baseUrl');
+        expect(dataSource.transaction).toHaveBeenCalled();
+      } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+        assertPublicUrlAsync.mockReset();
+        assertPublicUrlAsync.mockResolvedValue(undefined);
+      }
+    });
+
+    it('dev-loopback Ollama baseUrl saves without the SSRF check (ASSIST-OLLAMA-LOCAL carve-out)', async () => {
+      // NODE_ENV=test (non-deployed) → assertAssistBaseUrlAllowed skips assertPublicUrlAsync.
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockResolvedValue(undefined);
+      const { svc, dataSource } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig: null, existingSecretRef: null });
+      await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+        mode: AssistModeENUM.ORG_KEY,
+        provider: AssistProviderENUM.OLLAMA,
+        modelId: 'gemma4:latest',
+        baseUrl: 'http://localhost:11434',
+      });
+      expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+      expect(dataSource.transaction).toHaveBeenCalled();
     });
   });
 
@@ -1024,7 +1176,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
   const actorUserId = 'user-1';
   const actorPerms = [PermissionENUM.ASSIST_PLATFORM_CONFIGURE];
 
-  it('saves Ollama config without writing to vault', async () => {
+  it('saves Ollama config without writing to vault, and does NOT run the pricing-catalog check (F1: assertKnown skipped for OLLAMA)', async () => {
     const platformRepo: { findOne: jest.Mock; save: jest.Mock } = {
       findOne: jest.fn().mockResolvedValue(null),
       save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
@@ -1034,6 +1186,22 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
     };
     const vault: { write: jest.Mock } = { write: jest.fn() };
     const events: { emit: jest.Mock } = { emit: jest.fn() };
+    // De-stubbed (F1): a REAL registry where an Ollama model id is NOT in the
+    // pricing catalog (isKnown() === false) and assertKnown() mirrors the real
+    // throw. The prior stub `{ isKnown: () => true, assertKnown: () => undefined }`
+    // MASKED the regression — updatePlatformConfig gated assertKnown only on
+    // modelId presence, so it fired for OLLAMA (whose local models are never
+    // catalogued) and 400'd every Ollama platform save. This test now fails
+    // before the fix and passes after.
+    const modelRegistry: { isKnown: jest.Mock; assertKnown: jest.Mock } = {
+      isKnown: jest.fn().mockReturnValue(false),
+      assertKnown: jest.fn(),
+    };
+    modelRegistry.assertKnown.mockImplementation((modelId: string) => {
+      if (!(modelRegistry.isKnown(modelId) as boolean)) {
+        throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
+      }
+    });
     const svc = new AssistConfigService(
       platformRepo as unknown as Repository<AssistPlatformConfig>,
       platformRepoRead as unknown as Repository<AssistPlatformConfig>,
@@ -1047,7 +1215,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
       null as unknown as SecretRefService,
-      { isKnown: () => true, assertKnown: () => undefined } as unknown as AssistModelRegistryService,
+      modelRegistry as unknown as AssistModelRegistryService,
     );
     await svc.updatePlatformConfig(actorUserId, actorPerms, {
       provider: AssistProviderENUM.OLLAMA,
@@ -1055,6 +1223,9 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       baseUrl: 'http://localhost:11434',
     });
     expect(vault.write).not.toHaveBeenCalled();
+    // OLLAMA is exempt from the pricing-catalog gate (local models cost $0 and
+    // are legitimately absent from the catalog).
+    expect(modelRegistry.assertKnown).not.toHaveBeenCalled();
     expect(platformRepo.save).toHaveBeenCalledWith(expect.objectContaining({ provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }));
   });
 });

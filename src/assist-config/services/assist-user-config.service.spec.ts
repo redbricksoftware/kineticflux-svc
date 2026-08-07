@@ -514,8 +514,14 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
     expect(savedConfig['apiKeySecretRefId']).toBe('ref-existing');
   });
 
-  it('does not write to vault or secretRefService for Ollama (keyless)', async () => {
-    const { svc, vault, secretRefCreate, secretRefUpdate, emSave } = buildSvc({ userConfig: null });
+  it('does not write to vault or secretRefService for Ollama (keyless); F1: assertKnown skipped even though the Ollama model is uncatalogued', async () => {
+    // De-stubbed negative control (F1): isKnown() returns false — Ollama models
+    // are never in the pricing catalog. Before the fix, upsertMyConfig gated
+    // assertKnown only on modelId presence, so it fired for OLLAMA and 400'd the
+    // save (the same bug as AssistConfigService.updatePlatformConfig/updateOrgConfig).
+    // The prior default isKnown=true MASKED this; forcing false makes it a real
+    // negative control that fails before the fix and passes after.
+    const { svc, vault, secretRefCreate, secretRefUpdate, emSave, modelRegistry } = buildSvc({ userConfig: null, modelRegistryIsKnown: jest.fn().mockReturnValue(false) });
 
     await svc.upsertMyConfig(orgId, userId, {
       provider: AssistProviderENUM.OLLAMA,
@@ -526,6 +532,8 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
     expect(vault.write).not.toHaveBeenCalled();
     expect(secretRefCreate).not.toHaveBeenCalled();
     expect(secretRefUpdate).not.toHaveBeenCalled();
+    // OLLAMA is exempt from the pricing-catalog gate.
+    expect(modelRegistry.assertKnown).not.toHaveBeenCalled();
     expect(emSave).toHaveBeenCalledTimes(1); // only AssistUserConfig
   });
 

@@ -134,8 +134,14 @@ export class AssistUserConfigService {
     // gap as AssistConfigService.updateOrgConfig/updatePlatformConfig (an
     // uncatalogued model silently prices at $0, so a PLATFORM-funded turn
     // takes no credit hold once the user's BYO-key config falls through).
-    // Shared validator: AssistModelRegistryService.assertKnown.
-    if (body.modelId) this.modelRegistry.assertKnown(body.modelId);
+    // Shared validator: AssistModelRegistryService.assertKnown. OLLAMA is exempt
+    // (F1): its local models legitimately cost $0 and are never catalogued, so
+    // the catalog check would otherwise reject every Ollama user-config save —
+    // matching the keyless-Ollama carve-out below (`provider` is the effective
+    // provider = body.provider ?? existing?.provider, computed above).
+    if (body.modelId && provider !== AssistProviderENUM.OLLAMA) {
+      this.modelRegistry.assertKnown(body.modelId);
+    }
 
     // SVC-SEC-095: reject a private/blocked-host BYO baseUrl at WRITE time (defense in
     // depth on top of the provider.factory build-time pin, SVC-SEC-048), BEFORE any

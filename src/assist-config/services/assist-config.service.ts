@@ -69,16 +69,36 @@ export class AssistConfigService {
       throw new ForbiddenException('ASSIST_PLATFORM_CONFIGURE required');
     }
 
-    // Validate BEFORE any Vault write — an uncatalogued modelId previously
-    // saved silently here too (see the matching updateOrgConfig comment
-    // below); a PLATFORM-funded turn is the highest-blast-radius case since
-    // every org on PLATFORM_KEY inherits this row.
-    if (body.modelId) this.modelRegistry.assertKnown(body.modelId);
-
     const existing = await this.platformRepoRead.findOne({ where: {} });
     let vaultPath = existing?.apiKeyVaultPath ?? null;
 
-    if (body.apiKey && (body.provider ?? existing?.provider) !== AssistProviderENUM.OLLAMA) {
+    // Effective provider = the one this write lands on (explicit body value,
+    // else the current row's). Reused for the OLLAMA carve-outs below (catalog
+    // gate + keyless Vault-write skip) exactly as the vault-write branch does.
+    const effectiveProvider = body.provider ?? existing?.provider;
+
+    // Validate BEFORE any Vault write — an uncatalogued modelId previously
+    // saved silently here too (see the matching updateOrgConfig comment
+    // below); a PLATFORM-funded turn is the highest-blast-radius case since
+    // every org on PLATFORM_KEY inherits this row. OLLAMA is exempt (F1): its
+    // local models legitimately cost $0 and are never in the pricing catalog,
+    // so the catalog check would otherwise reject every Ollama save.
+    if (body.modelId && effectiveProvider !== AssistProviderENUM.OLLAMA) {
+      this.modelRegistry.assertKnown(body.modelId);
+    }
+
+    // F2 (parity with AssistUserConfigService.upsertMyConfig / SVC-SEC-095):
+    // validate an admin-supplied Ollama baseUrl at WRITE time — BEFORE any Vault
+    // write — so a blocked/private-host baseUrl is rejected at save rather than
+    // silently persisting and only failing later at resolve/run time (incl. the
+    // trust-and-safety screen fed by resolveForPlatform). Self-gates on
+    // isDeployedEnv (strict in prod/staging; dev-loopback still saves). Skipped
+    // when baseUrl is unset.
+    if (body.baseUrl) {
+      await assertAssistBaseUrlAllowed(body.baseUrl);
+    }
+
+    if (body.apiKey && effectiveProvider !== AssistProviderENUM.OLLAMA) {
       // Suffix-only path under the `secret/` KV mount; VaultClient adds the
       // `secret/data/` prefix when calling Vault.
       const path = vaultPath ?? `assist/platform/${randomUUID()}`;
@@ -93,7 +113,7 @@ export class AssistConfigService {
 
     const next: Partial<AssistPlatformConfig> = {
       ...existing,
-      provider: body.provider ?? existing?.provider ?? AssistProviderENUM.ANTHROPIC,
+      provider: effectiveProvider ?? AssistProviderENUM.ANTHROPIC,
       modelId: body.modelId ?? existing?.modelId ?? '',
       apiKeyVaultPath: vaultPath,
       baseUrl: body.baseUrl !== undefined ? body.baseUrl : (existing?.baseUrl ?? null),
@@ -281,15 +301,10 @@ export class AssistConfigService {
     if (targetMode !== AssistModeENUM.ORG_KEY && (body.provider || body.modelId || body.apiKey)) {
       throw new BadRequestException('provider/modelId/apiKey only accepted when target mode is ORG_KEY');
     }
-
-    // assist_org_configs.modelId was previously accepted unvalidated — an org
-    // could save any string and it would silently price at $0 forever (an
-    // uncatalogued model never appears in PricingCacheService's snapshot).
-    // For a PLATFORM-funded turn that also means estimateTurnCostCents takes NO
-    // credit hold, so this closes an enforcement-adjacent gap, not just a
-    // display one. Shared with updatePlatformConfig + AssistUserConfigService
-    // via AssistModelRegistryService.assertKnown so the three paths can't drift.
-    if (body.modelId) this.modelRegistry.assertKnown(body.modelId);
+    // NOTE: the modelId pricing-catalog gate and the Ollama baseUrl SSRF gate
+    // run inside the ORG_KEY block below — that is where the effective provider
+    // (and thus the OLLAMA carve-out) is known. body.modelId/baseUrl only reach
+    // a write when targetMode === ORG_KEY (guarded above), so nothing is skipped.
 
     // Track the mode change intent — the actual DB write is deferred into the
     // transaction below so that a tx rollback leaves org.assistMode unchanged.
@@ -324,25 +339,44 @@ export class AssistConfigService {
       const existing = await this.orgRepoRead.findOne({ where: { organizationId } });
       let secretRef = existing?.apiKeySecretRefId ? await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId } }) : null;
 
+      // Effective provider = explicit body value else the current row's — the
+      // same determination the vault-write branch below uses.
+      const effectiveProvider = body.provider ?? existing?.provider;
+
+      // modelId pricing-catalog gate (moved here from the top of the method so
+      // the OLLAMA carve-out can see the effective provider). An uncatalogued
+      // org modelId previously saved silently and priced at $0 forever — no
+      // credit hold on a PLATFORM-funded turn. OLLAMA is exempt (F1): its local
+      // models legitimately cost $0 and are never catalogued. Shared with
+      // updatePlatformConfig + AssistUserConfigService via
+      // AssistModelRegistryService.assertKnown so the three paths can't drift.
+      if (body.modelId && effectiveProvider !== AssistProviderENUM.OLLAMA) {
+        this.modelRegistry.assertKnown(body.modelId);
+      }
+
+      // F2 (parity with upsertMyConfig / SVC-SEC-095): validate an admin-supplied
+      // Ollama baseUrl at WRITE time — BEFORE the Vault write / transaction — so a
+      // blocked/private-host baseUrl is rejected at save rather than silently
+      // persisting and only failing later at resolve/run time. Self-gates on
+      // isDeployedEnv (strict in prod/staging; dev-loopback still saves).
+      if (body.baseUrl) {
+        await assertAssistBaseUrlAllowed(body.baseUrl);
+      }
+
       // Secret write is external (cannot participate in the DB transaction) and
       // must happen before the DB writes so the secretRef row always points to
       // a valid vault path. Failure here aborts before any DB mutation.
       //
       // W0.12: route through SecretRefService (Phase-aware) instead of calling
       // vault.write() directly so a Phase-2 org stores AES-GCM ciphertext and the
-      // row's migrationState/wrappedDek stay consistent.
-      //
-      // Track secretRefIsNew = false always for the NEW path because
-      // secretRefService.create() already inserts the SecretRef row — we must NOT
-      // re-insert it inside the transaction below.
-      const secretRefIsNew = false;
-      if (body.apiKey && (body.provider ?? existing?.provider) !== AssistProviderENUM.OLLAMA) {
+      // row's migrationState/wrappedDek stay consistent. create()/update() persist
+      // the SecretRef row themselves (outside this method's transaction), so the
+      // transaction below never re-inserts it (see F3 note there).
+      if (body.apiKey && effectiveProvider !== AssistProviderENUM.OLLAMA) {
         if (!secretRef) {
           // New SecretRef: secretRefService.create() handles both the Vault write
-          // and the row INSERT (Phase-aware). secretRefIsNew stays false because
-          // the row is already persisted by the time we enter the transaction.
+          // and the row INSERT (Phase-aware) — persisted before we enter the tx.
           secretRef = await this.secretRefService.create(organizationId, { name: '__assist_org_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey }, actorUserId);
-          // secretRefIsNew = false (intentional) — row already saved by create().
         } else {
           // Existing SecretRef: Phase-aware value update (W0.12).
           await this.secretRefService.update(organizationId, secretRef.secretRefId, { value: body.apiKey }, actorUserId);
@@ -364,23 +398,20 @@ export class AssistConfigService {
       const pendingModeChanged = orgRowChanged;
       const pendingSecretRef = secretRef;
       const pendingExisting = existing;
-      const pendingSecretRefIsNew = secretRefIsNew;
       orgConfig = await this.dataSource.transaction(async (em) => {
         // Save mode change inside the tx so a tx rollback reverts both the mode
         // and the OrgConfig writes atomically.
         if (pendingModeChanged) {
           await em.save(Organization, pendingOrg);
         }
-        let savedSecretRef = pendingSecretRef;
-        // Only INSERT when the SecretRef was constructed in THIS call (brand new),
-        // not when it was fetched from the DB. Using secretRefIsNew (not
-        // !pendingExisting?.apiKeySecretRefId) prevents a dangling INSERT when the
-        // OrgConfig row has an apiKeySecretRefId but the SecretRef row is temporarily
-        // missing due to replica lag — in that case secretRef was fetched as null,
-        // we built a new in-memory one, but we must still INSERT it.
-        if (pendingSecretRefIsNew) {
-          savedSecretRef = await em.save(SecretRef, pendingSecretRef!);
-        }
+        // F3: the SecretRef row (when a key was supplied) is already persisted by
+        // secretRefService.create()/update() ABOVE — outside this transaction —
+        // so there is nothing to insert here; savedSecretRef is simply that ref.
+        // A prior `if (secretRefIsNew) em.save(SecretRef, ...)` branch here was
+        // unreachable dead code (secretRefIsNew was a const initialized false and
+        // never reassigned) and its comment described a replica-lag insert that
+        // create() no longer defers to the tx; both were removed.
+        const savedSecretRef = pendingSecretRef;
         if (!pendingExisting && (body.provider || body.modelId || body.apiKey)) {
           return em.save(AssistOrgConfig, {
             organizationId,
