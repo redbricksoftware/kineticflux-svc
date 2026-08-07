@@ -442,10 +442,7 @@ describe('Flows CRUD (e2e)', () => {
   // ---------------------------------------------------------------------------
   describe('malformed graph rejection (F1)', () => {
     it('POST /flows with data:{} returns 400, not 500', async () => {
-      const res = await request(httpServer(app))
-        .post(`/organizations/${orgAId}/flows`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .send({ name: 'malformed-empty-graph', data: {} });
+      const res = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'malformed-empty-graph', data: {} });
       expect(res.status).toBe(400);
     });
 
@@ -458,16 +455,9 @@ describe('Flows CRUD (e2e)', () => {
     });
 
     it('PATCH /flows with data:{} returns 400, not 500', async () => {
-      const created = await request(httpServer(app))
-        .post(`/organizations/${orgAId}/flows`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .send({ name: 'patch-malformed-target' })
-        .expect(201);
+      const created = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'patch-malformed-target' }).expect(201);
       const flowId = jsonBody<FlowBody>(created).flowId;
-      const res = await request(httpServer(app))
-        .patch(`/organizations/${orgAId}/flows/${flowId}`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .send({ data: {} });
+      const res = await request(httpServer(app)).patch(`/organizations/${orgAId}/flows/${flowId}`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ data: {} });
       expect(res.status).toBe(400);
     });
   });
