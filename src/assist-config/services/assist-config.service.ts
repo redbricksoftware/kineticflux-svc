@@ -389,11 +389,12 @@ export class AssistConfigService {
         }
       }
 
-      // Transaction: org mode-change + secretRef insert + orgConfig upsert must
-      // be atomic. Moving org.assistMode save INSIDE the transaction ensures that
-      // a tx rollback (e.g. vault write succeeds but DB write fails) does not
-      // leave assistMode=ORG_KEY with no AssistOrgConfig row (Assist silently
-      // broken). Vault write stays OUTSIDE (external service, cannot roll back).
+      // Transaction: org mode-change + orgConfig upsert must be atomic. Moving
+      // org.assistMode save INSIDE the transaction ensures that a tx rollback
+      // (e.g. vault write succeeds but DB write fails) does not leave
+      // assistMode=ORG_KEY with no AssistOrgConfig row (Assist silently broken).
+      // The Vault write AND the SecretRef row insert both stay OUTSIDE (done by
+      // secretRefService above — external service + already-committed row).
       const pendingOrg = org;
       const pendingModeChanged = orgRowChanged;
       const pendingSecretRef = secretRef;
