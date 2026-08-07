@@ -228,6 +228,43 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
+  // F2: `run.error` is jsonb, so a producer can leave a present-but-EMPTY `{}` (or
+  // one whose only signature fields are blank). The old `!runErr` truthiness check
+  // let those bypass the skip and buy a PAID diagnosis whose signature is computed
+  // from all-null fields ('\n\n\n'). Gate 6 now tests for MEANINGFUL error content.
+  // These assert the real gate OUTCOME (skip + no insert + no event), not a mock call.
+  it.each([
+    ['an empty {} error object', {} as unknown as FlowRun['error']],
+    ['an error whose only fields are blank strings', { type: '', message: '' } as unknown as FlowRun['error']],
+  ])('gate 6 NO_ERROR_CONTEXT: no failing vertices and %s (present but no signature-contributing content)', async (_label, error) => {
+    const { service, runRead, vertexResults, diagWrite, events } = build();
+    runRead.findOne.mockResolvedValueOnce(makeRun({ error }));
+    vertexResults.findByRunId.mockResolvedValueOnce([]);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'NO_ERROR_CONTEXT' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
+  it('gate 6 proceeds: no failing vertices but a genuinely-populated run.error still buys a diagnosis', async () => {
+    const { service, runRead, vertexResults, diagWrite, events } = build();
+    runRead.findOne.mockResolvedValueOnce(makeRun({ error: { type: 'ComponentError' } as unknown as FlowRun['error'] }));
+    vertexResults.findByRunId.mockResolvedValueOnce([]);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect('created' in res).toBe(true);
+    expect(diagWrite.save).toHaveBeenCalledTimes(1);
+    expect(events.emit).toHaveBeenCalledWith('diagnosis.created', expect.objectContaining({ organizationId: ORG }));
+  });
+
+  it('gate 6 proceeds: an empty {} run.error is fine when at least one vertex FAILED (the failing vertices are the error context)', async () => {
+    const { service, runRead, diagWrite } = build();
+    // default vertexResults is a single FAILED vertex; keep it.
+    runRead.findOne.mockResolvedValueOnce(makeRun({ error: {} as unknown as FlowRun['error'] }));
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect('created' in res).toBe(true);
+    expect(diagWrite.save).toHaveBeenCalledTimes(1);
+  });
+
   it('gate 7 SAME_ERROR: latest diagnosis has equal signature, even when older than cooldown', async () => {
     const { service, diagRead, diagWrite } = build();
     diagRead.findOne.mockResolvedValueOnce({
@@ -426,6 +463,30 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       // 0.03 USD → ceil to 3 cents, the estimate the credit hold is priced from.
       expect(budget.reserveCreditsForPlatformCost).toHaveBeenCalledWith(ORG, '3', 'deny');
       expect('created' in res && res.lease.creditReservationId).toBe('cred-1');
+    });
+
+    // F1: dollars→cents must be EXACT. The naive `Math.ceil(Number(costUsd) * 100)`
+    // over-counts by a cent at binary-fraction boundaries — `Number('0.070000')*100`
+    // is `7.000000000000001`, so `ceil` yields 8¢ for a true 7¢ cost. At a credit
+    // boundary that inflated hold can force a spurious BUDGET skip for an org that
+    // could afford the real cost. Ceil semantics are preserved: a genuine sub-cent
+    // remainder still rounds UP (the hold must never under-estimate).
+    it.each([
+      ['0.070000', '7'], // the binary-fraction trap: 7¢, NOT 8
+      ['0.030000', '3'],
+      ['0.071000', '8'], // real sub-cent remainder rounds UP
+      ['0.0700001', '8'],
+      ['0.005000', '1'], // half a cent rounds UP to a whole cent
+      ['0.010000', '1'],
+      ['1.000000', '100'], // whole dollar
+      ['12.500000', '1250'],
+      ['0.000000', '0'], // zero
+    ])('platform key: costUsd %s reserves exactly %s cents (no IEEE-754 inflation)', async (costUsd, expectedCents) => {
+      const { service, assistConfig, budget, cost } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig('platform'));
+      cost.calculate.mockReturnValue({ costUsd });
+      await service.evaluateAndCreate(PAYLOAD);
+      expect(budget.reserveCreditsForPlatformCost).toHaveBeenCalledWith(ORG, expectedCents, 'deny');
     });
 
     it('platform key: the atomic reserve REPLACES the read-only check (reserve subsumes it — no wasted round-trip)', async () => {

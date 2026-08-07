@@ -123,6 +123,48 @@ function readRunErrorType(error: unknown): string | null {
 }
 
 /**
+ * Whether a FlowRun.error jsonb carries content that would actually shape the
+ * error signature — i.e. at least one field {@link computeErrorSignature} reads:
+ * `type`/`errorType`, `code`/`errorCode`, or `message`/`errorMessage`, populated
+ * with a non-empty value. Gate 6 uses this instead of a bare truthiness check on
+ * the object: a present-but-EMPTY `{}` (or one whose only signature-contributing
+ * fields are blank strings) is truthy but contributes nothing beyond `'\n\n\n'`
+ * to the signature, so a run with zero FAILED/TIMED_OUT vertices and such an
+ * error must skip as NO_ERROR_CONTEXT rather than buy a paid diagnosis of an
+ * all-null context.
+ */
+function hasMeaningfulRunError(error: RunErrorJson | null): boolean {
+  if (!error) return false;
+  return [error.type, error.errorType, error.code, error.errorCode, error.message, error.errorMessage].some(
+    (field) => field != null && (typeof field !== 'string' || field.trim().length > 0),
+  );
+}
+
+/**
+ * Ceil a decimal-dollar string (a `numeric(12,6)`-encoded `costUsd`, always
+ * non-negative) to whole integer cents WITHOUT IEEE-754 drift. The naive
+ * `Math.ceil(Number(costUsd) * 100)` over-counts by a cent at binary-fraction
+ * boundaries — `Number('0.070000') * 100` is `7.000000000000001`, so `ceil`
+ * yields 8¢ for a true 7¢ cost. At a credit boundary that inflated hold can force
+ * a spurious BUDGET skip for an org that could afford the real cost.
+ *
+ * Scaling the decimal string textually by two places is exact: the whole-cents
+ * digits are the integer part plus the first two fractional digits, and any
+ * non-zero digit BEYOND the second fractional place rounds the cent UP (the hold
+ * must never under-estimate). Falls back to the float path only for a value that
+ * is not a plain non-negative decimal string — `toFixed` never produces one, but
+ * this keeps the estimate from throwing on an unexpected input.
+ */
+function ceilCentsFromDollarString(costUsd: string): string {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(costUsd.trim());
+  if (!match) return String(Math.ceil(Number(costUsd) * 100));
+  const frac = match[2] ?? '';
+  const wholeCents = BigInt(match[1] + frac.slice(0, 2).padEnd(2, '0'));
+  const subCent = frac.slice(2);
+  return (/[1-9]/.test(subCent) ? wholeCents + 1n : wholeCents).toString();
+}
+
+/**
  * AUTODIAG task 3 — the eligibility trigger. Consumes a terminal run-failure and
  * decides, through 11 ordered gates, whether to create a PENDING FlowDiagnosis
  * row. The final insert runs under a per-(org, flow) Postgres advisory lock so
@@ -194,7 +236,7 @@ export class DiagnosisEligibilityService {
     const vertexResults = await this.vertexResults.findByRunId(organizationId, flowRunId);
     const failingVertices = vertexResults.filter((v) => v.status === VertexResultStatusENUM.FAILED || v.status === VertexResultStatusENUM.TIMED_OUT);
     const runErr = (run.error ?? null) as RunErrorJson | null;
-    if (failingVertices.length === 0 && !runErr) return { skipped: 'NO_ERROR_CONTEXT' };
+    if (failingVertices.length === 0 && !hasMeaningfulRunError(runErr)) return { skipped: 'NO_ERROR_CONTEXT' };
     const signature = computeErrorSignature({
       errorType: runErrorType,
       errorCode: runErr?.code ?? runErr?.errorCode ?? null,
@@ -387,7 +429,7 @@ export class DiagnosisEligibilityService {
       cacheCreationTokens: 0,
       cacheReadTokens: 0,
     });
-    return String(Math.ceil(Number(costUsd) * 100));
+    return ceilCentsFromDollarString(costUsd);
   }
 
   /**
