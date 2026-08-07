@@ -1168,6 +1168,28 @@ describe('RunsEnqueueService', () => {
       expect(queues['runs-default'].add).not.toHaveBeenCalled();
     });
 
+    it('enqueueRun dispatches an on-prem-agent run via pg_notify and NOT BullMQ (roulette F3)', async () => {
+      // Security-relevant path: a run pinned to a specific on-prem agent is
+      // routed by NOTIFY on the `agent_run_pending` channel that the agent's SSE
+      // listener consumes, never added to a BullMQ queue a cloud worker would
+      // pick up. Pin (a) the exact payload the listener parses — `${agentId}:${flowRunId}`
+      // — and (b) that every queue is bypassed on this branch.
+      (mockDataSource.query as jest.Mock).mockClear();
+
+      await service.enqueueRun({
+        flowRunId: 'fr-agent-1',
+        tier: RunPriorityTierENUM.DEFAULT,
+        enqueueNonce: 'nonce-agent-1',
+        executionTargetAgentId: 'agent-42',
+      });
+
+      expect(mockDataSource.query).toHaveBeenCalledTimes(1);
+      expect(mockDataSource.query).toHaveBeenCalledWith(expect.stringContaining('agent_run_pending'), ['agent-42:fr-agent-1']);
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
+      expect(queues['runs-high'].add).not.toHaveBeenCalled();
+      expect(queues['runs-low'].add).not.toHaveBeenCalled();
+    });
+
     it('existing enqueue() still saves run and enqueues (regression)', async () => {
       const run = await service.enqueue({
         organizationId: 'org-1',
