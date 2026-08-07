@@ -294,7 +294,7 @@ describe('VaultClient', () => {
       );
     });
 
-    it('uses parent token when no childToken supplied', async () => {
+    it('always authenticates with the service (parent) token', async () => {
       const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });

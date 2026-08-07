@@ -322,16 +322,20 @@ export class VaultClient {
     if (!res.ok) throw new InternalServerErrorException(`Vault transitCreateKey failed (${res.status})`);
   }
 
-  async transitEncrypt(keyName: string, plaintext: Buffer, opts?: { childToken?: string }): Promise<string> {
-    const url = `${this.deps.baseUrl}/v1/transit/encrypt/${this.encodeSegment(keyName)}`;
-    const initFor = (token: string): RequestInit => ({
-      method: 'POST',
-      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ plaintext: plaintext.toString('base64') }),
-    });
-    // A caller-supplied child token authenticates directly; the service-token path
-    // gets the SVC-BUG-007 refresh-and-retry via serviceTokenFetch.
-    const res = opts?.childToken ? await this.vaultFetch(url, initFor(opts.childToken), 'transitEncrypt') : await this.serviceTokenFetch(url, initFor, 'transitEncrypt');
+  async transitEncrypt(keyName: string, plaintext: Buffer): Promise<string> {
+    // Always the service-token path — encrypt is a parent-AppRole (KEK-wrap)
+    // operation, so it gets the SVC-BUG-007 refresh-and-retry via serviceTokenFetch
+    // like every other write method here. (transitDecrypt is the only child-token
+    // method; it deliberately does NOT route through serviceTokenFetch.)
+    const res = await this.serviceTokenFetch(
+      `${this.deps.baseUrl}/v1/transit/encrypt/${this.encodeSegment(keyName)}`,
+      (token) => ({
+        method: 'POST',
+        headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plaintext: plaintext.toString('base64') }),
+      }),
+      'transitEncrypt',
+    );
     if (!res.ok) throw new InternalServerErrorException(`Vault transitEncrypt failed (${res.status})`);
     const data = this.assertObject(this.assertObject(await res.json(), 'transitEncrypt', 'root').data, 'transitEncrypt', 'data');
     return this.assertString(data.ciphertext, 'transitEncrypt', 'data.ciphertext');
