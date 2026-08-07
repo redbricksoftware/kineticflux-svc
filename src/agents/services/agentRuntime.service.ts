@@ -32,6 +32,7 @@ import { ConnectorInstanceInternalService } from '../../connectors/internal/conn
 import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
 import { RUN_EVENTS_STREAM_KEY } from '../../runEvents/runEvents.constants.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { requireRatioEnv } from '../../shared/config/requireRatioEnv.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
@@ -110,11 +111,11 @@ const AGENT_REPORTABLE_TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStat
 // Refuse to boot on a bad operator-set value instead.
 const RETRY_BASE_DELAY_S = requirePosIntEnv('WORKER_AGENT_RETRY_BASE_DELAY_S', process.env.WORKER_AGENT_RETRY_BASE_DELAY_S, 30);
 const RETRY_CEILING_S = requirePosIntEnv('WORKER_AGENT_RETRY_CEILING_S', process.env.WORKER_AGENT_RETRY_CEILING_S, 1800);
-// WORKER_RETRY_JITTER_RATIO is a 0..1 ratio, not a positive integer —
-// requirePosIntEnv's contract doesn't fit. Left on parseFloat (out of scope for
-// this sweep; flagged in the W2.1 report as a follow-up needing a dedicated
-// float validator rather than a bespoke one-off here).
-const RETRY_JITTER_RATIO = parseFloat(process.env.WORKER_RETRY_JITTER_RATIO ?? '0.25');
+// WORKER_RETRY_JITTER_RATIO is a 0..1 ratio, not a positive integer, so it uses
+// the bounded-float sibling of requirePosIntEnv. Same fail-closed contract: a
+// typo (→ NaN) or an out-of-[0,1) value throws at construction rather than
+// silently corrupting the backoff (a NaN jitter → Invalid Date retryAvailableAt).
+const RETRY_JITTER_RATIO = requireRatioEnv('WORKER_RETRY_JITTER_RATIO', process.env.WORKER_RETRY_JITTER_RATIO, 0.25);
 
 @Injectable()
 export class AgentRuntimeService {
