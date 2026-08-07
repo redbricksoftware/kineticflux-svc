@@ -155,8 +155,6 @@ export class AssistUserConfigService {
     // Determine new apiKeySecretRefId. We only write/update the vault key when
     // body.apiKey is supplied AND provider is not Ollama (Ollama is keyless).
     let apiKeySecretRefId = existing?.apiKeySecretRefId ?? null;
-    let secretRef: SecretRef | null = null;
-    const secretRefIsNew = false;
 
     if (body.apiKey && provider !== AssistProviderENUM.OLLAMA) {
       // Look up existing SecretRef (org-scoped) if we have an existing ref id.
@@ -168,27 +166,25 @@ export class AssistUserConfigService {
         // DEK+KEK chain instead of writing plaintext.
         await this.secretRefService.update(orgId, existingSecretRef.secretRefId, { value: body.apiKey }, userId);
         apiKeySecretRefId = existingSecretRef.secretRefId;
-        secretRef = existingSecretRef;
       } else {
         // New key: Phase-aware create — W0.12 fix. Routes through
         // SecretRefService.create() which handles both the Vault write and the
-        // row INSERT (Phase-aware). secretRefIsNew stays false because the row
-        // is already persisted by create() — must NOT re-insert in the tx below.
+        // row INSERT (Phase-aware), OUTSIDE this method's transaction below.
         const created = await this.secretRefService.create(orgId, { name: '__assist_user_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey }, userId);
-        secretRef = created;
-        // secretRefIsNew = false (intentional) — row already saved by create().
         apiKeySecretRefId = created.secretRefId;
       }
     }
 
-    const pendingSecretRef = secretRef;
-    const pendingSecretRefIsNew = secretRefIsNew;
     const pendingExisting = existing;
 
     await this.dataSource.transaction(async (em) => {
-      if (pendingSecretRefIsNew && pendingSecretRef) {
-        await em.save(SecretRef, pendingSecretRef);
-      }
+      // The SecretRef row (when a key was supplied) is already persisted by
+      // secretRefService.create()/update() ABOVE — outside this transaction —
+      // so there is nothing to insert here. A prior
+      // `if (secretRefIsNew) em.save(SecretRef, ...)` branch here was unreachable
+      // dead code (secretRefIsNew was a const initialized false and never
+      // reassigned) and its comment described a replica-lag insert that create()
+      // no longer defers to the tx; both were removed (mirrors dee8c1ea).
       await em.save(AssistUserConfig, {
         ...(pendingExisting ?? {}),
         organizationId: orgId,
