@@ -103,7 +103,7 @@ export class FlowService {
   ) {}
 
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<Flow> {
-    const flow = await this.dataSource.transaction(async (em) => {
+    const { created: flow, events } = await this.dataSource.transaction(async (em) => {
       const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
 
       return this.insertFlowWithV1(
@@ -126,12 +126,22 @@ export class FlowService {
       );
     });
 
-    await this.events.sendMessage('flow.created', {
-      flowId: flow.flowId,
-      organizationId,
-      basedOnTemplateId: flow.basedOnTemplateId,
-      createdBy: actorUserId,
-    });
+    // F2 (roulette): emit ONLY after the transaction commits — the binding diffs
+    // collected inside the txn plus the domain event, so no cross-connection
+    // @OnEvent consumer can observe an event for a mutation that then rolled back.
+    await this.flushEvents([
+      ...events,
+      {
+        via: 'send',
+        name: 'flow.created',
+        payload: {
+          flowId: flow.flowId,
+          organizationId,
+          basedOnTemplateId: flow.basedOnTemplateId,
+          createdBy: actorUserId,
+        },
+      },
+    ]);
 
     if (dto.basedOnTemplateId) {
       await this.recordCommunityInstall(dto.basedOnTemplateId, organizationId);
@@ -211,7 +221,7 @@ export class FlowService {
     const existingNames = new Set(existing.map((f) => f.name));
     const newName = computeDuplicateName(source.name, existingNames);
 
-    const flow = await this.dataSource.transaction(async (em) => {
+    const { created: flow, events } = await this.dataSource.transaction(async (em) => {
       return this.insertFlowWithV1(
         em,
         {
@@ -237,13 +247,21 @@ export class FlowService {
       );
     });
 
-    await this.events.sendMessage('flow.created', {
-      flowId: flow.flowId,
-      organizationId,
-      basedOnTemplateId: flow.basedOnTemplateId,
-      createdBy: actorUserId,
-      duplicatedFromFlowId: sourceFlowId,
-    });
+    // F2 (roulette): emit after commit (binding diffs + domain event).
+    await this.flushEvents([
+      ...events,
+      {
+        via: 'send',
+        name: 'flow.created',
+        payload: {
+          flowId: flow.flowId,
+          organizationId,
+          basedOnTemplateId: flow.basedOnTemplateId,
+          createdBy: actorUserId,
+          duplicatedFromFlowId: sourceFlowId,
+        },
+      },
+    ]);
 
     return flow;
   }
@@ -271,7 +289,7 @@ export class FlowService {
     },
     graphData: FlowGraph,
     actorUserId: string,
-  ): Promise<Flow> {
+  ): Promise<{ created: Flow; events: PendingEmit[] }> {
     if (fields.validate) {
       await this.validateGraphStructure(graphData, fields.organizationId, em);
     }
@@ -309,9 +327,16 @@ export class FlowService {
 
     // v1 is BOTH pointers (create) or the draft alone (duplicate) — either way
     // it is the only live version, so there is nothing else to retain.
-    await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId);
+    //
+    // F1 (roulette): a validate=false caller (duplicate) is copying an
+    // already-persisted, trusted graph, exactly like revert(). Route it through
+    // the LENIENT binding path so a secret soft-deleted (isActive=false) while
+    // still wired into the source graph is dropped+logged rather than 422ing the
+    // copy — the strict active-membership throw is for newly-authored graphs
+    // (create/update), where a dangling ref is a real user error to reject.
+    const events = await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate);
 
-    return created;
+    return { created, events };
   }
 
   async findOne(organizationId: string, flowId: string): Promise<Flow> {
@@ -363,46 +388,52 @@ export class FlowService {
   }
 
   /**
-   * Lists flows for an org with cursor-based pagination (XC-dos-limits-F2).
+   * Lists flows for an org with keyset (seek) pagination (XC-dos-limits-F2;
+   * roulette-F4 converted this from a mutable offset to a stable keyset).
    *
    * `limit` is capped at MAX_LIST_FLOWS (200) server-side so a large org cannot
    * force svc to hydrate unbounded rows + FlowVersion JSON blobs in one shot.
-   * `cursor` is a base64-encoded offset (stringified integer) for stable paging;
-   * callers advance by passing the returned `nextCursor` on the next request.
+   *
+   * Ordering is `(updatedDate DESC, flowId DESC)` — `flowId` is the unique
+   * tiebreaker that makes the order total (rows with equal `updatedDate` no
+   * longer sort non-deterministically). The `cursor` encodes the LAST row's
+   * `(updatedDate, flowId)` tuple; the next page is `WHERE (updatedDate, flowId)
+   * < (cursor.updatedDate, cursor.flowId)`, so a concurrent edit that bumps a
+   * row's `updatedDate` (an @UpdateDateColumn) between pages can no longer make a
+   * row duplicate onto the next page or skip past it — the bug the old
+   * `skip`-offset had under this same mutable sort key. The cursor is opaque
+   * base64 (no caller parses it — FlowController + the Assist list-flows tool
+   * pass it straight through), so this internal format change is caller-safe.
    * Returns `{ items, nextCursor }` — the same envelope as the runs list.
    */
   async listForOrg(organizationId: string, limit?: number, cursor?: string): Promise<{ items: FlowRowDTO[]; nextCursor: string | null }> {
     const MAX_LIST_FLOWS = 200;
     const take = Math.min(typeof limit === 'number' && limit > 0 ? limit : MAX_LIST_FLOWS, MAX_LIST_FLOWS);
-    const offset = cursor ? parseInt(Buffer.from(cursor, 'base64').toString('utf8'), 10) : 0;
-    const safeOffset = Number.isFinite(offset) && offset >= 0 ? offset : 0;
+    const decodedCursor = decodeFlowCursor(cursor);
 
-    const rows = await this.flowReadRepo.find({
-      where: { organizationId },
-      select: {
-        flowId: true,
-        organizationId: true,
-        name: true,
-        description: true,
-        icon: true,
-        gradient: true,
-        isActive: true,
-        basedOnTemplateId: true,
-        flowFailureContact: true,
-        draftVersionId: true,
-        standardFields: {
-          createdDate: true,
-          updatedDate: true,
-        },
-      },
-      order: { standardFields: { updatedDate: 'DESC' } },
-      take: take + 1, // fetch one extra to detect whether a next page exists
-      skip: safeOffset,
-    });
+    // QueryBuilder (not find()) so the keyset predicate can be a Postgres
+    // row-value comparison. The repo's createQueryBuilder still applies the
+    // @DeleteDateColumn soft-delete filter automatically (no .withDeleted()), so
+    // soft-deleted flows stay excluded — N3, same guarantee as the old find().
+    const qb = this.flowReadRepo
+      .createQueryBuilder('f')
+      .select(['f.flowId', 'f.organizationId', 'f.name', 'f.description', 'f.icon', 'f.gradient', 'f.isActive', 'f.basedOnTemplateId', 'f.flowFailureContact', 'f.draftVersionId', 'f.standardFields.createdDate', 'f.standardFields.updatedDate'])
+      .where('f.organizationId = :organizationId', { organizationId })
+      .orderBy('f."updatedDate"', 'DESC')
+      .addOrderBy('f."flowId"', 'DESC')
+      .take(take + 1); // fetch one extra to detect whether a next page exists
+    if (decodedCursor) {
+      qb.andWhere('(f."updatedDate", f."flowId") < (:cursorUpdated::timestamptz, :cursorId::uuid)', {
+        cursorUpdated: decodedCursor.updatedDate,
+        cursorId: decodedCursor.flowId,
+      });
+    }
+    const rows = await qb.getMany();
 
     const hasMore = rows.length > take;
     const pageRows = hasMore ? rows.slice(0, take) : rows;
-    const nextCursor = hasMore ? Buffer.from(String(safeOffset + take), 'utf8').toString('base64') : null;
+    const lastRow = pageRows[pageRows.length - 1];
+    const nextCursor = hasMore && lastRow?.standardFields?.updatedDate ? encodeFlowCursor(lastRow.standardFields.updatedDate, lastRow.flowId) : null;
 
     // Gather draft version IDs to fetch component data (bounded by `take`)
     const draftVersionIds = pageRows.map((f) => f.draftVersionId).filter((id): id is string => id != null);
@@ -456,23 +487,57 @@ export class FlowService {
    * patches). Callers MUST treat the plaintext as reveal-once.
    */
   async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string): Promise<UpdateFlowResult> {
-    return this.dataSource.transaction(async (em) => {
+    const { result, events } = await this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
 
-      // Apply scalar field updates.
-      if (patch.name !== undefined) flow.name = patch.name;
-      if (patch.isActive !== undefined) flow.isActive = patch.isActive;
-      if (patch.description !== undefined) flow.description = patch.description;
-      if (patch.icon !== undefined) flow.icon = patch.icon;
-      if (patch.gradient !== undefined) flow.gradient = patch.gradient;
-      if (patch.flowFailureContact !== undefined) flow.flowFailureContact = patch.flowFailureContact;
-      if (patch.autoDiagnoseEnabled !== undefined) flow.autoDiagnoseEnabled = patch.autoDiagnoseEnabled;
-      if (patch.autoDiagnoseCooldownHours !== undefined) flow.autoDiagnoseCooldownHours = patch.autoDiagnoseCooldownHours;
+      // Apply scalar (header) field updates. `scalarChanged` drives F3: a patch
+      // that mutates ANY header field must produce a `flow.updated` audit row —
+      // even when it ALSO carries `data` (below), where the graph branch would
+      // otherwise emit only `flow.draft.updated` and the header rename would go
+      // unaudited by mutation-audit.consumer (which records header updates from
+      // `flow.updated` alone).
+      let scalarChanged = false;
+      if (patch.name !== undefined) {
+        flow.name = patch.name;
+        scalarChanged = true;
+      }
+      if (patch.isActive !== undefined) {
+        flow.isActive = patch.isActive;
+        scalarChanged = true;
+      }
+      if (patch.description !== undefined) {
+        flow.description = patch.description;
+        scalarChanged = true;
+      }
+      if (patch.icon !== undefined) {
+        flow.icon = patch.icon;
+        scalarChanged = true;
+      }
+      if (patch.gradient !== undefined) {
+        flow.gradient = patch.gradient;
+        scalarChanged = true;
+      }
+      if (patch.flowFailureContact !== undefined) {
+        flow.flowFailureContact = patch.flowFailureContact;
+        scalarChanged = true;
+      }
+      if (patch.autoDiagnoseEnabled !== undefined) {
+        flow.autoDiagnoseEnabled = patch.autoDiagnoseEnabled;
+        scalarChanged = true;
+      }
+      if (patch.autoDiagnoseCooldownHours !== undefined) {
+        flow.autoDiagnoseCooldownHours = patch.autoDiagnoseCooldownHours;
+        scalarChanged = true;
+      }
 
+      // F2 (roulette): collect every event to emit and flush AFTER commit, so a
+      // rollback (e.g. the response reload below throwing) cannot leave a
+      // cross-connection @OnEvent consumer having already observed the mutation.
+      const pending: PendingEmit[] = [];
       let triggerSecrets: { vertexId: string; signingSecret?: string; pollingSecret?: string }[] = [];
 
       if (patch.data !== undefined) {
@@ -544,34 +609,61 @@ export class FlowService {
         // and RETAIN the published version's. A draft edit that removes a secret
         // input must not tear down the binding the still-runnable published
         // version depends on — that row is the secret's delete-protection.
-        await this.rebuildBindings(em, organizationId, flow.flowId, patch.data, newVersion.flowVersionId, [flow.publishedVersionId]);
+        // Strict binding: this is a user-authored graph, so a dangling/inactive
+        // secretRef is a real error to 422 (F1 leniency is for trusted callers).
+        const bindingEvents = await this.rebuildBindings(em, organizationId, flow.flowId, patch.data, newVersion.flowVersionId, [flow.publishedVersionId]);
         triggerSecrets = await this.triggerSync.rebuildForFlow(em, organizationId, flow.flowId, patch.data, resolvedCreatedBy);
 
+        pending.push(...bindingEvents);
         // Three-segment event vocabulary (<feature>.<subject>.<action>) —
         // KFEventEmitterV2.sendMessage() is strict 2-segment, so use emit().
         // hasPublishedVersion: the dependency-graph sync service uses this field
         // to decide whether re-extraction on draft updates is worthwhile — if a
         // published version is authoritative, the sync layer can skip re-extract.
-        this.events.emit('flow.draft.updated', {
-          flowId: flow.flowId,
-          organizationId,
-          flowVersionId: newVersion.flowVersionId,
-          versionNumber: newVersion.versionNumber,
-          actorUserId: actorUserId ?? null,
-          hasPublishedVersion: Boolean(flow.publishedVersionId),
+        pending.push({
+          via: 'emit',
+          name: 'flow.draft.updated',
+          payload: {
+            flowId: flow.flowId,
+            organizationId,
+            flowVersionId: newVersion.flowVersionId,
+            versionNumber: newVersion.versionNumber,
+            actorUserId: actorUserId ?? null,
+            hasPublishedVersion: Boolean(flow.publishedVersionId),
+          },
         });
+
+        // F3 (roulette): a combined header+graph patch also fires flow.updated so
+        // the header change is audited — flow.draft.updated does not carry it.
+        if (scalarChanged) {
+          pending.push({
+            via: 'send',
+            name: 'flow.updated',
+            payload: {
+              flowId: flow.flowId,
+              organizationId,
+              actorUserId: actorUserId ?? null,
+            },
+          });
+        }
       } else {
         await em.save(Flow, flow);
 
-        await this.events.sendMessage('flow.updated', {
-          flowId: flow.flowId,
-          organizationId,
-          actorUserId: actorUserId ?? null,
+        pending.push({
+          via: 'send',
+          name: 'flow.updated',
+          payload: {
+            flowId: flow.flowId,
+            organizationId,
+            actorUserId: actorUserId ?? null,
+          },
         });
       }
 
       // Reload with relations so PATCH response matches GET shape — clients
-      // cache by flowId and expect nested draftVersion/publishedVersion.
+      // cache by flowId and expect nested draftVersion/publishedVersion. This
+      // can throw (F2 regression target): if it does, the txn rolls back and the
+      // collected events are never flushed.
       const reloaded = await em.findOne(Flow, {
         where: { flowId, organizationId },
         relations: {
@@ -579,12 +671,15 @@ export class FlowService {
           publishedVersion: true,
         },
       });
-      return { flow: reloaded ?? flow, triggerSecrets };
+      return { result: { flow: reloaded ?? flow, triggerSecrets }, events: pending };
     });
+
+    await this.flushEvents(events);
+    return result;
   }
 
   async publish(organizationId: string, flowId: string, actorUserId: string): Promise<PublishResult> {
-    return this.dataSource.transaction(async (em) => {
+    const { result, events } = await this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
@@ -602,10 +697,13 @@ export class FlowService {
           where: { flowVersionId: flow.publishedVersionId, organizationId },
         });
         return {
-          flowId: flow.flowId,
-          publishedVersionId: flow.publishedVersionId,
-          publishedVersionNumber: version?.versionNumber ?? 0,
-          publishedAt: version?.publishedAt ?? new Date(),
+          result: {
+            flowId: flow.flowId,
+            publishedVersionId: flow.publishedVersionId,
+            publishedVersionNumber: version?.versionNumber ?? 0,
+            publishedAt: version?.publishedAt ?? new Date(),
+          },
+          events: [] as PendingEmit[],
         };
       }
 
@@ -629,32 +727,47 @@ export class FlowService {
       // the delete of) secrets that NEITHER live version references any more.
       // No rebuild is needed: the newly-published version already owns the rows
       // the save that created it wrote (DTO-ARCH-002 — bindings are version-scoped).
-      await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]);
+      const pruneEvents = await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]);
 
       // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
       const version = await em.findOne(FlowVersion, {
         where: { flowVersionId: flow.draftVersionId, organizationId },
       });
 
-      await this.events.sendMessage('flow.published', {
-        flowId: flow.flowId,
-        organizationId,
-        flowVersionId: flow.draftVersionId,
-        versionNumber: version?.versionNumber,
-        actorUserId,
-      });
+      // F2 (roulette): collect binding-prune diffs + the domain event, emit after
+      // commit so no consumer sees an event for a publish that then rolled back.
+      const pending: PendingEmit[] = [
+        ...pruneEvents,
+        {
+          via: 'send',
+          name: 'flow.published',
+          payload: {
+            flowId: flow.flowId,
+            organizationId,
+            flowVersionId: flow.draftVersionId,
+            versionNumber: version?.versionNumber,
+            actorUserId,
+          },
+        },
+      ];
 
       return {
-        flowId: flow.flowId,
-        publishedVersionId: flow.draftVersionId,
-        publishedVersionNumber: version?.versionNumber ?? 0,
-        publishedAt: now,
+        result: {
+          flowId: flow.flowId,
+          publishedVersionId: flow.draftVersionId,
+          publishedVersionNumber: version?.versionNumber ?? 0,
+          publishedAt: now,
+        },
+        events: pending,
       };
     });
+
+    await this.flushEvents(events);
+    return result;
   }
 
   async revert(organizationId: string, flowId: string, flowVersionId: string, actorUserId: string): Promise<RevertResult> {
-    return this.dataSource.transaction(async (em) => {
+    const { result, events } = await this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
@@ -685,7 +798,12 @@ export class FlowService {
       // that is actually live, not the pre-revert draft. revert() repoints BOTH
       // pointers at this version, so it is the only version to retain — every
       // other version's rows (incl. the pre-revert draft's) are GC'd.
-      await this.rebuildBindings(em, organizationId, flowId, version.data, flowVersionId);
+      //
+      // F1 (roulette): LENIENT binding — this is a trusted, already-persisted
+      // stored graph (like duplicate()). A secret that was soft-deleted
+      // (isActive=false) while still wired into this version must NOT 422 the
+      // restore; drop+log the inactive ref instead (deriveBackfillRows semantics).
+      const bindingEvents = await this.rebuildBindings(em, organizationId, flowId, version.data, flowVersionId, [], true);
 
       // SVC-BUG-003: Trigger rows are keyed by (org, flow, vertexId) and are
       // NOT version-scoped, so they reflect whatever graph was last synced —
@@ -702,23 +820,37 @@ export class FlowService {
       // something specific to revert(), and is out of scope here.
       const triggerSecrets = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, version.data, actorUserId);
 
-      await this.events.sendMessage('flow.reverted', {
-        flowId: flow.flowId,
-        organizationId,
-        fromVersionId,
-        toVersionId: flowVersionId,
-        versionNumber: version.versionNumber,
-        actorUserId,
-      });
+      // F2 (roulette): binding diffs + the domain event, emitted after commit.
+      const pending: PendingEmit[] = [
+        ...bindingEvents,
+        {
+          via: 'send',
+          name: 'flow.reverted',
+          payload: {
+            flowId: flow.flowId,
+            organizationId,
+            fromVersionId,
+            toVersionId: flowVersionId,
+            versionNumber: version.versionNumber,
+            actorUserId,
+          },
+        },
+      ];
 
       return {
-        flowId: flow.flowId,
-        publishedVersionId: flowVersionId,
-        publishedVersionNumber: version.versionNumber,
-        publishedAt: now,
-        triggerSecrets,
+        result: {
+          flowId: flow.flowId,
+          publishedVersionId: flowVersionId,
+          publishedVersionNumber: version.versionNumber,
+          publishedAt: now,
+          triggerSecrets,
+        },
+        events: pending,
       };
     });
+
+    await this.flushEvents(events);
+    return result;
   }
 
   async disable(organizationId: string, flowId: string, actorUserId: string): Promise<Flow> {
@@ -943,8 +1075,20 @@ export class FlowService {
    * save would emit a full delete+create storm, because `update()` mints a NEW
    * draft version each time and the identical content would look like N deletions
    * plus N creations to the audit trail and the dependency-graph sync layer.
+   *
+   * @param lenient  F1 (roulette): STRICT (default) — a graph-supplied secretRefId
+   *   that is not an ACTIVE ref in this org 422s the whole operation; this is for
+   *   NEWLY-AUTHORED graphs (create/update) where a dangling ref is a user error.
+   *   LENIENT — an inactive/unknown ref is DROPPED+LOGGED (like deriveBackfillRows)
+   *   instead of throwing; this is for TRUSTED, already-persisted graphs
+   *   (duplicate/revert) that must copy/restore verbatim and cannot be held hostage
+   *   by a secret that was soft-deleted after the graph was authored.
+   *
+   * @returns the FLOW-level binding-diff events to emit AFTER the surrounding
+   *   transaction commits (F2 — never emitted in-place, so a rollback cannot leak
+   *   an event for a mutation that did not persist).
    */
-  private async rebuildBindings(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, flowVersionId: string, retainVersionIds: (string | null | undefined)[] = []) {
+  private async rebuildBindings(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, flowVersionId: string, retainVersionIds: (string | null | undefined)[] = [], lenient = false): Promise<PendingEmit[]> {
     const keep = new Set<string>([flowVersionId, ...retainVersionIds.filter((v): v is string => typeof v === 'string' && v.length > 0)]);
 
     // Capture existing bindings for ALL versions of this flow BEFORE any write:
@@ -953,7 +1097,7 @@ export class FlowService {
     const existing = await em.find(FlowSecretBinding, { where: { organizationId, flowId } });
 
     // Desired set for the target version (no DB writes yet, so we can short-circuit).
-    const rows = this.deriveBindingRows(graph, organizationId, flowId, flowVersionId);
+    const derivedRows = this.deriveBindingRows(graph, organizationId, flowId, flowVersionId);
 
     // svc-flows-runs-3: validate every graph-supplied secretRefId belongs to an
     // ACTIVE SecretRef in THIS org before persisting the binding. A FLOW_EDIT user
@@ -963,15 +1107,28 @@ export class FlowService {
     // listVariableNamesForFlow reason over. Fail closed (422) on any unknown ref.
     // Runs inside the save transaction (`em`) so it sees a same-transaction secret
     // create. Mirrors the active-only scoping of the resolve path.
-    if (rows.length > 0) {
-      const secretRefIds = [...new Set(rows.map((r) => r.secretRefId))];
+    //
+    // F1 (roulette): `rows` is the SET WE WILL PERSIST — identical to `derivedRows`
+    // in the strict path (or after the check passes), but with inactive refs
+    // dropped in the lenient path (duplicate/revert of a trusted stored graph).
+    let rows = derivedRows;
+    if (derivedRows.length > 0) {
+      const secretRefIds = [...new Set(derivedRows.map((r) => r.secretRefId))];
       const validIds = await this.filterActiveSecretRefIds(em, organizationId, secretRefIds);
       const invalid = secretRefIds.filter((id) => !validIds.has(id));
       if (invalid.length > 0) {
-        throw new UnprocessableEntityException({
-          message: 'One or more secret references are not found in this organization',
-          invalidSecretRefIds: invalid,
-        });
+        if (lenient) {
+          // Trusted stored graph: drop+log the inactive/unknown refs rather than
+          // 422ing the copy/restore (mirrors deriveBackfillRows on the retained
+          // published version). The publish gate still owns completeness.
+          rows = derivedRows.filter((r) => validIds.has(r.secretRefId));
+          this.logger.warn(`Rebinding flow ${flowId} version ${flowVersionId}: dropped ${derivedRows.length - rows.length} reference(s) to a missing/inactive secret (trusted-graph path)`);
+        } else {
+          throw new UnprocessableEntityException({
+            message: 'One or more secret references are not found in this organization',
+            invalidSecretRefIds: invalid,
+          });
+        }
       }
     }
 
@@ -1000,7 +1157,7 @@ export class FlowService {
     // fires — a new draft version has no rows yet — but it keeps re-saves of the
     // SAME version, e.g. revert(), free of churn.)
     if (targetUnchanged && staleRows.length === 0 && backfillRows.length === 0) {
-      return;
+      return [];
     }
 
     // Flow-level content sets, for events (see the doc-block).
@@ -1018,11 +1175,12 @@ export class FlowService {
       await em.insert(FlowSecretBinding, inserts);
     }
 
-    // Emit per-row created/deleted events for the dependency-graph sync layer and
-    // the mutation-audit trail. Uses emit() (permissive 2-or-3-segment form)
-    // because the event name contains underscores in the first segment, which
+    // Per-row created/deleted events for the dependency-graph sync layer and the
+    // mutation-audit trail. RETURNED (not emitted here) so the caller can flush
+    // them AFTER commit (F2). They use emit() (permissive 2-or-3-segment form)
+    // because the event name has underscores in the first segment, which
     // sendMessage() rejects.
-    this.emitBindingDiff(organizationId, flowId, beforeContent, afterContent, [...rows, ...backfillRows], existing, bindingKey);
+    return this.computeBindingDiffEvents(organizationId, flowId, beforeContent, afterContent, [...rows, ...backfillRows], existing, bindingKey);
   }
 
   /**
@@ -1031,11 +1189,11 @@ export class FlowService {
    * version it supersedes is no longer published NOR draft, so its rows must not
    * keep protecting secrets that neither live version references any more.
    */
-  private async pruneBindingsToVersions(em: EntityManager, organizationId: string, flowId: string, keepVersionIds: (string | null | undefined)[]): Promise<void> {
+  private async pruneBindingsToVersions(em: EntityManager, organizationId: string, flowId: string, keepVersionIds: (string | null | undefined)[]): Promise<PendingEmit[]> {
     const keep = new Set<string>(keepVersionIds.filter((v): v is string => typeof v === 'string' && v.length > 0));
     const existing = await em.find(FlowSecretBinding, { where: { organizationId, flowId } });
     const staleRows = existing.filter((e) => !keep.has(e.flowVersionId));
-    if (staleRows.length === 0) return;
+    if (staleRows.length === 0) return [];
 
     const bindingKey = (r: { nodeId: string; secretRefId: string; fieldPath: string }) => `${r.nodeId}::${r.secretRefId}::${r.fieldPath}`;
     const beforeContent = new Set(existing.map(bindingKey));
@@ -1043,8 +1201,9 @@ export class FlowService {
     const afterContent = new Set(survivingRows.map(bindingKey));
 
     await em.delete(FlowSecretBinding, { organizationId, flowSecretBindingId: In(staleRows.map((e) => e.flowSecretBindingId)) });
-    // Pruning only ever removes rows — no created candidates.
-    this.emitBindingDiff(organizationId, flowId, beforeContent, afterContent, [], existing, bindingKey);
+    // Pruning only ever removes rows — no created candidates. Events RETURNED for
+    // the caller to flush after commit (F2).
+    return this.computeBindingDiffEvents(organizationId, flowId, beforeContent, afterContent, [], existing, bindingKey);
   }
 
   /** Which of `secretRefIds` are ACTIVE SecretRefs in this org. */
@@ -1083,11 +1242,14 @@ export class FlowService {
   }
 
   /**
-   * Emit the flow-level (version-blind) binding diff. `createdCandidates` /
-   * `deletedCandidates` supply the row that carries each content key, so the
+   * Compute the flow-level (version-blind) binding-diff events. `createdCandidates`
+   * / `deletedCandidates` supply the row that carries each content key, so the
    * event payload can name the version the change landed on.
+   *
+   * F2 (roulette): RETURNS the events (does not emit) so the caller flushes them
+   * after the transaction commits — a rollback must not leak a binding event.
    */
-  private emitBindingDiff(
+  private computeBindingDiffEvents(
     organizationId: string,
     flowId: string,
     beforeContent: Set<string>,
@@ -1095,19 +1257,24 @@ export class FlowService {
     createdCandidates: Array<{ flowVersionId: string; nodeId: string; secretRefId: string; fieldPath: string }>,
     deletedCandidates: Array<{ flowVersionId: string; nodeId: string; secretRefId: string; fieldPath: string }>,
     bindingKey: (r: { nodeId: string; secretRefId: string; fieldPath: string }) => string,
-  ): void {
+  ): PendingEmit[] {
+    const events: PendingEmit[] = [];
     const emitted = new Set<string>();
     for (const row of createdCandidates) {
       const key = bindingKey(row);
       if (beforeContent.has(key) || emitted.has(key)) continue;
       emitted.add(key);
-      this.events.emit('flow_secret_binding.created', {
-        organizationId,
-        flowId,
-        flowVersionId: row.flowVersionId,
-        nodeId: row.nodeId,
-        secretRefId: row.secretRefId,
-        fieldPath: row.fieldPath,
+      events.push({
+        via: 'emit',
+        name: 'flow_secret_binding.created',
+        payload: {
+          organizationId,
+          flowId,
+          flowVersionId: row.flowVersionId,
+          nodeId: row.nodeId,
+          secretRefId: row.secretRefId,
+          fieldPath: row.fieldPath,
+        },
       });
     }
 
@@ -1116,14 +1283,35 @@ export class FlowService {
       const key = bindingKey(row);
       if (afterContent.has(key) || emitted.has(key)) continue;
       emitted.add(key);
-      this.events.emit('flow_secret_binding.deleted', {
-        organizationId,
-        flowId,
-        flowVersionId: row.flowVersionId,
-        nodeId: row.nodeId,
-        secretRefId: row.secretRefId,
-        fieldPath: row.fieldPath,
+      events.push({
+        via: 'emit',
+        name: 'flow_secret_binding.deleted',
+        payload: {
+          organizationId,
+          flowId,
+          flowVersionId: row.flowVersionId,
+          nodeId: row.nodeId,
+          secretRefId: row.secretRefId,
+          fieldPath: row.fieldPath,
+        },
       });
+    }
+    return events;
+  }
+
+  /**
+   * Emit a batch of collected events (F2 — always called AFTER the surrounding
+   * `dataSource.transaction(...)` resolves). Preserves each event's original
+   * dispatch method: 2-segment domain events via `sendMessage`, 3-segment /
+   * underscore-first events via the permissive `emit`. In-order.
+   */
+  private async flushEvents(pending: PendingEmit[]): Promise<void> {
+    for (const e of pending) {
+      if (e.via === 'send') {
+        await this.events.sendMessage(e.name, e.payload);
+      } else {
+        this.events.emit(e.name, e.payload);
+      }
     }
   }
 }
@@ -1136,6 +1324,51 @@ interface BindingRow {
   nodeId: string;
   secretRefId: string;
   fieldPath: string;
+}
+
+/**
+ * F2 (roulette): an event to emit AFTER the surrounding `dataSource.transaction`
+ * commits. `via` preserves the original dispatch: `send` = strict 2-segment
+ * KFEventEmitterV2.sendMessage; `emit` = permissive 2-or-3-segment.
+ */
+interface PendingEmit {
+  via: 'send' | 'emit';
+  name: string;
+  payload: unknown;
+}
+
+/** Decoded keyset cursor for listForOrg — the last row's (updatedDate, flowId). */
+interface FlowListCursor {
+  updatedDate: Date;
+  flowId: string;
+}
+
+/**
+ * F4 (roulette): encode the keyset cursor as opaque base64 of the last row's
+ * `(updatedDate, flowId)`. `updatedDate` is serialized as an ISO string so the
+ * full timestamptz precision round-trips. No caller parses this — the format is
+ * an internal detail.
+ */
+function encodeFlowCursor(updatedDate: Date, flowId: string): string {
+  return Buffer.from(JSON.stringify({ u: updatedDate.toISOString(), id: flowId }), 'utf8').toString('base64');
+}
+
+/**
+ * Decode a listForOrg keyset cursor. Returns null for an absent OR malformed
+ * cursor — a garbage cursor restarts from the first page rather than 500ing,
+ * matching the prior offset path's lenient `NaN → 0` behavior.
+ */
+function decodeFlowCursor(cursor: string | undefined): FlowListCursor | null {
+  if (!cursor) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8')) as { u?: unknown; id?: unknown };
+    if (typeof parsed.u !== 'string' || typeof parsed.id !== 'string') return null;
+    const updatedDate = new Date(parsed.u);
+    if (Number.isNaN(updatedDate.getTime())) return null;
+    return { updatedDate, flowId: parsed.id };
+  } catch {
+    return null;
+  }
 }
 
 /** Extract unique componentId strings from a FlowGraph's nodes. */
