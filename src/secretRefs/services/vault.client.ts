@@ -615,10 +615,52 @@ export class VaultClient {
     return { clientToken: this.assertString(auth.client_token, 'tokenCreate', 'auth.client_token') };
   }
 
+  /**
+   * Coarse, SECRET-FREE classification of a transport/parse failure, used for the
+   * audit row's `errorReason` and the operational log line. Never includes a field
+   * VALUE: the `assertShape` errors already exclude values, and a raw `err.message`
+   * could in principle carry op-specific detail, so we key off the typed
+   * `vaultStatus` / `err.name` only. The audit row is the system of record; the
+   * thrown error itself still propagates to the caller unchanged.
+   */
+  private classifyTransportFailure(err: unknown): string {
+    if (err instanceof VaultOperationError) {
+      // vaultStatus 0 is the timeout sentinel (see vaultFetch); any other value is
+      // a real Vault HTTP status carried through.
+      return err.vaultStatus === 0 ? 'Vault request timed out' : `Vault ${err.vaultStatus}`;
+    }
+    if (err instanceof Error) {
+      return `Vault transport error (${err.name})`;
+    }
+    return 'Vault transport error';
+  }
+
   private async execute<T>(path: string, ctx: AccessContext, action: SecretAccessActionENUM, op: (token: string) => Promise<{ kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number }>): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const token = await this.deps.tokenProvider.getToken();
-      const result = await op(token);
+      let result: { kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number };
+      try {
+        result = await op(token);
+      } catch (err) {
+        // F2 / SVC-SEC-012: a transport-level failure throws out of `op` BEFORE any
+        // of the discriminated-union branches below record an audit row — a Vault
+        // timeout (VaultOperationError, vaultStatus 0), a raw fetch failure
+        // (ECONNREFUSED → TypeError), or an assertShape/res.json() parse throw.
+        // Left un-audited, an HTTP 500 records succeeded:false while a
+        // timeout/parse-failure vanished from the trail — inconsistent with
+        // SVC-SEC-012 ("a failed access attempt must never vanish"). Record the
+        // failure, then RE-THROW the ORIGINAL error unchanged so every caller
+        // contract holds (VaultOperationError vaultStatus===404 → NOT_CONFIGURED,
+        // the timeout's typed rejection, a raw fetch TypeError). This does NOT
+        // retry: a throw is not an auth-error, so the single-attempt /
+        // no-forceRefresh behaviour for a hung Vault is unchanged. recordAccess is
+        // awaited bare, matching the status-branch handlers below (its prod sink
+        // swallows its own errors — the "never throws" contract).
+        const errorReason = this.classifyTransportFailure(err);
+        this.logger.warn(`Vault ${action} failed at the transport/parse layer (${errorReason}) — recording failed access`);
+        await this.deps.recordAccess({ ...ctx, action, succeeded: false, errorReason, ts: new Date() });
+        throw err;
+      }
       if (result.kind === 'ok') {
         // SVC-SEC-012: await so the Phase-1 access-log write completes (or fails +
         // ERROR-logs) before the vault op returns — no fire-and-forget silent drop.
