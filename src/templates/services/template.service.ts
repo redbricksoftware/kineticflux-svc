@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Category, type ComponentManifestDTO, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, OptimisticLockVersionMismatchError, Repository, In } from 'typeorm';
+import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity.js';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -380,7 +381,8 @@ export class TemplateService {
     const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? [], this.manifestById);
     const edges = graph.edges ?? [];
 
-    const categories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : template.categories;
+    const prevCategories = template.categories;
+    const nextCategories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : prevCategories;
 
     template.name = dto.name;
     template.description = dto.description ?? null;
@@ -391,36 +393,29 @@ export class TemplateService {
     template.nodes = nodes;
     template.edges = edges;
     template.updatedBy = caller.userId;
-    template.categories = categories;
 
-    let saved: Template;
-    try {
-      saved = await this.dataSource.transaction(async (em) => em.save(Template, template));
-    } catch (err) {
-      await this._handleSaveError(err, templateId, dto.lockVersion);
-      throw err; // unreachable (_handleSaveError returns never), kept for control-flow + preserves cause
-    }
+    await this._commitVersionedUpdate(template, dto.lockVersion, prevCategories, nextCategories, dto.categoryIds !== undefined);
 
     await this.events.sendMessage(TEMPLATE_UPDATED, {
-      templateId: saved.templateId,
-      scope: saved.scope,
-      organizationId: saved.organizationId,
-      name: saved.name,
+      templateId: template.templateId,
+      scope: template.scope,
+      organizationId: template.organizationId,
+      name: template.name,
       actorUserId: caller.userId,
       mode: 'sourced',
     });
 
-    if (saved.scope === TemplateScopeENUM.PLATFORM) {
+    if (template.scope === TemplateScopeENUM.PLATFORM) {
       await this.events.sendMessage(TEMPLATE_PLATFORM_INGESTED_FROM_ORG, {
-        templateId: saved.templateId,
-        targetTemplateId: saved.templateId,
+        templateId: template.templateId,
+        targetTemplateId: template.templateId,
         sourceFlowId: dto.sourceFlowId,
         sourceOrganizationId: flow.organizationId,
         actorUserId: caller.userId,
       });
     }
 
-    return this._reload(saved.templateId);
+    return this._reload(template.templateId);
   }
 
   private async updateInline(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
@@ -430,7 +425,8 @@ export class TemplateService {
     const nodes = applyBlanking(dto.graph!.nodes ?? [], dto.blankedFields ?? [], this.manifestById);
     const edges = dto.graph!.edges ?? [];
 
-    const categories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : template.categories;
+    const prevCategories = template.categories;
+    const nextCategories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : prevCategories;
 
     template.name = dto.name;
     template.description = dto.description ?? null;
@@ -441,26 +437,89 @@ export class TemplateService {
     template.nodes = nodes;
     template.edges = edges;
     template.updatedBy = caller.userId;
-    template.categories = categories;
 
-    let saved: Template;
-    try {
-      saved = await this.dataSource.transaction(async (em) => em.save(Template, template));
-    } catch (err) {
-      await this._handleSaveError(err, templateId, dto.lockVersion);
-      throw err; // unreachable (_handleSaveError returns never), kept for control-flow + preserves cause
-    }
+    await this._commitVersionedUpdate(template, dto.lockVersion, prevCategories, nextCategories, dto.categoryIds !== undefined);
 
     await this.events.sendMessage(TEMPLATE_UPDATED, {
-      templateId: saved.templateId,
-      scope: saved.scope,
-      organizationId: saved.organizationId,
-      name: saved.name,
+      templateId: template.templateId,
+      scope: template.scope,
+      organizationId: template.organizationId,
+      name: template.name,
       actorUserId: caller.userId,
       mode: 'inline',
     });
 
-    return this._reload(saved.templateId);
+    return this._reload(template.templateId);
+  }
+
+  /**
+   * Commit a full-replace template update under a DB-enforced optimistic lock.
+   *
+   * F2 (roulette): `em.save()` predicates its UPDATE on the primary key ONLY —
+   * TypeORM 1.1.0 increments the @VersionColumn in the SET clause but never adds
+   * it to the WHERE — so two authorized editors that each pass the pre-transaction
+   * `_assertLockVersion` before either commits would silently last-write-win, and
+   * the `OptimisticLockVersionMismatchError` branch in `_handleSaveError` was
+   * unreachable via `em.save`. This uses a version-predicated conditional UPDATE
+   * instead: the DB rejects a write whose claimed `lockVersion` no longer matches
+   * (`affected === 0`), surfaced as the same TEMPLATE_STALE 409 via
+   * `_handleSaveError` (which also covers a concurrent hard-delete → 404). The
+   * pre-transaction `_assertLockVersion` stays as a fast-reject for an already-
+   * stale submit; this closes the genuine interleave the pre-check cannot see.
+   */
+  private async _commitVersionedUpdate(template: Template, claimedLockVersion: number, prevCategories: Category[], nextCategories: Category[], categoriesChanged: boolean): Promise<void> {
+    try {
+      await this.dataSource.transaction(async (em) => {
+        const result = await em
+          .createQueryBuilder()
+          .update(Template)
+          .set({
+            name: template.name,
+            description: template.description,
+            icon: template.icon,
+            gradient: template.gradient,
+            aiSummary: template.aiSummary,
+            aiUsageNotes: template.aiUsageNotes,
+            // jsonb columns: cast past TypeORM's QueryDeepPartialEntity recursion,
+            // which chokes on the FlowNode/FlowEdge union. The stored value is the
+            // plain graph object; scalar fields above stay type-checked.
+            nodes: template.nodes as unknown as QueryDeepPartialEntity<Template>['nodes'],
+            edges: template.edges as unknown as QueryDeepPartialEntity<Template>['edges'],
+            updatedBy: template.updatedBy,
+            // lockVersion + 1 and updatedAt = CURRENT_TIMESTAMP are appended
+            // automatically by TypeORM's UpdateQueryBuilder for the
+            // @VersionColumn / @UpdateDateColumn.
+          })
+          .where('"templateId" = :templateId AND "lockVersion" = :claimed', {
+            templateId: template.templateId,
+            claimed: claimedLockVersion,
+          })
+          .execute();
+
+        if (result.affected === 0) {
+          // The row version advanced (genuine interleave) or the row was
+          // concurrently hard-deleted. Route through _handleSaveError for the
+          // TEMPLATE_STALE 409 (or 404 if it is truly gone).
+          throw new OptimisticLockVersionMismatchError(Template.name, claimedLockVersion, claimedLockVersion + 1);
+        }
+
+        // A version-predicated UPDATE does not maintain the ManyToMany join
+        // table, so sync `template_categories` explicitly (delta only) inside the
+        // same transaction when the caller supplied a new category set.
+        if (categoriesChanged) {
+          const prevIds = new Set(prevCategories.map((c) => c.categoryId));
+          const nextIds = new Set(nextCategories.map((c) => c.categoryId));
+          const toAdd = nextCategories.filter((c) => !prevIds.has(c.categoryId));
+          const toRemove = prevCategories.filter((c) => !nextIds.has(c.categoryId));
+          if (toAdd.length > 0 || toRemove.length > 0) {
+            await em.createQueryBuilder().relation(Template, 'categories').of(template.templateId).addAndRemove(toAdd, toRemove);
+          }
+        }
+      });
+    } catch (err) {
+      await this._handleSaveError(err, template.templateId, claimedLockVersion);
+      throw err; // unreachable (_handleSaveError returns never), kept for control-flow + preserves cause
+    }
   }
 
   private _assertLockVersion(template: Template, claimed: number): void {
@@ -695,11 +754,18 @@ export class TemplateService {
   }
 
   /**
-   * Re-load a template from the read replica with categories eager-loaded.
-   * Used to return a fresh row after mutations.
+   * Re-load a template with categories eager-loaded, to return a fresh row after
+   * a mutation.
+   *
+   * F3 (roulette): reads from the WRITER (`templateWrite`), NOT the read replica.
+   * This is a deliberate, documented exception to the read-replica-for-queries
+   * convention: the confirmation returned by a mutation must be read-your-writes
+   * consistent. Reading the replica here can echo the pre-mutation row under
+   * replication lag (an archive/unarchive returning the prior status, an update
+   * returning the old name). List/get (non-mutation reads) stay on the replica.
    */
   private async _reload(templateId: string): Promise<Template> {
-    const t = await this.templateRead.findOne({
+    const t = await this.templateWrite.findOne({
       where: { templateId },
       relations: { categories: true },
     });
@@ -722,13 +788,23 @@ export class TemplateService {
    */
   private async _handleSaveError(err: unknown, templateId: string, claimedLockVersion: number): Promise<never> {
     if (err instanceof OptimisticLockVersionMismatchError) {
-      const fresh = await this.templateRead.findOne({ where: { templateId } });
+      // F3 (roulette): read the conflict body from the WRITER, not the replica,
+      // so `currentLockVersion` reflects the row the failed write actually raced
+      // against (a replica read here could report a stale version in the 409).
+      const fresh = await this.templateWrite.findOne({ where: { templateId } });
+      // F4 (roulette): a version-predicated UPDATE affecting 0 rows can mean the
+      // row advanced past our version OR that it was concurrently hard-deleted
+      // (or is not yet visible). If it is genuinely gone, `fresh` is null —
+      // surface a clean 404 rather than dereferencing null into a 500.
+      if (!fresh) {
+        throw new NotFoundException(`Template ${templateId} not found`);
+      }
       throw new ConflictException({
         code: 'TEMPLATE_STALE',
-        currentLockVersion: fresh!.lockVersion,
+        currentLockVersion: fresh.lockVersion,
         yourLockVersion: claimedLockVersion,
-        latestUpdatedAt: fresh!.updatedAt?.toISOString() ?? new Date(0).toISOString(),
-        lastUpdatedByUserId: fresh!.updatedBy,
+        latestUpdatedAt: fresh.updatedAt?.toISOString() ?? new Date(0).toISOString(),
+        lastUpdatedByUserId: fresh.updatedBy,
       });
     }
     rethrowIfNameCollision(err);

@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Relation, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Relation, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
 import {
   Category,
@@ -184,6 +184,53 @@ function makeFlowQb(flow: Flow | null) {
   return qb;
 }
 
+// Fake EntityManager for `dataSource.transaction(cb)`. The update path now uses a
+// version-predicated `em.createQueryBuilder().update().set().where().execute()`
+// (F2 — DB-enforced optimistic lock) plus an optional
+// `.relation('categories').of(id).addAndRemove(add, remove)` join-table sync. A
+// single chainable object backs both `.update()` and `.relation()`; `save`/
+// `create`/`find`/`delete` remain for the create()/delete() paths.
+interface FakeTxEm {
+  em: {
+    createQueryBuilder: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+    find: jest.Mock;
+    delete: jest.Mock;
+  };
+  captured: { setValues?: Record<string, unknown>; addAndRemove?: unknown[]; whereParams?: unknown };
+}
+function makeTxEm(opts: { affected?: number; executeError?: unknown } = {}): FakeTxEm {
+  const captured: FakeTxEm['captured'] = {};
+  const qb: Record<string, jest.Mock> = {
+    update: jest.fn(),
+    set: jest.fn().mockImplementation((v: Record<string, unknown>) => {
+      captured.setValues = v;
+      return qb;
+    }),
+    where: jest.fn().mockImplementation((_sql: unknown, params: unknown) => {
+      captured.whereParams = params;
+      return qb;
+    }),
+    execute: jest.fn().mockImplementation(() => (opts.executeError ? Promise.reject(opts.executeError) : Promise.resolve({ affected: opts.affected ?? 1, raw: {} }))),
+    relation: jest.fn(),
+    of: jest.fn(),
+    addAndRemove: jest.fn().mockImplementation((...args: unknown[]) => {
+      captured.addAndRemove = args;
+      return Promise.resolve(undefined);
+    }),
+  };
+  for (const key of ['update', 'relation', 'of']) qb[key].mockReturnValue(qb);
+  const em = {
+    createQueryBuilder: jest.fn().mockReturnValue(qb),
+    create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => data),
+    save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => Promise.resolve(entity)),
+    find: jest.fn().mockResolvedValue([]),
+    delete: jest.fn().mockResolvedValue({ affected: 1, raw: {} }),
+  };
+  return { em, captured };
+}
+
 // ─── Test suite ───────────────────────────────────────────────────────────────
 
 // Repo/collaborator mocks are plain jest.Mock bags (one Mock per stubbed
@@ -257,16 +304,10 @@ describe('TemplateService', () => {
 
     // Simple transaction mock that runs the callback with a fake EntityManager.
     // Tests that need custom em behaviour override with mockImplementationOnce.
+    // The fake em backs both the update path's version-predicated QueryBuilder
+    // (F2) and the create()/delete() save/find/delete paths.
     dataSource = {
-      transaction: jest.fn().mockImplementation((cb: (em: unknown) => Promise<unknown>) => {
-        const fakeEm = {
-          create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => data),
-          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => Promise.resolve(entity)),
-          find: jest.fn().mockResolvedValue([]),
-          delete: jest.fn().mockResolvedValue({ affected: 1, raw: {} }),
-        };
-        return cb(fakeEm);
-      }),
+      transaction: jest.fn().mockImplementation((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm().em)),
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -518,8 +559,8 @@ describe('TemplateService', () => {
       // Seed the FlowVersion read so _loadPublishedGraph resolves correctly.
       seedFlowVersion();
       categoryRead.findBy.mockResolvedValue([]);
-      // _reload
-      templateRead.findOne.mockResolvedValue(makeTemplate({ templateId: TPL_ID }));
+      // _reload now reads from the writer (F3, read-your-writes)
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ templateId: TPL_ID }));
     });
 
     it('emits template.created with correct payload', async () => {
@@ -698,7 +739,7 @@ describe('TemplateService', () => {
       // Seed the FlowVersion read so _loadPublishedGraph resolves correctly.
       flowVersionRead.findOne.mockResolvedValue(makeFlowVersion());
       categoryRead.findBy.mockResolvedValue([]);
-      templateRead.findOne.mockResolvedValue(makeTemplate());
+      // _reload reads from the writer (F3); the load mock above serves it too.
       // update() goes through dataSource.transaction — default mock suffices
     });
 
@@ -717,41 +758,30 @@ describe('TemplateService', () => {
       await expect(service.update(TPL_ID, makeUpdateDTO(), caller)).rejects.toBeInstanceOf(ForbiddenException);
     });
 
-    it('replaces categories when categoryIds provided', async () => {
+    it('replaces categories when categoryIds provided (join-table delta synced in-tx)', async () => {
       const caller = makePlatformAdminCaller();
       const cat = makeCategory();
       categoryRead.findBy.mockResolvedValue([cat]);
+      // Load returns a template with NO existing categories, so the new cat is a
+      // pure add (F2: em.update does not cascade the ManyToMany join table, so the
+      // service syncs the delta via .relation().of().addAndRemove()).
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM, categories: [] }));
 
-      let savedEntity: Partial<Template> | undefined;
-      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
-        const fakeEm = {
-          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => {
-            savedEntity = entity as Template;
-            return Promise.resolve(entity);
-          }),
-        };
-        return cb(fakeEm);
-      });
+      const tx = makeTxEm();
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
       await service.update(TPL_ID, makeUpdateDTO({ categoryIds: [CAT_ID] }), caller);
-      expect(savedEntity?.categories).toEqual([cat]);
+      // addAndRemove(toAdd, toRemove): the new category added, nothing removed.
+      expect(tx.captured.addAndRemove).toEqual([[cat], []]);
     });
 
-    it('updates updatedBy to caller.userId', async () => {
+    it('updates updatedBy to caller.userId (in the version-predicated UPDATE set)', async () => {
       const caller = makePlatformAdminCaller();
-      let savedEntity: Partial<Template> | undefined;
-      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
-        const fakeEm = {
-          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => {
-            savedEntity = entity as Template;
-            return Promise.resolve(entity);
-          }),
-        };
-        return cb(fakeEm);
-      });
+      const tx = makeTxEm();
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
       await service.update(TPL_ID, makeUpdateDTO(), caller);
-      expect(savedEntity?.updatedBy).toBe(USER_ID);
+      expect(tx.captured.setValues?.updatedBy).toBe(USER_ID);
     });
 
     it('name collision in update → ConflictException', async () => {
@@ -759,31 +789,23 @@ describe('TemplateService', () => {
       const err = Object.assign(new QueryFailedError('', [], new Error()), {
         message: `duplicate key value violates unique constraint "uq_template_name_per_scope"`,
       });
-      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
-        const fakeEm = {
-          save: jest.fn().mockRejectedValue(err),
-        };
-        return cb(fakeEm);
-      });
+      // The unique-name violation now surfaces from the UPDATE .execute().
+      const tx = makeTxEm({ executeError: err });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
       await expect(service.update(TPL_ID, makeUpdateDTO(), caller)).rejects.toBeInstanceOf(ConflictException);
     });
 
-    it('wraps save in a transaction (em.save called, not templateWrite.save)', async () => {
+    it('wraps the write in a transaction via a version-predicated UPDATE (not templateWrite.save)', async () => {
       const caller = makePlatformAdminCaller();
-      let emSaveCalled = false;
-      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
-        const fakeEm = {
-          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => {
-            emSaveCalled = true;
-            return Promise.resolve(entity);
-          }),
-        };
-        return cb(fakeEm);
-      });
+      const tx = makeTxEm();
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
       await service.update(TPL_ID, makeUpdateDTO(), caller);
-      expect(emSaveCalled).toBe(true);
+      // F2: the write is a version-predicated conditional UPDATE (WHERE carries
+      // the claimed lockVersion), not an em.save / templateWrite.save.
+      expect(tx.em.createQueryBuilder).toHaveBeenCalled();
+      expect(tx.captured.whereParams).toEqual({ templateId: TPL_ID, claimed: 1 });
       expect(templateWrite.save).not.toHaveBeenCalled();
     });
   });
@@ -1157,21 +1179,12 @@ describe('TemplateService', () => {
         edges: [],
       };
 
-      // The transaction em.save needs to return a template with incremented lockVersion
-      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
-        const fakeEm = {
-          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) =>
-            Promise.resolve({
-              ...(entity as Template),
-              lockVersion: 2,
-            }),
-          ),
-        };
-        return cb(fakeEm);
-      });
+      // F2: the write is a version-predicated UPDATE (affected 1 on success).
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ affected: 1 }).em));
 
-      // _reload returns template with lockVersion 2 and new nodes
-      templateRead.findOne.mockResolvedValue({
+      // _reload reads from the writer (F3); it returns lockVersion 2 + new nodes.
+      // (the load already consumed the first templateWrite.findOne above)
+      templateWrite.findOne.mockResolvedValueOnce(template).mockResolvedValue({
         ...template,
         name: 'edited',
         nodes: newGraph.nodes,
@@ -1204,19 +1217,10 @@ describe('TemplateService', () => {
     // F1: updateInline must persist aiSummary/aiUsageNotes from the DTO too.
     it('persists aiSummary/aiUsageNotes from the DTO (null when absent)', async () => {
       const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 1, aiSummary: 'old', aiUsageNotes: 'old notes' });
-      templateWrite.findOne.mockResolvedValue(template);
+      templateWrite.findOne.mockResolvedValueOnce(template).mockResolvedValue({ ...template, lockVersion: 2 });
 
-      let savedEntity: Partial<Template> | undefined;
-      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
-        const fakeEm = {
-          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) => {
-            savedEntity = entity as Template;
-            return Promise.resolve({ ...(entity as Template), lockVersion: 2 });
-          }),
-        };
-        return cb(fakeEm);
-      });
-      templateRead.findOne.mockResolvedValue({ ...template, lockVersion: 2 });
+      const tx = makeTxEm({ affected: 1 });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
       await service.update(
         TPL_ID,
@@ -1224,10 +1228,11 @@ describe('TemplateService', () => {
         makePlatformAdminCaller(),
       );
 
-      expect(savedEntity?.aiSummary).toBe('fresh summary');
+      // The version-predicated UPDATE's SET carries the new metadata.
+      expect(tx.captured.setValues?.aiSummary).toBe('fresh summary');
       // aiUsageNotes absent from the DTO → cleared to null (UpdateTemplateDTO is a
       // full replace, matching how description/icon/gradient behave here).
-      expect(savedEntity?.aiUsageNotes).toBeNull();
+      expect(tx.captured.setValues?.aiUsageNotes).toBeNull();
     });
   });
 
@@ -1236,21 +1241,11 @@ describe('TemplateService', () => {
   describe('updateInline() — concurrency', () => {
     it('throws 409 with code TEMPLATE_STALE when lockVersion is stale', async () => {
       const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 1 });
-      templateWrite.findOne.mockResolvedValue(template);
+      // Load (v1), then reload (v2) — both from the writer (F3).
+      templateWrite.findOne.mockResolvedValueOnce(template).mockResolvedValueOnce({ ...template, lockVersion: 2 });
 
-      // First update succeeds (lockVersion 1 → 2)
-      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
-        const fakeEm = {
-          save: jest.fn().mockImplementation((_cls: unknown, entity: unknown) =>
-            Promise.resolve({
-              ...(entity as Template),
-              lockVersion: 2,
-            }),
-          ),
-        };
-        return cb(fakeEm);
-      });
-      templateRead.findOne.mockResolvedValueOnce({ ...template, lockVersion: 2 });
+      // First update succeeds (version-predicated UPDATE affects 1 row, v1 → v2)
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ affected: 1 }).em));
 
       await service.update(
         TPL_ID,
@@ -1285,17 +1280,21 @@ describe('TemplateService', () => {
     });
   });
 
-  describe('updateInline() — OptimisticLockVersionMismatchError defense-in-depth', () => {
-    it('updateInline rethrows OptimisticLockVersionMismatchError as TEMPLATE_STALE 409', async () => {
+  // F2 (roulette): a genuine interleave — two editors both passed the
+  // pre-transaction _assertLockVersion at version N; the first commits (bumping
+  // to N+1), so the second's version-predicated UPDATE affects 0 rows and the DB
+  // (not the advisory pre-check) rejects it as TEMPLATE_STALE. Modelled here by
+  // driving execute() → { affected: 0 }; proven against real Postgres in
+  // template.service.optimistic-lock.int-spec.ts.
+  describe('updateInline() — DB-enforced optimistic lock (F2)', () => {
+    it('affected === 0 → TEMPLATE_STALE 409 (not last-write-win)', async () => {
       const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 3 });
-      templateWrite.findOne.mockResolvedValue(template);
-
-      // _assertLockVersion passes (lockVersions match), but the DB save races and throws
-      dataSource.transaction.mockImplementationOnce(() => Promise.reject(new OptimisticLockVersionMismatchError('Template', 3, 4)));
-
-      // _reload via templateRead.findOne returns fresh template for currentLockVersion
+      // Load (v3) → pre-check passes; _handleSaveError reloads fresh (v4) from the
+      // writer (F3) for the conflict body.
       const freshTemplate = makeTemplate({ lockVersion: 4, updatedBy: 'other-user' });
-      templateRead.findOne.mockResolvedValueOnce(freshTemplate);
+      templateWrite.findOne.mockResolvedValueOnce(template).mockResolvedValue(freshTemplate);
+
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ affected: 0 }).em));
 
       await expect(
         service.update(
@@ -1315,22 +1314,18 @@ describe('TemplateService', () => {
     });
   });
 
-  describe('updateFromSource() — OptimisticLockVersionMismatchError defense-in-depth', () => {
-    it('updateFromSource rethrows OptimisticLockVersionMismatchError as TEMPLATE_STALE 409', async () => {
+  describe('updateFromSource() — DB-enforced optimistic lock (F2)', () => {
+    it('affected === 0 → TEMPLATE_STALE 409 (not last-write-win)', async () => {
       const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 3 });
-      templateWrite.findOne.mockResolvedValue(template);
+      const freshTemplate = makeTemplate({ lockVersion: 4, updatedBy: 'other-user' });
+      templateWrite.findOne.mockResolvedValueOnce(template).mockResolvedValue(freshTemplate);
 
       // PLATFORM-scoped template: cross-org QB path for _loadSourceFlow
       flowRead.createQueryBuilder.mockReturnValue(makeFlowQb(makeFlow()));
       flowVersionRead.findOne.mockResolvedValue(makeFlowVersion());
       categoryRead.findBy.mockResolvedValue([]);
 
-      // _assertLockVersion passes (lockVersions match), but the DB save races and throws
-      dataSource.transaction.mockImplementationOnce(() => Promise.reject(new OptimisticLockVersionMismatchError('Template', 3, 4)));
-
-      // _handleSaveError fetches fresh template for currentLockVersion
-      const freshTemplate = makeTemplate({ lockVersion: 4, updatedBy: 'other-user' });
-      templateRead.findOne.mockResolvedValueOnce(freshTemplate);
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ affected: 0 }).em));
 
       await expect(
         service.update(
@@ -1347,6 +1342,44 @@ describe('TemplateService', () => {
         response: { code: 'TEMPLATE_STALE' },
         status: 409,
       });
+    });
+  });
+
+  // F3 (roulette): a mutation's confirmation is read from the writer, so it is
+  // read-your-writes consistent even when the read replica would lag.
+  describe('_reload reads from the writer (F3)', () => {
+    it('update confirmation reflects the just-written row (writer), never the stale replica', async () => {
+      const loaded = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, name: 'old name', lockVersion: 1 });
+      const writerFresh = makeTemplate({ name: 'new name', lockVersion: 2 });
+      // Load (v1) then reload (v2 with the new name) from the writer.
+      templateWrite.findOne.mockResolvedValueOnce(loaded).mockResolvedValue(writerFresh);
+      // Replica still shows the pre-mutation row — must NOT be used for the reload.
+      templateRead.findOne.mockResolvedValue(makeTemplate({ name: 'old name', lockVersion: 1 }));
+
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ affected: 1 }).em));
+
+      const result = await service.update(TPL_ID, { name: 'new name', graph: { nodes: [], edges: [] }, blankedFields: [], lockVersion: 1 }, makePlatformAdminCaller());
+
+      expect(result.name).toBe('new name');
+      expect(result.lockVersion).toBe(2);
+    });
+  });
+
+  // F4 (roulette): if the version-predicated UPDATE affected 0 rows because the
+  // row was concurrently hard-deleted, _handleSaveError's fresh lookup returns
+  // null — it must surface a clean 404, not dereference null into a 500.
+  describe('_handleSaveError null-guard (F4)', () => {
+    it('affected === 0 + row gone (fresh === null) → 404, not a 500 TypeError', async () => {
+      const template = makeTemplate({ scope: TemplateScopeENUM.PLATFORM, lockVersion: 3 });
+      // Load (v3) succeeds; the _handleSaveError writer re-read returns null (the
+      // row was hard-deleted between load and commit).
+      templateWrite.findOne.mockResolvedValueOnce(template).mockResolvedValue(null);
+
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ affected: 0 }).em));
+
+      await expect(
+        service.update(TPL_ID, { name: 'race', graph: { nodes: [], edges: [] }, blankedFields: [], lockVersion: 3 }, makePlatformAdminCaller()),
+      ).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 
