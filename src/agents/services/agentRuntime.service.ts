@@ -355,7 +355,36 @@ export class AgentRuntimeService {
   // ---------------------------------------------------------------------------
 
   async heartbeat(flowRunId: string, agentCtx: AgentContext): Promise<void> {
-    const flowRun = await this.flowRunsRead.findOne({
+    // F4 (SVC-BUG-001 CAS discipline): bump heartbeatAt with a compare-and-swap
+    // on the WRITER guarded by `status = RUNNING`, and derive the liveness
+    // decision from the write's affected-count — NOT from a prior read-replica
+    // status gate. The old code read status from the lagging replica, so it
+    // could (a) 410 a genuinely-RUNNING run whose claim the replica had not yet
+    // caught up to, and (b) bump heartbeatAt on a run already terminal on the
+    // primary. Ownership scope (org + this agent) stays in the WHERE — never
+    // trusted from the request body. Same CAS discipline as claimStart, on the
+    // writer repo.
+    const result = await this.flowRuns
+      .createQueryBuilder()
+      .update(FlowRun)
+      .set({ heartbeatAt: () => 'now()' })
+      .where('"flowRunId" = :flowRunId AND "organizationId" = :orgId AND "executionTargetAgentId" = :agentId AND status = :running', {
+        flowRunId,
+        orgId: agentCtx.organizationId,
+        agentId: agentCtx.agentId,
+        running: RunStatusENUM.RUNNING,
+      })
+      .execute();
+
+    if (result.affected && result.affected > 0) {
+      return;
+    }
+
+    // The CAS matched nothing: the run is not this agent's RUNNING run. Read on
+    // the WRITER (never the lagging replica, so a run that just went terminal on
+    // the primary cannot be misclassified) only to pick the right error —
+    // "not found / not this agent's" (404) vs "found but no longer RUNNING" (410).
+    const flowRun = await this.flowRuns.findOne({
       where: {
         flowRunId,
         executionTargetAgentId: agentCtx.agentId,
@@ -366,16 +395,10 @@ export class AgentRuntimeService {
         status: true,
       },
     });
-
     if (!flowRun) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
-
-    if (flowRun.status !== RunStatusENUM.RUNNING) {
-      throw new GoneException(`FlowRun ${flowRunId} is no longer RUNNING (status: ${flowRun.status})`);
-    }
-
-    await this.flowRuns.update({ flowRunId, organizationId: agentCtx.organizationId }, { heartbeatAt: new Date() });
+    throw new GoneException(`FlowRun ${flowRunId} is no longer RUNNING (status: ${flowRun.status})`);
   }
 
   // ---------------------------------------------------------------------------

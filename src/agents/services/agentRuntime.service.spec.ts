@@ -88,7 +88,7 @@ const makeFlowVersion = (): FlowVersion =>
 
 describe('AgentRuntimeService', () => {
   let svc: AgentRuntimeService;
-  let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock<Promise<{ affected: number }>, [unknown, unknown]> }>;
+  let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock<Promise<{ affected: number }>, [unknown, unknown]>; createQueryBuilder: jest.Mock }>;
   let flowRunsRead: jest.Mocked<{ findOne: jest.Mock<Promise<FlowRun | null>, [unknown]> }>;
   let flowsRead: jest.Mocked<{ findOne: jest.Mock<Promise<Flow | null>, [unknown]> }>;
   let dsManager: jest.Mocked<{ findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
@@ -116,7 +116,12 @@ describe('AgentRuntimeService', () => {
       execute: jest.fn().mockResolvedValue({ affected: 1 }),
     };
 
-    flowRunsWrite = { findOne: jest.fn(), update: jest.fn<Promise<{ affected: number }>, [unknown, unknown]>().mockResolvedValue({ affected: 1 }) };
+    flowRunsWrite = {
+      findOne: jest.fn(),
+      update: jest.fn<Promise<{ affected: number }>, [unknown, unknown]>().mockResolvedValue({ affected: 1 }),
+      // The heartbeat CAS (F4) runs through the write repo's own query builder.
+      createQueryBuilder: jest.fn().mockReturnValue(qbMock),
+    };
     flowRunsRead = { findOne: jest.fn<Promise<FlowRun | null>, [unknown]>() };
     flowsRead = { findOne: jest.fn<Promise<Flow | null>, [unknown]>() };
     dsManager = {
@@ -361,22 +366,51 @@ describe('AgentRuntimeService', () => {
   // -------------------------------------------------------------------------
 
   describe('heartbeat', () => {
-    it('succeeds on RUNNING run', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+    it('bumps heartbeatAt via a writer compare-and-swap on status=RUNNING (affected>0 → success)', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 1 });
 
       await expect(svc.heartbeat('run-1', agentCtx)).resolves.toBeUndefined();
 
-      const [criteria, patch] = flowRunsWrite.update.mock.calls[0] as [unknown, { heartbeatAt?: unknown }];
-      expect(criteria).toEqual({ flowRunId: 'run-1', organizationId: 'org-1' });
-      expect(patch.heartbeatAt).toBeInstanceOf(Date);
+      // F4: writer CAS (repo query builder), NOT a plain repo .update() and NOT
+      // a prior replica read. The heartbeatAt value is the DB clock (() => now()),
+      // matching claimStart.
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      const setPatch = qbMock.set.mock.calls[0][0] as { heartbeatAt?: unknown };
+      expect(typeof setPatch.heartbeatAt).toBe('function');
+      const [whereSql, params] = qbMock.where.mock.calls[0] as [string, { flowRunId: string; orgId: string; agentId: string; running: string }];
+      expect(whereSql).toContain('status = :running');
+      expect(whereSql).toContain('"executionTargetAgentId" = :agentId');
+      expect(params).toMatchObject({ flowRunId: 'run-1', orgId: 'org-1', agentId: 'agent-1', running: RunStatusENUM.RUNNING });
     });
 
-    it('queries the read replica for the run', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+    it('F4: does NOT consult the read replica for the liveness gate (so replica lag cannot 410 a genuinely-RUNNING run)', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 1 });
 
       await svc.heartbeat('run-1', agentCtx);
 
-      expect(flowRunsRead.findOne).toHaveBeenCalledWith(
+      // The whole point of F4: the decision is the writer CAS affected-count, so
+      // the lagging read replica is never read for the gate. If it were, a run
+      // the replica hadn't caught up to the claim on would 410.
+      expect(flowRunsRead.findOne).not.toHaveBeenCalled();
+    });
+
+    it('F4: throws 410 GoneException (no heartbeat bump) when the CAS affects 0 rows and the run is terminal on the writer', async () => {
+      // The run went terminal on the PRIMARY; the CAS on status=RUNNING matches
+      // nothing (affected 0), so heartbeatAt is never bumped. The disambiguating
+      // read finds the terminal row → 410.
+      qbMock.execute.mockResolvedValue({ affected: 0 });
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.SUCCEEDED }));
+
+      await expect(svc.heartbeat('run-1', agentCtx)).rejects.toBeInstanceOf(GoneException);
+    });
+
+    it('F4: the disambiguating read is on the WRITER (never the lagging replica) and scoped to org + this agent', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 0 });
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.TIMED_OUT }));
+
+      await expect(svc.heartbeat('run-1', agentCtx)).rejects.toBeInstanceOf(GoneException);
+
+      expect(flowRunsWrite.findOne).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {
             flowRunId: 'run-1',
@@ -385,16 +419,12 @@ describe('AgentRuntimeService', () => {
           },
         }),
       );
+      expect(flowRunsRead.findOne).not.toHaveBeenCalled();
     });
 
-    it('throws 410 GoneException on non-RUNNING run', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.SUCCEEDED }));
-
-      await expect(svc.heartbeat('run-1', agentCtx)).rejects.toBeInstanceOf(GoneException);
-    });
-
-    it('throws NotFoundException when run not found', async () => {
-      flowRunsRead.findOne.mockResolvedValue(null);
+    it('throws NotFoundException when the CAS affects 0 rows and no owned run exists', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 0 });
+      flowRunsWrite.findOne.mockResolvedValue(null);
 
       await expect(svc.heartbeat('run-1', agentCtx)).rejects.toBeInstanceOf(NotFoundException);
     });
@@ -577,6 +607,66 @@ describe('AgentRuntimeService', () => {
       flowRunsRead.findOne.mockResolvedValue(null);
 
       await expect(svc.applyTerminal('run-1', agentCtx, successDto)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    // -----------------------------------------------------------------------
+    // F2 (svc-01-F7): terminal result/error payloads are normalized with the
+    // same depth/key-count/byte caps as batchLog meta, so an agent cannot bloat
+    // the FlowRun.result/error jsonb. These caps had ZERO coverage before this;
+    // a regression weakening them would otherwise ship green. The persisted
+    // value is whatever the terminal-write .set() receives.
+    // MAX_RESULT_DEPTH=10, MAX_RESULT_KEYS=200, MAX_RESULT_BYTES=64KB.
+    // -----------------------------------------------------------------------
+    const terminalSetPatch = () => qbMock.set.mock.calls[0][0] as { result?: unknown; error?: unknown };
+
+    it('F2: replaces an oversized terminal result (>64KB) with the _truncated sentinel', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      const huge = { blob: 'x'.repeat(70 * 1024) }; // JSON well over 64KB; 1 key, depth 1
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: huge });
+
+      expect(terminalSetPatch().result).toEqual({ _truncated: true, _reason: 'too_large', _originalBytes: expect.any(Number) });
+      // Truncation must NOT block completion — the terminal write + event still fire.
+      expect(events.emit).toHaveBeenCalledWith('run.completed', expect.objectContaining({ status: RunStatusENUM.SUCCEEDED }));
+    });
+
+    it('F2: replaces a too-deep terminal result (>10 levels) with the _truncated sentinel', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      // 12 levels of nesting — exceeds MAX_RESULT_DEPTH (10)
+      let deep: Record<string, unknown> = { v: 'leaf' };
+      for (let i = 0; i < 12; i++) deep = { nest: deep };
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: deep });
+
+      expect(terminalSetPatch().result).toMatchObject({ _truncated: true, _reason: 'too_deep' });
+    });
+
+    it('F2: replaces a too-wide terminal result (>200 keys) with the _truncated sentinel', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      const wide = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`k${i}`, i]));
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: wide });
+
+      expect(terminalSetPatch().result).toMatchObject({ _truncated: true, _reason: 'too_many_keys' });
+    });
+
+    it('F2: replaces an oversized terminal ERROR payload with the _truncated sentinel (retries exhausted → terminal FAILED)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      const hugeError = { type: 'Error', message: 'x'.repeat(70 * 1024) } as unknown as RunTerminalDto['error'];
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.FAILED, error: hugeError });
+
+      expect(terminalSetPatch().error).toMatchObject({ _truncated: true, _reason: 'too_large' });
+      expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ status: RunStatusENUM.FAILED }));
+    });
+
+    it('F2: passes a well-formed small terminal error through unchanged (negative control)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      const error = { type: 'ComponentError', message: 'boom', stack: 'at x (file.ts:1)' } as unknown as RunTerminalDto['error'];
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.FAILED, error });
+
+      expect(terminalSetPatch().error).toEqual(error);
     });
 
     it('rejects CANCELLED — agents may not self-report cancellation (server-initiated only)', async () => {
