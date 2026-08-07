@@ -168,6 +168,9 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
   };
   const events = { sendMessage: jest.fn() };
   const mockDataSource = { transaction: jest.fn(), query: jest.fn() };
+  // Hoisted so the artifact-destination skip test can drive validateForEnqueue
+  // to return errors (roulette F1 poller gate).
+  const artifactValidationMock = { validateForSave: jest.fn(), validateForEnqueue: jest.fn() };
 
   // Stub read repos (not used by resolveScheduledKickoffInput, but NestJS DI needs them)
   const stubRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
@@ -177,6 +180,10 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
     budgetGateMock.assertCreditsAvailable.mockReset();
     budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
+    artifactValidationMock.validateForSave.mockReset();
+    artifactValidationMock.validateForSave.mockResolvedValue({ errors: [], warnings: [] });
+    artifactValidationMock.validateForEnqueue.mockReset();
+    artifactValidationMock.validateForEnqueue.mockResolvedValue({ errors: [] });
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
@@ -191,13 +198,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: BudgetGate, useValue: budgetGateMock },
-        {
-          provide: ArtifactValidationService,
-          useValue: {
-            validateForSave: jest.fn().mockResolvedValue({ errors: [], warnings: [] }),
-            validateForEnqueue: jest.fn().mockResolvedValue({ errors: [] }),
-          },
-        },
+        { provide: ArtifactValidationService, useValue: artifactValidationMock },
         { provide: getDataSourceToken(), useValue: mockDataSource },
         { provide: PayloadOffloadService, useValue: { maybeOffload: jest.fn((_, __, ___, payload: unknown) => Promise.resolve(payload)) } },
       ],
@@ -460,5 +461,28 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result.fire).toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // Artifact-destination guardrail — roulette F1. resolveScheduledKickoffInput
+  // now gates artifact destinations the target runner can't service, with the
+  // same non-throwing skip-reason discipline as KF-tier: a misconfigured
+  // schedule skips the tick rather than throwing kickoffWithinTransaction's
+  // backstop, which would roll back the poller's claim into a hot re-fire loop.
+  // -------------------------------------------------------------------------
+
+  it('returns ARTIFACT_DESTINATION_UNSUPPORTED (skip, not throw) when the published graph fails artifact validation, without reaching the budget gate', async () => {
+    // Drive the validator to the error it returns in Phase 3 (Phase 1 blocks
+    // LOCAL_FS at the DTO layer) to prove the gate wiring works.
+    artifactValidationMock.validateForEnqueue.mockResolvedValueOnce({
+      errors: [{ type: 'destination_capability_missing', vertexId: 'n1', kind: 'LOCAL_FS' }],
+    });
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: PLAIN_FLOW_DATA }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'ARTIFACT_DESTINATION_UNSUPPORTED' });
+    // Deterministic local guard runs BEFORE the network budget gate (F2).
+    expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 });

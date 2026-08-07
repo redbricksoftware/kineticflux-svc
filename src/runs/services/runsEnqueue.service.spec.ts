@@ -190,6 +190,10 @@ describe('RunsEnqueueService', () => {
   };
   const events = { sendMessage: jest.fn() };
   const budgetGateMock = { assertCreditsAvailable: jest.fn() };
+  // Hoisted (not inline in the provider) so tests can drive validateForEnqueue
+  // to return errors — exercising the enqueue-time + kickoffWithinTransaction
+  // artifact backstops (roulette F1) and the F2 guard-ordering assertions.
+  const artifactValidationMock = { validateForSave: jest.fn(), validateForEnqueue: jest.fn() };
 
   // DataSource mock: transaction() just calls the callback with a minimal em.
   // Individual tests can override `mockTransactionEm` before calling enqueue().
@@ -219,6 +223,10 @@ describe('RunsEnqueueService', () => {
     budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
     budgetGateMock.assertCreditsAvailable.mockReset();
     budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
+    artifactValidationMock.validateForSave.mockReset();
+    artifactValidationMock.validateForSave.mockResolvedValue({ errors: [], warnings: [] });
+    artifactValidationMock.validateForEnqueue.mockReset();
+    artifactValidationMock.validateForEnqueue.mockResolvedValue({ errors: [] });
 
     // Default transaction em — proxies save/create with flowRunId='fr-1'.
     // The kickoffWithinTransaction tests override this with their own em.
@@ -273,13 +281,7 @@ describe('RunsEnqueueService', () => {
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: BudgetGate, useValue: budgetGateMock },
-        {
-          provide: ArtifactValidationService,
-          useValue: {
-            validateForSave: jest.fn().mockResolvedValue({ errors: [], warnings: [] }),
-            validateForEnqueue: jest.fn().mockResolvedValue({ errors: [] }),
-          },
-        },
+        { provide: ArtifactValidationService, useValue: artifactValidationMock },
         { provide: getDataSourceToken(), useValue: mockDataSource },
         { provide: PayloadOffloadService, useValue: { maybeOffload: jest.fn((_, __, ___, payload: unknown) => Promise.resolve(payload)) } },
       ],
@@ -1410,6 +1412,35 @@ describe('RunsEnqueueService', () => {
         });
 
         expect(run.flowRunId).toBe('fr-1');
+      });
+
+      // F1: artifact-destination validation was NOT backstopped at this
+      // chokepoint, so TemplateTestRunService.kickoff() (which reaches here
+      // directly) skipped it entirely — a template graph with a destination the
+      // target runner can't service would enqueue and fail at the worker instead
+      // of being rejected at enqueue. The backstop must throw here so the
+      // template-test HTTP caller gets a 409, no row written.
+      it('rejects a direct kickoffWithinTransaction call (the template-test bypass shape) whose graph fails artifact validation, before any row is written (F1 backstop)', async () => {
+        // Construct the failure directly — in Phase 1 the DTO layer would block a
+        // LOCAL_FS destination, so drive the validator to the error it will return
+        // in Phase 3 to prove the backstop wiring itself works.
+        artifactValidationMock.validateForEnqueue.mockResolvedValueOnce({
+          errors: [{ type: 'destination_capability_missing', vertexId: 'n1', kind: 'LOCAL_FS' }],
+        });
+
+        await expect(
+          service.kickoffWithinTransaction(mockTransactionEm as unknown as EntityManager, {
+            organizationId: 'org-1',
+            flowId: 'flow-1',
+            triggeredBy: RunTriggerENUM.TEMPLATE_TEST,
+            priorityTier: RunPriorityTierENUM.DEFAULT,
+            maxRetries: 0,
+            flowSnapshot: SAMPLE_FLOW_DATA,
+            executionTargetAgentId: null,
+          }),
+        ).rejects.toMatchObject({ response: { code: 'destination_capability_missing' } });
+
+        expect(mockTransactionEm.save).not.toHaveBeenCalled();
       });
     });
   });

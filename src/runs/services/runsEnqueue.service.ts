@@ -486,6 +486,28 @@ export class RunsEnqueueService {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
 
+    // Artifact-destination validation (backstop): like the KF-tier guard above,
+    // enqueue()/enqueueSingleVertex() already run this before opening a
+    // transaction, but TemplateTestRunService.kickoff() and the schedule poller
+    // reach this chokepoint DIRECTLY and would otherwise skip it entirely. The
+    // poller path is ALSO gated in resolveScheduledKickoffInput (skip-reason, so
+    // a LOCAL_FS schedule doesn't throw and roll its claim transaction back into
+    // a hot re-fire loop); this throwing backstop covers the template-test path
+    // and any future direct caller. validateForEnqueue is a pure in-memory graph
+    // walk, so the repeat call the HTTP callers make here returns the identical
+    // result — defense-in-depth, not double-work that changes behavior. Inert in
+    // Phase 1 (LOCAL_FS is rejected at the DTO layer); Phase 3 must thread the
+    // resolved Runner into KickoffTransactionInput so this validates against the
+    // real target rather than the always-null it (and the HTTP callers) pass now.
+    const artifactBackstop = await this.artifactValidation.validateForEnqueue(input.flowSnapshot as FlowGraph, null);
+    if (artifactBackstop.errors.length > 0) {
+      throw new ConflictException({
+        code: 'destination_capability_missing',
+        errors: artifactBackstop.errors,
+        message: 'Flow contains artifact destinations incompatible with the target runner.',
+      });
+    }
+
     const enqueueNonce = randomUUID();
 
     // Offload large inputs to S3 when configured, storing a $ref marker in the jsonb column.
@@ -958,7 +980,7 @@ export class RunsEnqueueService {
   /**
    * Read-only resolution for the scheduler: resolve the PUBLISHED version, gate on
    * isActive + published-graph-non-empty + trigger-vertex-published + KF-tier +
-   * budget + interface, and build the KickoffTransactionInput. Returns a
+   * artifact-destination + budget + interface, and build the KickoffTransactionInput. Returns a
    * skip reason for every EXPECTED non-fire — it never throws on those, so a
    * misconfigured flow does not roll back the poller's claim transaction.
    *
@@ -1008,6 +1030,20 @@ export class RunsEnqueueService {
     // for any caller that skips resolveScheduledKickoffInput's gate.
     if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
       return { fire: false, reason: 'KF_TIER_ON_PREM_AGENT' };
+    }
+
+    // Artifact-destination guardrail: a scheduled run pointed at a destination
+    // the target runner can't service (e.g. LOCAL_FS on a cloud runner) would
+    // enqueue and then fail at the worker. Same non-throwing skip-reason
+    // discipline as the KF-tier gate above — so a misconfigured schedule skips
+    // the tick rather than throwing and rolling back the poller's claim
+    // transaction into a hot re-fire loop. kickoffWithinTransaction still
+    // backstops this by THROWING for any caller that skips this gate. Runs
+    // before the network budget gate (a cheap, deterministic local check).
+    // Inert in Phase 1 (LOCAL_FS blocked at the DTO layer).
+    const scheduledArtifactValidation = await this.artifactValidation.validateForEnqueue(version.data, null);
+    if (scheduledArtifactValidation.errors.length > 0) {
+      return { fire: false, reason: 'ARTIFACT_DESTINATION_UNSUPPORTED' };
     }
 
     // If the flow declares a typed I/O contract, verify that a schedule-triggered
