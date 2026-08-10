@@ -107,6 +107,33 @@ export class SseSlotAccountingService {
   }
 
   /**
+   * The set of connection ids under `key` whose last heartbeat is recent enough
+   * to count as live (same staleness bound `admit()` prunes on).
+   *
+   * This is the READ side of the same accounting: it answers "is this connection
+   * held by ANY pod in the cluster?", which a process-local map cannot. The
+   * agent dispatcher's offline sweep needs exactly that — see
+   * `AgentDispatcherService.sweepOfflineRuns`.
+   *
+   * Returns `null` — never `[]` — when Redis is unreadable, so a caller whose
+   * safe direction is "do nothing" can tell "no live connections" apart from
+   * "liveness unknown". Both `admit()`'s fail-open and this fail-*unknown* keep
+   * the same rule: a Redis blip must never be silently read as a fact.
+   *
+   * Read-only by design (no prune): pruning is `admit()`'s job, and a sweep that
+   * runs on every pod should not mutate shared accounting state.
+   */
+  async liveMembers(key: string): Promise<Set<string> | null> {
+    try {
+      const members = await this.redis.zrangebyscore(key, Date.now() - SSE_SLOT_STALE_AFTER_MS, '+inf');
+      return new Set(members);
+    } catch (err) {
+      this.logger.warn('SSE slot liveness read failed — cluster-wide connection state is unknown', { key, err: String(err) });
+      return null;
+    }
+  }
+
+  /**
    * Drop this connection's slot. Idempotent (`ZREM` of an absent member is a
    * no-op), and swallows errors: every call site runs this from a `finally` or
    * a socket `close` handler where a rejection would either mask the real

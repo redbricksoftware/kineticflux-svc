@@ -92,6 +92,23 @@ export class FakeRedisZSetStore {
         return Promise.resolve(set?.delete(member) ? 1 : 0);
       },
 
+      zrangebyscore: (key: string, min: number | string, max: number | string): Promise<string[]> => {
+        if (this.failing) return Promise.reject(new Error('ECONNREFUSED'));
+        const lo = min === '-inf' ? Number.NEGATIVE_INFINITY : Number(min);
+        const hi = max === '+inf' ? Number.POSITIVE_INFINITY : Number(max);
+        const set = this.sets.get(key);
+        if (!set) return Promise.resolve([]);
+        // Real ZRANGEBYSCORE returns members ordered by score; the accounting
+        // service only ever builds a Set from the result, but keep the ordering
+        // faithful so a future caller can rely on it.
+        return Promise.resolve(
+          [...set.entries()]
+            .filter(([, score]) => score >= lo && score <= hi)
+            .sort((a, b) => a[1] - b[1])
+            .map(([member]) => member),
+        );
+      },
+
       multi: () => {
         // Commands queue and only apply at exec(), matching MULTI's semantics.
         const queued: Array<() => unknown> = [];

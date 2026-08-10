@@ -133,6 +133,44 @@ describe('SseSlotAccountingService', () => {
     });
   });
 
+  describe('liveMembers', () => {
+    it('reports the members another pod is holding', async () => {
+      store.put(KEY, 'agent-a', Date.now());
+      store.put(KEY, 'agent-b', Date.now());
+
+      await expect(svc.liveMembers(KEY)).resolves.toEqual(new Set(['agent-a', 'agent-b']));
+    });
+
+    it('omits a member whose heartbeat is past the staleness window', async () => {
+      store.put(KEY, 'agent-live', Date.now());
+      store.put(KEY, 'agent-dead', Date.now() - SSE_SLOT_STALE_AFTER_MS - 1_000);
+
+      await expect(svc.liveMembers(KEY)).resolves.toEqual(new Set(['agent-live']));
+    });
+
+    it('returns an empty set for a key nobody holds', async () => {
+      await expect(svc.liveMembers(KEY)).resolves.toEqual(new Set());
+    });
+
+    it('returns null — NOT an empty set — when Redis is unreadable', async () => {
+      // The distinction is the whole contract: the agent-dispatch offline sweep
+      // fails runs based on absence, so "nobody is connected" and "we could not
+      // find out" must never look the same.
+      store.put(KEY, 'agent-a', Date.now());
+      store.failing = true;
+
+      await expect(svc.liveMembers(KEY)).resolves.toBeNull();
+    });
+
+    it('does not prune — reading liveness must not mutate shared accounting state', async () => {
+      store.put(KEY, 'agent-dead', Date.now() - SSE_SLOT_STALE_AFTER_MS - 1_000);
+
+      await svc.liveMembers(KEY);
+
+      expect(store.members(KEY)).toEqual(['agent-dead']);
+    });
+  });
+
   describe('release', () => {
     it('frees the slot for the next connection', async () => {
       await svc.admit(KEY, 'conn-0', 1);

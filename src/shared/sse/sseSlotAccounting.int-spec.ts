@@ -74,6 +74,32 @@ describe('SseSlotAccountingService (real Redis)', () => {
     expect((await podB.admit(key, 'b-2', 2)).admitted).toBe(false);
   });
 
+  it('liveMembers sees a connection another pod is holding, and hides one past the staleness window', async () => {
+    // The read side of the same cross-pod property: the agent-dispatch offline
+    // sweep fails a run only when NO pod is holding its agent's stream, so this
+    // must reflect pod B's registration and must NOT reflect a crashed pod's
+    // residue. `ZRANGEBYSCORE <staleBefore> +inf` is a Redis semantic, not ours.
+    const podA = pod();
+    const podB = pod();
+    await podB.admit(key, 'agent-on-pod-b', 5);
+    const probe = new Redis(url, { maxRetriesPerRequest: null });
+    opened.push(probe);
+    await probe.zadd(key, Date.now() - SSE_SLOT_STALE_AFTER_MS - 60_000, 'agent-on-dead-pod');
+
+    await expect(podA.liveMembers(key)).resolves.toEqual(new Set(['agent-on-pod-b']));
+    // Read-only: the stale member is still there for `admit()` to prune.
+    expect(await probe.zcard(key)).toBe(2);
+  });
+
+  it('liveMembers returns null on an unusable connection rather than an empty set', async () => {
+    const client = new Redis(url, { maxRetriesPerRequest: null, enableOfflineQueue: false });
+    opened.push(client);
+    const svc = new SseSlotAccountingService(client);
+    client.disconnect();
+
+    await expect(svc.liveMembers(key)).resolves.toBeNull();
+  });
+
   it('leaves no residue for a rejected connection', async () => {
     const svc = pod();
     const probe = new Redis(url, { maxRetriesPerRequest: null });
