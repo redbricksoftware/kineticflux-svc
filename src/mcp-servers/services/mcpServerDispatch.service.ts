@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
-import { trace } from '@opentelemetry/api';
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { MoreThanOrEqual, Repository } from 'typeorm';
 import { FLOW_OUTPUTS_KIND, PermissionENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
@@ -68,11 +68,11 @@ interface ToolInvocationContext {
  * Program D — the `tools/call` dispatcher for virtual MCP servers (flow-as-tool)
  * plus the `kf_get_run_result` companion polling tool.
  *
- * For a `tools/call` it: resolves `toolName -> flowId` through the SAME
- * `McpServerToolsetService.resolveToolset` that `tools/list` uses (no drift),
- * authorizes the actor (a USER actor needs FLOW_EXECUTE + active org
- * membership; a CLIENT actor's OAuth binding is itself the authorization, so it
- * skips the RBAC check), enqueues a run (attributed to this server via the
+ * For a `tools/call` it: authorizes the actor FIRST (a USER actor needs
+ * FLOW_EXECUTE + active org membership; a CLIENT actor's OAuth binding is itself
+ * the authorization, so it skips the RBAC check), resolves `toolName -> flowId`
+ * through the SAME `McpServerToolsetService.resolveToolset` that `tools/list`
+ * uses (no drift), enqueues a run (attributed to this server via the
  * additive `mcpServerId` enqueue param, `triggeredBy = MCP`), then blocks on the
  * hybrid `RunTerminalWaiter` up to the server's `syncTimeoutMs`. It shapes the
  * terminal outcome into an MCP tool result, or — on wait timeout — returns the
@@ -105,28 +105,36 @@ export class McpServerDispatchService {
   ) {}
 
   /**
-   * Handle a `tools/call`: resolve → authorize → enqueue → wait → shape.
+   * Handle a `tools/call`: authorize → resolve → enqueue → wait → shape.
    * Wrapped in `withToolInvocation` (OTel span + single finally-audit on every
    * path — including an uncaught throw).
    */
   async dispatchToolCall(actor: McpActor, server: McpServer, toolName: string, args: unknown): Promise<McpCallResult> {
     return this.withToolInvocation(toolName, actor, server, async (ctx) => {
-      // Resolve toolName -> flow through the SAME derivation tools/list uses.
-      const tools = await this.toolset.resolveToolset(server);
-      const tool = tools.find((t) => t.toolName === toolName);
-      if (!tool) {
-        ctx.outcome = 'not_found';
-        return this.rpc(-32601, `unknown tool: ${toolName}`);
-      }
-
-      // Authorize. USER actor: FLOW_EXECUTE + active org membership. CLIENT
-      // actor: the OAuth client<->server binding IS the authorization — skip.
+      // Authorize BEFORE resolving anything. USER actor: FLOW_EXECUTE + active
+      // org membership. CLIENT actor: the OAuth client<->server binding IS the
+      // authorization — skip. The ordering is load-bearing (SVC-SEC-055): a
+      // de-permissioned/org-removed user holding a still-valid access token must
+      // not be able to tell a real tool (forbidden) from a nonexistent one
+      // (not-found), nor trigger `resolveToolset`'s persistence side effects.
+      // Matches getRunResult/listFlows/listRuns, which all deny first.
       if (actor.kind === 'user') {
         const denied = await this.denyUserActor(actor, server);
         if (denied) {
           ctx.outcome = 'forbidden';
           return denied;
         }
+      }
+
+      // Resolve toolName -> flow through the SAME derivation tools/list uses.
+      const tools = await this.toolset.resolveToolset(server);
+      const tool = tools.find((t) => t.toolName === toolName);
+      if (!tool) {
+        ctx.outcome = 'not_found';
+        // -32602 (Invalid params), NOT -32601 (Method not found): the JSON-RPC
+        // method `tools/call` exists — it is the `name` PARAM that names no tool.
+        // Matches the MCP TS SDK, which throws InvalidParams for `Tool <n> not found`.
+        return this.rpc(-32602, `unknown tool: ${toolName}`);
       }
 
       // Enqueue. A flow-interface validation failure surfaces as a 422 with
@@ -194,10 +202,13 @@ export class McpServerDispatchService {
 
       // Validate the id BEFORE touching the DB: a malformed value both avoids a
       // Postgres uuid cast error and is returned as the SAME opaque not-found
-      // as a foreign id (never reveal whether an id exists).
+      // as a foreign id (never reveal whether an id exists). -32602 (Invalid
+      // params) rather than -32601 (Method not found) — the tool exists; it is
+      // the `runId` param that resolves to nothing. Matches the MCP TS SDK,
+      // which uses InvalidParams for its own `<resource> not found` cases.
       if (!isUUID(runId)) {
         ctx.outcome = 'not_found';
-        return this.rpc(-32601, 'run not found');
+        return this.rpc(-32602, 'run not found');
       }
 
       const row = await this.runsRead.findOne({
@@ -206,7 +217,7 @@ export class McpServerDispatchService {
       });
       if (!row) {
         ctx.outcome = 'not_found';
-        return this.rpc(-32601, 'run not found');
+        return this.rpc(-32602, 'run not found');
       }
       ctx.flowRunId = row.flowRunId;
 
@@ -268,7 +279,12 @@ export class McpServerDispatchService {
         }
       }
 
-      const clampedMinutes = Math.min(Math.max(Math.round(minutesAgo ?? 60), 1), 1440);
+      // Treat any non-finite value (NaN/±Infinity) as absent, not as something to
+      // clamp: `Math.round(NaN)` survives both clamps and yields `new Date(NaN)`,
+      // whose comparison would blow up in the driver. Unreachable over JSON today
+      // (NaN has no JSON literal) but reachable for in-process callers.
+      const requestedMinutes = typeof minutesAgo === 'number' && Number.isFinite(minutesAgo) ? minutesAgo : 60;
+      const clampedMinutes = Math.min(Math.max(Math.round(requestedMinutes), 1), 1440);
       const since = new Date(Date.now() - clampedMinutes * 60 * 1000);
 
       const rows = await this.runsRead.find({
@@ -344,6 +360,10 @@ export class McpServerDispatchService {
         return await fn(ctx);
       } catch (err) {
         this.logger.error(`mcp-server tool ${toolName} failed. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
+        // Mark the span itself as failed — otherwise the swallowed throw leaves an
+        // unset (i.e. "OK") status and APM shows a healthy span for a -32000.
+        span.recordException(err instanceof Error ? err : new Error(String(err)));
+        span.setStatus({ code: SpanStatusCode.ERROR, message: `errorId=${errorId}` });
         ctx.outcome = 'internal_error';
         return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
       } finally {
@@ -365,6 +385,7 @@ export class McpServerDispatchService {
   }
 
   /**
+   * USER-actor authorization: returns a forbidden McpCallResult when the user
    * lacks FLOW_EXECUTE in this org OR is not an active member; `null` when
    * authorized. The MCP OAuth access token carries only scopes (not the RBAC
    * permission set), so the user's effective permissions are re-derived from

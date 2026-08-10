@@ -90,7 +90,7 @@ async function expectRpcError(p: Promise<unknown>, code: number): Promise<void> 
  *     returns the outputs (via the sync-bridge DB poll).
  *  7. Timeout path (tiny syncTimeoutMs, run left RUNNING) → running envelope →
  *     inject terminal → `kf_get_run_result` completes.
- *  8. Foreign-server runId in `kf_get_run_result` → not-found (-32601).
+ *  8. Foreign-server runId in `kf_get_run_result` → not-found (-32602).
  *  9. Disabled server → the guard denies (403).
  */
 describe('Virtual MCP servers (e2e)', () => {
@@ -449,7 +449,7 @@ describe('Virtual MCP servers (e2e)', () => {
   // 8. Foreign-server runId in kf_get_run_result → not-found
   // ───────────────────────────────────────────────────────────────────────────
   describe('8. foreign-server run id', () => {
-    it('kf_get_run_result for a run owned by another server → -32601 (uniform not-found)', async () => {
+    it('kf_get_run_result for a run owned by another server → -32602 (uniform not-found)', async () => {
       // A run attributed to serverAll.
       const repo = ds.getRepository(FlowRun);
       const foreign = await repo.save(
@@ -474,7 +474,7 @@ describe('Virtual MCP servers (e2e)', () => {
       // Queried through a serverFast client (a DIFFERENT mcpServerId) → not found.
       const client = await makeClient(serverFast, await mintUserToken(serverFast));
       try {
-        await expectRpcError(client.callTool({ name: MCP_GET_RUN_RESULT_TOOL, arguments: { runId: foreign.flowRunId } }), -32601);
+        await expectRpcError(client.callTool({ name: MCP_GET_RUN_RESULT_TOOL, arguments: { runId: foreign.flowRunId } }), -32602);
       } finally {
         await client.close();
       }

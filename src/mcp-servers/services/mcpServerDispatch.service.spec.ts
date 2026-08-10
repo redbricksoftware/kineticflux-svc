@@ -1,4 +1,6 @@
 import { UnprocessableEntityException } from '@nestjs/common';
+import { SpanStatusCode } from '@opentelemetry/api';
+import type { FindOperator } from 'typeorm';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import { FLOW_OUTPUTS_KIND } from '@kineticflux/shared-dto/runs/flowResult';
@@ -76,9 +78,11 @@ describe('McpServerDispatchService', () => {
 
   // ---- tools/call: routing ------------------------------------------------
 
-  it('unknown/ineligible tool → -32601, outcome not_found, no enqueue/waiter', async () => {
+  it('unknown/ineligible tool → -32602, outcome not_found, no enqueue/waiter', async () => {
     const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'does_not_exist', {});
-    expect(res.jsonRpcError?.code).toBe(-32601);
+    // -32602 (Invalid params), not -32601 (Method not found): `tools/call` exists,
+    // the `name` param names no tool — the MCP TS SDK's own convention.
+    expect(res.jsonRpcError?.code).toBe(-32602);
     expect(enqueue.enqueue).not.toHaveBeenCalled();
     expect(waiter.waitForTerminal).not.toHaveBeenCalled();
     expect(audit.record).toHaveBeenCalledTimes(1);
@@ -102,6 +106,27 @@ describe('McpServerDispatchService', () => {
     expect(res.jsonRpcError?.code).toBe(-32000);
     expect(res.jsonRpcError?.data).toEqual({ kind: 'forbidden' });
     expect(enqueue.enqueue).not.toHaveBeenCalled();
+  });
+
+  // Authorization must run BEFORE the toolset is resolved: otherwise a
+  // de-permissioned caller holding a still-valid access token gets a
+  // tool-existence oracle (not-found for a bogus name vs forbidden for a real
+  // one) and drives resolveToolset's queries/persistReservations side effects.
+  it('de-permissioned user gets the SAME forbidden answer for a real and a bogus tool, with no toolset resolve', async () => {
+    userService.computeUserPermissions.mockResolvedValue([{ organizationId: ORG, permissions: [] }]);
+    const forReal = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    const forBogus = await service.dispatchToolCall(makeUserActor(), makeServer(), 'does_not_exist', {});
+    expect(forBogus).toEqual(forReal);
+    expect(forBogus.jsonRpcError).toMatchObject({ code: -32000, data: { kind: 'forbidden' } });
+    expect(toolset.resolveToolset).not.toHaveBeenCalled();
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'forbidden', toolName: 'does_not_exist' }));
+  });
+
+  it('non-member user gets forbidden for a bogus tool too (no toolset resolve)', async () => {
+    membership.isMember.mockResolvedValue(false);
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'does_not_exist', {});
+    expect(res.jsonRpcError).toMatchObject({ code: -32000, data: { kind: 'forbidden' } });
+    expect(toolset.resolveToolset).not.toHaveBeenCalled();
   });
 
   // ---- tools/list authorization (SVC-SEC-055) ----------------------------
@@ -285,6 +310,67 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error' }));
   });
 
+  // ---- OTel span outcome ---------------------------------------------------
+  // withToolInvocation swallows the throw and answers -32000, so unless the span
+  // is explicitly marked the trace shows an "OK" (unset-status) span for a failed
+  // invocation and APM can't surface it.
+
+  describe('span error status on the internal-error path', () => {
+    interface FakeSpan {
+      setAttribute: jest.Mock;
+      recordException: jest.Mock;
+      setStatus: jest.Mock;
+      end: jest.Mock;
+    }
+
+    /** Swap the service's no-op OTel tracer for one handing our body a recording double. */
+    function installFakeSpan(): FakeSpan {
+      const span: FakeSpan = { setAttribute: jest.fn(), recordException: jest.fn(), setStatus: jest.fn(), end: jest.fn() };
+      (service as unknown as { tracer: { startActiveSpan: (name: string, fn: (s: FakeSpan) => Promise<unknown>) => Promise<unknown> } }).tracer = {
+        startActiveSpan: (_name, fn) => fn(span),
+      };
+      return span;
+    }
+
+    it('uncaught failure → recordException + status ERROR, mcp.outcome still tagged, span still ended', async () => {
+      const span = installFakeSpan();
+      const boom = new Error('db down');
+      toolset.resolveToolset.mockRejectedValue(boom);
+      const res = await service.dispatchToolCall(makeClientActor(), makeServer(), 'greet', {});
+      expect(res.jsonRpcError?.code).toBe(-32000);
+      expect(span.recordException).toHaveBeenCalledWith(boom);
+      expect(span.setStatus).toHaveBeenCalledWith(expect.objectContaining({ code: SpanStatusCode.ERROR }));
+      expect(span.setAttribute).toHaveBeenCalledWith('mcp.outcome', 'internal_error');
+      expect(span.end).toHaveBeenCalledTimes(1);
+    });
+
+    it('a non-Error throw is still recorded as an exception', async () => {
+      const span = installFakeSpan();
+      toolset.resolveToolset.mockRejectedValue('db down');
+      await service.dispatchToolCall(makeClientActor(), makeServer(), 'greet', {});
+      expect(span.recordException).toHaveBeenCalledWith(expect.objectContaining({ message: 'db down' }));
+      expect(span.setStatus).toHaveBeenCalledWith(expect.objectContaining({ code: SpanStatusCode.ERROR }));
+    });
+
+    it('success path leaves the span status unset (negative control)', async () => {
+      const span = installFakeSpan();
+      waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: {} }, error: null });
+      await service.dispatchToolCall(makeClientActor(), makeServer(), 'greet', {});
+      expect(span.recordException).not.toHaveBeenCalled();
+      expect(span.setStatus).not.toHaveBeenCalled();
+      expect(span.setAttribute).toHaveBeenCalledWith('mcp.outcome', 'success');
+    });
+
+    it('a handled denial is not an exception (negative control)', async () => {
+      const span = installFakeSpan();
+      membership.isMember.mockResolvedValue(false);
+      await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+      expect(span.recordException).not.toHaveBeenCalled();
+      expect(span.setStatus).not.toHaveBeenCalled();
+      expect(span.setAttribute).toHaveBeenCalledWith('mcp.outcome', 'forbidden');
+    });
+  });
+
   // ---- kf_get_run_result --------------------------------------------------
 
   it('getRunResult: user actor lacking FLOW_EXECUTE → forbidden, no DB read (mirrors dispatch gate)', async () => {
@@ -315,9 +401,10 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success', actorKind: 'client', actorId: CLIENT_ID }));
   });
 
-  it('getRunResult: malformed runId → not_found (-32601), no DB read', async () => {
+  it('getRunResult: malformed runId → not_found (-32602), no DB read', async () => {
     const res = await service.getRunResult(makeUserActor(), makeServer(), 'not-a-uuid');
-    expect(res.jsonRpcError?.code).toBe(-32601);
+    // -32602 (Invalid params): the tool exists, the `runId` param resolves to nothing.
+    expect(res.jsonRpcError?.code).toBe(-32602);
     expect(runsRead.findOne).not.toHaveBeenCalled();
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'not_found', toolName: MCP_GET_RUN_RESULT_TOOL }));
   });
@@ -325,7 +412,7 @@ describe('McpServerDispatchService', () => {
   it('getRunResult: foreign/unknown runId (scoped by org + mcpServerId) → not_found', async () => {
     runsRead.findOne.mockResolvedValue(null);
     const res = await service.getRunResult(makeUserActor(), makeServer(), RUN_ID);
-    expect(res.jsonRpcError?.code).toBe(-32601);
+    expect(res.jsonRpcError?.code).toBe(-32602);
     expect(runsRead.findOne).toHaveBeenCalledWith({
       where: { flowRunId: RUN_ID, organizationId: ORG, mcpServerId: SERVER_ID },
       select: { flowRunId: true, status: true, error: true, result: true },
@@ -547,19 +634,57 @@ describe('McpServerDispatchService', () => {
       expect(payload[0].finishedAt).toBeUndefined();
     });
 
-    it('clamps minutesAgo: < 1 becomes 1', async () => {
-      await service.listRuns(makeUserActor(), makeServer(), 0);
-      expect(runsRead.find).toHaveBeenCalledTimes(1);
-    });
+    // Assert the WINDOW that reaches the DB, not merely that `find` ran — the
+    // latter passes even with the clamp deleted outright.
+    describe('minutesAgo → the enqueuedAt window actually sent to the DB', () => {
+      const NOW = new Date('2026-08-01T00:00:00.000Z');
 
-    it('clamps minutesAgo: > 1440 becomes 1440', async () => {
-      await service.listRuns(makeUserActor(), makeServer(), 9999);
-      expect(runsRead.find).toHaveBeenCalledTimes(1);
-    });
+      beforeEach(() => {
+        jest.useFakeTimers({ now: NOW });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
 
-    it('uses default of 60 when minutesAgo is undefined', async () => {
-      await service.listRuns(makeUserActor(), makeServer(), undefined);
-      expect(runsRead.find).toHaveBeenCalledTimes(1);
+      /** The `since` bound inside `where.enqueuedAt: MoreThanOrEqual(since)`. */
+      function windowStart(): Date {
+        expect(runsRead.find).toHaveBeenCalledTimes(1);
+        const call = (runsRead.find.mock.calls[0] as unknown[])[0] as { where: { enqueuedAt: FindOperator<Date> } };
+        return call.where.enqueuedAt.value;
+      }
+      function minutesBeforeNow(minutes: number): Date {
+        return new Date(NOW.getTime() - minutes * 60 * 1000);
+      }
+
+      it('passes an in-range minutesAgo through verbatim', async () => {
+        await service.listRuns(makeUserActor(), makeServer(), 15);
+        expect(windowStart()).toEqual(minutesBeforeNow(15));
+      });
+
+      it('clamps minutesAgo: < 1 becomes 1', async () => {
+        await service.listRuns(makeUserActor(), makeServer(), 0);
+        expect(windowStart()).toEqual(minutesBeforeNow(1));
+      });
+
+      it('clamps minutesAgo: > 1440 becomes 1440', async () => {
+        await service.listRuns(makeUserActor(), makeServer(), 9999);
+        expect(windowStart()).toEqual(minutesBeforeNow(1440));
+      });
+
+      it('uses default of 60 when minutesAgo is undefined', async () => {
+        await service.listRuns(makeUserActor(), makeServer(), undefined);
+        expect(windowStart()).toEqual(minutesBeforeNow(60));
+      });
+
+      it('NaN falls back to the default instead of producing new Date(NaN)', async () => {
+        await service.listRuns(makeUserActor(), makeServer(), Number.NaN);
+        expect(windowStart()).toEqual(minutesBeforeNow(60));
+      });
+
+      it('Infinity is treated as absent (default), not as the 1440 ceiling', async () => {
+        await service.listRuns(makeUserActor(), makeServer(), Number.POSITIVE_INFINITY);
+        expect(windowStart()).toEqual(minutesBeforeNow(60));
+      });
     });
 
     it('emits a single audit event with toolName kf_list_runs', async () => {
