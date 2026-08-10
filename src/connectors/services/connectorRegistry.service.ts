@@ -137,6 +137,8 @@ import {
   helpscoutCredentialSchema,
   helpscoutTestCredentials,
   hubspotCredentialSchema,
+  huggingfaceCredentialSchema,
+  huggingfaceTestCredentials,
   hunterCredentialSchema,
   hunterTestCredentials,
   instagramCredentialSchema,
@@ -224,6 +226,8 @@ import {
   powerBiCredentialSchema,
   powerBiTestCredentials,
   pubsubCredentialSchema,
+  qdrantCredentialSchema,
+  qdrantTestCredentials,
   qualarooCredentialSchema,
   qualarooTestCredentials,
   qualtricsCredentialSchema,
@@ -302,6 +306,8 @@ import {
   vertexAiCredentialSchema,
   webflowCredentialSchema,
   webflowTestCredentials,
+  weaviateCredentialSchema,
+  weaviateTestCredentials,
   woocommerceCredentialSchema,
   woocommerceTestCredentials,
   workableCredentialSchema,
@@ -476,6 +482,8 @@ export class ConnectorRegistryService {
     ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-bedrock'), (m) => m.awsBedrockTestCredentials) }],
     ['vertex-ai', { schema: vertexAiCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/vertex-ai'), (m) => m.vertexAiTestCredentials) }],
     ['pinecone', { schema: pineconeCredentialSchema, testAdapter: adapt(pineconeTestCredentials) }],
+    ['qdrant', { schema: qdrantCredentialSchema, testAdapter: qdrantTestWithSsrfGate }],
+    ['weaviate', { schema: weaviateCredentialSchema, testAdapter: weaviateTestWithSsrfGate }],
     ['mailchimp', { schema: mailchimpCredentialSchema, testAdapter: adapt(mailchimpTestCredentials) }],
     ['klaviyo', { schema: klaviyoCredentialSchema, testAdapter: adapt(klaviyoTestCredentials) }],
     ['mailgun', { schema: mailgunCredentialSchema, testAdapter: adapt(mailgunTestCredentials) }],
@@ -532,6 +540,7 @@ export class ConnectorRegistryService {
     ['algolia', { schema: algoliaCredentialSchema, testAdapter: adapt(algoliaTestCredentials) }],
     ['launchdarkly', { schema: launchdarklyCredentialSchema, testAdapter: adapt(launchdarklyTestCredentials) }],
     ['hunter', { schema: hunterCredentialSchema, testAdapter: adapt(hunterTestCredentials) }],
+    ['huggingface', { schema: huggingfaceCredentialSchema, testAdapter: adapt(huggingfaceTestCredentials) }],
     ['copper', { schema: copperCredentialSchema, testAdapter: adapt(copperTestCredentials) }],
     ['constantcontact', { schema: constantcontactCredentialSchema, testAdapter: adapt(constantcontactTestCredentials) }],
     ['formstack', { schema: formstackCredentialSchema, testAdapter: adapt(formstackTestCredentials) }],
@@ -973,6 +982,24 @@ async function elasticsearchTestWithSsrfGate(fields: Record<string, unknown>): P
     if (block) return block;
   }
   return adapt(elasticsearchTestCredentials)(fields);
+}
+
+async function qdrantTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const baseUrl = fields.baseUrl;
+  if (typeof baseUrl === 'string' && baseUrl) {
+    const block = await assertUrlField(baseUrl, 'baseUrl');
+    if (block) return block;
+  }
+  return adapt(qdrantTestCredentials)(fields);
+}
+
+async function weaviateTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const baseUrl = fields.baseUrl;
+  if (typeof baseUrl === 'string' && baseUrl) {
+    const block = await assertUrlField(baseUrl, 'baseUrl');
+    if (block) return block;
+  }
+  return adapt(weaviateTestCredentials)(fields);
 }
 
 async function splunkTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {

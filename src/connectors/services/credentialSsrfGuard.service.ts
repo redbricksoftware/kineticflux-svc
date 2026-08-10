@@ -491,6 +491,16 @@ export class CredentialSsrfGuardService {
       case 'elasticsearch':
         await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Elasticsearch');
         break;
+      // qdrant / weaviate: baseUrl is the tenant's own cluster endpoint
+      // (Qdrant Cloud / Weaviate Cloud or self-hosted) — same tenant-URL
+      // shape as elasticsearch, single key per case (see the invariant
+      // comment above this switch).
+      case 'qdrant':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Qdrant');
+        break;
+      case 'weaviate':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Weaviate');
+        break;
       case 'connectwise':
         // siteUrl is a bare hostname (e.g. api-na.myconnectwise.net), not a full URL.
         // enforceHostSsrfGuard prepends https:// internally to resolve the host.

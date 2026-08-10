@@ -83,6 +83,21 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'huggingface',
+    displayName: 'Hugging Face',
+    category: ConnectorCategoryENUM.LLM,
+    icon: 'huggingface-logo',
+    // Shares the generic API_KEY arm with Cohere/Anthropic/OpenAI/etc.
+    // Non-chat inference (embed/classify/generate) via the hf-inference
+    // provider — discrimination happens at the consuming component, not in
+    // the resolver envelope.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://huggingface.co/docs/inference-providers/index',
+    deprecationNote: null,
+  },
+  {
     vendor: 'deepgram',
     displayName: 'Deepgram',
     category: ConnectorCategoryENUM.LLM,
@@ -739,6 +754,34 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://docs.pinecone.io/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'qdrant',
+    displayName: 'Qdrant',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'database-logo',
+    // baseUrl (tenant cluster URL) SSRF: guarded at egress
+    // (credentialSsrfGuard.service.ts case 'qdrant') + the runner client
+    // factory's assertPublicUrl.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://qdrant.tech/documentation/',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'weaviate',
+    displayName: 'Weaviate',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'database-logo',
+    // baseUrl (tenant cluster URL) SSRF: guarded at egress
+    // (credentialSsrfGuard.service.ts case 'weaviate') + the runner client
+    // factory's assertPublicUrl.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.weaviate.io/',
     deprecationNote: null,
   },
   {
