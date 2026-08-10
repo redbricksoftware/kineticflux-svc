@@ -1,19 +1,90 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { resolveSrv } from 'node:dns/promises';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { assertPublicUrlAsync, assertPublicUrlSync } from '@kineticflux/shared-dto/network';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 
 /**
  * Machine-readable discriminator on every ssrf-constraint rejection this guard
  * throws. Callers (and the UI) key off the code rather than the message string.
+ *
+ * Carried by the malformed-URL rejection below as well as the blocked-host one.
+ * That is deliberate: the runner maps this code to
+ * `ConnectorHostNotAllowedError` (`runner/src/shared/connectorHostNotAllowedError.ts`,
+ * `retryable: false`), and a syntactically invalid saved URL is exactly as
+ * permanent a misconfiguration as a private-resolving one. Only the MESSAGE
+ * differs, because only the message is read by a human.
  */
 export const CONNECTOR_HOST_NOT_ALLOWED = 'CONNECTOR_HOST_NOT_ALLOWED';
+
+/**
+ * Machine-readable discriminator for a tenant-supplied label that is
+ * interpolated into a fixed vendor hostname and does not have the shape of a
+ * single DNS label / storage-account name. Distinct from
+ * CONNECTOR_HOST_NOT_ALLOWED because the fault is the field's FORMAT, not the
+ * target's address — the UI can tell the user to fix the value they typed.
+ */
+export const INVALID_CONNECTOR_HOST_LABEL = 'INVALID_CONNECTOR_HOST_LABEL';
 
 /**
  * The single user-facing message for an ssrf-constraint rejection. Says what was
  * actually wrong (the target host) instead of implicating the credential values.
  */
 const HOST_NOT_ALLOWED_MESSAGE = 'host not allowed (resolves to private/loopback/metadata address)';
+
+/**
+ * User-facing message for a target that failed to PARSE, before any DNS query
+ * was issued. Kept separate from HOST_NOT_ALLOWED_MESSAGE because collapsing the
+ * two told a user with a typo'd URL that their network was at fault.
+ *
+ * Splitting it costs nothing in oracle terms: a parse failure is decided
+ * entirely by the string the caller supplied, so the answer carries no
+ * information the caller did not already have. Every DNS-LEVEL outcome —
+ * blocked address, nonexistent host, resolver timeout — deliberately stays
+ * collapsed into HOST_NOT_ALLOWED_MESSAGE so the guard cannot be used to
+ * enumerate internal DNS.
+ */
+const NOT_A_VALID_URL_MESSAGE = 'not a valid URL';
+
+/**
+ * A single DNS label (RFC 1123): starts and ends alphanumeric, hyphens allowed
+ * in between, max 63 chars. Rejects dots, slashes, `#`, `?`, `:`, `@` and
+ * whitespace — the characters that turn `${label}.vendor.com` from a trust
+ * anchor into a host-injection primitive.
+ *
+ * Byte-identical to runner's `SUBDOMAIN_RE` (`src/connectors/_http.ts`, used by
+ * `assertConnectorSubdomain`) and to the zendesk DTO's `@Matches`. The three
+ * must agree exactly: a stricter svc rule rejects credentials the runner would
+ * have accepted, a looser one leaves the gap this check exists to close.
+ */
+const CONNECTOR_SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/**
+ * Azure Storage account naming rule: 3-24 characters, lowercase letters and
+ * digits only. Byte-identical to runner's `AZURE_ACCOUNT_NAME_RE`
+ * (`src/connectors/azure-blob/_shared.ts`) and `AzureBlobCredentialsDTO`'s
+ * `@Matches`. Stricter than a DNS label on purpose — hyphens and uppercase are
+ * valid DNS but invalid account names, and the Azure SDK offers no `lookup` hook
+ * to pin, so this format anchor is the only dial-time protection there is.
+ */
+const AZURE_ACCOUNT_NAME_RE = /^[a-z0-9]{3,24}$/;
+
+/**
+ * True when `err` is shared-dto's PRE-DNS "the string does not parse as a URL"
+ * failure, as opposed to any of its post-parse rejections (disallowed scheme,
+ * embedded userinfo, loopback name, blocked address, unresolvable host).
+ *
+ * shared-dto's `assertPublicUrl*` throws a bare `Error` with no type, code or
+ * marker to branch on (see `shared-dto/src/network/assertPublicUrl.ts`), so
+ * matching the message is the only discriminator available. That is a fragile
+ * coupling, and it is pinned by a contract test that runs the REAL shared-dto
+ * function and asserts both message shapes
+ * (`credentialSsrfGuard.realResolver.spec.ts`, "shared-dto distinguishes the two
+ * failures by message"). If shared-dto ever rewords either string, that test
+ * fails rather than this guard silently reverting to one message for everything.
+ */
+function isMalformedUrlError(err: unknown, field: string): boolean {
+  return err instanceof Error && err.message === `${field}: not a valid URL`;
+}
 
 /**
  * Machine-readable discriminator for a Google service-account blob whose `type`
@@ -143,6 +214,61 @@ export function parseMongoConnectionHosts(connectionString: string): string[] {
 @Injectable()
 export class CredentialSsrfGuardService {
   /**
+   * The one place an ssrf-constraint rejection is built. Every public guard
+   * returns THIS exception, so `message` / `code` / `errors[0]` cannot drift
+   * apart between the host-field and url-field entry points the way they had
+   * (`host must not BE a…` vs `${field} must not RESOLVE TO a…`).
+   */
+  private hostNotAllowed(property: string): BadRequestException {
+    return new BadRequestException({
+      message: HOST_NOT_ALLOWED_MESSAGE,
+      code: CONNECTOR_HOST_NOT_ALLOWED,
+      errors: [
+        {
+          property,
+          constraints: { ssrf: `${property} must not resolve to a loopback / private / link-local / metadata address` },
+        },
+      ],
+    });
+  }
+
+  /** Sibling of `hostNotAllowed` for the pre-DNS parse failure — see NOT_A_VALID_URL_MESSAGE. */
+  private notAValidUrl(property: string): BadRequestException {
+    return new BadRequestException({
+      message: NOT_A_VALID_URL_MESSAGE,
+      code: CONNECTOR_HOST_NOT_ALLOWED,
+      errors: [
+        {
+          property,
+          constraints: { url: `${property} must be a valid http(s) URL` },
+        },
+      ],
+    });
+  }
+
+  /**
+   * The shared body of all three public guards below. Resolves `rawUrl` through
+   * `assertPublicUrlAsync` and converts its untyped `Error` into this service's
+   * structured rejection, reported against `field`.
+   *
+   * `field` is both what shared-dto prefixes onto its error message and what this
+   * service reports as `errors[0].property`, so it has to be the same string in
+   * both roles — that is what lets `isMalformedUrlError` match reliably.
+   *
+   * Callers are responsible for the `isDeployedEnv()` gate and for building
+   * `rawUrl` (bare hosts are wrapped as `https://${host}`) — everything after
+   * that is identical, which is why it lives here exactly once.
+   */
+  private async assertPublicTarget(rawUrl: string, field: string): Promise<void> {
+    try {
+      await assertPublicUrlAsync(rawUrl, field);
+    } catch (err) {
+      if (isMalformedUrlError(err, field)) throw this.notAValidUrl(field);
+      throw this.hostNotAllowed(field);
+    }
+  }
+
+  /**
    * DNS-resolving SSRF guard for SFTP `host`. Shared by `validateCredsShape`
    * (full credsJson) and `validateMetadataPatch` (fast-path partial patch) so
    * both code paths enforce the same gate.
@@ -154,6 +280,10 @@ export class CredentialSsrfGuardService {
    * note above. Since the pin bump to runner b40925b2, SFTP's connect path IS
    * pinned runner-side (RUN-SEC-060), so this is early rejection with a clear
    * error rather than the last line of defence it once was.
+   *
+   * Kept as its own public signature (rather than folded into
+   * `enforceHostSsrfGuard`) because call sites elsewhere depend on it; the two
+   * now differ only in whether they take a vendor label.
    */
   async enforceSftpHostSsrfGuard(host: unknown): Promise<void> {
     // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
@@ -161,20 +291,7 @@ export class CredentialSsrfGuardService {
     // localhost/LAN connector targets are legitimate local integrations.
     if (!isDeployedEnv()) return;
     if (typeof host !== 'string') return;
-    try {
-      await assertPublicUrlAsync(`https://${host}`, 'host');
-    } catch {
-      throw new BadRequestException({
-        message: HOST_NOT_ALLOWED_MESSAGE,
-        code: CONNECTOR_HOST_NOT_ALLOWED,
-        errors: [
-          {
-            property: 'host',
-            constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
-          },
-        ],
-      });
-    }
+    await this.assertPublicTarget(`https://${host}`, 'host');
   }
 
   /**
@@ -198,20 +315,44 @@ export class CredentialSsrfGuardService {
     // localhost/LAN connector targets are legitimate local integrations.
     if (!isDeployedEnv()) return;
     if (typeof host !== 'string') return;
-    try {
-      await assertPublicUrlAsync(`https://${host}`, 'host');
-    } catch {
+    await this.assertPublicTarget(`https://${host}`, 'host');
+  }
+
+  /**
+   * Guard a vendor host built by interpolating a tenant-supplied label into a
+   * FIXED vendor suffix — `${subdomain}.freshdesk.com`, `${instance}.service-now.com`,
+   * `${accountName}.blob.core.windows.net`, and so on.
+   *
+   * The label's FORMAT is checked before the host is built, because the
+   * interpolation is a host-injection primitive until it is: `new URL` reads
+   * `https://evil.example.com#.freshdesk.com` as host `evil.example.com` with the
+   * vendor suffix demoted to a fragment, so the DNS check would validate a host
+   * nobody dials while the raw label travels on to the runner in the credential
+   * envelope. `/`, `?`, `:` and `@` break out the same way. This is the class the
+   * onelogin arm below documents as its P1 (onelogin-secrev) and that runner
+   * closed for every one of these vendors with `assertConnectorSubdomain` /
+   * `assertAzureAccountName` — svc mirrors it so the two layers cannot diverge.
+   *
+   * Reads exactly ONE key, preserving the one-key-per-case invariant documented
+   * above the dispatch switch.
+   */
+  private async enforceConstructedHostSsrfGuard(
+    label: unknown,
+    field: string,
+    hostSuffix: string,
+    vendorLabel: string,
+    labelRe: RegExp = CONNECTOR_SUBDOMAIN_RE,
+    formatHint = 'a bare subdomain label (letters, digits and hyphens; no dots, slashes or other punctuation)',
+  ): Promise<void> {
+    if (typeof label !== 'string' || !label) return;
+    if (!labelRe.test(label)) {
       throw new BadRequestException({
-        message: HOST_NOT_ALLOWED_MESSAGE,
-        code: CONNECTOR_HOST_NOT_ALLOWED,
-        errors: [
-          {
-            property: 'host',
-            constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
-          },
-        ],
+        code: INVALID_CONNECTOR_HOST_LABEL,
+        message: `${field} must be ${formatHint}.`,
+        errors: [{ property: field, constraints: { format: `${field} must be ${formatHint}` } }],
       });
     }
+    await this.enforceHostSsrfGuard(`${label}${hostSuffix}`, vendorLabel);
   }
 
   /**
@@ -455,45 +596,38 @@ export class CredentialSsrfGuardService {
       case 'datadog':
         await this.enforceHostSsrfGuard(credsJson.site, 'Datadog');
         break;
-      // freshdesk: tenant supplies a subdomain; runner builds https://${subdomain}.freshdesk.com.
-      // Validate the FULLY-QUALIFIED host — guarding the bare subdomain would check a
-      // name nobody dials (same pattern as onelogin). This catches a subdomain whose DNS
-      // resolves to a private address; rebinding on this host is closed by the runner's
-      // own pinning in connectorFetch, not here (see the class-level ACCEPTED RISK note).
+      // The constructed-host vendors below all interpolate ONE tenant-supplied
+      // label into a fixed vendor suffix, so they all go through
+      // enforceConstructedHostSsrfGuard: label FORMAT first (else the suffix is
+      // not the trust anchor it looks like — see that helper's docblock), then the
+      // DNS-resolving check on the fully-qualified host. Guarding the bare label
+      // instead would check a name nobody dials (same reasoning as onelogin).
+      // Rebinding on these hosts is closed by the runner's own pinning in
+      // connectorFetch, not here (see the class-level ACCEPTED RISK note).
+      //
+      // freshdesk: runner builds https://${subdomain}.freshdesk.com.
       case 'freshdesk':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.freshdesk.com`, 'Freshdesk');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.subdomain, 'subdomain', '.freshdesk.com', 'Freshdesk');
         break;
-      // freshservice: tenant supplies a domain; runner builds https://${domain}.freshservice.com.
+      // freshservice: runner builds https://${domain}.freshservice.com.
       case 'freshservice':
-        if (typeof credsJson.domain === 'string' && credsJson.domain) {
-          await this.enforceHostSsrfGuard(`${credsJson.domain}.freshservice.com`, 'Freshservice');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.domain, 'domain', '.freshservice.com', 'Freshservice');
         break;
-      // servicenow: tenant supplies an instance name; runner builds https://${instance}.service-now.com.
+      // servicenow: runner builds https://${instance}.service-now.com.
       case 'servicenow':
-        if (typeof credsJson.instance === 'string' && credsJson.instance) {
-          await this.enforceHostSsrfGuard(`${credsJson.instance}.service-now.com`, 'ServiceNow');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.instance, 'instance', '.service-now.com', 'ServiceNow');
         break;
-      // chargebee: tenant supplies a site name; runner builds https://${site}.chargebee.com.
+      // chargebee: runner builds https://${site}.chargebee.com.
       case 'chargebee':
-        if (typeof credsJson.site === 'string' && credsJson.site) {
-          await this.enforceHostSsrfGuard(`${credsJson.site}.chargebee.com`, 'Chargebee');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.site, 'site', '.chargebee.com', 'Chargebee');
         break;
-      // maxio: tenant supplies a subdomain; runner builds https://${subdomain}.chargify.com.
+      // maxio: runner builds https://${subdomain}.chargify.com.
       case 'maxio':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.chargify.com`, 'Maxio');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.subdomain, 'subdomain', '.chargify.com', 'Maxio');
         break;
-      // wufoo: tenant supplies a subdomain; runner builds https://${subdomain}.wufoo.com.
+      // wufoo: runner builds https://${subdomain}.wufoo.com.
       case 'wufoo':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.wufoo.com`, 'Wufoo');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.subdomain, 'subdomain', '.wufoo.com', 'Wufoo');
         break;
       // mailchimp: API key only; datacenter is extracted from the key suffix (e.g. -us21)
       // by the runner — no tenant-supplied URL or host flows through svc. N/A.
@@ -566,16 +700,15 @@ export class CredentialSsrfGuardService {
       // rebinding variant is closed by the runner's connectorFetch pinning, not by
       // this check — see the class-level ACCEPTED RISK note.)
       case 'zendesk':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.zendesk.com`, 'Zendesk');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.subdomain, 'subdomain', '.zendesk.com', 'Zendesk');
         break;
       // azure-blob: accountName constructs https://${accountName}.blob.core.windows.net.
-      // No runner-side DNS validation — guard the constructed host.
+      // No runner-side DNS validation — guard the constructed host. The label rule
+      // is the STORAGE-ACCOUNT charset, not the generic DNS-label one: hyphens and
+      // uppercase are legal DNS but illegal account names, and matching runner's
+      // assertAzureAccountName exactly is what keeps the two layers in agreement.
       case 'azure-blob':
-        if (typeof credsJson.accountName === 'string' && credsJson.accountName) {
-          await this.enforceHostSsrfGuard(`${credsJson.accountName}.blob.core.windows.net`, 'Azure Blob');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.accountName, 'accountName', '.blob.core.windows.net', 'Azure Blob', AZURE_ACCOUNT_NAME_RE, '3-24 lowercase letters and digits (Azure Storage account naming rules)');
         break;
       // generic_http (OAUTH2_CLIENT_CREDENTIALS): tokenUrl is tenant-supplied and
       // is used as the token endpoint for every OAuth2 flow. The NONE auth-type
@@ -613,6 +746,21 @@ export class CredentialSsrfGuardService {
    * the SRV record and validate EACH target hostname independently. Fail closed:
    * if the SRV lookup itself fails (ENOTFOUND, SERVFAIL, timeout) the URI is
    * rejected — an unresolvable SRV name cannot be trusted.
+   *
+   * WHY THE +srv SEED IS NOT A/AAAA-GATED (roulette credssrf F1). A seedlist name
+   * publishes SRV and TXT records and, per the MongoDB Initial DNS Seedlist
+   * Discovery spec, need not publish A/AAAA at all — Atlas does not. `dns.lookup`
+   * on such a name returns ENOTFOUND, and `assertPublicUrlAsync` deliberately
+   * collapses ENOTFOUND into "host not allowed", so running the seed through the
+   * DNS-resolving guard rejected EVERY legitimate `mongodb+srv://` URI in
+   * production and staging — at save and again at each resolution — and made the
+   * SRV-target logic below unreachable for exactly the URIs it was written for.
+   * The seed is also not a host anybody connects to: the driver dials the SRV
+   * targets. So the seed gets the checks that are decidable WITHOUT DNS
+   * (`assertPublicUrlSync`: scheme, userinfo, loopback name, literal
+   * private/metadata IP) and the hosts that are actually dialled get the full
+   * DNS-resolving check. Net security posture is unchanged-or-better: every
+   * dialled host is still validated, and a check on a name nobody dials is gone.
    */
   async enforceMongoConnectionStringSsrfGuard(connectionString: unknown): Promise<void> {
     // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
@@ -627,22 +775,36 @@ export class CredentialSsrfGuardService {
         errors: [{ property: 'connectionString', constraints: { format: 'connectionString is not a valid MongoDB URI' } }],
       });
     }
-    // Guard every seed host (standard mongodb:// replica-set list, or the single
-    // mongodb+srv:// seed).
-    for (const host of hosts) {
-      await this.enforceHostSsrfGuard(host, 'MongoDB');
+
+    const isSrv = /^mongodb\+srv:\/\//i.test(connectionString);
+    if (!isSrv) {
+      // Standard `mongodb://`: the seed list IS the set of hosts the driver
+      // dials, so every member gets the full DNS-resolving check and an
+      // unresolvable one still fails closed.
+      for (const host of hosts) {
+        await this.enforceHostSsrfGuard(host, 'MongoDB');
+      }
+      return;
+    }
+
+    // hosts[0] is the single seed host for mongodb+srv:// (parseMongoConnectionHosts
+    // returns a 1-element array for +srv URIs — no comma-separated list).
+    const seed = hosts[0];
+    // No-DNS shape check on the seed — see the +srv note in this docblock for why
+    // it is not the resolving one. `assertPublicUrlSync` still rejects `localhost`
+    // / `*.localhost`, any literal private/loopback/link-local/metadata IP
+    // (including the numeric-encoded forms `normalizeNumericHost` unpacks),
+    // embedded userinfo and a non-http(s) scheme.
+    try {
+      assertPublicUrlSync(`https://${seed}`, 'connectionString');
+    } catch (err) {
+      throw isMalformedUrlError(err, 'connectionString') ? this.notAValidUrl('connectionString') : this.hostNotAllowed('connectionString');
     }
 
     // SRV-target guard: mongodb+srv:// URIs nominate a seed host whose
     // _mongodb._tcp SRV record carries the real target hosts. The seed may be a
     // public cloud DNS name while the SRV targets resolve to private/internal
     // addresses — guarding only the seed is insufficient (H27 / runner-26-F1).
-    const isSrv = /^mongodb\+srv:\/\//i.test(connectionString);
-    if (!isSrv) return;
-
-    // hosts[0] is the single seed host for mongodb+srv:// (parseMongoConnectionHosts
-    // returns a 1-element array for +srv URIs — no comma-separated list).
-    const seed = hosts[0];
     const srvName = `_mongodb._tcp.${seed}`;
     let srvRecords: Array<{ name: string; port: number; priority: number; weight: number }>;
     try {
@@ -656,6 +818,16 @@ export class CredentialSsrfGuardService {
         errors: [{ property: 'connectionString', constraints: { ssrf: 'connectionString SRV record could not be resolved; host not allowed' } }],
       });
     }
+    // An empty answer means nothing was validated. Since the seed is no longer
+    // DNS-gated, accepting it here would leave the URI with no resolved host
+    // checked at all — reject, same as a failed lookup.
+    if (srvRecords.length === 0) {
+      throw new BadRequestException({
+        message: HOST_NOT_ALLOWED_MESSAGE,
+        code: CONNECTOR_HOST_NOT_ALLOWED,
+        errors: [{ property: 'connectionString', constraints: { ssrf: 'connectionString SRV record listed no targets; host not allowed' } }],
+      });
+    }
     for (const record of srvRecords) {
       await this.enforceHostSsrfGuard(record.name, 'MongoDB');
     }
@@ -663,13 +835,24 @@ export class CredentialSsrfGuardService {
 
   /**
    * SSRF guard for a Kafka bootstrap broker list (comma-separated `host:port`
-   * pairs). Each broker hostname is guarded individually.
+   * pairs). Each broker hostname is guarded individually, and a token that does
+   * not yield a host is REJECTED rather than skipped.
+   *
+   * Skipping was the bug (roulette credssrf F4): `if (host)` let `brokers: ','`
+   * or `'  '` traverse the whole guard without a single check, where the mongo
+   * guard on the very next field fails closed on unparseable input. The
+   * DTO-layer `@IsPublicBrokerList` does not cover the gap either — the
+   * KAFKA_SASL arm has no format DTO, so this guard is the only validation that
+   * list sees.
    */
   async enforceKafkaBrokersSsrfGuard(brokers: unknown): Promise<void> {
     // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
     // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
     // localhost/LAN connector targets are legitimate local integrations.
     if (!isDeployedEnv()) return;
+    // An absent/empty field is the schema validator's business, not ours —
+    // matching every other guard here. A NON-empty string that parses to nothing
+    // is ours, and is rejected below.
     if (typeof brokers !== 'string' || !brokers) return;
     for (const broker of brokers.split(',')) {
       // Kafka broker addresses have no userinfo component. An '@' would let
@@ -682,7 +865,13 @@ export class CredentialSsrfGuardService {
         });
       }
       const host = parseHostPort(broker);
-      if (host) await this.enforceHostSsrfGuard(host, 'Kafka');
+      if (!host) {
+        throw new BadRequestException({
+          message: 'Invalid Kafka credentials',
+          errors: [{ property: 'brokers', constraints: { format: 'brokers must be a comma-separated list of host:port addresses, with no blank entries' } }],
+        });
+      }
+      await this.enforceHostSsrfGuard(host, 'Kafka');
     }
   }
 
@@ -709,19 +898,6 @@ export class CredentialSsrfGuardService {
     // connectwise, …) was under-guarded everywhere except prod. Tests mock
     // assertPublicUrlAsync at the module boundary, so the switch is transparent
     // to them.
-    try {
-      await assertPublicUrlAsync(rawUrl, field);
-    } catch {
-      throw new BadRequestException({
-        message: HOST_NOT_ALLOWED_MESSAGE,
-        code: CONNECTOR_HOST_NOT_ALLOWED,
-        errors: [
-          {
-            property: field,
-            constraints: { ssrf: `${field} must not resolve to a loopback / private / link-local / metadata address` },
-          },
-        ],
-      });
-    }
+    await this.assertPublicTarget(rawUrl, field);
   }
 }

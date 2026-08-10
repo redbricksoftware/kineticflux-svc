@@ -1,0 +1,345 @@
+import { BadRequestException } from '@nestjs/common';
+import { jest as jestEsm } from '@jest/globals';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Why this suite exists, separately from credentialSsrfGuard.service.spec.ts.
+//
+// That suite (and connectorInstance.service.spec.ts) mocks `assertPublicUrlAsync`
+// ITSELF, so every host "resolves" exactly as the test dictates. That masked two
+// real bugs at once:
+//   - F1: the mongodb+srv:// SEED was run through the DNS-resolving guard, but an
+//     Atlas seed publishes SRV/TXT and NO A/AAAA — `dns.lookup` returns ENOTFOUND
+//     and the guard fails closed, so in a deployed env EVERY legitimate +srv URI
+//     was rejected and the SRV-target logic below it was unreachable.
+//   - F2: a constructed-host subdomain was interpolated unchecked, so `evil.com#`
+//     made the guard validate `evil.com` (public — passes) while the vendor suffix
+//     was demoted to a URL fragment.
+//
+// Here the REAL `assertPublicUrlAsync` runs — real WHATWG parse, real loopback-name
+// and ipaddr/isBlockedIp classification. Only the OS resolver underneath it is
+// stubbed, so the guard sees the DNS SHAPE a real Atlas cluster produces rather
+// than a shape a mock asserted into existence.
+// ─────────────────────────────────────────────────────────────────────────────
+
+type LookupResult = Array<{ address: string; family: number }>;
+type SrvRecord = { name: string; port: number; priority: number; weight: number };
+
+const lookupMock = jestEsm.fn<(hostname: string, options?: unknown) => Promise<LookupResult>>();
+const resolveSrvMock = jestEsm.fn<(name: string) => Promise<SrvRecord[]>>();
+
+// Mocking the RESOLVER (not the guard primitive) is the whole point: shared-dto's
+// `assertPublicUrlAsync` imports `lookup` from here, so stubbing this module keeps
+// every line of the real guard in play while making DNS deterministic.
+jestEsm.unstable_mockModule('node:dns/promises', () => ({
+  lookup: lookupMock,
+  resolveSrv: resolveSrvMock,
+  default: { lookup: lookupMock, resolveSrv: resolveSrvMock },
+}));
+
+const isDeployedEnvMock = jestEsm.fn<() => boolean>().mockReturnValue(true);
+jestEsm.unstable_mockModule('../../shared/config/isDeployedEnv.js', () => ({
+  isDeployedEnv: isDeployedEnvMock,
+}));
+
+const { CredentialSsrfGuardService } = await import('./credentialSsrfGuard.service.js');
+const { assertPublicUrlAsync } = await import('@kineticflux/shared-dto/network');
+
+const HOST_NOT_ALLOWED_MESSAGE = 'host not allowed (resolves to private/loopback/metadata address)';
+const NOT_A_VALID_URL_MESSAGE = 'not a valid URL';
+
+function responseBody(err: unknown): Record<string, unknown> {
+  expect(err).toBeInstanceOf(BadRequestException);
+  return (err as BadRequestException).getResponse() as Record<string, unknown>;
+}
+
+function enotfound(hostname: string): NodeJS.ErrnoException {
+  const err: NodeJS.ErrnoException = new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+  err.code = 'ENOTFOUND';
+  return err;
+}
+
+/**
+ * The DNS shape of a real MongoDB Atlas `mongodb+srv://` cluster:
+ *   - the SEED name has SRV + TXT records and NO A/AAAA — `dns.lookup` ENOTFOUNDs;
+ *   - `_mongodb._tcp.<seed>` returns the shard hostnames the driver actually dials;
+ *   - each shard hostname has ordinary public A records.
+ * `zone` maps every OTHER hostname the test wants to exist.
+ */
+function stubAtlas(seed: string, targets: string[], zone: Record<string, string[]> = {}): void {
+  const targetAddresses = Object.fromEntries(targets.map((t) => [t, ['3.220.11.5']]));
+  const table: Record<string, string[]> = { ...targetAddresses, ...zone };
+  lookupMock.mockImplementation((hostname: string) => {
+    const addresses = table[hostname];
+    if (!addresses) return Promise.reject(enotfound(hostname));
+    return Promise.resolve(addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 })));
+  });
+  resolveSrvMock.mockImplementation((name: string) => {
+    if (name !== `_mongodb._tcp.${seed}`) return Promise.reject(enotfound(name));
+    return Promise.resolve(targets.map((t) => ({ name: t, port: 27017, priority: 0, weight: 0 })));
+  });
+}
+
+describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () => {
+  let service: InstanceType<typeof CredentialSsrfGuardService>;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    isDeployedEnvMock.mockReturnValue(true);
+    lookupMock.mockImplementation((hostname: string) => Promise.reject(enotfound(hostname)));
+    resolveSrvMock.mockImplementation((name: string) => Promise.reject(enotfound(name)));
+    service = new CredentialSsrfGuardService();
+  });
+
+  // ─── F0: the premise, stated as a test ────────────────────────────────────
+  describe('the Atlas DNS shape this guard has to survive', () => {
+    it('an Atlas seed has no A/AAAA record, so the real assertPublicUrlAsync rejects it', async () => {
+      stubAtlas('cluster0.ab1cd.mongodb.net', ['ac-shard-00-00.ab1cd.mongodb.net']);
+      await expect(assertPublicUrlAsync('https://cluster0.ab1cd.mongodb.net', 'connectionString')).rejects.toThrow('connectionString: host not allowed');
+    });
+  });
+
+  // ─── F1: mongodb+srv:// seed must not be A/AAAA-gated ─────────────────────
+  describe('F1 — mongodb+srv:// seed is validated by shape, its SRV TARGETS by DNS', () => {
+    it('accepts a legitimate Atlas URI whose seed has no A/AAAA but whose SRV targets are public', async () => {
+      stubAtlas('cluster0.ab1cd.mongodb.net', ['ac-shard-00-00.ab1cd.mongodb.net', 'ac-shard-00-01.ab1cd.mongodb.net']);
+
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://user:pw@cluster0.ab1cd.mongodb.net/app?retryWrites=true' })).resolves.toBeUndefined();
+    });
+
+    it('still rejects when an SRV target resolves to a private address', async () => {
+      stubAtlas('cluster0.ab1cd.mongodb.net', ['ac-shard-00-00.ab1cd.mongodb.net', 'ac-shard-00-01.ab1cd.mongodb.net'], {
+        'ac-shard-00-01.ab1cd.mongodb.net': ['10.0.0.7'],
+      });
+
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://cluster0.ab1cd.mongodb.net/app' }).catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ message: HOST_NOT_ALLOWED_MESSAGE, code: 'CONNECTOR_HOST_NOT_ALLOWED' });
+    });
+
+    it('still rejects when an SRV target points at the cloud metadata address', async () => {
+      stubAtlas('cluster0.ab1cd.mongodb.net', ['ac-shard-00-00.ab1cd.mongodb.net'], {
+        'ac-shard-00-00.ab1cd.mongodb.net': ['169.254.169.254'],
+      });
+
+      await expect(service.enforceMongoConnectionStringSsrfGuard('mongodb+srv://cluster0.ab1cd.mongodb.net/app')).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('still rejects when an SRV target itself does not resolve (the DIALLED host stays fail-closed)', async () => {
+      stubAtlas('cluster0.ab1cd.mongodb.net', ['ghost.ab1cd.mongodb.net'], {});
+      // `stubAtlas` seeds targets as resolvable; override to make this one vanish.
+      lookupMock.mockImplementation((hostname: string) => Promise.reject(enotfound(hostname)));
+
+      await expect(service.enforceMongoConnectionStringSsrfGuard('mongodb+srv://cluster0.ab1cd.mongodb.net/app')).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rejects a +srv seed that is a literal private IP, without resolving anything', async () => {
+      const err = await service.enforceMongoConnectionStringSsrfGuard('mongodb+srv://10.0.0.1/app').catch((e: unknown) => e);
+
+      expect(responseBody(err)).toMatchObject({ message: HOST_NOT_ALLOWED_MESSAGE, code: 'CONNECTOR_HOST_NOT_ALLOWED' });
+      // The literal-IP verdict is decided by shape alone — no DNS query is issued,
+      // so a hostile resolver has nothing to answer.
+      expect(lookupMock).not.toHaveBeenCalled();
+      expect(resolveSrvMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['169.254.169.254', '127.0.0.1', '[::1]', '0x7f.1'])('rejects a +srv seed that is the literal %s', async (seed) => {
+      await expect(service.enforceMongoConnectionStringSsrfGuard(`mongodb+srv://${seed}/app`)).rejects.toBeInstanceOf(BadRequestException);
+      expect(resolveSrvMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['localhost', 'db.localhost', 'localhost.localdomain'])('rejects the loopback NAME %s as a +srv seed (preflight kept)', async (seed) => {
+      await expect(service.enforceMongoConnectionStringSsrfGuard(`mongodb+srv://${seed}/app`)).rejects.toBeInstanceOf(BadRequestException);
+      expect(resolveSrvMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects a +srv URI whose SRV lookup fails entirely (unresolvable SRV name)', async () => {
+      // Seed passes the shape check; `_mongodb._tcp.<seed>` does not exist.
+      const err = await service.enforceMongoConnectionStringSsrfGuard('mongodb+srv://nosuch.example.com/app').catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ message: HOST_NOT_ALLOWED_MESSAGE, code: 'CONNECTOR_HOST_NOT_ALLOWED' });
+    });
+
+    it('rejects a +srv URI with zero SRV targets (nothing was validated, so nothing is trusted)', async () => {
+      resolveSrvMock.mockResolvedValue([]);
+      await expect(service.enforceMongoConnectionStringSsrfGuard('mongodb+srv://cluster0.ab1cd.mongodb.net/app')).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    // NEGATIVE CONTROL for the F1 relaxation: the carve-out is scoped to `+srv`
+    // ONLY. A plain `mongodb://` seed IS the host the driver dials, so an
+    // unresolvable one must keep failing closed exactly as before.
+    it('keeps plain mongodb:// hosts DNS-gated — an unresolvable seed is still rejected', async () => {
+      await expect(service.enforceMongoConnectionStringSsrfGuard('mongodb://unresolvable.example.com:27017/app')).rejects.toBeInstanceOf(BadRequestException);
+      expect(resolveSrvMock).not.toHaveBeenCalled();
+    });
+
+    it('accepts a plain mongodb:// replica-set list whose every member resolves public', async () => {
+      lookupMock.mockResolvedValue([{ address: '93.184.216.9', family: 4 }]);
+      await expect(service.enforceMongoConnectionStringSsrfGuard('mongodb://a.example.com:27017,b.example.com:27017/app')).resolves.toBeUndefined();
+      expect(lookupMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects a plain mongodb:// replica-set list when ANY member resolves private', async () => {
+      lookupMock.mockImplementation((hostname: string) => Promise.resolve(hostname === 'b.example.com' ? [{ address: '192.168.1.4', family: 4 }] : [{ address: '93.184.216.9', family: 4 }]));
+      await expect(service.enforceMongoConnectionStringSsrfGuard('mongodb://a.example.com:27017,b.example.com:27017/app')).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  // ─── F2: constructed-host label injection ─────────────────────────────────
+  describe('F2 — constructed vendor hosts regex-check the tenant label first', () => {
+    const CONSTRUCTED: Array<[vendor: string, field: string, host: (label: string) => string]> = [
+      ['freshdesk', 'subdomain', (l) => `${l}.freshdesk.com`],
+      ['freshservice', 'domain', (l) => `${l}.freshservice.com`],
+      ['servicenow', 'instance', (l) => `${l}.service-now.com`],
+      ['chargebee', 'site', (l) => `${l}.chargebee.com`],
+      ['maxio', 'subdomain', (l) => `${l}.chargify.com`],
+      ['wufoo', 'subdomain', (l) => `${l}.wufoo.com`],
+      ['zendesk', 'subdomain', (l) => `${l}.zendesk.com`],
+      ['azure-blob', 'accountName', (l) => `${l}.blob.core.windows.net`],
+    ];
+
+    it.each(CONSTRUCTED)('%s rejects a label that breaks out of the vendor suffix via "#"', async (vendor, field) => {
+      // `evil.example.com` resolves PUBLIC, so the DNS check cannot save us: with
+      // no format pre-check the guard validates `evil.example.com` and returns OK
+      // while the raw label travels downstream to the runner.
+      lookupMock.mockResolvedValue([{ address: '93.184.216.10', family: 4 }]);
+
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { [field]: 'evil.example.com#' })).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it.each(CONSTRUCTED)('%s rejects labels carrying "/", "?", ":", "@" or a dot', async (vendor, field) => {
+      lookupMock.mockResolvedValue([{ address: '93.184.216.10', family: 4 }]);
+
+      for (const label of ['evil.example.com/', 'evil.example.com?', 'evil.example.com:8080', 'user@evil.example.com', 'nested.label']) {
+        await expect(service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { [field]: label })).rejects.toBeInstanceOf(BadRequestException);
+      }
+    });
+
+    // NEGATIVE CONTROL: the format check must not reject the values these vendors
+    // actually issue, or the fix trades a defence-in-depth gap for an outage.
+    it.each(CONSTRUCTED)('%s accepts a normal tenant label that resolves public', async (vendor, field, host) => {
+      const label = vendor === 'azure-blob' ? 'acmestorage01' : 'acme-corp1';
+      lookupMock.mockImplementation((hostname: string) => (hostname === host(label) ? Promise.resolve([{ address: '93.184.216.10', family: 4 }]) : Promise.reject(enotfound(hostname))));
+
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { [field]: label })).resolves.toBeUndefined();
+    });
+
+    it.each(CONSTRUCTED)('%s still rejects a well-formed label whose constructed host resolves private', async (vendor, field) => {
+      const label = vendor === 'azure-blob' ? 'acmestorage01' : 'acme-corp1';
+      lookupMock.mockResolvedValue([{ address: '10.1.2.3', family: 4 }]);
+
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { [field]: label }).catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ code: 'CONNECTOR_HOST_NOT_ALLOWED' });
+    });
+
+    it('azure-blob enforces the Azure storage-account charset, not the generic label charset', async () => {
+      lookupMock.mockResolvedValue([{ address: '93.184.216.10', family: 4 }]);
+      // Hyphens and uppercase are legal DNS labels but illegal storage-account
+      // names; svc must match runner's `assertAzureAccountName` exactly.
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('azure-blob', { accountName: 'acme-storage' })).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('azure-blob', { accountName: 'AcmeStorage' })).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('azure-blob', { accountName: 'ab' })).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('leaves an absent label to the schema validator', async () => {
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('freshdesk', { apiKey: 'k' })).resolves.toBeUndefined();
+      expect(lookupMock).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── F3: malformed URL is not the same answer as a blocked host ───────────
+  describe('F3 — a pre-DNS syntax failure reports itself, DNS outcomes stay indistinguishable', () => {
+    // CONTRACT TEST, pinned against the real shared-dto function. The guard has to
+    // message-match to tell the two apart (shared-dto throws a bare `Error` with no
+    // type or marker), so this is the assertion that fails first if shared-dto ever
+    // rewords either message.
+    it('shared-dto distinguishes the two failures by message, and only by message', async () => {
+      await expect(assertPublicUrlAsync('http://', 'baseUrl')).rejects.toThrow(new Error('baseUrl: not a valid URL'));
+      await expect(assertPublicUrlAsync('https://10.0.0.1/', 'baseUrl')).rejects.toThrow(new Error('baseUrl: host not allowed'));
+      await expect(assertPublicUrlAsync('ftp://example.com/', 'baseUrl')).rejects.toThrow(new Error('baseUrl: host not allowed'));
+    });
+
+    it('reports a syntactically invalid URL as such', async () => {
+      const err = await service.enforceUrlSsrfGuard('http://', 'baseUrl', 'Elasticsearch').catch((e: unknown) => e);
+      const body = responseBody(err);
+      expect(body.message).toBe(NOT_A_VALID_URL_MESSAGE);
+      // The CODE is unchanged on purpose: the runner keys off it to classify the
+      // failure as a permanent, non-retryable connector misconfiguration, which a
+      // malformed URL also is.
+      expect(body.code).toBe('CONNECTOR_HOST_NOT_ALLOWED');
+      expect((body.errors as Array<{ property: string }>)[0].property).toBe('baseUrl');
+    });
+
+    it('reports a host field whose interpolated URL cannot be parsed as such', async () => {
+      const err = await service.enforceHostSsrfGuard('exa mple.com', 'Okta').catch((e: unknown) => e);
+      expect(responseBody(err).message).toBe(NOT_A_VALID_URL_MESSAGE);
+    });
+
+    // THE anti-oracle control. Every DNS-level outcome — blocked address, host
+    // that does not exist, resolver timeout — must stay one indistinguishable
+    // answer, or the guard becomes an internal-DNS enumeration oracle.
+    it.each([
+      ['a private address', 'https://private.example.com/', () => lookupMock.mockResolvedValue([{ address: '10.0.0.5', family: 4 }])],
+      ['a host that does not exist', 'https://nosuch.example.com/', () => lookupMock.mockImplementation((h: string) => Promise.reject(enotfound(h)))],
+      ['a disallowed scheme', 'ftp://example.com/', () => lookupMock.mockResolvedValue([{ address: '93.184.216.1', family: 4 }])],
+      ['embedded userinfo', 'https://u:p@example.com/', () => lookupMock.mockResolvedValue([{ address: '93.184.216.1', family: 4 }])],
+      ['the loopback name', 'https://localhost/', () => lookupMock.mockResolvedValue([{ address: '93.184.216.1', family: 4 }])],
+    ])('gives the same answer for %s', async (_label, url, arrange) => {
+      arrange();
+      const err = await service.enforceUrlSsrfGuard(url, 'baseUrl', 'Elasticsearch').catch((e: unknown) => e);
+      const body = responseBody(err);
+      expect(body.message).toBe(HOST_NOT_ALLOWED_MESSAGE);
+      expect(body.code).toBe('CONNECTOR_HOST_NOT_ALLOWED');
+    });
+  });
+
+  // ─── F4: kafka broker list fails closed on unparseable tokens ─────────────
+  describe('F4 — an unparseable kafka broker list is rejected, not skipped', () => {
+    it.each([',', ' , ', '  ', ',,,', 'broker.example.com:9092,'])('rejects %j', async (brokers) => {
+      lookupMock.mockResolvedValue([{ address: '93.184.216.1', family: 4 }]);
+      const err = await service.enforceKafkaBrokersSsrfGuard(brokers).catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ message: 'Invalid Kafka credentials' });
+    });
+
+    it('rejects a blank-token list through the schema dispatcher too (KAFKA_SASL bypasses the DTO check)', async () => {
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('kafka', { brokers: ',' })).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('accepts a well-formed broker list whose every host resolves public', async () => {
+      lookupMock.mockResolvedValue([{ address: '93.184.216.1', family: 4 }]);
+      await expect(service.enforceKafkaBrokersSsrfGuard('b1.example.com:9092,b2.example.com:9092')).resolves.toBeUndefined();
+      expect(lookupMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves an absent brokers field to the schema validator', async () => {
+      await expect(service.enforceKafkaBrokersSsrfGuard(undefined)).resolves.toBeUndefined();
+      await expect(service.enforceKafkaBrokersSsrfGuard('')).resolves.toBeUndefined();
+    });
+  });
+
+  // ─── F5: the three public entry points share one error contract ───────────
+  describe('F5 — the folded helper keeps one error contract across all three entry points', () => {
+    it.each([
+      ['enforceSftpHostSsrfGuard', (s: InstanceType<typeof CredentialSsrfGuardService>) => s.enforceSftpHostSsrfGuard('private.example.com'), 'host'],
+      ['enforceHostSsrfGuard', (s: InstanceType<typeof CredentialSsrfGuardService>) => s.enforceHostSsrfGuard('private.example.com', 'Redis'), 'host'],
+      ['enforceUrlSsrfGuard', (s: InstanceType<typeof CredentialSsrfGuardService>) => s.enforceUrlSsrfGuard('https://private.example.com/', 'baseUrl', 'Elasticsearch'), 'baseUrl'],
+    ])('%s emits message + code + errors[0] in the same shape', async (_name, invoke, property) => {
+      lookupMock.mockResolvedValue([{ address: '10.0.0.9', family: 4 }]);
+
+      const body = responseBody(await invoke(service).catch((e: unknown) => e));
+      expect(body.message).toBe(HOST_NOT_ALLOWED_MESSAGE);
+      expect(body.code).toBe('CONNECTOR_HOST_NOT_ALLOWED');
+      const errors = body.errors as Array<{ property: string; constraints: Record<string, string> }>;
+      expect(errors).toHaveLength(1);
+      expect(errors[0].property).toBe(property);
+      expect(errors[0].constraints.ssrf).toBe(`${property} must not resolve to a loopback / private / link-local / metadata address`);
+    });
+
+    it('all three still no-op in a non-deployed env', async () => {
+      isDeployedEnvMock.mockReturnValue(false);
+      lookupMock.mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+
+      await expect(service.enforceSftpHostSsrfGuard('localhost')).resolves.toBeUndefined();
+      await expect(service.enforceHostSsrfGuard('localhost', 'Redis')).resolves.toBeUndefined();
+      await expect(service.enforceUrlSsrfGuard('http://localhost:9200/', 'baseUrl', 'Elasticsearch')).resolves.toBeUndefined();
+      expect(lookupMock).not.toHaveBeenCalled();
+    });
+  });
+});

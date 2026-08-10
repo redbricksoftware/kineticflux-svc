@@ -3660,14 +3660,32 @@ describe('schema-registered host/URL SSRF dispatcher (egress gate)', () => {
     await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://unresolvable.example.com/db' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('allows mongodb+srv:// when seed and all SRV targets are public', async () => {
-    // Happy path: both seed check and SRV target checks pass.
+  it('allows mongodb+srv:// with the REAL Atlas DNS shape — seed unresolvable, SRV targets public', async () => {
+    // De-masked (roulette credssrf F1). This used to resolve assertPublicUrlAsync
+    // for EVERY host including the seed, which is not a shape that occurs: an
+    // Atlas seedlist name publishes SRV/TXT and no A/AAAA, so a DNS-resolving
+    // check on it ENOTFOUNDs. Mocking the seed as resolvable is what hid the fact
+    // that every legitimate +srv URI was being 400'd in deployed envs.
     mockResolveSrv.mockResolvedValueOnce([
       { name: 'rs0-0.example.com', port: 27017, priority: 0, weight: 0 },
       { name: 'rs0-1.example.com', port: 27017, priority: 0, weight: 0 },
     ]);
-    assertPublicUrlAsync.mockResolvedValue(undefined); // all pass
+    assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('cluster.atlas.example.com') ? Promise.reject(new Error('connectionString: host not allowed')) : Promise.resolve(undefined)));
     await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://cluster.atlas.example.com/db' })).resolves.toBeUndefined();
+  });
+
+  it('rejects a mongodb+srv:// seed that is a literal private IP (no-DNS shape check kept)', async () => {
+    // The F1 relaxation drops only the seed's A/AAAA lookup. The shape checks
+    // that need no DNS still run, via the REAL assertPublicUrlSync — so this must
+    // reject even though assertPublicUrlAsync resolves everything and the SRV
+    // answer is clean.
+    assertPublicUrlSync.mockImplementation((url: string) => {
+      if (url.includes('10.0.0.1')) throw new Error('connectionString: host not allowed');
+    });
+    mockResolveSrv.mockResolvedValueOnce([{ name: 'rs0-0.example.com', port: 27017, priority: 0, weight: 0 }]);
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://10.0.0.1/db' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(mockResolveSrv).not.toHaveBeenCalled();
   });
 
   it('rejects a kafka broker entry containing "@" (no userinfo allowed; fails closed)', async () => {
