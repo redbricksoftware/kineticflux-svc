@@ -75,7 +75,7 @@ const realFlowVersionService = {
 
 function makeSut(overrides: { events?: { emit: jest.Mock; sendMessage: jest.Mock }; triggerSync?: { rebuildForFlow: jest.Mock } } = {}) {
   const events = overrides.events ?? { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) };
-  const triggerSync = overrides.triggerSync ?? { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+  const triggerSync = overrides.triggerSync ?? { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
   const sut = new FlowService(
     flowRepo,
     versionRepo,

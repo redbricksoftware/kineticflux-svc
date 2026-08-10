@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, Organization, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { PendingEmit } from '../../shared/events/pendingEmit.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { CONNECTOR_MANAGED_SIGNATURE_KEYS, CONNECTOR_WEBHOOK_TRIGGER_INDEX, buildConnectorWebhookExtraConfig, buildConnectorWebhookSignatureConfig, resolveConnectorManagedValue } from './connectorWebhookTriggers.js';
 
@@ -44,6 +45,13 @@ function configFromToggle(requireSignature: boolean): Pick<WebhookTriggerConfig,
   };
 }
 
+/** One vertex's reveal-once plaintexts, returned to the caller of {@link TriggerSyncService.rebuildForFlow}. */
+export interface TriggerSecretReveal {
+  vertexId: string;
+  signingSecret?: string;
+  pollingSecret?: string;
+}
+
 /**
  * Synchronizes Trigger rows with the webhook vertices in a flow graph.
  * Called from FlowService.update inside its transaction. Idempotent.
@@ -55,6 +63,15 @@ function configFromToggle(requireSignature: boolean): Pick<WebhookTriggerConfig,
  *     soft-deleted by flipping enabled=false. The Vault SecretRef is NOT
  *     touched here; only an explicit rotate destroys old secrets.
  *   - Existing rows for vertices still present are left untouched.
+ *
+ * EMITS NOTHING. Every event this reconcile produces comes back in `events` for
+ * the caller — FlowService.update/revert — to flush after ITS commit, alongside
+ * the caller's own. This runs inside the caller's graph-save transaction, so an
+ * inline emit would both let a consumer observe a trigger.created/disabled for a
+ * graph save that then rolled back, AND (being awaited) let an emitter failure
+ * abort the save. Post-commit flushing closes both at once, and it subsumes the
+ * fire-and-forget `.catch()` this used for trigger.disabled: an event flushed
+ * after commit cannot roll the graph save back no matter how it fails.
  */
 @Injectable()
 export class TriggerSyncService {
@@ -66,17 +83,24 @@ export class TriggerSyncService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ vertexId: string; signingSecret?: string; pollingSecret?: string }[]> {
+  async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ secrets: TriggerSecretReveal[]; events: PendingEmit[] }> {
     const webhookVertices = this.extractWebhookVertices(graph);
     const manualVertexIds = this.extractManualVertexIds(graph);
     const connectorWebhookVertices = this.extractConnectorWebhookVertices(graph);
 
+    // Soft-deleted rows are auto-excluded (`deletedDate` is a @DeleteDateColumn),
+    // so a vertex whose trigger was DELETEd through the admin API reads as
+    // "has no trigger row" and gets a fresh one — the same treatment a
+    // brand-new vertex gets. The schema's PARTIAL per-vertex unique index
+    // (ux_triggers_flow_vertex_live) is what lets that INSERT land alongside
+    // the tombstone (see TriggerCrudService.softDelete).
     const existingRows = await em.find(Trigger, {
       where: { organizationId, flowId },
     });
     const existingByVertex = new Map(existingRows.map((r) => [r.vertexId, r]));
 
-    const result: { vertexId: string; signingSecret?: string; pollingSecret?: string }[] = [];
+    const result: TriggerSecretReveal[] = [];
+    const events: PendingEmit[] = [];
 
     // For each generic webhook vertex: insert a new row if missing, or reconcile the
     // existing row's auth-config slice with the canvas toggle.
@@ -86,8 +110,9 @@ export class TriggerSyncService {
 
       if (!existing) {
         const initialConfig: WebhookTriggerConfig = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, ...desired };
-        const { signingSecret, pollingSecret } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig);
-        const entry: { vertexId: string; signingSecret?: string; pollingSecret?: string } = { vertexId };
+        const { signingSecret, pollingSecret, events: createdEvents } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig);
+        events.push(...createdEvents);
+        const entry: TriggerSecretReveal = { vertexId };
         if (signingSecret) entry.signingSecret = signingSecret;
         if (pollingSecret) entry.pollingSecret = pollingSecret;
         result.push(entry);
@@ -118,8 +143,9 @@ export class TriggerSyncService {
           // controllers can distinguish connector triggers from generic ones.
           componentId,
         };
-        const { signingSecret, pollingSecret } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig);
-        const entry: { vertexId: string; signingSecret?: string; pollingSecret?: string } = { vertexId };
+        const { signingSecret, pollingSecret, events: createdEvents } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig);
+        events.push(...createdEvents);
+        const entry: TriggerSecretReveal = { vertexId };
         if (signingSecret) entry.signingSecret = signingSecret;
         if (pollingSecret) entry.pollingSecret = pollingSecret;
         result.push(entry);
@@ -207,7 +233,8 @@ export class TriggerSyncService {
           if (cronChanged || existing.nextFireAt == null) existing.nextFireAt = nextFireAt;
           await em.save(Trigger, existing);
         } else {
-          await this.crud.createScheduleForVertex(em, organizationId, flowId, vertexId, actorUserId, config, nextFireAt);
+          const { events: createdEvents } = await this.crud.createScheduleForVertex(em, organizationId, flowId, vertexId, actorUserId, config, nextFireAt);
+          events.push(...createdEvents);
         }
       } catch (err) {
         this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${(err as Error).message}`);
@@ -225,29 +252,27 @@ export class TriggerSyncService {
         row.enabled = false;
         await em.save(Trigger, row);
 
-        // Fire-and-forget: a failed event must not roll back the graph save.
-        // The enabled=false is the durable state; the event is best-effort
-        // observability for downstream consumers.
-        this.events
-          .sendMessage('trigger.disabled', {
+        // Collected, not emitted: `enabled = false` is the durable state, and
+        // the event is observability for downstream consumers. Deferring it to
+        // the caller's post-commit flush keeps the original invariant — a
+        // failed event must not roll back the graph save — while also making
+        // the event impossible to observe for a save that rolls back, which the
+        // old fire-and-forget emit could not promise.
+        events.push({
+          via: 'send',
+          name: 'trigger.disabled',
+          payload: {
             triggerId: row.triggerId,
             flowId: row.flowId,
             organizationId: row.organizationId,
             reason: 'vertex_removed',
             kind: row.kind ?? TriggerKindENUM.WEBHOOK,
-          })
-          .catch((err: unknown) => {
-            this.logger.warn('trigger.disabled emit failed (vertex_removed)', {
-              trigger_id: row.triggerId,
-              flow_id: row.flowId,
-              org_id: row.organizationId,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          });
+          },
+        });
       }
     }
 
-    return result;
+    return { secrets: result, events };
   }
 
   private extractManualVertexIds(graph: FlowGraph): string[] {

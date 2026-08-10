@@ -53,7 +53,10 @@ function graphWith(nodes: Array<{ id: string; componentId: string; extraData?: R
   };
 }
 
-type CreateForVertexResult = { row: Trigger; signingSecret: string | null; pollingSecret: string | null };
+// Mirrors TriggerCrudService.CreateForVertexResult. Declared locally (not
+// imported) because this suite mocks the manifest module and must not pull the
+// real service module graph in; `events` is part of the contract since 2-2.
+type CreateForVertexResult = { row: Trigger; signingSecret: string | null; pollingSecret: string | null; events: { via: 'send' | 'emit'; name: string; payload: unknown }[] };
 
 describe('TriggerSyncService — a webhook trigger that does not exist yet', () => {
   let sync: InstanceType<typeof TriggerSyncService>;
@@ -77,7 +80,12 @@ describe('TriggerSyncService — a webhook trigger that does not exist yet', () 
         signingSecretRefId: `sref-${vertexId}`,
       } as unknown as Trigger;
       existingRows.push(row);
-      return Promise.resolve({ row, signingSecret: 'a'.repeat(64), pollingSecret: 'b'.repeat(64) });
+      return Promise.resolve({
+        row,
+        signingSecret: 'a'.repeat(64),
+        pollingSecret: 'b'.repeat(64),
+        events: [{ via: 'send' as const, name: 'trigger.created', payload: { triggerId: row.triggerId, organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID } }],
+      });
     });
 
     em = {
@@ -97,7 +105,7 @@ describe('TriggerSyncService — a webhook trigger that does not exist yet', () 
   });
 
   it('provisions a Trigger row + signing secret with zero svc code changes', async () => {
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme1', componentId: 'acmecorp.acme_events_trigger' }]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme1', componentId: 'acmecorp.acme_events_trigger' }]), ACTOR_ID);
 
     expect(res).toHaveLength(1);
     expect(res[0].vertexId).toBe('acme1');
@@ -124,14 +132,14 @@ describe('TriggerSyncService — a webhook trigger that does not exist yet', () 
   });
 
   it('ignores a trigger whose manifest omits webhookSignature (the GitHub/Zendesk defect)', async () => {
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme2', componentId: 'acmecorp.acme_unflagged_trigger' }]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme2', componentId: 'acmecorp.acme_unflagged_trigger' }]), ACTOR_ID);
 
     expect(res).toEqual([]);
     expect(createForVertex).not.toHaveBeenCalled();
   });
 
   it('ignores ordinary action components from the same vendor', async () => {
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme3', componentId: 'acmecorp.acme_do_thing' }]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme3', componentId: 'acmecorp.acme_do_thing' }]), ACTOR_ID);
 
     expect(res).toEqual([]);
     expect(createForVertex).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerKindENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { EntityManager, Repository } from 'typeorm';
-import { TriggerCrudService } from './triggerCrud.service.js';
+import { TriggerCrudService, type CreateForVertexResult } from './triggerCrud.service.js';
 import { TriggerSyncService } from './triggerSync.service.js';
 import { CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS } from './triggerSync.service.js';
 
@@ -37,7 +37,8 @@ function makeRow(overrides: Partial<Trigger>): Trigger {
   } as unknown as Trigger;
 }
 
-type CreateForVertexResult = { row: Trigger; signingSecret: string | null; pollingSecret: string | null };
+// The REAL result type, not a local restatement: the mock must carry `events`
+// (roulette 2-2) or a drift between mock and service would go unnoticed here.
 
 // Plain mock bags so unbound-method does not fire; cast to the real types at the
 // constructor / call boundary only.
@@ -76,7 +77,12 @@ describe('TriggerSyncService', () => {
           config: (config ?? DEFAULT_WEBHOOK_TRIGGER_CONFIG) as unknown as Record<string, unknown>,
         });
         existingRows.push(row);
-        return Promise.resolve({ row, signingSecret, pollingSecret });
+        return Promise.resolve({
+          row,
+          signingSecret,
+          pollingSecret,
+          events: [{ via: 'send' as const, name: 'trigger.created', payload: { triggerId: row.triggerId, organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID } }],
+        });
       }),
     };
 
@@ -97,14 +103,14 @@ describe('TriggerSyncService', () => {
   });
 
   it('returns empty array for graph with no webhook vertices', async () => {
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
     expect(res).toEqual([]);
     expect(crud.createForVertex).not.toHaveBeenCalled();
   });
 
   it('inserts a Trigger row for each new webhook vertex and returns plaintext', async () => {
     const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
     expect(res).toHaveLength(1);
     expect(res[0].vertexId).toBe('v1');
     expect(res[0].signingSecret).toMatch(/^[0-9a-f]{64}$/);
@@ -114,7 +120,7 @@ describe('TriggerSyncService', () => {
   it('is idempotent for unchanged graphs', async () => {
     const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
-    const second = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    const { secrets: second } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
     expect(second).toEqual([]);
     expect(crud.createForVertex).toHaveBeenCalledTimes(1);
   });
@@ -122,14 +128,14 @@ describe('TriggerSyncService', () => {
   it('soft-deletes orphan rows when their vertex disappears from the graph', async () => {
     const graph1 = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph1, ACTOR_ID);
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
     expect(res).toEqual([]);
     expect(emMock.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'v1', enabled: false }));
   });
 
   it('handles vertex rename as soft-delete-old + insert-new', async () => {
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v2', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v2', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
     expect(res).toHaveLength(1);
     expect(res[0].vertexId).toBe('v2');
     // v1 soft-deleted
@@ -153,7 +159,7 @@ describe('TriggerSyncService', () => {
     crud.createForVertex.mockClear();
     emMock.save.mockClear();
 
-    const res = await sync.rebuildForFlow(
+    const { secrets: res } = await sync.rebuildForFlow(
       em,
       ORG_A,
       FLOW_ID,
@@ -191,7 +197,7 @@ describe('TriggerSyncService', () => {
   });
 
   it('ignores non-webhook vertices', async () => {
-    const res = await sync.rebuildForFlow(
+    const { secrets: res } = await sync.rebuildForFlow(
       em,
       ORG_A,
       FLOW_ID,
@@ -291,9 +297,10 @@ describe('TriggerSyncService', () => {
       row: makeRow({ vertexId: 'wh1' }),
       signingSecret: 'sig-plaintext-aaa',
       pollingSecret: 'poll-plaintext-bbb',
+      events: [],
     });
 
-    const result = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'wh1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
+    const { secrets: result } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'wh1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
 
     expect(result).toContainEqual({
       vertexId: 'wh1',
@@ -304,7 +311,7 @@ describe('TriggerSyncService', () => {
 
   it('skips manual trigger vertices — no DB row created', async () => {
     const graph = graphWith([{ id: 'v1', componentId: 'generic.manual_trigger' }]);
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
     expect(res).toEqual([]);
     expect(crud.createForVertex).not.toHaveBeenCalled();
   });
@@ -314,7 +321,7 @@ describe('TriggerSyncService', () => {
     emMock.save.mockClear();
 
     const graph = graphWith([{ id: 'v2', componentId: 'generic.manual_trigger' }]);
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
     expect(res).toEqual([]);
     expect(crud.createForVertex).not.toHaveBeenCalled();
@@ -327,7 +334,7 @@ describe('TriggerSyncService', () => {
       { id: 'wh1', componentId: 'generic.webhook_trigger' },
       { id: 'man1', componentId: 'generic.manual_trigger' },
     ]);
-    const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
     expect(res).toHaveLength(1);
     expect(res[0].vertexId).toBe('wh1');
@@ -339,7 +346,7 @@ describe('TriggerSyncService', () => {
   describe('adp_trigger connector webhook provisioning', () => {
     it('provisions an adp_trigger vertex with ADP_SHARED_SECRET + X-Adp-Signature + signingSecretRefId', async () => {
       const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
-      const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       // Returns a one-time signingSecret for the canvas to display.
       expect(res).toHaveLength(1);
@@ -380,7 +387,7 @@ describe('TriggerSyncService', () => {
     it('is idempotent for adp_trigger — does not re-provision on second call', async () => {
       const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
-      const second = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      const { secrets: second } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       expect(second).toEqual([]);
       expect(crud.createForVertex).toHaveBeenCalledTimes(1);
@@ -429,7 +436,7 @@ describe('TriggerSyncService', () => {
         { id: 'wh1', componentId: 'generic.webhook_trigger' },
         { id: 'adp1', componentId: 'adp.adp_trigger' },
       ]);
-      const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       expect(res).toHaveLength(2);
       expect(res.map((r) => r.vertexId).sort()).toEqual(['adp1', 'wh1']);
@@ -633,7 +640,7 @@ describe('TriggerSyncService', () => {
   describe('slack_events_trigger connector webhook provisioning', () => {
     it('provisions with the default HMAC scheme — no override entry needed', async () => {
       const graph = graphWith([{ id: 'sl1', componentId: 'slack.slack_events_trigger' }]);
-      const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       expect(res).toHaveLength(1);
       expect(res[0].vertexId).toBe('sl1');
@@ -699,7 +706,7 @@ describe('TriggerSyncService', () => {
     it('is idempotent and soft-deletes on vertex removal', async () => {
       const graph = graphWith([{ id: 'sl1', componentId: 'slack.slack_events_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
-      const second = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      const { secrets: second } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
       expect(second).toEqual([]);
       expect(crud.createForVertex).toHaveBeenCalledTimes(1);
 
@@ -711,31 +718,33 @@ describe('TriggerSyncService', () => {
   // ─── W14: trigger.disabled event emission on orphan soft-disable ─────────
 
   describe('trigger.disabled event emission (W14)', () => {
-    it('emits trigger.disabled when an orphan row is soft-disabled', async () => {
+    /** Roulette 2-2: trigger.disabled is now a RETURNED pending emit, flushed by FlowService after commit. */
+    const disabledEmits = (events: { name: string }[]) => events.filter((e) => e.name === 'trigger.disabled');
+
+    it('returns a trigger.disabled pending emit when an orphan row is soft-disabled', async () => {
       const graph1 = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph1, ACTOR_ID);
-      eventsMock.sendMessage.mockClear();
 
       // Second call with empty graph — orphan 'v1' gets soft-disabled.
-      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+      const { events } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
 
-      expect(eventsMock.sendMessage).toHaveBeenCalledWith(
-        'trigger.disabled',
-        expect.objectContaining({
+      expect(events).toContainEqual({
+        via: 'send',
+        name: 'trigger.disabled',
+        payload: expect.objectContaining({
           reason: 'vertex_removed',
           flowId: FLOW_ID,
           organizationId: ORG_A,
-        }),
-      );
+        }) as unknown,
+      });
     });
 
     it('does NOT emit trigger.disabled when the orphan row is already disabled', async () => {
       existingRows.push(makeRow({ vertexId: 'old', enabled: false }));
-      eventsMock.sendMessage.mockClear();
 
-      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+      const { events } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
 
-      expect(eventsMock.sendMessage).not.toHaveBeenCalledWith('trigger.disabled', expect.anything());
+      expect(disabledEmits(events)).toHaveLength(0);
     });
 
     it('emits trigger.disabled once per newly-disabled orphan in a batch', async () => {
@@ -744,13 +753,22 @@ describe('TriggerSyncService', () => {
         { id: 'b', componentId: 'generic.webhook_trigger' },
       ]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
-      eventsMock.sendMessage.mockClear();
 
       // Remove both vertices.
+      const { events } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+
+      expect(disabledEmits(events)).toHaveLength(2);
+    });
+
+    it('NOTHING is emitted through the injected emitter during the reconcile (post-commit is the caller’s job)', async () => {
+      // The pinning assertion for 2-2: rebuildForFlow runs INSIDE FlowService's
+      // graph-save transaction, so any inline emit here would be observable by a
+      // synchronous @OnEvent consumer for a save that then rolls back.
+      const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
 
-      const disabledEmits = (eventsMock.sendMessage.mock.calls as [string, unknown][]).filter(([name]) => name === 'trigger.disabled');
-      expect(disabledEmits).toHaveLength(2);
+      expect(eventsMock.sendMessage).not.toHaveBeenCalled();
     });
   });
 

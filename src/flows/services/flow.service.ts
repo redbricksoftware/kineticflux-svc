@@ -26,6 +26,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import { TEMPLATE_INSTALLED } from '../../templates/events/template.events.js';
 import { FlowGraphValidator } from './flowGraph.validator.js';
@@ -612,9 +613,13 @@ export class FlowService {
         // Strict binding: this is a user-authored graph, so a dangling/inactive
         // secretRef is a real error to 422 (F1 leniency is for trusted callers).
         const bindingEvents = await this.rebuildBindings(em, organizationId, flow.flowId, patch.data, newVersion.flowVersionId, [flow.publishedVersionId]);
-        triggerSecrets = await this.triggerSync.rebuildForFlow(em, organizationId, flow.flowId, patch.data, resolvedCreatedBy);
+        // rebuildForFlow emits nothing itself — its trigger.created/disabled
+        // events join `pending` and flush with ours after this transaction
+        // commits.
+        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, organizationId, flow.flowId, patch.data, resolvedCreatedBy);
+        triggerSecrets = triggerReconcile.secrets;
 
-        pending.push(...bindingEvents);
+        pending.push(...bindingEvents, ...triggerReconcile.events);
         // Three-segment event vocabulary (<feature>.<subject>.<action>) —
         // KFEventEmitterV2.sendMessage() is strict 2-segment, so use emit().
         // hasPublishedVersion: the dependency-graph sync service uses this field
@@ -818,11 +823,14 @@ export class FlowService {
       // deliberately never flips it back on for either caller; that's a
       // pre-existing rebuildForFlow limitation shared by update(), not
       // something specific to revert(), and is out of scope here.
-      const triggerSecrets = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, version.data, actorUserId);
+      const triggerReconcile = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, version.data, actorUserId);
+      const triggerSecrets = triggerReconcile.secrets;
 
-      // F2 (roulette): binding diffs + the domain event, emitted after commit.
+      // F2 (roulette): binding diffs + trigger reconcile events + the domain
+      // event, all emitted after commit.
       const pending: PendingEmit[] = [
         ...bindingEvents,
+        ...triggerReconcile.events,
         {
           via: 'send',
           name: 'flow.reverted',
@@ -1319,13 +1327,7 @@ export class FlowService {
    * underscore-first events via the permissive `emit`. In-order.
    */
   private async flushEvents(pending: PendingEmit[]): Promise<void> {
-    for (const e of pending) {
-      if (e.via === 'send') {
-        await this.events.sendMessage(e.name, e.payload);
-      } else {
-        this.events.emit(e.name, e.payload);
-      }
-    }
+    return flushPendingEmits(this.events, pending);
   }
 }
 
@@ -1337,17 +1339,6 @@ interface BindingRow {
   nodeId: string;
   secretRefId: string;
   fieldPath: string;
-}
-
-/**
- * F2 (roulette): an event to emit AFTER the surrounding `dataSource.transaction`
- * commits. `via` preserves the original dispatch: `send` = strict 2-segment
- * KFEventEmitterV2.sendMessage; `emit` = permissive 2-or-3-segment.
- */
-interface PendingEmit {
-  via: 'send' | 'emit';
-  name: string;
-  payload: unknown;
 }
 
 /** Decoded keyset cursor for listForOrg — the last row's (updatedDate, flowId). */

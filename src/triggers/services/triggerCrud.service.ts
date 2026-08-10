@@ -17,8 +17,9 @@ import {
   type WebhookTriggerConfig,
 } from '@kineticflux/shared-dto';
 import { randomBytes } from 'node:crypto';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { cronNext, validateScheduleFloor } from './scheduleCron.util.js';
@@ -34,6 +35,64 @@ import {
 } from './connectorWebhookTriggers.js';
 
 const SECRET_BYTES = 32;
+
+/** The `triggers` table, as the pg driver names it on a constraint violation. */
+const TRIGGERS_TABLE = 'triggers';
+
+/**
+ * The per-vertex uniqueness index, as the migrated schema actually declares it
+ * (InitialSchema line ~1642):
+ *
+ *   CREATE UNIQUE INDEX ux_triggers_flow_vertex_live
+ *     ON triggers ("flowId", "vertexId") WHERE "deletedDate" IS NULL
+ *
+ * It is PARTIAL — a soft-deleted row does NOT reserve its vertex — which is what
+ * lets softDelete() free the vertex for a fresh trigger with no schema change.
+ *
+ * NOTE the entity/DB drift: `Trigger` still carries
+ * `@Unique('UQ_triggers_flow_vertex', ['flowId', 'vertexId'])`, a TOTAL
+ * constraint that NO database has ever had (verified against the migrated test
+ * DB, the fresh-migration rehearsal DB, and the synchronize-touched dev DB —
+ * all three carry only the partial index). Nothing at runtime reads the
+ * decorator (`synchronize: false` everywhere, `migration:generate` disabled in
+ * favour of hand-authored migrations), so the drift is inert; the shared-dto
+ * follow-up is to swap that decorator for the matching partial `@Index`.
+ */
+const UX_TRIGGERS_FLOW_VERTEX_LIVE = 'ux_triggers_flow_vertex_live';
+
+/** What `createForVertex` hands back: the row, the one-time plaintexts, and the events its caller must flush AFTER commit. */
+export interface CreateForVertexResult {
+  row: Trigger;
+  signingSecret: string | null;
+  pollingSecret: string | null;
+  events: PendingEmit[];
+}
+
+/**
+ * Translate the per-vertex unique-violation into the SAME 409 the precheck
+ * throws. The precheck (a separate SELECT) cannot be atomic with the INSERT, so
+ * two concurrent creates for one vertex can both pass it; without this the
+ * loser surfaced a raw QueryFailedError as a 500 — defeating the precheck's
+ * whole stated purpose of "a clean 409 rather than a TypeORM EntityViolation".
+ * Precedent: organization.service.ts's slug-conflict mapper (svc-23-F3).
+ *
+ * Matched on the TABLE first and the index NAME only as a fallback. The pg
+ * driver reports whichever index it hit, and keying solely on a hard-coded name
+ * is brittle — an int-spec against real Postgres caught exactly that. `triggers`
+ * carries no unique index other than the primary key and this one, so a 23505
+ * on this table IS a taken vertex.
+ */
+function rethrowVertexTaken(err: unknown, vertexId: string): never {
+  const { code, constraint, table } = (err ?? {}) as { code?: string; constraint?: string; table?: string };
+  const isVertexCollision = table === TRIGGERS_TABLE || constraint === UX_TRIGGERS_FLOW_VERTEX_LIVE;
+  if (err instanceof QueryFailedError && code === '23505' && isVertexCollision) {
+    throw new ConflictException({
+      code: 'TRIGGER_VERTEX_TAKEN',
+      message: `Vertex ${vertexId} already has a trigger.`,
+    });
+  }
+  throw err;
+}
 
 /**
  * CRUD for Trigger rows. The webhook signing secret (when the strategy
@@ -69,19 +128,27 @@ export class TriggerCrudService {
    *
    * Does NOT perform the duplicate-vertex check — callers must guarantee the
    * (flowId, vertexId) is novel (TriggerSyncService loads existing rows first).
+   *
+   * Emits NOTHING itself: `trigger.created` comes back in `events` for the caller
+   * to flush AFTER its transaction commits (see {@link PendingEmit}). The caller
+   * owns the transaction, so only the caller knows when the commit happened.
    */
-  async createForVertex(
-    em: EntityManager,
-    organizationId: string,
-    flowId: string,
-    vertexId: string,
-    actorUserId: string,
-    config: WebhookTriggerConfig = DEFAULT_WEBHOOK_TRIGGER_CONFIG,
-  ): Promise<{ row: Trigger; signingSecret: string | null; pollingSecret: string | null }> {
+  async createForVertex(em: EntityManager, organizationId: string, flowId: string, vertexId: string, actorUserId: string, config: WebhookTriggerConfig = DEFAULT_WEBHOOK_TRIGGER_CONFIG): Promise<CreateForVertexResult> {
     const mergedConfig: WebhookTriggerConfig = {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
       ...config,
     };
+
+    // LOW-1: bound `eventTypes` on EVERY write path, not just PATCH and the
+    // flow-save path. The DTO's `@IsArray() @IsString({ each: true })` caps
+    // neither array length nor element size, so an unbounded array POSTed
+    // through create() would land raw in the jsonb the runner walks on every
+    // delivery. Normalizing here — the single chokepoint both the REST create
+    // and the flow-save create funnel through — is what keeps the three write
+    // paths from disagreeing about what a stored `eventTypes` may contain.
+    if (mergedConfig[EVENT_TYPES_KEY as keyof WebhookTriggerConfig] !== undefined) {
+      (mergedConfig as unknown as Record<string, unknown>)[EVENT_TYPES_KEY] = normalizeEventTypes((mergedConfig as unknown as Record<string, unknown>)[EVENT_TYPES_KEY]);
+    }
 
     let signingSecretRefId: string | null = null;
     let signingPlaintext: string | null = null;
@@ -103,6 +170,18 @@ export class TriggerCrudService {
     // for the run-status polling API, never sent to the vendor.
     const vendorMinted = isVendorMintedConfig(mergedConfig as unknown as Record<string, unknown>);
 
+    // svc-35-F1: route the SecretRef DB inserts through the CALLER's
+    // EntityManager so they join the caller's transaction. Without the `em` the
+    // rows committed on their own connection and SURVIVED a rollback of the
+    // trigger insert — leaving a committed SecretRef pointing at live Vault
+    // material with no owning trigger, exactly what the W3 comment on create()
+    // claims this transaction prevents. The rotate arm and setSigningSecret
+    // already threaded `em`; this path is now consistent with both.
+    //
+    // Vault itself is an external service and cannot roll back: on a rollback
+    // the KV entry is orphaned but UNREFERENCED (no SecretRef row, no trigger
+    // row, so nothing can ever resolve it). That is the same residual svc-35-F1
+    // accepted for the rotate arm — DB consistency is the invariant we hold.
     if (mergedConfig.signatureStrategy !== SignatureStrategyENUM.NONE) {
       if (!vendorMinted) {
         signingPlaintext = randomBytes(SECRET_BYTES).toString('hex');
@@ -114,6 +193,8 @@ export class TriggerCrudService {
             value: signingPlaintext,
           },
           actorUserId,
+          undefined, // ipAddress
+          em,
         );
         signingSecretRefId = signingRef.secretRefId;
       }
@@ -127,30 +208,38 @@ export class TriggerCrudService {
           value: pollingPlaintext,
         },
         actorUserId,
+        undefined, // ipAddress
+        em,
       );
       pollingSecretRefId = pollingRef.secretRefId;
     }
 
-    const saved = await em.save(Trigger, {
-      organizationId,
-      flowId,
-      vertexId,
-      kind: TriggerKindENUM.WEBHOOK,
-      name: null,
-      enabled: true,
-      config: mergedConfig as unknown as Record<string, unknown>,
-      signingSecretRefId,
-      pollingSecretRefId,
-    });
+    const saved = await em
+      .save(Trigger, {
+        organizationId,
+        flowId,
+        vertexId,
+        kind: TriggerKindENUM.WEBHOOK,
+        name: null,
+        enabled: true,
+        config: mergedConfig as unknown as Record<string, unknown>,
+        signingSecretRefId,
+        pollingSecretRefId,
+      })
+      .catch((err: unknown) => rethrowVertexTaken(err, vertexId));
 
-    await this.events.sendMessage('trigger.created', {
-      triggerId: saved.triggerId,
-      organizationId,
-      flowId,
-      actorUserId,
-    });
-
-    return { row: saved, signingSecret: signingPlaintext, pollingSecret: pollingPlaintext };
+    return {
+      row: saved,
+      signingSecret: signingPlaintext,
+      pollingSecret: pollingPlaintext,
+      events: [
+        {
+          via: 'send',
+          name: 'trigger.created',
+          payload: { triggerId: saved.triggerId, organizationId, flowId, actorUserId },
+        },
+      ],
+    };
   }
 
   /**
@@ -223,29 +312,36 @@ export class TriggerCrudService {
    * No SecretRef is created — schedule triggers carry no signing/polling secrets.
    * Public so TriggerSyncService can call this from its own transaction. Callers
    * must guarantee (flowId, vertexId) is not already taken before calling.
+   *
+   * Like {@link createForVertex}, emits nothing itself — `trigger.created` comes
+   * back in `events` for the caller to flush after ITS commit.
    */
-  async createScheduleForVertex(em: EntityManager, organizationId: string, flowId: string, vertexId: string, actorUserId: string, config: ScheduleTriggerConfig, nextFireAt: Date): Promise<Trigger> {
-    const saved = await em.save(Trigger, {
-      organizationId,
-      flowId,
-      vertexId,
-      kind: TriggerKindENUM.SCHEDULE,
-      name: null,
-      enabled: true,
-      config: config as unknown as Record<string, unknown>,
-      signingSecretRefId: null,
-      pollingSecretRefId: null,
-      nextFireAt,
-    });
+  async createScheduleForVertex(em: EntityManager, organizationId: string, flowId: string, vertexId: string, actorUserId: string, config: ScheduleTriggerConfig, nextFireAt: Date): Promise<{ row: Trigger; events: PendingEmit[] }> {
+    const saved = await em
+      .save(Trigger, {
+        organizationId,
+        flowId,
+        vertexId,
+        kind: TriggerKindENUM.SCHEDULE,
+        name: null,
+        enabled: true,
+        config: config as unknown as Record<string, unknown>,
+        signingSecretRefId: null,
+        pollingSecretRefId: null,
+        nextFireAt,
+      })
+      .catch((err: unknown) => rethrowVertexTaken(err, vertexId));
 
-    await this.events.sendMessage('trigger.created', {
-      triggerId: saved.triggerId,
-      organizationId,
-      flowId,
-      actorUserId,
-    });
-
-    return saved;
+    return {
+      row: saved,
+      events: [
+        {
+          via: 'send',
+          name: 'trigger.created',
+          payload: { triggerId: saved.triggerId, organizationId, flowId, actorUserId },
+        },
+      ],
+    };
   }
 
   async create(organizationId: string, flowId: string, dto: CreateTriggerDTO, actorUserId: string): Promise<TriggerWithSecretDTO> {
@@ -259,11 +355,21 @@ export class TriggerCrudService {
     const flow = await this.flowsRead.findOne({ where: { flowId, organizationId } });
     if (!flow) throw new NotFoundException(`Flow not found: ${flowId}`);
 
-    // Reject duplicates per (organizationId, flowId, vertexId). The unique
-    // index would catch it but we want a clean 409 rather than a TypeORM
+    // Reject duplicates per (organizationId, flowId, vertexId). The partial
+    // unique index would catch it but we want a clean 409 rather than a TypeORM
     // EntityViolation.  organizationId is required in every tenant-scoped
     // where clause (MissingOrgFilterGuard; org-scoping rule §3).
-    const existing = await this.triggersRead.findOne({
+    //
+    // WRITER, not the read replica: this is a check-then-insert, and reading the
+    // replica adds replication lag on top of the inherent TOCTOU window — a
+    // trigger created moments ago could be invisible here, so the precheck
+    // passes and the INSERT hits the unique index instead. The writer removes
+    // the lag half; `rethrowVertexTaken` on the INSERT closes the residual race
+    // so the loser still gets the 409 this precheck promises, never a 500.
+    //
+    // Soft-deleted rows are auto-excluded (`deletedDate` is a @DeleteDateColumn),
+    // which is what makes DELETE → POST on the same vertex work — see softDelete().
+    const existing = await this.triggers.findOne({
       where: { organizationId, flowId, vertexId: dto.vertexId },
     });
     if (existing) {
@@ -278,17 +384,27 @@ export class TriggerCrudService {
       const org = await this.orgRead?.findOne({ where: { organizationId } });
       const floor = org?.runsMinScheduleIntervalSeconds ?? 900;
       const { config: schedConfig, nextFireAt } = this.compileAndSeedSchedule(dto.scheduleConfig as unknown as Record<string, unknown>, floor);
-      const row = await this.dataSource.transaction((em) => this.createScheduleForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, schedConfig, nextFireAt));
-      if (dto.name !== undefined) {
-        row.name = dto.name;
-      }
-      if (dto.enabled === false) {
-        row.enabled = false;
-      }
-      if (dto.name !== undefined || dto.enabled === false) {
-        await this.triggers.save(row);
-      }
-      return this.toResponse(row, null, null);
+
+      // W3 (schedule half): the row and its optional name/enabled patch commit
+      // ATOMICALLY. This branch used to commit the row in one transaction and
+      // then patch the scalars with a separate save — the exact non-atomicity
+      // already fixed on the webhook branch below. The window mattered here
+      // more than there: the row is inserted enabled with a seeded nextFireAt,
+      // so an `enabled: false` create was briefly live and SchedulePoller
+      // (which claims on `enabled = true` and a due nextFireAt) could fire a
+      // schedule the caller asked to create disabled.
+      const { row: schedRow, events: schedEvents } = await this.dataSource.transaction(async (em) => {
+        const created = await this.createScheduleForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, schedConfig, nextFireAt);
+        if (dto.name !== undefined || dto.enabled === false) {
+          if (dto.name !== undefined) created.row.name = dto.name;
+          if (dto.enabled !== undefined) created.row.enabled = dto.enabled;
+          await em.save(Trigger, created.row);
+        }
+        return created;
+      });
+
+      await flushPendingEmits(this.events, schedEvents);
+      return this.toResponse(schedRow, null, null);
     }
     // ── end SCHEDULE branch ──────────────────────────────────────────────────
 
@@ -305,6 +421,7 @@ export class TriggerCrudService {
       row,
       signingSecret: signingPlaintext,
       pollingSecret: pollingPlaintext,
+      events: pending,
     } = await this.dataSource.transaction(async (em) => {
       const result = await this.createForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, config);
       // Apply optional caller-supplied scalar fields inside the same transaction.
@@ -316,18 +433,10 @@ export class TriggerCrudService {
       return result;
     });
 
-    // Schedule repeatable poll job if this is an enabled POLLING trigger.
-    if (row.kind === TriggerKindENUM.POLLING && row.enabled && this.pollScheduler) {
-      await this.pollScheduler
-        .scheduleTrigger({
-          triggerId: row.triggerId,
-          organizationId,
-          config: row.config ?? {},
-        })
-        .catch((err: unknown) => {
-          this.logger.warn('Failed to schedule poll job after create — will reconcile on next boot', { err, triggerId: row.triggerId });
-        });
-    }
+    // AFTER commit: a rollback above must leave no consumer holding a
+    // trigger.created for a row that never existed, and an emitter failure must
+    // not be able to roll the insert back.
+    await flushPendingEmits(this.events, pending);
 
     return this.toResponse(row, signingPlaintext, pollingPlaintext);
   }
@@ -368,8 +477,39 @@ export class TriggerCrudService {
     });
     if (!row) throw new NotFoundException(`Trigger not found: ${triggerId}`);
 
+    const wasEnabled = row.enabled;
     if (dto.name !== undefined) row.name = dto.name;
     if (dto.enabled !== undefined) row.enabled = dto.enabled;
+
+    // Re-seed nextFireAt on the disabled → enabled transition of a SCHEDULE row.
+    //
+    // `nextFireAt` keeps the instant the schedule was due when it was disabled,
+    // and SchedulePoller.claimAndFire fires ANY enabled row whose nextFireAt is
+    // in the past (once, then advances). So a schedule paused on Monday and
+    // resumed on Friday used to fire immediately on the next poller tick — a
+    // surprise catch-up run at re-enable time, not at the next cron instant.
+    // The poller's "fires ONCE and jumps" behavior is the intended recovery for
+    // pod downtime; a deliberate user pause is not downtime.
+    //
+    // Best-effort: a row whose stored config has no usable cron/timezone keeps
+    // its existing nextFireAt rather than failing the PATCH — the enable itself
+    // is the user's request, and the poller's catch-up remains the fallback.
+    if (row.kind === TriggerKindENUM.SCHEDULE && !wasEnabled && row.enabled) {
+      const schedCfg = row.config as unknown as Partial<ScheduleTriggerConfig> | null;
+      if (schedCfg?.cron) {
+        try {
+          row.nextFireAt = cronNext(schedCfg.cron, schedCfg.timezone ?? 'UTC', new Date());
+        } catch (err) {
+          this.logger.warn('Could not re-seed nextFireAt on schedule re-enable; leaving the stored value', {
+            trigger_id: row.triggerId,
+            flow_id: flowId,
+            org_id: organizationId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
     // SECURITY (E2 P1): `dto.config` is a WEBHOOK-shaped config blob. Applying it
     // to a SCHEDULE trigger would overwrite the stored ScheduleTriggerConfig
     // (cron/timezone) with webhook defaults, wedging the poller. SCHEDULE config
@@ -636,13 +776,56 @@ export class TriggerCrudService {
     });
   }
 
+  /**
+   * DELETE a trigger. A REAL soft-delete: `standardFields.deletedDate` is set,
+   * so the row leaves every ordinary read (`@DeleteDateColumn` makes TypeORM
+   * append `deletedDate IS NULL` to find/findOne/createQueryBuilder unless the
+   * caller opts in with `withDeleted()`), and — because the schema's per-vertex
+   * unique index is PARTIAL on exactly that predicate
+   * ({@link UX_TRIGGERS_FLOW_VERTEX_LIVE}) — the vertex is freed for a fresh
+   * trigger with no schema change required.
+   *
+   * WHY this changed (roulette 2-4): it used to only flip `enabled = false` and
+   * keep the row fully live, which broke the endpoint's own contract three ways.
+   * (1) The "deleted" trigger still came back from GET list/:id and could be
+   * resurrected by `PATCH enabled=true` — after `trigger.deleted` had already
+   * been announced. (2) WebhookIngressService's lookup still found it, so
+   * deliveries got the 410 that means "disabled", not the 404 the endpoint
+   * documents. (3) Worst: the (flowId, vertexId) uniqueness still counted the
+   * row, so the natural DELETE → POST retry on the same vertex 409'd
+   * TRIGGER_VERTEX_TAKEN forever, with no API to undo it.
+   *
+   * DESIGN — soft-delete + partial unique index, NOT hard delete and NOT revive:
+   *  - Hard delete is not available: `triggers.signingSecretRefId` FKs
+   *    `secret_refs` ON DELETE RESTRICT, and the delivery/audit trail references
+   *    the triggerId. Retention here is deliberate, matching how `flows` handles
+   *    its own deletes (FlowSoftDeleteToDeletedDate).
+   *  - Reviving the tombstone on the next create would hand back the SAME
+   *    triggerId, and the triggerId IS the public webhook URL
+   *    (`POST /webhooks/:flowId/:triggerId`). A URL the operator deleted must
+   *    stay dead; a re-created trigger gets a new id, a new URL, and a freshly
+   *    minted reveal-once secret.
+   *
+   * `enabled = false` is written too, so a query that deliberately opts into
+   * deleted rows (`withDeleted()`) still reads the row as inert.
+   *
+   * TriggerSyncService is consistent by construction: its `em.find(Trigger, …)`
+   * is auto-filtered the same way, so if the vertex is still on the canvas the
+   * next graph save simply materializes a fresh row for it — which is exactly
+   * that service's stated contract for a vertex with no trigger row.
+   */
   async softDelete(organizationId: string, flowId: string, triggerId: string, actorUserId: string): Promise<void> {
     const row = await this.triggers.findOne({
       where: { triggerId, organizationId, flowId },
     });
     if (!row) throw new NotFoundException(`Trigger not found: ${triggerId}`);
-    row.enabled = false;
-    await this.triggers.save(row);
+
+    await this.dataSource.transaction(async (em) => {
+      row.enabled = false;
+      await em.save(Trigger, row);
+      // Org-scoped criteria, not a bare PK (org-filter-guard anti-pattern).
+      await em.softDelete(Trigger, { triggerId, organizationId, flowId });
+    });
 
     // Remove the repeatable poll job when a POLLING trigger is deleted.
     if (row.kind === TriggerKindENUM.POLLING && this.pollScheduler) {

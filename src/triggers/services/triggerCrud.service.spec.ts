@@ -1,10 +1,11 @@
-import { NotFoundException } from '@nestjs/common';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import { DataSource, EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { MAX_EVENT_TYPES, MAX_EVENT_TYPE_LENGTH, SecretProvenanceENUM, awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
+import { cronNext } from './scheduleCron.util.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -49,13 +50,30 @@ type RepoMock<T extends object> = {
   find: jest.Mock<Promise<T[]>, unknown[]>;
   save: jest.Mock<Promise<T>, unknown[]>;
 };
-type EmMock = { save: jest.Mock<Promise<Trigger>, unknown[]> };
+type EmMock = { save: jest.Mock<Promise<Trigger>, unknown[]>; softDelete: jest.Mock<Promise<unknown>, unknown[]> };
 type SecretRefsMock = {
   create: jest.Mock<Promise<{ secretRefId: string }>, unknown[]>;
   softDelete: jest.Mock<Promise<{ hardDeleted: boolean }>, unknown[]>;
 };
 type EventsMock = { sendMessage: jest.Mock<Promise<void>, unknown[]> };
 type DataSourceMock = { transaction: jest.Mock };
+
+/**
+ * A QueryFailedError shaped exactly like the pg driver's 23505 — `code`,
+ * `constraint` AND `table` copied onto the error, which is what the real driver
+ * does (verified against a live Postgres: the error's own keys include
+ * `code, constraint, table, detail, schema, …`).
+ *
+ * `table` matters: the first cut of the mapper matched only on the constraint
+ * NAME and passed every synthetic test here while failing against real
+ * Postgres, which reports the schema's actual index (`ux_triggers_flow_vertex_live`),
+ * not the entity decorator's `UQ_triggers_flow_vertex`.
+ */
+function uniqueViolation(constraint: string, table = 'triggers'): QueryFailedError {
+  const err = new QueryFailedError('INSERT INTO triggers', [], new Error('duplicate key value violates unique constraint'));
+  Object.assign(err, { code: '23505', constraint, table });
+  return err;
+}
 
 /** Reads the `kind` field off a captured `secretRefs.create(orgId, dto, ...)` call. */
 function createdSecretKind(call: unknown[] | undefined): SecretKindENUM {
@@ -78,6 +96,7 @@ describe('TriggerCrudService', () => {
   beforeEach(() => {
     em = {
       save: jest.fn<Promise<Trigger>, unknown[]>((_cls: unknown, data: unknown) => Promise.resolve({ ...makeRow(), ...(data as Partial<Trigger>) })),
+      softDelete: jest.fn<Promise<unknown>, unknown[]>().mockResolvedValue({ affected: 1 }),
     };
 
     triggers = {
@@ -202,18 +221,135 @@ describe('TriggerCrudService', () => {
       expect(result.row.signingSecretRefId).toBe('signing-ref-1');
     });
 
-    it('emits trigger.created with actorUserId in payload', async () => {
+    it('RETURNS trigger.created as a pending emit with actorUserId in payload', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+
+      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+
+      expect(result.events).toEqual([
+        {
+          via: 'send',
+          name: 'trigger.created',
+          payload: expect.objectContaining({
+            actorUserId: ACTOR_ID,
+            organizationId: ORG_ID,
+            flowId: FLOW_ID,
+          }) as unknown,
+        },
+      ]);
+    });
+
+    // ─── roulette 2-2: nothing is emitted from inside the caller's transaction ──
+
+    it('emits NOTHING itself — the caller owns the transaction and flushes after commit', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
 
       await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
 
-      expect(events.sendMessage).toHaveBeenCalledWith(
-        'trigger.created',
-        expect.objectContaining({
-          actorUserId: ACTOR_ID,
-          organizationId: ORG_ID,
-        }),
-      );
+      // An inline emit here would let a synchronous @OnEvent consumer (the audit
+      // writer) durably record a trigger.created for a row the caller's
+      // transaction then rolls back.
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    // ─── roulette 2-1: the SecretRef rows join the caller's transaction ────────
+
+    it('routes BOTH SecretRef inserts through the caller EntityManager (no orphan on rollback)', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+
+      await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+
+      // SecretRefService.create(orgId, dto, actor, ipAddress, em) — the em is the
+      // 5th arg. Without it the rows commit on their own connection and SURVIVE
+      // a rollback of the trigger insert, pointing at live Vault material with
+      // no owning trigger (svc-35-F1's orphan, which the rotate arm already avoids).
+      expect(secretRefsService.create).toHaveBeenCalledTimes(2);
+      for (const call of secretRefsService.create.mock.calls) {
+        expect(call[4]).toBe(em);
+      }
+    });
+
+    it('threads the em on the VENDOR_MINTED path too (polling-only, still transactional)', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      const config = {
+        ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+        signatureStrategy: SignatureStrategyENUM.STRIPE_V1,
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+      } as unknown as WebhookTriggerConfig;
+
+      await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+
+      expect(secretRefsService.create).toHaveBeenCalledTimes(1);
+      expect(secretRefsService.create.mock.calls[0][4]).toBe(em);
+    });
+
+    // ─── roulette 2-5: eventTypes is bounded on the create path too (LOW-1) ────
+
+    it('caps an over-long eventTypes array before it reaches the stored config', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      const config = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, eventTypes: Array.from({ length: 5000 }, (_, i) => `evt.${i}`) } as unknown as WebhookTriggerConfig;
+
+      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+
+      expect(result.row.config['eventTypes']).toHaveLength(MAX_EVENT_TYPES);
+    });
+
+    it('drops over-long eventTypes elements on the create path', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      const config = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, eventTypes: ['push', 'z'.repeat(MAX_EVENT_TYPE_LENGTH + 1)] } as unknown as WebhookTriggerConfig;
+
+      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+
+      expect(result.row.config['eventTypes']).toEqual(['push']);
+    });
+
+    it('NEGATIVE CONTROL — an ordinary eventTypes filter survives create unchanged', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      const config = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, eventTypes: ['push', 'issue'] } as unknown as WebhookTriggerConfig;
+
+      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+
+      expect(result.row.config['eventTypes']).toEqual(['push', 'issue']);
+    });
+
+    it('leaves a config with no eventTypes key alone (does not invent an empty array)', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+
+      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+
+      expect(result.row.config['eventTypes']).toBeUndefined();
+    });
+
+    // ─── roulette 2-8: the residual insert race still lands a 409, not a 500 ───
+
+    it('maps a per-vertex unique violation on the INSERT to the same 409 the precheck throws', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      em.save.mockRejectedValueOnce(uniqueViolation('ux_triggers_flow_vertex_live'));
+
+      await expect(service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toMatchObject({ response: { code: 'TRIGGER_VERTEX_TAKEN' } });
+    });
+
+    it('matches on the index NAME even when the driver reports no table', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      em.save.mockRejectedValueOnce(uniqueViolation('ux_triggers_flow_vertex_live', undefined));
+
+      await expect(service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toMatchObject({ response: { code: 'TRIGGER_VERTEX_TAKEN' } });
+    });
+
+    it('NEGATIVE CONTROL — a unique violation on ANOTHER table is not disguised as a vertex conflict', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      // e.g. the secret_refs (organizationId, name) collision, which has its own
+      // dedicated error and must not be reported as "vertex already has a trigger".
+      em.save.mockRejectedValueOnce(uniqueViolation('UQ_secret_refs_org_name', 'secret_refs'));
+
+      await expect(service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.not.toBeInstanceOf(ConflictException);
+    });
+
+    it('NEGATIVE CONTROL — a non-23505 database error propagates untouched', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      em.save.mockRejectedValueOnce(new Error('connection terminated'));
+
+      await expect(service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toThrow('connection terminated');
     });
   });
 
@@ -677,6 +813,232 @@ describe('TriggerCrudService', () => {
 
       await expect(service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID)).rejects.toThrow(NotFoundException);
       expect(events.sendMessage).not.toHaveBeenCalled();
+      expect(em.softDelete).not.toHaveBeenCalled();
+    });
+
+    // ─── roulette 2-4: DELETE actually deletes ─────────────────────────────
+
+    it('sets deletedDate — not just enabled=false — so the row leaves every ordinary read', async () => {
+      await service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID);
+
+      // `deletedDate` is a @DeleteDateColumn, so this is what makes list()/
+      // findOne()/WebhookIngressService's lookup stop returning the row, and
+      // what frees the vertex under the partial unique index. Flipping only
+      // `enabled` left the "deleted" trigger fully live and PATCH-resurrectable.
+      expect(em.softDelete).toHaveBeenCalledWith(Trigger, { triggerId: TRIGGER_ID, organizationId: ORG_ID, flowId: FLOW_ID });
+    });
+
+    it('also persists enabled=false, so a withDeleted() read still sees an inert row', async () => {
+      await service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID);
+
+      expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ enabled: false }));
+    });
+
+    it('scopes the soft-delete by org AND flow, never a bare PK (org-filter-guard anti-pattern)', async () => {
+      await service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID);
+
+      const criteria = em.softDelete.mock.calls[0][1] as Record<string, unknown>;
+      expect(criteria).toHaveProperty('organizationId', ORG_ID);
+      expect(criteria).toHaveProperty('flowId', FLOW_ID);
+    });
+
+    it('runs the enabled flip and the delete in ONE transaction (never half-deleted)', async () => {
+      await service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID);
+
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+      expect(triggers.save).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── roulette 2-10: create()'s webhook-branch orchestration ────────────────
+  //
+  // The public webhook create() path had no direct unit coverage at all: the
+  // flow-404, the TRIGGER_VERTEX_TAKEN 409 and the W3 in-transaction scalar
+  // patch were exercised only indirectly, and the SCHEDULE sibling of that same
+  // W3 fix had quietly regressed (2-3) with nothing to catch it.
+
+  describe('create() — WEBHOOK branch orchestration', () => {
+    const webhookDto = { vertexId: 'v1', kind: TriggerKindENUM.WEBHOOK } as const;
+
+    beforeEach(() => {
+      // No trigger on this vertex yet; both secrets mint cleanly.
+      triggers.findOne.mockResolvedValue(null);
+      secretRefsService.create.mockResolvedValue({ secretRefId: 'ref-1' });
+    });
+
+    it('404s when the flow is not in this org, before minting anything', async () => {
+      flowsRead.findOne.mockResolvedValue(null);
+
+      await expect(service.create(ORG_ID, FLOW_ID, webhookDto, ACTOR_ID)).rejects.toThrow(NotFoundException);
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+      expect(em.save).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('409s TRIGGER_VERTEX_TAKEN when the vertex already has a trigger, before minting anything', async () => {
+      triggers.findOne.mockResolvedValue(makeRow());
+
+      await expect(service.create(ORG_ID, FLOW_ID, webhookDto, ACTOR_ID)).rejects.toMatchObject({ response: { code: 'TRIGGER_VERTEX_TAKEN' } });
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+      expect(em.save).not.toHaveBeenCalled();
+    });
+
+    it('rejects a kind the phase does not support, before touching the flow', async () => {
+      await expect(service.create(ORG_ID, FLOW_ID, { vertexId: 'v1', kind: TriggerKindENUM.QUEUE }, ACTOR_ID)).rejects.toMatchObject({ response: { code: 'UNSUPPORTED_TRIGGER_KIND' } });
+      expect(flowsRead.findOne).not.toHaveBeenCalled();
+    });
+
+    // ── 2-8: the duplicate precheck reads the WRITER ──────────────────────
+
+    it('runs the duplicate precheck against the WRITER, not the read replica', async () => {
+      await service.create(ORG_ID, FLOW_ID, webhookDto, ACTOR_ID);
+
+      // Replica lag on a check-then-insert widens the TOCTOU window: a trigger
+      // created moments ago can be invisible on the replica, so the precheck
+      // passes and the INSERT hits the unique index — a 500 where the whole
+      // point of the precheck was a clean 409.
+      expect(triggers.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID, flowId: FLOW_ID, vertexId: 'v1' } });
+      expect(triggersRead.findOne).not.toHaveBeenCalled();
+    });
+
+    it('a raced INSERT that loses the unique index still answers 409, not 500', async () => {
+      em.save.mockRejectedValueOnce(uniqueViolation('ux_triggers_flow_vertex_live'));
+
+      await expect(service.create(ORG_ID, FLOW_ID, webhookDto, ACTOR_ID)).rejects.toMatchObject({ response: { code: 'TRIGGER_VERTEX_TAKEN' } });
+    });
+
+    // ── W3: the row and its scalar patch are atomic ───────────────────────
+
+    it('applies the optional name/enabled patch INSIDE the transaction (W3)', async () => {
+      await service.create(ORG_ID, FLOW_ID, { ...webhookDto, name: 'My hook', enabled: false }, ACTOR_ID);
+
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+      expect(triggers.save).not.toHaveBeenCalled(); // never a second, non-transactional save
+      const lastSaved = em.save.mock.calls[em.save.mock.calls.length - 1][1] as Trigger;
+      expect(lastSaved.name).toBe('My hook');
+      expect(lastSaved.enabled).toBe(false);
+    });
+
+    it('skips the extra save entirely when neither name nor enabled was supplied', async () => {
+      await service.create(ORG_ID, FLOW_ID, webhookDto, ACTOR_ID);
+
+      expect(em.save).toHaveBeenCalledTimes(1);
+    });
+
+    // ── 2-2: the event is flushed AFTER the transaction, never inside ──────
+
+    it('emits trigger.created only AFTER the transaction callback has resolved', async () => {
+      let emittedInsideTx = false;
+      dataSource.transaction.mockImplementation(async (cb: (em: EntityManager) => Promise<unknown>) => {
+        const out = await cb(em as unknown as EntityManager);
+        emittedInsideTx = events.sendMessage.mock.calls.length > 0;
+        return out;
+      });
+
+      await service.create(ORG_ID, FLOW_ID, webhookDto, ACTOR_ID);
+
+      expect(emittedInsideTx).toBe(false);
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.created', expect.objectContaining({ organizationId: ORG_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID }));
+    });
+
+    it('emits NOTHING when the transaction rolls back (no phantom trigger.created)', async () => {
+      dataSource.transaction.mockRejectedValueOnce(new Error('rolled back'));
+
+      await expect(service.create(ORG_ID, FLOW_ID, webhookDto, ACTOR_ID)).rejects.toThrow('rolled back');
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('returns both plaintexts exactly once', async () => {
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-1' }).mockResolvedValueOnce({ secretRefId: 'poll-1' });
+
+      const result = await service.create(ORG_ID, FLOW_ID, webhookDto, ACTOR_ID);
+
+      expect(result.signingSecret).toMatch(/^[0-9a-f]{64}$/);
+      expect(result.pollingSecret).toMatch(/^[0-9a-f]{64}$/);
+    });
+  });
+
+  // ─── roulette 2-9: re-enabling a SCHEDULE reseeds nextFireAt ───────────────
+
+  describe('update() — SCHEDULE enable transition reseeds nextFireAt', () => {
+    /** A schedule paused long ago: nextFireAt is far in the past. */
+    const STALE = new Date('2020-01-01T00:00:00.000Z');
+    const scheduleRow = (overrides: Partial<Trigger> = {}) =>
+      makeRow({
+        kind: TriggerKindENUM.SCHEDULE,
+        enabled: false,
+        nextFireAt: STALE,
+        config: { mode: 'cron', cron: '0 9 * * *', timezone: 'UTC', overlapPolicy: 'SKIP' },
+        signingSecretRefId: null,
+        ...overrides,
+      });
+
+    it('recomputes nextFireAt from the cron when a disabled schedule is re-enabled', async () => {
+      triggers.findOne.mockResolvedValue(scheduleRow());
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: true }, ACTOR_ID);
+
+      // SchedulePoller fires ANY enabled row whose nextFireAt is past — once,
+      // then advances. Without the reseed, a schedule paused for weeks fires a
+      // surprise catch-up run on the very next poller tick.
+      const saved = em.save.mock.calls[0][1] as Trigger;
+      expect(saved.nextFireAt).not.toEqual(STALE);
+      expect(saved.nextFireAt!.getTime()).toBeGreaterThan(Date.now());
+      expect(saved.nextFireAt).toEqual(cronNext('0 9 * * *', 'UTC', new Date()));
+    });
+
+    it('honours the row timezone when reseeding', async () => {
+      triggers.findOne.mockResolvedValue(scheduleRow({ config: { mode: 'cron', cron: '0 9 * * *', timezone: 'America/New_York' } as unknown as Record<string, unknown> }));
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: true }, ACTOR_ID);
+
+      const saved = em.save.mock.calls[0][1] as Trigger;
+      expect(saved.nextFireAt).toEqual(cronNext('0 9 * * *', 'America/New_York', new Date()));
+    });
+
+    it('NEGATIVE CONTROL — an already-enabled schedule keeps its nextFireAt (no drift on unrelated patches)', async () => {
+      const future = new Date(Date.now() + 3_600_000);
+      triggers.findOne.mockResolvedValue(scheduleRow({ enabled: true, nextFireAt: future }));
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
+
+      const saved = em.save.mock.calls[0][1] as Trigger;
+      expect(saved.nextFireAt).toEqual(future);
+    });
+
+    it('NEGATIVE CONTROL — DISABLING a schedule leaves nextFireAt untouched', async () => {
+      const future = new Date(Date.now() + 3_600_000);
+      triggers.findOne.mockResolvedValue(scheduleRow({ enabled: true, nextFireAt: future }));
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: false }, ACTOR_ID);
+
+      const saved = em.save.mock.calls[0][1] as Trigger;
+      expect(saved.nextFireAt).toEqual(future);
+    });
+
+    it('NEGATIVE CONTROL — a WEBHOOK row re-enabled is not given a nextFireAt', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ enabled: false, nextFireAt: null }));
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: true }, ACTOR_ID);
+
+      const saved = em.save.mock.calls[0][1] as Trigger;
+      expect(saved.nextFireAt ?? null).toBeNull();
+    });
+
+    it('keeps the stored nextFireAt (and does not throw) when the config has no usable cron', async () => {
+      triggers.findOne.mockResolvedValue(scheduleRow({ config: { mode: 'cron', timezone: 'UTC' } as unknown as Record<string, unknown> }));
+
+      await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: true }, ACTOR_ID)).resolves.toBeDefined();
+      const saved = em.save.mock.calls[0][1] as Trigger;
+      expect(saved.nextFireAt).toEqual(STALE);
+    });
+
+    it('keeps the stored nextFireAt (and does not throw) when the cron is unparseable', async () => {
+      triggers.findOne.mockResolvedValue(scheduleRow({ config: { mode: 'cron', cron: 'not a cron', timezone: 'UTC' } as unknown as Record<string, unknown> }));
+
+      await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: true }, ACTOR_ID)).resolves.toBeDefined();
+      const saved = em.save.mock.calls[0][1] as Trigger;
+      expect(saved.nextFireAt).toEqual(STALE);
     });
   });
 });

@@ -234,7 +234,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
   };
 
   const triggerSync = {
-    rebuildForFlow: jest.fn().mockResolvedValue([]),
+    rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }),
   };
 
   const staticNeedValidation = {
@@ -787,7 +787,7 @@ describe('FlowService.update scalar-only patch', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn() };
     const flowVersionService = { createNewVersion: jest.fn() };
-    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
 
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
@@ -1055,7 +1055,7 @@ describe('FlowService.revert', () => {
       if (cls === FlowVersion) return Promise.resolve(targetVersion);
       return Promise.resolve(flow);
     });
-    triggerSync.rebuildForFlow.mockResolvedValue([{ vertexId: 'v1', signingSecret: 'whsec_reveal_once' }]);
+    triggerSync.rebuildForFlow.mockResolvedValue({ secrets: [{ vertexId: 'v1', signingSecret: 'whsec_reveal_once' }], events: [] });
 
     const result = await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
 
@@ -1092,7 +1092,7 @@ describe('FlowService.disable', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const flowVersionService = { createNewVersion: jest.fn() };
-    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
@@ -1119,7 +1119,7 @@ describe('FlowService.disable', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const flowVersionService = { createNewVersion: jest.fn() };
-    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
@@ -1150,7 +1150,7 @@ describe('FlowService.enable', () => {
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const flowVersionService = { createNewVersion: jest.fn() };
-    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
@@ -1323,7 +1323,7 @@ describe('FlowService.update — triggerSecrets', () => {
     const flow = buildFlow();
     const { sut, triggerSync } = build(flow);
     const secret = 'a'.repeat(64);
-    triggerSync.rebuildForFlow.mockResolvedValueOnce([{ vertexId: 'wh1', signingSecret: secret }]);
+    triggerSync.rebuildForFlow.mockResolvedValueOnce({ secrets: [{ vertexId: 'wh1', signingSecret: secret }], events: [] });
 
     const graph: FlowGraph = {
       nodes: [{ id: 'wh1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } }] as FlowGraph['nodes'],
@@ -1347,7 +1347,7 @@ describe('FlowService.update — triggerSecrets', () => {
   it('returns empty triggerSecrets when TriggerSyncService reports no new vertices', async () => {
     const flow = buildFlow();
     const { sut, triggerSync } = build(flow);
-    triggerSync.rebuildForFlow.mockResolvedValueOnce([]);
+    triggerSync.rebuildForFlow.mockResolvedValueOnce({ secrets: [], events: [] });
 
     const graph: FlowGraph = {
       nodes: [{ id: 'wh1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } }] as FlowGraph['nodes'],
@@ -1395,7 +1395,7 @@ describe('FlowService.deleteFlow', () => {
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const validator = { validate: jest.fn(), validateStructure: jest.fn(), validateCompleteness: jest.fn(), sanitizeForTemplate: jest.fn() };
     const flowVersionService = { createNewVersion: jest.fn() };
-    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
@@ -1426,7 +1426,7 @@ describe('FlowService.deleteFlow', () => {
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const validator = {};
     const flowVersionService = {};
-    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
@@ -1458,7 +1458,7 @@ describe('FlowService.deleteFlow', () => {
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const validator = {};
     const flowVersionService = {};
-    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
@@ -1481,7 +1481,7 @@ describe('FlowService.deleteFlow', () => {
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const validator = {};
     const flowVersionService = {};
-    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
@@ -1565,7 +1565,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() };
     const flowVersionService = { createNewVersion: jest.fn() };
-    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
@@ -1595,7 +1595,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() };
     const flowVersionService = { createNewVersion: jest.fn() };
-    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
+    const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,

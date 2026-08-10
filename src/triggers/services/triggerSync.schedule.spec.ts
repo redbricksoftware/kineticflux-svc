@@ -39,7 +39,7 @@ function makeScheduleRow(vertexId: string, config: Partial<ScheduleTriggerConfig
 
 interface CrudMock {
   compileAndSeedSchedule: jest.Mock<{ config: ScheduleTriggerConfig; nextFireAt: Date }, [Record<string, unknown>, number]>;
-  createScheduleForVertex: jest.Mock<Promise<Trigger>, [EntityManager, string, string, string, string, ScheduleTriggerConfig, Date]>;
+  createScheduleForVertex: jest.Mock<Promise<{ row: Trigger; events: { via: 'send' | 'emit'; name: string; payload: unknown }[] }>, [EntityManager, string, string, string, string, ScheduleTriggerConfig, Date]>;
   createForVertex: jest.Mock;
 }
 
@@ -91,9 +91,12 @@ describe('TriggerSyncService — schedule trigger', () => {
       createScheduleForVertex: jest.fn((_em, _org, _flow, vertexId, _actor, config, nextFireAt) => {
         const row = makeScheduleRow(vertexId, config, nextFireAt);
         existingRows.push(row);
-        return Promise.resolve(row);
+        return Promise.resolve({
+          row,
+          events: [{ via: 'send' as const, name: 'trigger.created', payload: { triggerId: row.triggerId, organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID } }],
+        });
       }),
-      createForVertex: jest.fn().mockResolvedValue({ row: {}, signingSecret: null, pollingSecret: null }),
+      createForVertex: jest.fn().mockResolvedValue({ row: {}, signingSecret: null, pollingSecret: null, events: [] }),
     };
 
     emMock = {

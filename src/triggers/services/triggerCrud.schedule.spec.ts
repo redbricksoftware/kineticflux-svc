@@ -165,6 +165,85 @@ describe('TriggerCrudService — SCHEDULE create', () => {
     });
   });
 
+  // ─── roulette 2-3: the SCHEDULE branch is atomic, like the webhook branch ──
+  //
+  // This branch used to commit the row (enabled, with a seeded nextFireAt) and
+  // THEN patch name/enabled with a separate non-transactional save. The W3 fix
+  // had been applied to the webhook branch only.
+
+  describe('create() — SCHEDULE branch atomicity (W3)', () => {
+    const dtoWith = (extra: Record<string, unknown>) => ({ vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG, ...extra }) as never;
+
+    it('applies the name/enabled patch INSIDE the transaction — never a second save on the plain repo', async () => {
+      await service.create(ORG_ID, FLOW_ID, dtoWith({ name: 'Nightly', enabled: false }), ACTOR_ID);
+
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+      // The regression this pins: `this.triggers.save(row)` outside the txn left
+      // an `enabled: false` create briefly LIVE with a seeded nextFireAt, and
+      // SchedulePoller claims on `enabled = true` — so a schedule the caller
+      // asked to create disabled could fire in that window.
+      expect(triggers.save).not.toHaveBeenCalled();
+      const lastSaved = em.save.mock.calls[em.save.mock.calls.length - 1]?.[1] as Trigger;
+      expect(lastSaved.name).toBe('Nightly');
+      expect(lastSaved.enabled).toBe(false);
+    });
+
+    it('an enabled:false create is never observable as enabled — both writes are in the one transaction', async () => {
+      await service.create(ORG_ID, FLOW_ID, dtoWith({ enabled: false }), ACTOR_ID);
+
+      const savedInsideTx = em.save.mock.calls.map((c) => c[1] as Trigger);
+      expect(savedInsideTx.length).toBeGreaterThanOrEqual(2);
+      expect(savedInsideTx[savedInsideTx.length - 1].enabled).toBe(false);
+      expect(triggers.save).not.toHaveBeenCalled();
+    });
+
+    it('skips the extra save entirely when neither name nor enabled was supplied', async () => {
+      await service.create(ORG_ID, FLOW_ID, dtoWith({}), ACTOR_ID);
+
+      expect(em.save).toHaveBeenCalledTimes(1);
+      expect(triggers.save).not.toHaveBeenCalled();
+    });
+
+    it('reflects the patched scalars in the response body', async () => {
+      const result = await service.create(ORG_ID, FLOW_ID, dtoWith({ name: 'Nightly', enabled: false }), ACTOR_ID);
+
+      expect(result.name).toBe('Nightly');
+      expect(result.enabled).toBe(false);
+    });
+
+    // ── 2-2: post-commit emission on this branch too ─────────────────────
+
+    it('emits trigger.created only AFTER the transaction resolves', async () => {
+      let emittedInsideTx = false;
+      dataSource.transaction.mockImplementation(async (cb: (em: EntityManager) => Promise<unknown>) => {
+        const out = await cb(em as unknown as EntityManager);
+        emittedInsideTx = events.sendMessage.mock.calls.length > 0;
+        return out;
+      });
+
+      await service.create(ORG_ID, FLOW_ID, dtoWith({ name: 'Nightly' }), ACTOR_ID);
+
+      expect(emittedInsideTx).toBe(false);
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.created', expect.anything());
+    });
+
+    it('emits NOTHING when the transaction rolls back', async () => {
+      dataSource.transaction.mockRejectedValueOnce(new Error('rolled back'));
+
+      await expect(service.create(ORG_ID, FLOW_ID, dtoWith({}), ACTOR_ID)).rejects.toThrow('rolled back');
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    // ── 2-8: the precheck reads the writer here too ──────────────────────
+
+    it('runs the duplicate precheck against the WRITER, not the read replica', async () => {
+      await service.create(ORG_ID, FLOW_ID, dtoWith({}), ACTOR_ID);
+
+      expect(triggers.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID, flowId: FLOW_ID, vertexId: VERTEX_ID } });
+      expect(triggersRead.findOne).not.toHaveBeenCalled();
+    });
+  });
+
   describe('create() — validation failures', () => {
     it('rejects a */5-minute schedule when org floor is 900s with SCHEDULE_INTERVAL_BELOW_FLOOR', async () => {
       orgRead.findOne.mockResolvedValue({
@@ -284,7 +363,7 @@ describe('TriggerCrudService — SCHEDULE create', () => {
       const config: ScheduleTriggerConfig = { ...DEFAULT_SCHEDULE_TRIGGER_CONFIG };
       const nextFireAt = new Date(Date.now() + 3600_000);
 
-      const row = await service.createScheduleForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, VERTEX_ID, ACTOR_ID, config, nextFireAt);
+      const { row, events: pending } = await service.createScheduleForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, VERTEX_ID, ACTOR_ID, config, nextFireAt);
 
       expect(em.save).toHaveBeenCalled();
       const savedData = em.save.mock.calls[0]?.[1] as Partial<Trigger>;
@@ -293,7 +372,10 @@ describe('TriggerCrudService — SCHEDULE create', () => {
       expect(savedData.pollingSecretRefId).toBeNull();
       expect(savedData.nextFireAt).toBe(nextFireAt);
 
-      expect(events.sendMessage).toHaveBeenCalledWith('trigger.created', expect.objectContaining({ triggerId: row.triggerId, organizationId: ORG_ID }));
+      // Roulette 2-2: RETURNED for the caller to flush after ITS commit, never
+      // emitted here — this runs inside the caller's transaction.
+      expect(pending).toEqual([{ via: 'send', name: 'trigger.created', payload: expect.objectContaining({ triggerId: row.triggerId, organizationId: ORG_ID }) as unknown }]);
+      expect(events.sendMessage).not.toHaveBeenCalled();
     });
   });
 });
