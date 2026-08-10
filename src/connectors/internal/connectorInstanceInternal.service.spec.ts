@@ -27,6 +27,8 @@ import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
+import { GustoTokenService } from '../services/gustoToken.service.js';
+import { SquareTokenService } from '../services/squareToken.service.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
@@ -313,6 +315,14 @@ function build(
   // yotpo.credentials.spec.ts covers the materialiser's own logic in depth.
   const yotpoMintFn = jest.fn().mockResolvedValue('fresh-yotpo-token');
   const yotpoToken = { mintToken: yotpoMintFn } as unknown as YotpoTokenService;
+  // GustoTokenService.refresh / SquareTokenService.refresh are exercised by the
+  // GUSTO_OAUTH2 / SQUARE_OAUTH2 refresh-writeback arms. Default mocks return a
+  // fresh pair; gusto.credentials.spec.ts and square.credentials.spec.ts cover
+  // those materialisers' own logic (including the expiry-aware gate) in depth.
+  const gustoRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-gusto-token', refreshToken: 'rotated-gusto-rt', expiresInSec: 7200 });
+  const gustoToken = { refresh: gustoRefreshFn } as unknown as GustoTokenService;
+  const squareRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-square-token', refreshToken: 'rotated-square-rt', expiresInSec: 2_592_000 });
+  const squareToken = { refresh: squareRefreshFn } as unknown as SquareTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
   // CONNSAVE-SSRF: the egress-time SSRF gate. Mocked at the service boundary so
@@ -348,6 +358,8 @@ function build(
     xeroToken,
     zohoToken,
     yotpoToken,
+    gustoToken,
+    squareToken,
     flowRunRead,
     ssrfGuard,
   );

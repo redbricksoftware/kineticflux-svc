@@ -74,7 +74,13 @@ import { PinterestOauthService } from './services/pinterestOauth.service.js';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller.js';
 import { RingcentralOauthService } from './services/ringcentralOauth.service.js';
 import { AdrollOauthController } from './controllers/adrollOauth.controller.js';
+import { GustoOauthController } from './controllers/gustoOauth.controller.js';
+import { SquareOauthController } from './controllers/squareOauth.controller.js';
 import { AdrollOauthService } from './services/adrollOauth.service.js';
+import { GustoOauthService } from './services/gustoOauth.service.js';
+import { GustoTokenService } from './services/gustoToken.service.js';
+import { SquareOauthService } from './services/squareOauth.service.js';
+import { SquareTokenService } from './services/squareToken.service.js';
 import { AdpProxyService } from './internal/adpProxy.service.js';
 import { ZohoTokenService } from './services/zohoToken.service.js';
 import { YotpoTokenService } from './services/yotpoToken.service.js';
@@ -108,6 +114,8 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     PinterestOauthController,
     RingcentralOauthController,
     AdrollOauthController,
+    GustoOauthController,
+    SquareOauthController,
     CredentialSchemaController,
     CredentialTestController,
   ],
@@ -149,6 +157,10 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     PinterestOauthService,
     RingcentralOauthService,
     AdrollOauthService,
+    GustoOauthService,
+    GustoTokenService,
+    SquareOauthService,
+    SquareTokenService,
     OneloginTokenService,
     MicrosoftTokenService,
     GenericHttpTokenService,
@@ -195,6 +207,10 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     PinterestOauthService,
     RingcentralOauthService,
     AdrollOauthService,
+    GustoOauthService,
+    GustoTokenService,
+    SquareOauthService,
+    SquareTokenService,
     OneloginTokenService,
     ConnectorRegistryService,
     MarketoTokenService,

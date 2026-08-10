@@ -2339,6 +2339,44 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developers.onelogin.com/api-docs/2/getting-started/dev-overview',
     deprecationNote: null,
   },
+  {
+    vendor: 'gusto',
+    displayName: 'Gusto',
+    // HRIS category — matches BambooHR and Paylocity. Gusto is a payroll and
+    // benefits platform; the shipped components read the employee roster and
+    // payroll runs, and create employees.
+    // Authorization-code OAuth2. Post-exchange the company UUID is discovered
+    // via GET /v1/token_info (`resource.uuid`).
+    // accessToken + refreshToken live in Vault; companyUuid + environment in metadata.
+    // NOTE: the access token lives only 2 hours and the refresh token is
+    // SINGLE-USE, so unlike the v1-deferred-refresh vendors the resolve arm
+    // refreshes and persists the rotation (see gusto.credentials.ts).
+    category: ConnectorCategoryENUM.HRIS,
+    icon: 'Users',
+    authType: ConnectorAuthTypeENUM.GUSTO_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.GUSTO_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://docs.gusto.com/app-integrations/docs/introduction',
+    deprecationNote: null,
+  },
+  {
+    vendor: 'square',
+    displayName: 'Square',
+    // FINANCE category — matches the payments family (Stripe, PayPal, Braintree).
+    // Authorization-code OAuth2; merchantId arrives on the token response and
+    // the primary location comes from GET /v2/locations.
+    // accessToken + refreshToken live in Vault; merchantId + environment +
+    // locationId in metadata. 30-day access token refreshed svc-side.
+    // A second SQUARE_ACCESS_TOKEN (personal access token) arm is deferred —
+    // see the note on SQUARE_PASSTHROUGH in the runner connector.
+    category: ConnectorCategoryENUM.FINANCE,
+    icon: 'CreditCard',
+    authType: ConnectorAuthTypeENUM.SQUARE_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.SQUARE_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.squareup.com/reference/square',
+    deprecationNote: null,
+  },
   // MCP (Model Context Protocol) — generic HTTP + bearer-token connector for
   // connecting to any MCP server. Supports BEARER and NONE auth types.
   // The resolve arm lives in connectorInstanceInternal.service.ts.

@@ -58,6 +58,8 @@ import type { ResolvedZohoCredentials } from './vendors/zoho.credentials.js';
 import type { ResolvedZoomOAuth2Credentials } from './vendors/zoom.credentials.js';
 import type { ResolvedZoominfoPkiCredentials } from './vendors/zoominfo.credentials.js';
 import type { ResolvedYotpoApiKeyCredentials } from './vendors/yotpo.credentials.js';
+import type { ResolvedGustoOAuth2Credentials } from './vendors/gusto.credentials.js';
+import type { ResolvedSquareOAuth2Credentials } from './vendors/square.credentials.js';
 
 /**
  * Discriminated payload for the runner-facing
@@ -361,6 +363,14 @@ export type ResolvedConnectorCredentialsEnvelope =
   // (clientId stored non-secret on metadata, read by runner from the resolved envelope's metadata).
   | { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2; creds: ResolvedAdrollOAuth2Credentials }
   | { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2; creds: ResolvedOneloginOAuth2Credentials }
+  // Gusto: authorization-code OAuth2. companyUuid + environment from metadata,
+  // accessToken refreshed svc-side on every near-expiry resolve. The SINGLE-USE
+  // refreshToken is withheld from the runner (see gusto.credentials.ts).
+  | { authType: ConnectorAuthTypeENUM.GUSTO_OAUTH2; creds: ResolvedGustoOAuth2Credentials }
+  // Square: authorization-code OAuth2. merchantId + environment (+ optional
+  // primary locationId) from metadata, accessToken refreshed svc-side. The
+  // non-expiring refreshToken is withheld from the runner.
+  | { authType: ConnectorAuthTypeENUM.SQUARE_OAUTH2; creds: ResolvedSquareOAuth2Credentials }
   // Yotpo (class-1 async-mint, connector depth campaign): two-field API_KEY
   // (appKey from metadata + secretKey from Vault) PLUS a JIT-minted accessToken.
   // Vendor arm intercepts before the generic API_KEY fallthrough. UNLIKE the
@@ -455,6 +465,8 @@ export const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.LDAP_BIND,
   ConnectorAuthTypeENUM.ADROLL_OAUTH2,
   ConnectorAuthTypeENUM.ONELOGIN_OAUTH2,
+  ConnectorAuthTypeENUM.GUSTO_OAUTH2,
+  ConnectorAuthTypeENUM.SQUARE_OAUTH2,
 ]);
 
 // Re-exported for the runner-facing controller's Swagger response DTOs, which

@@ -57,6 +57,8 @@ import { zoominfoEntries } from './zoominfo.credentials.js';
 import { anaplanEntries } from './anaplan.credentials.js';
 import { oneloginEntries } from './onelogin.credentials.js';
 import { yotpoEntries } from './yotpo.credentials.js';
+import { gustoEntries } from './gusto.credentials.js';
+import { squareEntries } from './square.credentials.js';
 // generic-http.credentials.ts exports its 4 materialise functions directly —
 // NOT spread into ALL_MATERIALISER_ENTRIES. The facade imports and calls them
 // directly for the vendor==='generic_http' dispatch branch (which precedes the
@@ -121,6 +123,8 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...anaplanEntries,
   ...oneloginEntries,
   ...yotpoEntries,
+  ...gustoEntries,
+  ...squareEntries,
 ];
 
 /**

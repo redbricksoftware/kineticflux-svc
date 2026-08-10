@@ -132,6 +132,8 @@ import {
   googleTestCredentials,
   greenhouseCredentialSchema,
   greenhouseTestCredentials,
+  gustoCredentialSchema,
+  gustoTestCredentials,
   harvestCredentialSchema,
   harvestTestCredentials,
   helpscoutCredentialSchema,
@@ -277,6 +279,8 @@ import {
   snowflakeCredentialSchema,
   splunkCredentialSchema,
   splunkTestCredentials,
+  squareCredentialSchema,
+  squareTestCredentials,
   sqsCredentialSchema,
   stripeCredentialSchema,
   sugarcrmCredentialSchema,
@@ -617,6 +621,8 @@ export class ConnectorRegistryService {
     ['ldap', { schema: ldapCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/ldap'), (m) => m.ldapTestCredentials) }],
     ['adroll', { schema: adrollCredentialSchema, testAdapter: adapt(adrollTestCredentials) }],
     ['onelogin', { schema: oneloginCredentialSchema, testAdapter: adapt(oneloginTestCredentials) }],
+    ['gusto', { schema: gustoCredentialSchema, testAdapter: adapt(gustoTestCredentials) }],
+    ['square', { schema: squareCredentialSchema, testAdapter: adapt(squareTestCredentials) }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

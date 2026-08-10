@@ -22,6 +22,8 @@ import type { ZoomTokenService } from '../../services/zoomToken.service.js';
 import type { XeroTokenService } from '../../services/xeroToken.service.js';
 import type { ZohoTokenService } from '../../services/zohoToken.service.js';
 import type { YotpoTokenService } from '../../services/yotpoToken.service.js';
+import type { GustoTokenService } from '../../services/gustoToken.service.js';
+import type { SquareTokenService } from '../../services/squareToken.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from './envelope.js';
 
 /**
@@ -53,6 +55,8 @@ export interface MaterialiserDeps {
   readonly xeroToken: XeroTokenService;
   readonly zohoToken: ZohoTokenService;
   readonly yotpoToken: YotpoTokenService;
+  readonly gustoToken: GustoTokenService;
+  readonly squareToken: SquareTokenService;
 }
 
 export interface MaterialiseContext {
