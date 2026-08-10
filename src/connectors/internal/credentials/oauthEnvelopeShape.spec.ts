@@ -59,15 +59,12 @@ function makeDeps(): MaterialiserDeps {
     xeroToken: { refresh: makeRefreshStub('xero') },
     microsoftToken: { refresh: makeRefreshStub('ms') },
     googleToken: { refresh: makeRefreshStub('google') },
+    gustoToken: { refresh: makeRefreshStub('gusto') },
+    squareToken: { refresh: makeRefreshStub('square') },
   } as unknown as MaterialiserDeps;
 }
 
-function makeCtx(opts: {
-  authType: ConnectorAuthTypeENUM;
-  vendor: string;
-  metadata: Record<string, unknown>;
-  vault: Record<string, unknown>;
-}): MaterialiseContext {
+function makeCtx(opts: { authType: ConnectorAuthTypeENUM; vendor: string; metadata: Record<string, unknown>; vault: Record<string, unknown> }): MaterialiseContext {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_ID,
@@ -108,12 +105,21 @@ interface ShapeCase {
   readonly documentedException?: string;
   /**
    * Env vars holding the deployment-wide OAuth client for the svc-side
-   * refreshers. Present ⇒ the materialiser takes the REFRESH branch (which
-   * returns `refreshed.*`); absent ⇒ it takes the "not configured" early-return
-   * branch (which returns the STORED `merged.*`). Both branches previously
-   * forwarded a refresh token, so both must be pinned.
+   * refreshers, mapped to the value the test sets. Present ⇒ the materialiser
+   * takes the REFRESH branch (which returns `refreshed.*`); absent ⇒ it takes
+   * the "not configured" early-return branch (which returns the STORED
+   * `merged.*`). Both branches previously forwarded a refresh token, so both
+   * must be pinned.
+   *
+   * A RECORD rather than the original `[clientIdVar, clientSecretVar]` tuple,
+   * because the set is not uniform across vendors: Gusto ALSO requires
+   * `redirect_uri` on its refresh grant, and `materialiseGustoOAuth2`
+   * early-returns the stored token unless all THREE vars are set. Padding Gusto
+   * into a two-slot tuple would silently exercise the fallback branch while the
+   * test name claimed the refresh branch — a vacuous pin, which is precisely
+   * what this file exists to prevent.
    */
-  readonly refreshEnv?: readonly [clientIdVar: string, clientSecretVar: string];
+  readonly refreshEnv?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -130,7 +136,7 @@ const CASES: readonly ShapeCase[] = [
     metadata: { realmId: '1234567890' },
     vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
     expectedCredsKeys: ['realmId', 'accessToken'],
-    refreshEnv: ['QUICKBOOKS_OAUTH_CLIENT_ID', 'QUICKBOOKS_OAUTH_CLIENT_SECRET'],
+    refreshEnv: { QUICKBOOKS_OAUTH_CLIENT_ID: 'test-oauth-client-id', QUICKBOOKS_OAUTH_CLIENT_SECRET: 'test-oauth-client-secret' },
   },
   {
     name: 'xero (XERO_OAUTH2)',
@@ -139,7 +145,7 @@ const CASES: readonly ShapeCase[] = [
     metadata: { tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
     vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
     expectedCredsKeys: ['tenantId', 'accessToken'],
-    refreshEnv: ['XERO_OAUTH_CLIENT_ID', 'XERO_OAUTH_CLIENT_SECRET'],
+    refreshEnv: { XERO_OAUTH_CLIENT_ID: 'test-oauth-client-id', XERO_OAUTH_CLIENT_SECRET: 'test-oauth-client-secret' },
   },
   {
     name: 'zoom (ZOOM_OAUTH2)',
@@ -148,7 +154,7 @@ const CASES: readonly ShapeCase[] = [
     metadata: { userId: 'zoom-user-uuid', accountId: 'zoom-account-id' },
     vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
     expectedCredsKeys: ['userId', 'accountId', 'accessToken'],
-    refreshEnv: ['ZOOM_OAUTH_CLIENT_ID', 'ZOOM_OAUTH_CLIENT_SECRET'],
+    refreshEnv: { ZOOM_OAUTH_CLIENT_ID: 'test-oauth-client-id', ZOOM_OAUTH_CLIENT_SECRET: 'test-oauth-client-secret' },
   },
   {
     name: 'jira (JIRA_OAUTH2)',
@@ -157,7 +163,38 @@ const CASES: readonly ShapeCase[] = [
     metadata: { cloudId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
     vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
     expectedCredsKeys: ['cloudId', 'accessToken'],
-    refreshEnv: ['JIRA_OAUTH_CLIENT_ID', 'JIRA_OAUTH_CLIENT_SECRET'],
+    refreshEnv: { JIRA_OAUTH_CLIENT_ID: 'test-oauth-client-id', JIRA_OAUTH_CLIENT_SECRET: 'test-oauth-client-secret' },
+  },
+  {
+    // Gusto's refresh token is SINGLE-USE with no reuse grace window, so the
+    // envelope carrying it would be worse than a disclosure: a runner that
+    // redeemed it would invalidate svc's copy and strand the connection.
+    // THREE env vars — Gusto requires `redirect_uri` on the refresh grant, and
+    // the materialiser early-returns the stored token unless all three are set.
+    name: 'gusto (GUSTO_OAUTH2)',
+    authType: ConnectorAuthTypeENUM.GUSTO_OAUTH2,
+    vendor: 'gusto',
+    metadata: { companyUuid: 'c0ffee00-dead-4bee-8fee-0123456789ab', environment: 'production' },
+    vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
+    expectedCredsKeys: ['companyUuid', 'environment', 'accessToken'],
+    refreshEnv: {
+      GUSTO_CLIENT_ID: 'test-oauth-client-id',
+      GUSTO_CLIENT_SECRET: 'test-oauth-client-secret',
+      GUSTO_OAUTH_REDIRECT_URI: 'https://kineticflux.test/connectors/gusto/oauth/callback',
+    },
+  },
+  {
+    // Square's refresh token does NOT expire for the authorization-code flow,
+    // which makes it the most valuable credential in the pair — it mints access
+    // tokens indefinitely until the seller revokes. `locationId` is a non-secret
+    // routing identifier and is expected in the envelope.
+    name: 'square (SQUARE_OAUTH2)',
+    authType: ConnectorAuthTypeENUM.SQUARE_OAUTH2,
+    vendor: 'square',
+    metadata: { merchantId: 'MLTESTMERCHANT1', environment: 'production', locationId: 'L-PRIMARY' },
+    vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
+    expectedCredsKeys: ['merchantId', 'environment', 'locationId', 'accessToken'],
+    refreshEnv: { SQUARE_CLIENT_ID: 'test-oauth-client-id', SQUARE_CLIENT_SECRET: 'test-oauth-client-secret' },
   },
 
   // ── v1 deferred-refresh: NOTHING consumes the refresh token (svc or runner) ──
@@ -238,13 +275,10 @@ const CASES: readonly ShapeCase[] = [
 async function resolveCreds(tc: ShapeCase, withRefreshEnv: boolean): Promise<Record<string, unknown>> {
   const saved: Record<string, string | undefined> = {};
   if (tc.refreshEnv) {
-    for (const key of tc.refreshEnv) saved[key] = process.env[key];
-    if (withRefreshEnv) {
-      process.env[tc.refreshEnv[0]] = 'test-oauth-client-id';
-      process.env[tc.refreshEnv[1]] = 'test-oauth-client-secret';
-    } else {
-      delete process.env[tc.refreshEnv[0]];
-      delete process.env[tc.refreshEnv[1]];
+    for (const key of Object.keys(tc.refreshEnv)) saved[key] = process.env[key];
+    for (const [key, value] of Object.entries(tc.refreshEnv)) {
+      if (withRefreshEnv) process.env[key] = value;
+      else delete process.env[key];
     }
   }
   try {
