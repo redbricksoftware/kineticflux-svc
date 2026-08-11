@@ -2,6 +2,7 @@ import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { AdpSharedSecretStrategy } from '../strategies/adpSharedSecret.strategy.js';
 import { ApiKeyStrategy } from '../strategies/apiKey.strategy.js';
 import { CalendlySignatureStrategy } from '../strategies/calendly.strategy.js';
+import { HmacSha1Strategy } from '../strategies/hmacSha1.strategy.js';
 import { HmacSha256Strategy } from '../strategies/hmacSha256.strategy.js';
 import { HmacSha256Base64Strategy } from '../strategies/hmacSha256Base64.strategy.js';
 import { HmacSha256HexStrategy } from '../strategies/hmacSha256Hex.strategy.js';
@@ -13,6 +14,7 @@ import { TriggerSignatureService } from './triggerSignature.service.js';
 import { ShopifyHmacStrategy } from '../strategies/shopify.strategy.js';
 import { StripeSignatureStrategy } from '../strategies/stripe.strategy.js';
 import { ZoomSignatureStrategy } from '../strategies/zoom.strategy.js';
+import { HubSpotV3SignatureStrategy } from '../strategies/hubspotV3.strategy.js';
 import { CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES } from './connectorWebhookTriggers.js';
 
 describe('TriggerSignatureService', () => {
@@ -21,6 +23,7 @@ describe('TriggerSignatureService', () => {
     new HmacSha256Strategy(),
     new HmacSha256Base64Strategy(),
     new HmacSha256HexStrategy(),
+    new HmacSha1Strategy(),
     new AdpSharedSecretStrategy(),
     new NoneStrategy(),
     new AirtableHmacSha256Strategy(),
@@ -29,6 +32,7 @@ describe('TriggerSignatureService', () => {
     new ShopifyHmacStrategy(),
     new CalendlySignatureStrategy(),
     new ZoomSignatureStrategy(),
+    new HubSpotV3SignatureStrategy(),
   );
   const baseArgs = {
     secret: 'x',
@@ -90,6 +94,22 @@ describe('TriggerSignatureService', () => {
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
+  it('routes HMAC_SHA1 to HmacSha1Strategy', () => {
+    const result = svc.verify(SignatureStrategyENUM.HMAC_SHA1, { ...baseArgs, signatureHeader: 'X-Hub-Signature', headers: { 'x-hub-signature': 'sha1=wrong' } });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('routes HUBSPOT_V3 to HubSpotV3SignatureStrategy', () => {
+    const result = svc.verify(SignatureStrategyENUM.HUBSPOT_V3, {
+      ...baseArgs,
+      signatureHeader: 'X-HubSpot-Signature-v3',
+      timestampHeader: 'X-HubSpot-Request-Timestamp',
+      headers: { 'x-hubspot-signature-v3': 'wrong', 'x-hubspot-request-timestamp': String(Date.now()) },
+      expectedAudience: 'https://api.example.com/webhooks/f/t',
+    });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('throws on unknown strategy', () => {
     expect(() => svc.verify('UNKNOWN' as SignatureStrategyENUM, baseArgs)).toThrow();
   });
@@ -134,7 +154,7 @@ describe('TriggerSignatureService', () => {
     });
 
     it('routes every vendor-native strategy added by the trigger workstream', () => {
-      for (const strategy of [SignatureStrategyENUM.STRIPE_V1, SignatureStrategyENUM.SHOPIFY_HMAC, SignatureStrategyENUM.CALENDLY_V1, SignatureStrategyENUM.ZOOM_V0]) {
+      for (const strategy of [SignatureStrategyENUM.STRIPE_V1, SignatureStrategyENUM.SHOPIFY_HMAC, SignatureStrategyENUM.CALENDLY_V1, SignatureStrategyENUM.ZOOM_V0, SignatureStrategyENUM.HMAC_SHA1, SignatureStrategyENUM.HUBSPOT_V3]) {
         expect(() => svc.verify(strategy, baseArgs)).not.toThrow();
         expect(svc.verify(strategy, baseArgs)).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
       }

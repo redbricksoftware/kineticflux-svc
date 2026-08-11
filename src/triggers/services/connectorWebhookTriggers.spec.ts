@@ -1,6 +1,7 @@
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import {
+  ARRAY_BODY_WEBHOOK_TRIGGERS,
   CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES,
   CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS,
   CONNECTOR_WEBHOOK_TRIGGER_INDEX,
@@ -8,6 +9,7 @@ import {
   MAX_EVENT_TYPES,
   MAX_EVENT_TYPE_LENGTH,
   SecretProvenanceENUM,
+  allowsArrayBody,
   awaitsVendorSecret,
   buildConnectorWebhookExtraConfig,
   buildConnectorWebhookSignatureConfig,
@@ -153,6 +155,35 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       });
     });
 
+    it('clickup reuses HMAC_SHA256_HEX with its own header — byte-identical to Linear, so no new class', () => {
+      expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('clickup.clickup_events_trigger')).toEqual({
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_HEX,
+        signatureHeader: 'X-Signature',
+        timestampHeader: null,
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+      });
+    });
+
+    it('hubspot uses HUBSPOT_V3 and DOES gate on a timestamp header (it is inside the signed message)', () => {
+      expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('hubspot.hubspot_events_trigger')).toEqual({
+        signatureStrategy: SignatureStrategyENUM.HUBSPOT_V3,
+        signatureHeader: 'X-HubSpot-Signature-v3',
+        timestampHeader: 'X-HubSpot-Request-Timestamp',
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+      });
+    });
+
+    it('intercom uses HMAC_SHA1 over X-Hub-Signature with NO timestamp gate', () => {
+      // `created_at` in the envelope is body data, not an authenticated header,
+      // so it must never be wired as timestampHeader.
+      expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('intercom.intercom_events_trigger')).toEqual({
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA1,
+        signatureHeader: 'X-Hub-Signature',
+        timestampHeader: null,
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+      });
+    });
+
     it('notion reuses HMAC_SHA256 with its own header, no timestamp', () => {
       expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('notion.notion_webhook_trigger')).toEqual({
         signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
@@ -171,17 +202,20 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     // CONNECTOR_WEBHOOK_TRIGGER_INDEX" would red-build the whole repo for the
     // window between the two merges. The override is simply inert until the
     // pin bumps.
-    // ClickUp (T-B) is deliberately ABSENT: its webhook-create API never
-    // accepts a caller-supplied secret (always vendor-minted, revealed once).
-    // HIGH-1 has since added the intake path that unblocks exactly this shape
-    // (`secretProvenance: VENDOR_MINTED` + `PUT …/signing-secret`), so a
-    // ClickUp trigger is now expressible — it stays out of this table only
-    // because its runner-side trigger was never shipped.
+    // ClickUp is now PRESENT. It was deliberately absent through T-B because
+    // its webhook-create API never accepts a caller-supplied secret (always
+    // vendor-minted, revealed once) and svc had no way to store the vendor's
+    // value. HIGH-1's intake path (`secretProvenance: VENDOR_MINTED` +
+    // `PUT …/signing-secret`) closed that, and the Wave-2 batch shipped the
+    // runner-side trigger — the two preconditions the old note named.
     const EXPECTED_OVERRIDE_IDS = [
       'adp.adp_trigger',
       'airtable.airtable_webhook_trigger',
       'calendly.calendly_events_trigger',
+      'clickup.clickup_events_trigger',
       'gitlab.gitlab_webhook_trigger',
+      'hubspot.hubspot_events_trigger',
+      'intercom.intercom_events_trigger',
       'jira.jira_webhook_trigger',
       'linear.linear_webhook_trigger',
       'monday.monday_webhook_trigger',
@@ -268,8 +302,8 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
 
   describe('secretProvenance (HIGH-1)', () => {
     /**
-     * The six vendors that generate the signing secret themselves and expose
-     * no way for a caller to supply one. Provisioning a platform-minted secret
+     * The vendors that generate the signing secret themselves and expose no
+     * way for a caller to supply one. Provisioning a platform-minted secret
      * for these produced two one-way generators that could never agree, so
      * every legitimate delivery 401'd.
      *
@@ -280,9 +314,16 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
      *   airtable — `macSecretBase64`, returned once by the webhook-create call
      *   notion   — `verification_token`, delivered in the handshake payload
      *   monday   — the App Signing Secret from the monday app config
+     *   linear   — minted by the console UI operators actually use (ruling 2026-08-03)
+     *   clickup  — `webhook.secret`, returned once by the webhook-create call
+     *   hubspot  — the app's client secret, issued at app creation
+     *   intercom — the app's `client_secret` from its Basic Info page
      */
     const VENDOR_MINTED_IDS = [
       'airtable.airtable_webhook_trigger',
+      'clickup.clickup_events_trigger',
+      'hubspot.hubspot_events_trigger',
+      'intercom.intercom_events_trigger',
       'linear.linear_webhook_trigger',
       'monday.monday_webhook_trigger',
       'notion.notion_webhook_trigger',
@@ -291,7 +332,7 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       'zoom.zoom_events_trigger',
     ];
 
-    it('marks exactly the six vendors that mint their own secret', () => {
+    it('marks exactly the vendors that mint their own secret', () => {
       const declared = [...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.entries()].filter(([, spec]) => spec.secretProvenance === SecretProvenanceENUM.VENDOR_MINTED).map(([id]) => id);
       expect(declared.sort()).toEqual([...VENDOR_MINTED_IDS].sort());
     });
@@ -462,6 +503,34 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       expect(matchesEventTypeFilter({ eventTypes: ['push', 42] }, 'push')).toBe(true);
       expect(matchesEventTypeFilter({ eventTypes: ['push', 42] }, 'issues.closed')).toBe(false);
       expect(matchesEventTypeFilter({ eventType: 123 }, 'push')).toBe(true);
+    });
+  });
+
+  // ── Array-carrying vendors (ARRAY_BODY_WEBHOOK_TRIGGERS) ────────────────────
+  describe('array-body exception', () => {
+    it('declares exactly the componentIds whose vendor batches into a top-level array', () => {
+      // One line per vendor, with the documented payload shape in the set's
+      // docblock. HubSpot is the only one today; adding another is a statement
+      // about that vendor's documented delivery, not a convenience.
+      expect([...ARRAY_BODY_WEBHOOK_TRIGGERS].sort()).toEqual(['hubspot.hubspot_events_trigger']);
+    });
+
+    it('allowsArrayBody is true only for a declared id', () => {
+      expect(allowsArrayBody('hubspot.hubspot_events_trigger')).toBe(true);
+      expect(allowsArrayBody('stripe.stripe_events_trigger')).toBe(false);
+      expect(allowsArrayBody('generic.webhook_trigger')).toBe(false);
+    });
+
+    it('allowsArrayBody is false for every non-string componentId (a config with no id must not opt in)', () => {
+      for (const value of [undefined, null, '', 42, {}, ['hubspot.hubspot_events_trigger']]) {
+        expect(allowsArrayBody(value)).toBe(false);
+      }
+    });
+
+    it('every declared id is a real override-table entry, so the exception cannot outlive its trigger', () => {
+      for (const id of ARRAY_BODY_WEBHOOK_TRIGGERS) {
+        expect(CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.has(id)).toBe(true);
+      }
     });
   });
 });

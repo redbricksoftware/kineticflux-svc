@@ -1221,6 +1221,63 @@ describe('WebhookIngressService — non-object body rejection (W16)', () => {
     expect(result.status).toBe('QUEUED');
     expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
+
+  // ── The declared exception: vendors that batch (ARRAY_BODY_WEBHOOK_TRIGGERS)
+  //
+  // HubSpot POSTs a JSON array of events. Under the blanket W16 rule every
+  // legitimate HubSpot delivery would verify its signature and then 400, so
+  // the componentId is declared as array-carrying. These tests pin BOTH
+  // halves — that the declared trigger gets its array through, and that the
+  // rule is not thereby relaxed for anyone else.
+
+  const HUBSPOT_TRIGGER = {
+    ...NONE_TRIGGER,
+    config: { signatureStrategy: SignatureStrategyENUM.NONE, componentId: 'hubspot.hubspot_events_trigger' },
+  };
+
+  it('accepts a top-level ARRAY body for a declared array-carrying trigger, and seeds it verbatim', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(HUBSPOT_TRIGGER) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const batch = [{ subscriptionType: 'contact.creation', objectId: 1 }, { subscriptionType: 'contact.deletion', objectId: 2 }];
+
+    const result = await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from(JSON.stringify(batch)) });
+
+    expect(result.status).toBe('QUEUED');
+    const seeded = (enqueueMock.mock.calls as unknown as Array<[{ inputs: Record<string, { body: unknown }> }]>)[0][0].inputs['v-1'].body;
+    // The trigger normalizes the batch; ingress must hand it over unflattened.
+    expect(seeded).toEqual(batch);
+  });
+
+  it('still rejects a scalar body for that same trigger (the exception widens the SHAPE, not the rule)', async () => {
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(HUBSPOT_TRIGGER) },
+      delivery,
+      events: { sendMessage: jest.fn().mockResolvedValue(undefined) },
+    });
+
+    await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from('42') }).catch(() => {});
+
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.BAD_REQUEST }));
+  });
+
+  it('keeps rejecting arrays for a trigger that is NOT declared array-carrying', async () => {
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: {
+        findOne: jest.fn().mockResolvedValue({ ...NONE_TRIGGER, config: { signatureStrategy: SignatureStrategyENUM.NONE, componentId: 'stripe.stripe_events_trigger' } }),
+      },
+      delivery,
+      events: { sendMessage: jest.fn().mockResolvedValue(undefined) },
+    });
+
+    await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from(JSON.stringify([{ type: 'charge.succeeded' }])) }).catch(() => {});
+
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.BAD_REQUEST }));
+  });
 });
 
 /**
