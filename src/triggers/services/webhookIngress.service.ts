@@ -172,121 +172,14 @@ export class WebhookIngressService {
     // name yet).  After cfg is assembled the correct value is resolved below.
     let sigHeaderRaw: string | undefined = void 0;
 
-    const trigger = await this.triggersRead.findOne({
-      where: { triggerId: args.triggerId, flowId: args.flowId },
+    const trigger = await this.resolveTriggerForRequest({
+      flowId: args.flowId,
+      triggerId: args.triggerId,
+      startedAt,
+      bodyHash,
+      sourceIp: args.sourceIp,
+      userAgent: args.userAgent,
     });
-    if (!trigger) {
-      await this.recordReject({
-        organizationId: null,
-        triggerId: null,
-        flowId: args.flowId,
-        result: WebhookDeliveryResultENUM.NOT_FOUND,
-        // SECURITY (audit I4): delivery-log status stays 404 so operators can
-        // grep for NOT_FOUND rows and distinguish them from SIGNATURE_INVALID.
-        // Only the HTTP response is uniform 401 (see throw below).
-        status: 404,
-        startedAt,
-        sigHeaderRaw,
-        bodyHash,
-        sourceIp: args.sourceIp,
-        userAgent: args.userAgent,
-        errorMessage: 'No trigger row matches the URL parameters.',
-      });
-      // SECURITY (audit I4): return 401 (not 404) so callers cannot enumerate
-      // valid (flowId, triggerId) pairs. The delivery log still records
-      // NOT_FOUND so operators can debug missing triggers.
-      throw new UnauthorizedException({ error: 'unauthorized' });
-    }
-
-    if (trigger.flowId !== args.flowId) {
-      // IDOR defense — never reachable through the SQL where-clause above,
-      // but kept as belt-and-braces against future query refactors.
-      await this.recordReject({
-        organizationId: trigger.organizationId,
-        triggerId: trigger.triggerId,
-        flowId: args.flowId,
-        result: WebhookDeliveryResultENUM.NOT_FOUND,
-        // SECURITY (audit I4): delivery-log status stays 404 so operators can
-        // distinguish this case from SIGNATURE_INVALID in the audit log.
-        status: 404,
-        startedAt,
-        sigHeaderRaw,
-        bodyHash,
-        sourceIp: args.sourceIp,
-        userAgent: args.userAgent,
-        errorMessage: 'Trigger.flowId does not match URL flowId.',
-      });
-      // SECURITY (audit I4): return 401 (not 404) — uniform response prevents
-      // callers from enumerating valid trigger IDs via IDOR probing.
-      throw new UnauthorizedException({ error: 'unauthorized' });
-    }
-
-    // Soft-deleted flow: 410 Gone. Per the org-filter guard anti-pattern, always
-    // include organizationId in the where clause on tenant-scoped tables. N3:
-    // deletedDate is a @DeleteDateColumn, so find() auto-excludes deleted rows —
-    // withDeleted() is required here precisely BECAUSE we need to see the deleted
-    // flow to return 410 (rather than a generic not-found).
-    const flowRow = await this.flowsRead.findOne({
-      where: { flowId: trigger.flowId, organizationId: trigger.organizationId },
-      select: { flowId: true, standardFields: { deletedDate: true }, publishedVersionId: true },
-      withDeleted: true,
-    });
-    if (flowRow?.standardFields?.deletedDate) {
-      await this.recordReject({
-        organizationId: trigger.organizationId,
-        triggerId: trigger.triggerId,
-        flowId: trigger.flowId,
-        result: WebhookDeliveryResultENUM.FLOW_DELETED,
-        status: 410,
-        startedAt,
-        sigHeaderRaw,
-        bodyHash,
-        sourceIp: args.sourceIp,
-        userAgent: args.userAgent,
-        errorMessage: 'Flow has been deleted.',
-      });
-      // SECURITY (audit W10): uniform 401 — callers must not be able to
-      // distinguish a deleted flow from a bad signature or non-existent trigger.
-      // The delivery log above records status=410/FLOW_DELETED for operators.
-      throw new UnauthorizedException({ error: 'unauthorized' });
-    }
-
-    // Publish gate (bug #19): a Trigger row is allocated as soon as the user
-    // drops a trigger node onto the canvas, but Publish is the user's intent
-    // gate. Reject any ingress whose owning flow has no publishedVersionId, OR
-    // whose trigger vertex is not present in the published version's graph.
-    // Done BEFORE signature verification so unpublished triggers don't consume
-    // crypto / Vault cycles and don't leak via timing in the verify path.
-    // Response is uniform 401 (matches NOT_FOUND, audit I4) so external callers
-    // cannot distinguish draft-only triggers from non-existent ones.
-    const publishedVersionId = flowRow?.publishedVersionId ?? null;
-    let publishedVersionVertexFound = false;
-    if (publishedVersionId) {
-      const publishedVersion = await this.flowVersionsRead.findOne({
-        where: { flowVersionId: publishedVersionId, organizationId: trigger.organizationId },
-        select: { flowVersionId: true, data: true },
-      });
-      const nodes = publishedVersion?.data?.nodes ?? [];
-      publishedVersionVertexFound = nodes.some((n) => n.id === trigger.vertexId);
-    }
-    if (!publishedVersionVertexFound) {
-      await this.recordReject({
-        organizationId: trigger.organizationId,
-        triggerId: trigger.triggerId,
-        flowId: trigger.flowId,
-        result: WebhookDeliveryResultENUM.TRIGGER_UNPUBLISHED,
-        // Delivery-log status 404 so operators can grep TRIGGER_UNPUBLISHED rows
-        // alongside NOT_FOUND ones; the HTTP response remains uniform 401.
-        status: 404,
-        startedAt,
-        sigHeaderRaw,
-        bodyHash,
-        sourceIp: args.sourceIp,
-        userAgent: args.userAgent,
-        errorMessage: publishedVersionId ? 'Trigger vertex is not in the published flow version.' : 'Flow has no published version.',
-      });
-      throw new UnauthorizedException({ error: 'unauthorized' });
-    }
 
     const cfg: WebhookTriggerConfig = {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
@@ -877,6 +770,156 @@ export class WebhookIngressService {
       enqueuedAt: enqueuedRun.enqueuedAt.toISOString(),
       links,
     };
+  }
+
+  /**
+   * The gauntlet every inbound webhook request runs BEFORE anything
+   * method-specific: does the trigger row exist, does it match the URL's
+   * flowId, is its flow alive, and is its vertex in the PUBLISHED version.
+   *
+   * Extracted verbatim from `ingress()` when the GET verification arm landed —
+   * the two arms must apply these four gates in exactly this order, and a
+   * second hand-written copy is precisely the kind of drift that turns a
+   * security gate into a comment. Every reject path keeps the split it had
+   * before: the delivery log records the TRUTHFUL status (404/410) so operators
+   * can grep it, while the caller always sees the uniform 401 that stops an
+   * unauthenticated prober distinguishing "no such trigger" from "unpublished"
+   * from "bad signature" (audit I4/W10).
+   *
+   * `sigHeaderRaw` is undefined for every path in here by construction: the
+   * signature header's NAME comes from the trigger config, which is not
+   * assembled until after this returns.
+   */
+  private async resolveTriggerForRequest(args: {
+    flowId: string;
+    triggerId: string;
+    startedAt: number;
+    bodyHash: string;
+    sourceIp: string | null;
+    userAgent: string | null;
+  }): Promise<Trigger> {
+    // Destructured so the extracted block below stays byte-identical to what
+    // `ingress()` ran before — it used these as locals.
+    const { startedAt, bodyHash } = args;
+    const sigHeaderRaw: string | undefined = void 0;
+
+    const trigger = await this.triggersRead.findOne({
+      where: { triggerId: args.triggerId, flowId: args.flowId },
+    });
+    if (!trigger) {
+      await this.recordReject({
+        organizationId: null,
+        triggerId: null,
+        flowId: args.flowId,
+        result: WebhookDeliveryResultENUM.NOT_FOUND,
+        // SECURITY (audit I4): delivery-log status stays 404 so operators can
+        // grep for NOT_FOUND rows and distinguish them from SIGNATURE_INVALID.
+        // Only the HTTP response is uniform 401 (see throw below).
+        status: 404,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'No trigger row matches the URL parameters.',
+      });
+      // SECURITY (audit I4): return 401 (not 404) so callers cannot enumerate
+      // valid (flowId, triggerId) pairs. The delivery log still records
+      // NOT_FOUND so operators can debug missing triggers.
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    if (trigger.flowId !== args.flowId) {
+      // IDOR defense — never reachable through the SQL where-clause above,
+      // but kept as belt-and-braces against future query refactors.
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: args.flowId,
+        result: WebhookDeliveryResultENUM.NOT_FOUND,
+        // SECURITY (audit I4): delivery-log status stays 404 so operators can
+        // distinguish this case from SIGNATURE_INVALID in the audit log.
+        status: 404,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Trigger.flowId does not match URL flowId.',
+      });
+      // SECURITY (audit I4): return 401 (not 404) — uniform response prevents
+      // callers from enumerating valid trigger IDs via IDOR probing.
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // Soft-deleted flow: 410 Gone. Per the org-filter guard anti-pattern, always
+    // include organizationId in the where clause on tenant-scoped tables. N3:
+    // deletedDate is a @DeleteDateColumn, so find() auto-excludes deleted rows —
+    // withDeleted() is required here precisely BECAUSE we need to see the deleted
+    // flow to return 410 (rather than a generic not-found).
+    const flowRow = await this.flowsRead.findOne({
+      where: { flowId: trigger.flowId, organizationId: trigger.organizationId },
+      select: { flowId: true, standardFields: { deletedDate: true }, publishedVersionId: true },
+      withDeleted: true,
+    });
+    if (flowRow?.standardFields?.deletedDate) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.FLOW_DELETED,
+        status: 410,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Flow has been deleted.',
+      });
+      // SECURITY (audit W10): uniform 401 — callers must not be able to
+      // distinguish a deleted flow from a bad signature or non-existent trigger.
+      // The delivery log above records status=410/FLOW_DELETED for operators.
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // Publish gate (bug #19): a Trigger row is allocated as soon as the user
+    // drops a trigger node onto the canvas, but Publish is the user's intent
+    // gate. Reject any ingress whose owning flow has no publishedVersionId, OR
+    // whose trigger vertex is not present in the published version's graph.
+    // Done BEFORE signature verification so unpublished triggers don't consume
+    // crypto / Vault cycles and don't leak via timing in the verify path.
+    // Response is uniform 401 (matches NOT_FOUND, audit I4) so external callers
+    // cannot distinguish draft-only triggers from non-existent ones.
+    const publishedVersionId = flowRow?.publishedVersionId ?? null;
+    let publishedVersionVertexFound = false;
+    if (publishedVersionId) {
+      const publishedVersion = await this.flowVersionsRead.findOne({
+        where: { flowVersionId: publishedVersionId, organizationId: trigger.organizationId },
+        select: { flowVersionId: true, data: true },
+      });
+      const nodes = publishedVersion?.data?.nodes ?? [];
+      publishedVersionVertexFound = nodes.some((n) => n.id === trigger.vertexId);
+    }
+    if (!publishedVersionVertexFound) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.TRIGGER_UNPUBLISHED,
+        // Delivery-log status 404 so operators can grep TRIGGER_UNPUBLISHED rows
+        // alongside NOT_FOUND ones; the HTTP response remains uniform 401.
+        status: 404,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: publishedVersionId ? 'Trigger vertex is not in the published flow version.' : 'Flow has no published version.',
+      });
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    return trigger;
   }
 
   /**
