@@ -61,6 +61,11 @@ function makeDeps(): MaterialiserDeps {
     googleToken: { refresh: makeRefreshStub('google') },
     gustoToken: { refresh: makeRefreshStub('gusto') },
     squareToken: { refresh: makeRefreshStub('square') },
+    // Salesforce is a JIT MINT, not a refresh: its stub returns the short-lived
+    // pair the Phase-1 arm adds to the envelope. A mint failure degrades (the
+    // two fields are simply absent), so a stub that resolves is what pins the
+    // SUCCESS shape — the degrade shape is pinned in salesforce.credentials.spec.ts.
+    salesforceToken: { mintToken: jest.fn(async () => ({ accessToken: 'sf-fresh-access', instanceUrl: 'https://acme.my.salesforce.com' })) },
   } as unknown as MaterialiserDeps;
 }
 
@@ -268,6 +273,25 @@ const CASES: readonly ShapeCase[] = [
     metadata: { tenantId: 'ms-tenant', clientId: 'ms-client', dataverseUrl: 'https://contoso.crm.dynamics.com' },
     vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh', clientSecret: 'stored-client-secret' },
     expectedCredsKeys: ['tenantId', 'clientId', 'accessToken', 'dataverseUrl'],
+  },
+
+  // ── the ONE documented exception, now pinned ──
+  {
+    // The file header has named Salesforce as the deliberate exception since
+    // W9.6, but no CASE existed — so the exception was documented and
+    // UNPINNED, and the Phase-1 JIT mint (which ADDS accessToken + instanceUrl)
+    // could have landed with no shape gate at all. This case closes that: the
+    // whole-set equality now fails the moment the envelope gains or loses a
+    // field, which is exactly the review checkpoint Phase 3 (dropping
+    // `consumerSecret` once jsforce is migrated) needs to trip.
+    name: 'salesforce (SALESFORCE_CLIENT_CREDENTIALS) — documented exception, JIT-mint Phase 1',
+    authType: ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS,
+    vendor: 'salesforce',
+    metadata: { myDomainUrl: 'https://acme.my.salesforce.com', consumerKey: 'sf-consumer-key' },
+    vault: { consumerSecret: 'stored-client-secret' },
+    expectedCredsKeys: ['myDomainUrl', 'consumerKey', 'consumerSecret', 'accessToken', 'instanceUrl'],
+    documentedException:
+      'jsforce mints its own session in-runner from consumerSecret (makeSalesforceClient), so the five typed salesforce-* components still require it. Phase 2 migrates them onto the pre-minted accessToken/instanceUrl added here; Phase 3 then drops consumerSecret and this exception with it.',
   },
 ];
 
