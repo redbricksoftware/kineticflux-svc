@@ -223,6 +223,7 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       'shopify.shopify_events_trigger',
       'stripe.stripe_events_trigger',
       'typeform.typeform_webhook_trigger',
+      'whatsapp.whatsapp_messages_trigger',
       'zoom.zoom_events_trigger',
     ];
 
@@ -329,6 +330,9 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       'notion.notion_webhook_trigger',
       'shopify.shopify_events_trigger',
       'stripe.stripe_events_trigger',
+      // Meta generates the App Secret on App Settings → Basic and the
+      // app-subscription call takes no secret parameter.
+      'whatsapp.whatsapp_messages_trigger',
       'zoom.zoom_events_trigger',
     ];
 
