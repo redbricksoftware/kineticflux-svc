@@ -17,7 +17,9 @@ describe('HubSpotV3SignatureStrategy', () => {
   /** `base64(hmacSha256(method + uri + body + timestamp))` — HubSpot's documented v3 scheme. */
   function signFor(opts: { method?: string; uri?: string; body?: Buffer; ts?: string; secret?: string } = {}): string {
     const message = Buffer.concat([Buffer.from(`${opts.method ?? 'POST'}${opts.uri ?? uri}`, 'utf8'), opts.body ?? body, Buffer.from(opts.ts ?? ts, 'utf8')]);
-    return createHmac('sha256', opts.secret ?? secret).update(message).digest('base64');
+    return createHmac('sha256', opts.secret ?? secret)
+      .update(message)
+      .digest('base64');
   }
 
   function verify(overrides: Partial<Parameters<HubSpotV3SignatureStrategy['verify']>[0]> = {}) {

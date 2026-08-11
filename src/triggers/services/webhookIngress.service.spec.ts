@@ -1241,7 +1241,10 @@ describe('WebhookIngressService — non-object body rejection (W16)', () => {
       triggersRead: { findOne: jest.fn().mockResolvedValue(HUBSPOT_TRIGGER) },
       enqueue: { enqueue: enqueueMock },
     });
-    const batch = [{ subscriptionType: 'contact.creation', objectId: 1 }, { subscriptionType: 'contact.deletion', objectId: 2 }];
+    const batch = [
+      { subscriptionType: 'contact.creation', objectId: 1 },
+      { subscriptionType: 'contact.deletion', objectId: 2 },
+    ];
 
     const result = await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from(JSON.stringify(batch)) });
 
