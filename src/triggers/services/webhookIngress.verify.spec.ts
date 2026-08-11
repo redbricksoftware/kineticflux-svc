@@ -9,6 +9,7 @@ import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service
 import type { TriggerSignatureService } from './triggerSignature.service.js';
 import type { WebhookDeliveryService } from './webhookDelivery.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { WebhookReplayGuardService } from './webhookReplayGuard.service.js';
 
 /**
  * The GET endpoint-verification arm.
@@ -56,6 +57,7 @@ function makeSvc(overrides: Partial<{ triggersRead: unknown; flowsRead: unknown;
   const secretRefsRead = overrides.secretRefsRead ?? { findOne: jest.fn() };
   const secretRefService = overrides.secretRefService ?? { resolve: jest.fn() };
   const vault = overrides.vault ?? { read: jest.fn() };
+  const replayGuard = { claim: jest.fn(), release: jest.fn() };
   const delivery = overrides.delivery ?? { record: jest.fn().mockResolvedValue(undefined), claimAccepted: jest.fn(), findAcceptedClaim: jest.fn(), attachRunToClaim: jest.fn(), releaseClaim: jest.fn() };
 
   return {
@@ -72,7 +74,13 @@ function makeSvc(overrides: Partial<{ triggersRead: unknown; flowsRead: unknown;
       { verify: jest.fn() } as unknown as TriggerSignatureService,
       delivery as unknown as WebhookDeliveryService,
       { sendMessage: jest.fn() } as unknown as KFEventEmitterV2,
+      // MED-3's replay guard. `verify()` never reaches it — a GET carries no
+      // body to build a delivery identity from — but it is passed explicitly
+      // rather than left undefined by omission, so a future verify() that DID
+      // reach for it would fail on a mock call instead of a null dereference.
+      replayGuard as unknown as WebhookReplayGuardService,
     ),
+    replayGuard,
     triggersRead: triggersRead as { findOne: jest.Mock },
     flowsRead: flowsRead as { findOne: jest.Mock },
     flowVersionsRead: flowVersionsRead as { findOne: jest.Mock },
@@ -130,6 +138,19 @@ describe('verify() — the happy path', () => {
     const { svc, delivery } = makeSvc();
     await svc.verify(baseArgs);
     expect(JSON.stringify(delivery.record.mock.calls[0])).not.toContain(TOKEN);
+  });
+
+  // MED-3's guard claims a delivery IDENTITY derived from the body. A GET has
+  // no body, and verification is answered repeatedly by design (Meta re-verifies
+  // whenever the callback URL is re-saved) — so claiming here would either
+  // suppress a legitimate re-verification or fill the guard's store with
+  // handshake rows. Asserted rather than left implicit: it is the kind of thing
+  // a future refactor "tidies up" by moving the claim earlier.
+  it('never claims a replay identity — the handshake is not a delivery', async () => {
+    const { svc, replayGuard } = makeSvc();
+    await svc.verify(baseArgs);
+    expect(replayGuard.claim).not.toHaveBeenCalled();
+    expect(replayGuard.release).not.toHaveBeenCalled();
   });
 });
 
