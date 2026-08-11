@@ -1,6 +1,6 @@
 import type { Redis } from 'ioredis';
 import { ConnectorRefreshLeaseService } from './refreshLease.service.js';
-import { CONNECTOR_REFRESH_LEASE_KEY_PREFIX, CONNECTOR_REFRESH_LEASE_TTL_MS, connectorRefreshLeaseKey } from './refreshLease.constants.js';
+import { CONNECTOR_REFRESH_LEASE_KEY_PREFIX, CONNECTOR_REFRESH_LEASE_TTL_MS, CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS, CONNECTOR_TOKEN_MINT_TIMEOUT_MS, assertLeaseOrderingInvariant, connectorRefreshLeaseKey } from './refreshLease.constants.js';
 
 const INSTANCE_ID = '11111111-2222-3333-4444-555555555555';
 
@@ -182,7 +182,7 @@ describe('ConnectorRefreshLeaseService', () => {
       const ran = jest.fn().mockResolvedValue('creds');
 
       const pending = new ConnectorRefreshLeaseService(redis).runExclusive(INSTANCE_ID, ran);
-      await jest.advanceTimersByTimeAsync(60_000);
+      await jest.advanceTimersByTimeAsync(CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS + 5_000);
 
       await expect(pending).resolves.toBe('creds');
       expect(ran).toHaveBeenCalledTimes(1);
@@ -191,5 +191,50 @@ describe('ConnectorRefreshLeaseService', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+/**
+ * The ordering invariant `WAIT_BUDGET > LEASE_TTL > TOKEN_MINT_TIMEOUT`.
+ *
+ * The first cut of these constants inverted BOTH inequalities (TTL 15s, budget
+ * 12s, against a 30s mint timeout), which is why this block exists: each
+ * constant is independently env-overridable, so editing one in isolation is the
+ * obvious way to reintroduce the bug, and nothing else would notice.
+ */
+describe('refresh-lease ordering invariant', () => {
+  it('holds for the values that actually ship', () => {
+    expect(CONNECTOR_REFRESH_LEASE_TTL_MS).toBeGreaterThan(CONNECTOR_TOKEN_MINT_TIMEOUT_MS);
+    expect(CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS).toBeGreaterThan(CONNECTOR_REFRESH_LEASE_TTL_MS);
+  });
+
+  it('anchors the mint timeout at the value every vendor token service aborts on', () => {
+    // Pinned literally: this constant is the ceiling across ALL vendors, and the
+    // whole invariant is measured against it. If a vendor's AbortSignal.timeout
+    // is ever raised past this, THIS is the constant that must move first.
+    expect(CONNECTOR_TOKEN_MINT_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it('REJECTS a lease that would expire under a still-running token mint', () => {
+    // The shipped-then-caught bug: a slow-but-not-failing IdP keeps the holder
+    // inside work() past the TTL, the next resolve acquires, and both refresh.
+    expect(() => assertLeaseOrderingInvariant(30_000, 15_000, 40_000)).toThrow(/must be GREATER than CONNECTOR_TOKEN_MINT_TIMEOUT_MS/);
+    // Equal is not good enough either — the mint is not the whole materialise.
+    expect(() => assertLeaseOrderingInvariant(30_000, 30_000, 40_000)).toThrow(/must be GREATER than CONNECTOR_TOKEN_MINT_TIMEOUT_MS/);
+  });
+
+  it('REJECTS a wait budget that gives up before a crashed holder’s lease expires', () => {
+    expect(() => assertLeaseOrderingInvariant(30_000, 35_000, 12_000)).toThrow(/must be GREATER than CONNECTOR_REFRESH_LEASE_TTL_MS/);
+    expect(() => assertLeaseOrderingInvariant(30_000, 35_000, 35_000)).toThrow(/must be GREATER than CONNECTOR_REFRESH_LEASE_TTL_MS/);
+  });
+
+  it('accepts a correctly ordered triple', () => {
+    expect(() => assertLeaseOrderingInvariant(30_000, 35_000, 40_000)).not.toThrow();
+  });
+
+  it('leaves a waiter still waiting when a crashed holder’s lease expires', () => {
+    // The behavioural consequence of budget > TTL, stated as a margin rather
+    // than a re-assertion: a waiter has real time left after the expiry.
+    expect(CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS - CONNECTOR_REFRESH_LEASE_TTL_MS).toBeGreaterThanOrEqual(1_000);
   });
 });
