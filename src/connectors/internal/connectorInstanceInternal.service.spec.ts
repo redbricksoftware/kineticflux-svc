@@ -2876,7 +2876,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
     }
   });
 
-  function buildGustoInstance(): ConnectorInstance {
+  function buildGustoInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
     return {
       connectorInstanceId: INSTANCE_ID,
       organizationId: ORG_ID,
@@ -2888,6 +2888,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
       metadata: { companyUuid: 'company-1', environment: 'demo' },
       connector: connectorStub('gusto', ConnectorAuthTypeENUM.GUSTO_OAUTH2),
       standardFields: EMPTY_STANDARD_FIELDS,
+      ...overrides,
     } as ConnectorInstance;
   }
 
