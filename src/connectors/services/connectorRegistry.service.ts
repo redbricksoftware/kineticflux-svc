@@ -315,6 +315,8 @@ import {
   vercelTestCredentials,
   vertexAiCredentialSchema,
   webflowCredentialSchema,
+  whatsappCredentialSchema,
+  whatsappTestCredentials,
   webflowTestCredentials,
   weaviateCredentialSchema,
   weaviateTestCredentials,
@@ -632,6 +634,7 @@ export class ConnectorRegistryService {
     ['onelogin', { schema: oneloginCredentialSchema, testAdapter: adapt(oneloginTestCredentials) }],
     ['gusto', { schema: gustoCredentialSchema, testAdapter: adapt(gustoTestCredentials) }],
     ['square', { schema: squareCredentialSchema, testAdapter: adapt(squareTestCredentials) }],
+    ['whatsapp', { schema: whatsappCredentialSchema, testAdapter: adapt(whatsappTestCredentials) }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

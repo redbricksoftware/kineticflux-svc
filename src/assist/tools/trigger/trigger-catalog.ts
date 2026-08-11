@@ -71,6 +71,14 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   'hubspot.hubspot_events_trigger': TriggerKindENUM.WEBHOOK,
   'intercom.intercom_events_trigger': TriggerKindENUM.WEBHOOK,
   'clickup.clickup_events_trigger': TriggerKindENUM.WEBHOOK,
+  // ── Wave-2 G2 (WhatsApp Business) ────────────────────────────────────────
+  // Included, not excluded, because BOTH halves of Meta's handshake are
+  // answerable: deliveries verify through HMAC_SHA256 on X-Hub-Signature-256,
+  // and the subscription-creating GET (`hub.mode=subscribe`) is answered by the
+  // ingress's verification arm via the trigger's `verificationChallenge`. That
+  // is the exact gap the monday/zoom exclusions below are waiting on — this
+  // trigger does not have it, so offering it through Assist is honest.
+  'whatsapp.whatsapp_messages_trigger': TriggerKindENUM.WEBHOOK,
 };
 
 // ── EXCLUDED FROM CATALOG (documented, tested — see trigger-catalog.spec.ts) ──

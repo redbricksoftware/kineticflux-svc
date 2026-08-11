@@ -2410,6 +2410,30 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://developer.squareup.com/reference/square',
     deprecationNote: null,
   },
+  {
+    vendor: 'whatsapp',
+    displayName: 'WhatsApp Business',
+    // COMMUNICATIONS category — sits with the other messaging vendors
+    // (Slack, Telegram, Twilio, RingCentral), not with Facebook/Instagram
+    // under OTHER: what this connector does is send and receive messages.
+    category: ConnectorCategoryENUM.COMMUNICATIONS,
+    icon: 'MessageCircle',
+    // Generic API_KEY, exactly like the sibling `facebook` connector: the Cloud
+    // API is Graph with an `Authorization: Bearer` header. The credential is a
+    // multi-field set (token + phoneNumberId + optional wabaId), which the
+    // schema-driven API_KEY materialiser already carries through — no new
+    // envelope arm and no new resolve arm.
+    //
+    // Meta's Embedded Signup OAuth flow is deliberately NOT offered: it exists
+    // for Tech Providers onboarding OTHER businesses' WhatsApp accounts and
+    // needs a reviewed Meta app, whereas a self-serve connector talks to the
+    // operator's own account via a Business Manager System User token.
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.facebook.com/docs/whatsapp/cloud-api/get-started',
+    deprecationNote: null,
+  },
   // MCP (Model Context Protocol) — generic HTTP + bearer-token connector for
   // connecting to any MCP server. Supports BEARER and NONE auth types.
   // The resolve arm lives in connectorInstanceInternal.service.ts.
