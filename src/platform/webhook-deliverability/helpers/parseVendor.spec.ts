@@ -26,6 +26,12 @@ const REAL_VENDOR_UAS: Array<[string, string]> = [
   ['SendGrid Event API', 'SendGrid'],
   // Twilio webhooks
   ['TwilioProxy/1.1', 'Twilio'],
+  // GitLab webhooks — https://docs.gitlab.com/user/project/integrations/webhooks/
+  ['GitLab/17.1.0-pre', 'GitLab'],
+  // Linear webhooks — https://linear.app/developers/webhooks
+  ['Linear-Webhook', 'Linear'],
+  // Zoom webhooks — https://developers.zoom.us/docs/api/webhooks/
+  ['Zoom Marketplace/1.0a', 'Zoom'],
 ];
 
 describe('parseVendor — real vendor User-Agents (SVC-BUG-231)', () => {
@@ -54,11 +60,19 @@ describe('parseVendor — casing, our own UA, and non-matches', () => {
     ['STRIPE/2.0 (+https://stripe.com/docs/webhooks)', 'Stripe'],
     ['slackbot 1.0 (+https://api.slack.com/robots)', 'Slack'],
     ['SHOPIFY-CAPTAIN-HOOK', 'Shopify'],
+    ['GITLAB/17.1.0-PRE', 'GitLab'],
+    ['linear-webhook', 'Linear'],
+    ['ZOOM MARKETPLACE/1.0A', 'Zoom'],
     // Our own outbound deliveries.
     ['Kineticflux/0.1', 'Kineticflux'],
     // Non-vendor traffic must stay Unknown.
     ['curl/7.84', 'Unknown'],
     ['Mozilla/5.0', 'Unknown'],
+    // monday's only captured UA is its underlying HTTP client, not a
+    // monday-specific token — deliberately NOT in VENDOR_MAP (see
+    // vendorMap.const.ts's T6 sweep note). Guards against a future edit
+    // adding it and silently misattributing every node-fetch-based sender.
+    ['node-fetch/1.0', 'Unknown'],
     ['', 'Unknown'],
     [null, 'Unknown'],
     [undefined, 'Unknown'],
