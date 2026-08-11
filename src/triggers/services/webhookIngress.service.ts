@@ -274,6 +274,12 @@ export class WebhookIngressService {
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
+        // REUSED, not sloppy: no signature is involved on this path, but
+        // SIGNATURE_INVALID is the enum's "the caller's auth material did not
+        // check out" bucket, and the verify token IS this handshake's auth
+        // material. `result` is a Postgres enum column, so a dedicated member
+        // would need an ALTER TYPE migration to distinguish two cases that an
+        // operator already tells apart from `errorMessage` below.
         result: WebhookDeliveryResultENUM.SIGNATURE_INVALID,
         status: 401,
         startedAt,
