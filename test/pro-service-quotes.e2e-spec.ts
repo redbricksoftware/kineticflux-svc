@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, ProServiceQuote, ProServiceQuoteSettings, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
+import { PermissionENUM, ProServiceQuote, ProServiceQuoteSettings, QuoteStatusENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { encryptSecret } from '../src/pro-service-quote/utils/encrypt-secret.js';
 import { WebhookService } from '../src/pro-service-quote/services/webhook.service.js';
@@ -49,6 +49,12 @@ describe('Pro-Service Quotes (e2e)', () => {
   let orgCId: string;
   let flowCId: string;
   let submitterC: BootstrappedUser;
+
+  // Org D — roulette proservicequ-1-1/1-3 fixtures. Isolated because the
+  // concurrent-submit race leaves a quote OPEN on its flow.
+  let orgDId: string;
+  let flowDId: string;
+  let submitterD: BootstrappedUser;
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -99,6 +105,11 @@ describe('Pro-Service Quotes (e2e)', () => {
     orgCId = fixtureC.org.organizationId;
     flowCId = fixtureC.flow.flowId;
     submitterC = await bootstrapTestUser(ds, orgCId, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW], RoleENUM.ADMIN);
+
+    const fixtureD = await seedOrgAndFlow(ds);
+    orgDId = fixtureD.org.organizationId;
+    flowDId = fixtureD.flow.flowId;
+    submitterD = await bootstrapTestUser(ds, orgDId, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW], RoleENUM.ADMIN);
   });
 
   afterAll(async () => {
@@ -106,15 +117,18 @@ describe('Pro-Service Quotes (e2e)', () => {
     await ds.getRepository(ProServiceQuote).delete({ organizationId: orgAId });
     await ds.getRepository(ProServiceQuote).delete({ organizationId: orgBId });
     await ds.getRepository(ProServiceQuote).delete({ organizationId: orgCId });
+    await ds.getRepository(ProServiceQuote).delete({ organizationId: orgDId });
 
     await deleteSeededOrg(ds, orgAId);
     await deleteSeededOrg(ds, orgBId);
     await deleteSeededOrg(ds, orgCId);
+    await deleteSeededOrg(ds, orgDId);
 
     await deleteBootstrappedUser(ds, submitterA);
     await deleteBootstrappedUser(ds, noPermUserA);
     await deleteBootstrappedUser(ds, submitterB);
     await deleteBootstrappedUser(ds, submitterC);
+    await deleteBootstrappedUser(ds, submitterD);
     // Explicit RoleMembership cleanup BEFORE the user delete — deleteBootstrappedUser
     // only knows about b.roleMembershipId (empty for bootstrapPlatformUser fixtures).
     if (platformMembership) {
@@ -284,5 +298,138 @@ describe('Pro-Service Quotes (e2e)', () => {
     expect(json).not.toContain('adminNotes');
 
     buildSpy.mockRestore();
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. proservicequ-1-1 — concurrent submits cannot both create an OPEN quote
+  // ---------------------------------------------------------------------------
+
+  it('proservicequ-1-1: two concurrent submits on one flow produce exactly one 201 and one 409', async () => {
+    // The pre-check reads the flag from the READ REPLICA outside the write
+    // transaction, so both requests used to pass it and both used to INSERT.
+    // The conditional `UPDATE ... WHERE proServiceQuoteActive = false` inside
+    // the transaction takes the flow row's write lock, so the loser now sees
+    // the committed `true` and matches zero rows.
+    const submit = () =>
+      request(httpServer(app))
+        .post(`/organizations/${orgDId}/flows/${flowDId}/pro-service-quotes`)
+        .set('Authorization', `Bearer ${submitterD.accessToken}`)
+        .send({ minutesLow: 5, minutesHigh: 10, headlineSummary: 'Race', narrative: 'Concurrent submit.' });
+
+    const [first, second] = await Promise.all([submit(), submit()]);
+    const statuses = [first.status, second.status].sort((a, b) => a - b);
+
+    expect(statuses).toEqual([201, 409]);
+    const loser = first.status === 409 ? first : second;
+    expect(jsonBody<{ code: string }>(loser)).toMatchObject({ code: 'ps_request_active' });
+
+    // And the DB agrees: exactly ONE non-CLOSED quote exists for that flow —
+    // the invariant `UQ_pro_service_quotes_flow_active` also enforces.
+    const open = await ds.getRepository(ProServiceQuote).count({ where: { flowId: flowDId, status: QuoteStatusENUM.OPEN } });
+    expect(open).toBe(1);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. proservicequ-1-3 — the persisted estimate is server-computed
+  // ---------------------------------------------------------------------------
+
+  it('proservicequ-1-3: submit ignores client-supplied minutes and persists the server aggregate', async () => {
+    // Close orgD's racing quote so the flow is free to accept another.
+    await request(httpServer(app))
+      .patch(`/organizations/${orgDId}/pro-service-quotes/${(await ds.getRepository(ProServiceQuote).findOneOrFail({ where: { flowId: flowDId, status: QuoteStatusENUM.OPEN } })).id}`)
+      .set('Authorization', `Bearer ${submitterD.accessToken}`)
+      .send({ status: 'CLOSED' });
+
+    // What the server itself thinks this flow costs.
+    const previewRes = await request(httpServer(app)).post(`/organizations/${orgDId}/flows/${flowDId}/pro-service-quotes/preview`).set('Authorization', `Bearer ${submitterD.accessToken}`);
+    expect(previewRes.status).toBe(201);
+    const preview = jsonBody<{ minutesLow: number; minutesHigh: number }>(previewRes);
+
+    // Submit claiming a far smaller effort band than the flow warrants. The
+    // DTO's @IsInt() @Min(0) accepts these happily — they are simply ignored.
+    const submitRes = await request(httpServer(app))
+      .post(`/organizations/${orgDId}/flows/${flowDId}/pro-service-quotes`)
+      .set('Authorization', `Bearer ${submitterD.accessToken}`)
+      .send({ minutesLow: 1, minutesHigh: 2, headlineSummary: 'Underquoted', narrative: 'Client-supplied minutes must not survive.' });
+
+    expect(submitRes.status).toBe(201);
+    const saved = jsonBody<{ id: string; estimatedMinutesLow: number; estimatedMinutesHigh: number }>(submitRes);
+    expect(saved.estimatedMinutesLow).toBe(preview.minutesLow);
+    expect(saved.estimatedMinutesHigh).toBe(preview.minutesHigh);
+    // Negative control: the client's numbers reached neither the response nor the row.
+    expect(saved.estimatedMinutesLow).not.toBe(1);
+    expect(saved.estimatedMinutesHigh).not.toBe(2);
+    const row = await ds.getRepository(ProServiceQuote).findOneOrFail({ where: { id: saved.id } });
+    expect(row.estimatedMinutesLow).toBe(preview.minutesLow);
+    expect(row.estimatedMinutesHigh).toBe(preview.minutesHigh);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 8. proservicequ-1-2 — illegal ADMIN transitions are 409, not 500
+  // ---------------------------------------------------------------------------
+
+  it('proservicequ-1-2: an illegal admin transition returns 409, not 500', async () => {
+    const quote = await ds.getRepository(ProServiceQuote).findOneOrFail({ where: { flowId: flowDId, status: QuoteStatusENUM.OPEN } });
+
+    // Close it through the admin surface (a legal OPEN → CLOSED move).
+    const closeRes = await request(httpServer(app)).patch(`/admin/pro-service-quotes/${quote.id}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ status: 'CLOSED', closeReason: 'RESOLVED' });
+    expect(closeRes.status).toBe(200);
+
+    // CLOSED is terminal — the state machine allows nothing out of it.
+    const illegalRes = await request(httpServer(app)).patch(`/admin/pro-service-quotes/${quote.id}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ status: 'OPEN' });
+
+    expect(illegalRes.status).toBe(409);
+    expect(jsonBody<{ message: string }>(illegalRes).message).toContain('illegal_transition');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 9. proservicequ-1-4 — malformed list query params 400, they do not 500
+  // ---------------------------------------------------------------------------
+
+  it('proservicequ-1-4: a bogus ?status= on the org list route is 400, not a Postgres enum 500', async () => {
+    const res = await request(httpServer(app)).get(`/organizations/${orgAId}/pro-service-quotes?status=NOT_A_STATUS`).set('Authorization', `Bearer ${submitterA.accessToken}`);
+
+    expect(res.status).toBe(400);
+  });
+
+  it('proservicequ-1-4: a bogus ?status= on the admin list route is 400, not a Postgres enum 500', async () => {
+    const res = await request(httpServer(app)).get('/admin/pro-service-quotes?status=NOT_A_STATUS').set('Authorization', `Bearer ${platformAdmin.accessToken}`);
+
+    expect(res.status).toBe(400);
+  });
+
+  it('proservicequ-1-4: a non-uuid ?orgId= on the admin list route is 400 (same class, one argument over)', async () => {
+    const res = await request(httpServer(app)).get('/admin/pro-service-quotes?orgId=not-a-uuid').set('Authorization', `Bearer ${platformAdmin.accessToken}`);
+
+    expect(res.status).toBe(400);
+  });
+
+  it('proservicequ-1-4: negative controls — a VALID status filters, and an ABSENT status still lists everything', async () => {
+    const filtered = await request(httpServer(app)).get(`/organizations/${orgAId}/pro-service-quotes?status=OPEN`).set('Authorization', `Bearer ${submitterA.accessToken}`);
+    expect(filtered.status).toBe(200);
+    expect(jsonBody<{ items: Array<{ status: string }> }>(filtered).items.every((q) => q.status === 'OPEN')).toBe(true);
+
+    const unfiltered = await request(httpServer(app)).get(`/organizations/${orgAId}/pro-service-quotes`).set('Authorization', `Bearer ${submitterA.accessToken}`);
+    expect(unfiltered.status).toBe(200);
+    // orgA closed one quote and opened another in the happy-path test, so an
+    // unfiltered listing must be strictly larger than the OPEN-only one —
+    // proving `optional: true` really did skip the predicate rather than
+    // silently filtering on undefined.
+    expect(jsonBody<{ items: unknown[] }>(unfiltered).items.length).toBeGreaterThan(jsonBody<{ items: unknown[] }>(filtered).items.length);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 10. proservicequ-1-1 — the partial unique index actually exists
+  // ---------------------------------------------------------------------------
+
+  it('proservicequ-1-1: UQ_pro_service_quotes_flow_active exists as a partial unique index', async () => {
+    const rows = await ds.query<Array<{ indexdef: string }>>(`SELECT indexdef FROM pg_indexes WHERE tablename = 'pro_service_quotes' AND indexname = 'UQ_pro_service_quotes_flow_active'`);
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].indexdef).toContain('UNIQUE');
+    expect(rows[0].indexdef).toContain('flowId');
+    // Only non-terminal statuses participate — a CLOSED quote must not block a
+    // resubmit on the same flow.
+    expect(rows[0].indexdef).toMatch(/WHERE .*status.* <> .*CLOSED/);
   });
 });

@@ -1,5 +1,5 @@
-import { BadRequestException, Body, Controller, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, Get, NotFoundException, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM, ProServiceQuoteRead, ProServiceQuoteSettingsRead, QuoteStatusENUM, UpdateOrgProServiceConfigDTO, UpdateProServiceQuoteDTO, UpdateProServiceQuoteSettingsDTO, UpsertComponentIntegrationMinutesDTO } from '@kineticflux/shared-dto';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -10,6 +10,7 @@ import { ProServiceQuoteService } from '../services/pro-service-quote.service.js
 import { ProServiceQuoteSettingsService } from '../services/pro-service-quote-settings.service.js';
 import { WebhookService } from '../services/webhook.service.js';
 import { decryptSecret } from '../utils/encrypt-secret.js';
+import { mapQuoteDomainError } from './quote-domain-error.mapper.js';
 
 @ApiTags('Pro-Service Quotes (admin)')
 @ApiBearerAuth()
@@ -30,8 +31,22 @@ export class ProServiceQuoteAdminController {
   ) {}
 
   @Get()
+  @ApiResponse({ status: 400, description: 'Malformed status, limit, or cursor.' })
+  @ApiQuery({ name: 'status', required: false, enum: QuoteStatusENUM })
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_ADMIN)
-  async listAll(@Query('status') status: QuoteStatusENUM | undefined, @Query('orgId') orgId: string | undefined, @Query('limit') limit = '50', @Query('cursor') cursor?: string) {
+  // proservicequ-1-4: same enum-shape guard as the org-facing list route — an
+  // unrecognised `status` reached the Postgres enum comparison and 500'd with a
+  // 22P02 instead of 400ing at the boundary.
+  // `orgId` has the identical defect one argument over: it is compared against
+  // the `organizationId` uuid column, so a non-uuid 500'd the same way the
+  // cursor did before svc-30-F5. Guard the whole class, not just the reported
+  // parameter.
+  async listAll(
+    @Query('status', new ParseEnumPipe(QuoteStatusENUM, { optional: true })) status: QuoteStatusENUM | undefined,
+    @Query('orgId', new ParseUUIDPipe({ optional: true })) orgId: string | undefined,
+    @Query('limit') limit = '50',
+    @Query('cursor') cursor?: string,
+  ) {
     const limitNum = Number(limit);
     if (!Number.isFinite(limitNum) || limitNum !== Math.trunc(limitNum)) {
       throw new BadRequestException('limit must be a finite integer');
@@ -148,8 +163,17 @@ export class ProServiceQuoteAdminController {
   }
 
   @Patch(':id')
+  @ApiResponse({ status: 409, description: 'Illegal state transition.' })
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_ADMIN)
   async patch(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateProServiceQuoteDTO, @CurrentUser() user: RequestUser): Promise<ProServiceQuoteRead> {
-    return this.svc.toRead(await this.svc.patchAdmin({ quoteId: id, actorUserId: user.sub, body }), null, null, null);
+    // proservicequ-1-2: patchAdmin runs the SAME assertValidTransition the org
+    // surface does, so an illegal admin transition must produce the same 409 —
+    // unmapped it escaped as a 500. Shares one mapper with the org controller.
+    try {
+      return this.svc.toRead(await this.svc.patchAdmin({ quoteId: id, actorUserId: user.sub, body }), null, null, null);
+    } catch (err) {
+      mapQuoteDomainError(err);
+      throw err;
+    }
   }
 }

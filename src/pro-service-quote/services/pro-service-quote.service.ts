@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository, FindOptionsWhere, LessThan } from 'typeorm';
+import { DataSource, Repository, FindOptionsWhere, LessThan, QueryFailedError } from 'typeorm';
 import {
   CreateProServiceQuoteDTO,
   Flow,
@@ -22,7 +22,7 @@ import { EstimateService } from './estimate.service.js';
 import { QuoteTextService } from './quote-text.service.js';
 import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service.js';
 import { WebhookService } from './webhook.service.js';
-import { decryptSecret } from '../utils/encrypt-secret.js';
+import { decryptSecret, readKey } from '../utils/encrypt-secret.js';
 
 interface SubmitArgs {
   organizationId: string;
@@ -35,9 +35,17 @@ interface PatchArgs {
   organizationId: string;
   quoteId: string;
   actorUserId: string;
-  isAdmin: boolean;
   actorIsRequester: boolean;
   body: UpdateProServiceQuoteDTO;
+}
+
+/**
+ * Narrow a thrown value to a Postgres unique-violation (SQLSTATE 23505) as
+ * TypeORM surfaces it — same shape agents.service.ts's `isUniqueViolation`
+ * checks for its own one-per-org partial unique index.
+ */
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505';
 }
 
 @Injectable()
@@ -47,7 +55,12 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
   constructor(
     @InjectRepository(ProServiceQuote) private readonly writeRepo: Repository<ProServiceQuote>,
     @InjectRepository(ProServiceQuote, 'read') private readonly readRepo: Repository<ProServiceQuote>,
-    @InjectRepository(Flow) private readonly flowWriteRepo: Repository<Flow>,
+    // proservicequ-1-5: there is deliberately NO default-connection Flow repo
+    // here. Every flow write this service performs (the submit() claim, the
+    // close-time flag clear) must run on the transactional EntityManager so it
+    // commits with the quote row — a standalone writer repo is exactly the
+    // out-of-transaction shape SVC-BUG-034 removed, so keeping one injected
+    // only invites its reintroduction.
     @InjectRepository(Flow, 'read') private readonly flowReadRepo: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly versionReadRepo: Repository<FlowVersion>,
     @InjectRepository(Organization, 'read') private readonly orgReadRepo: Repository<Organization>,
@@ -63,8 +76,19 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
   onApplicationBootstrap(): void {
     // Fail fast: PRO_SERVICE_WEBHOOK_KEY must be set or webhook secret delivery
     // will crash at runtime when a quote is submitted. Mirror assertMailProductionConfig.
-    if (!process.env.PRO_SERVICE_WEBHOOK_KEY) {
+    const key = process.env.PRO_SERVICE_WEBHOOK_KEY;
+    if (!key) {
       throw new Error('PRO_SERVICE_WEBHOOK_KEY env var must be set — required for pro-service webhook secret encryption/decryption');
+    }
+    // proservicequ-1-6: presence alone was not enough. A key that is set but not
+    // 32 bytes of hex (a truncated paste, a base64 value, a passphrase) passes a
+    // presence check and then throws `encryption_key_must_be_32_bytes_hex` on the
+    // FIRST quote submission — i.e. in front of a user, long after boot. readKey()
+    // is the same validation encryptSecret/decryptSecret perform, run at boot.
+    try {
+      readKey(key);
+    } catch {
+      throw new Error('PRO_SERVICE_WEBHOOK_KEY must be 32 bytes of hex (64 hex characters) — required for pro-service webhook secret encryption/decryption');
     }
   }
 
@@ -106,7 +130,24 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       where: { flowId: args.flowId, organizationId: args.organizationId },
     });
     if (!flow) throw new NotFoundException('flow_not_found');
+    // proservicequ-1-1: FAST PATH ONLY. This read hits the replica and happens
+    // outside the write transaction, so on its own it is a TOCTOU race — two
+    // concurrent submits both observe false and both proceed. It survives purely
+    // to answer the common case without a write round-trip; the AUTHORITATIVE
+    // gate is the conditional UPDATE inside the transaction below.
     if (flow.proServiceQuoteActive) throw new ActiveRequestError();
+
+    // proservicequ-1-3: the persisted estimate is recomputed server-side from
+    // the flow's own graph — the same loadFlowNodes + aggregateMinutes path
+    // preview() uses — rather than trusting args.body.minutesLow/minutesHigh.
+    // The DTO still carries those fields (web echoes back whatever preview()
+    // returned, so rejecting them would break the client) but they are
+    // deliberately IGNORED: @IsInt @Min(0) is no defence against a caller that
+    // simply posts a smaller effort band than its flow actually warrants, and
+    // these minutes drive the quoted price.
+    const nodes = await this.loadFlowNodes(flow);
+    const minutesMap = await this.settings.readMinutesMap();
+    const aggregate = this.estimate.aggregateMinutes(nodes, minutesMap);
 
     const orgConfig = await this.settings.readOrgConfig(args.organizationId);
     const settingsRow = await this.settings.readSingleton();
@@ -116,13 +157,32 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     // Wrap quote insert + flow flag in one transaction so we never have a quote
     // without proServiceQuoteActive=true (or vice-versa) if the svc crashes mid-write.
     const saved = await this.dataSource.transaction(async (em) => {
+      // proservicequ-1-1: CLAIM the one-active-quote slot with a conditional
+      // UPDATE before inserting anything. `proServiceQuoteActive = false` in the
+      // predicate makes this compare-and-set: the first transaction to reach it
+      // takes the flow row's write lock, so a concurrent submit blocks here,
+      // then sees the committed `true` and matches zero rows. Claiming BEFORE
+      // the insert also means a failed insert rolls the flag back with it.
+      const claim = await em
+        .createQueryBuilder()
+        .update(Flow)
+        .set({ proServiceQuoteActive: true })
+        .where('"flowId" = :flowId AND "organizationId" = :orgId AND "proServiceQuoteActive" = false', { flowId: args.flowId, orgId: args.organizationId })
+        .execute();
+      if (claim.affected !== 1) {
+        // Zero rows: another submit won the race (or the flag was already true
+        // and the replica read above was stale). Same error the pre-check
+        // throws, so the controller still maps it to 409 ps_request_active.
+        throw new ActiveRequestError();
+      }
+
       const quote = em.create(ProServiceQuote, {
         organizationId: args.organizationId,
         flowId: args.flowId,
         requesterUserId: args.requesterUserId,
         status: QuoteStatusENUM.OPEN,
-        estimatedMinutesLow: args.body.minutesLow,
-        estimatedMinutesHigh: args.body.minutesHigh,
+        estimatedMinutesLow: aggregate.low,
+        estimatedMinutesHigh: aggregate.high,
         rateLowPerHour: rate.low,
         rateHighPerHour: rate.high,
         headlineSummary: args.body.headlineSummary,
@@ -131,9 +191,16 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
         orgNotes: args.body.orgNotes ?? null,
         submittedAt: now,
       });
-      const savedQuote = await em.save(ProServiceQuote, quote);
-      await em.createQueryBuilder().update(Flow).set({ proServiceQuoteActive: true }).where('"flowId" = :flowId AND "organizationId" = :orgId', { flowId: args.flowId, orgId: args.organizationId }).execute();
-      return savedQuote;
+      try {
+        return await em.save(ProServiceQuote, quote);
+      } catch (err) {
+        // `UQ_pro_service_quotes_flow_active` (migration 1780570000000) is the
+        // belt-and-braces backstop for the case the flag itself has drifted out
+        // of sync with the quote rows — the exact divergence proservicequ-1-1
+        // describes. Translate it to the same 409 rather than a 500.
+        if (isUniqueViolation(err)) throw new ActiveRequestError();
+        throw err;
+      }
     });
 
     this.events.emit('pro_service_quote.submitted', {
@@ -154,7 +221,10 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     // inspect the {ok} result, WARN on a non-ok delivery or a thrown error, and
     // emit pro_service_quote.webhook_failed so an alert rule can pick it up.
     try {
-      const settingsRow = await this.settings.readSingleton();
+      // proservicequ-1-6: reuse the settings singleton already fetched above for
+      // the rate band. readSingleton() goes to the WRITER (it upserts a row on a
+      // fresh DB), so re-reading it here was a second writer round-trip per
+      // submit for a row we had in hand microseconds earlier.
       if (settingsRow.webhookUrl && settingsRow.webhookSecretEncrypted) {
         const secret = decryptSecret(settingsRow.webhookSecretEncrypted, process.env.PRO_SERVICE_WEBHOOK_KEY!);
         const [org, user] = await Promise.all([this.orgReadRepo.findOne({ where: { organizationId: args.organizationId } }), this.userReadRepo.findOne({ where: { userId: args.requesterUserId } })]);

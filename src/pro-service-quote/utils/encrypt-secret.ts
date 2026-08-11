@@ -3,7 +3,13 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 const ALGO = 'aes-256-gcm';
 const IV_LEN = 12;
 
-function readKey(hexKey: string): Buffer {
+/**
+ * Parse + validate the AES-256-GCM key. Exported so boot-time checks
+ * (ProServiceQuoteService.onApplicationBootstrap, proservicequ-1-6) can assert
+ * key VALIDITY with the exact same rule encrypt/decrypt apply at runtime,
+ * instead of only asserting the env var is non-empty.
+ */
+export function readKey(hexKey: string): Buffer {
   const buf = Buffer.from(hexKey, 'hex');
   if (buf.length !== 32) throw new Error('encryption_key_must_be_32_bytes_hex');
   return buf;

@@ -79,6 +79,7 @@ import { AddOrganizationsAssistDisallowUserByoKey1780530000000 } from './1780530
 import { AddTemplatesPendingMetadata1780540000000 } from './1780540000000-AddTemplatesPendingMetadata.js';
 import { AddChallengeWebhookDeliveryResultEnumValue1780550000000 } from './1780550000000-AddChallengeWebhookDeliveryResultEnumValue.js';
 import { AddGustoSquareAuthTypes1780560000000 } from './1780560000000-AddGustoSquareAuthTypes.js';
+import { AddProServiceQuotesFlowActiveUniqueIndex1780570000000 } from './1780570000000-AddProServiceQuotesFlowActiveUniqueIndex.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -168,4 +169,5 @@ export const MIGRATIONS = [
   AddTemplatesPendingMetadata1780540000000,
   AddChallengeWebhookDeliveryResultEnumValue1780550000000,
   AddGustoSquareAuthTypes1780560000000,
+  AddProServiceQuotesFlowActiveUniqueIndex1780570000000,
 ];

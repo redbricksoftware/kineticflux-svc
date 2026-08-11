@@ -1,12 +1,12 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CreateProServiceQuoteDTO, PermissionENUM, PreviewProServiceQuoteDTO, ProServiceQuoteOrgRead, QuoteStatusENUM, UpdateProServiceQuoteDTO } from '@kineticflux/shared-dto';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { ProServiceQuoteService } from '../services/pro-service-quote.service.js';
-import { ActiveRequestError, IllegalTransitionError } from '../errors.js';
+import { mapQuoteDomainError } from './quote-domain-error.mapper.js';
 
 @ApiTags('Pro-Service Quotes')
 @ApiBearerAuth()
@@ -25,7 +25,7 @@ export class ProServiceQuoteController {
     try {
       return await this.svc.preview({ organizationId: orgId, flowId });
     } catch (err) {
-      this.mapKnownErrors(err);
+      mapQuoteDomainError(err);
       throw err;
     }
   }
@@ -42,16 +42,31 @@ export class ProServiceQuoteController {
       const saved = await this.svc.submit({ organizationId: orgId, flowId, requesterUserId: user.sub, body });
       return this.svc.toOrgRead(saved, null, null, null);
     } catch (err) {
-      this.mapKnownErrors(err);
+      mapQuoteDomainError(err);
       throw err;
     }
   }
 
   @ApiOperation({ summary: 'List pro-service quotes for an org' })
   @ApiResponse({ status: 200, description: 'Paginated list of quotes.' })
+  @ApiResponse({ status: 400, description: 'Malformed status, limit, or cursor.' })
+  @ApiQuery({ name: 'status', required: false, enum: QuoteStatusENUM })
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_VIEW)
   @Get('pro-service-quotes')
-  async list(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('status') status: QuoteStatusENUM | undefined, @Query('limit') limit = '50', @Query('cursor') cursor?: string): Promise<{ items: ProServiceQuoteOrgRead[]; nextCursor: string | null }> {
+  // proservicequ-1-4: `status` lands in a `where` clause compared against the
+  // Postgres `quote_status_enum` column, so an unrecognised value used to reach
+  // the driver and come back as a 22P02 500 (`invalid input value for enum`).
+  // ParseEnumPipe rejects it as a 400 at the boundary — same class of fix as the
+  // svc-30-F5 cursor-shape guard below, expressed with the built-in pipe that
+  // dependencyGraphREST.controller.ts already uses for enum query params.
+  // `optional: true` lets an ABSENT status through untouched (it means "all
+  // statuses"); an empty `?status=` is a supplied-but-bogus value and 400s.
+  async list(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Query('status', new ParseEnumPipe(QuoteStatusENUM, { optional: true })) status: QuoteStatusENUM | undefined,
+    @Query('limit') limit = '50',
+    @Query('cursor') cursor?: string,
+  ): Promise<{ items: ProServiceQuoteOrgRead[]; nextCursor: string | null }> {
     const limitNum = Number(limit);
     if (!Number.isFinite(limitNum) || limitNum !== Math.trunc(limitNum)) {
       throw new BadRequestException('limit must be a finite integer');
@@ -117,22 +132,13 @@ export class ProServiceQuoteController {
         organizationId: orgId,
         quoteId: id,
         actorUserId: user.sub,
-        isAdmin: false,
         actorIsRequester,
         body,
       });
       return this.svc.toOrgRead(saved, null, null, null);
     } catch (err) {
-      if (err instanceof IllegalTransitionError) {
-        throw new ConflictException(err.message);
-      }
+      mapQuoteDomainError(err);
       throw err;
-    }
-  }
-
-  private mapKnownErrors(err: unknown): void {
-    if (err instanceof ActiveRequestError) {
-      throw new ConflictException({ code: 'ps_request_active' });
     }
   }
 }
