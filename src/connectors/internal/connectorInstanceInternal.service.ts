@@ -8,6 +8,7 @@ import { ConnectorRegistryService } from '../services/connectorRegistry.service.
 import { MarketoTokenService } from '../services/marketoToken.service.js';
 import { PaypalTokenService } from '../services/paypalToken.service.js';
 import { SfmcTokenService } from '../services/sfmcToken.service.js';
+import { SalesforceTokenService } from '../services/salesforceToken.service.js';
 import { PaylocityTokenService } from '../services/paylocityToken.service.js';
 import { CventTokenService } from '../services/cventToken.service.js';
 import { CoupaTokenService } from '../services/coupaToken.service.js';
@@ -86,6 +87,7 @@ export class ConnectorInstanceInternalService {
     private readonly marketoToken: MarketoTokenService,
     private readonly paypalToken: PaypalTokenService,
     private readonly sfmcToken: SfmcTokenService,
+    private readonly salesforceToken: SalesforceTokenService,
     private readonly paylocityToken: PaylocityTokenService,
     private readonly cventToken: CventTokenService,
     private readonly coupaToken: CoupaTokenService,
@@ -119,6 +121,7 @@ export class ConnectorInstanceInternalService {
       marketoToken,
       paypalToken,
       sfmcToken,
+      salesforceToken,
       paylocityToken,
       cventToken,
       coupaToken,

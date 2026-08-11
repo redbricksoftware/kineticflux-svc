@@ -10,6 +10,7 @@ import { ConnectorRegistryService } from '../services/connectorRegistry.service.
 import { MarketoTokenService } from '../services/marketoToken.service.js';
 import { PaypalTokenService } from '../services/paypalToken.service.js';
 import { SfmcTokenService } from '../services/sfmcToken.service.js';
+import { SalesforceTokenService } from '../services/salesforceToken.service.js';
 import { PaylocityTokenService } from '../services/paylocityToken.service.js';
 import { CventTokenService } from '../services/cventToken.service.js';
 import { CoupaTokenService } from '../services/coupaToken.service.js';
@@ -295,6 +296,10 @@ function build(
   const marketoToken = {} as unknown as MarketoTokenService;
   const paypalToken = {} as unknown as PaypalTokenService;
   const sfmcToken = {} as unknown as SfmcTokenService;
+  // SalesforceTokenService.mintToken is exercised by the SALESFORCE_CLIENT_CREDENTIALS
+  // arm's additive JIT mint (Phase 1). No test in THIS file reaches that arm;
+  // salesforce.credentials.spec.ts covers the materialiser (success + degrade) in depth.
+  const salesforceToken = { mintToken: jest.fn().mockResolvedValue({ accessToken: 'fresh-sf-token', instanceUrl: 'https://acme.my.salesforce.com' }) } as unknown as SalesforceTokenService;
   const paylocityToken = {} as unknown as PaylocityTokenService;
   const cventToken = {} as unknown as CventTokenService;
   const coupaToken = {} as unknown as CoupaTokenService;
@@ -366,6 +371,7 @@ function build(
     marketoToken,
     paypalToken,
     sfmcToken,
+    salesforceToken,
     paylocityToken,
     cventToken,
     coupaToken,

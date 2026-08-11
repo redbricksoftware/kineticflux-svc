@@ -5,6 +5,7 @@ import type { ConnectorRegistryService } from '../../services/connectorRegistry.
 import type { MarketoTokenService } from '../../services/marketoToken.service.js';
 import type { PaypalTokenService } from '../../services/paypalToken.service.js';
 import type { SfmcTokenService } from '../../services/sfmcToken.service.js';
+import type { SalesforceTokenService } from '../../services/salesforceToken.service.js';
 import type { PaylocityTokenService } from '../../services/paylocityToken.service.js';
 import type { CventTokenService } from '../../services/cventToken.service.js';
 import type { CoupaTokenService } from '../../services/coupaToken.service.js';
@@ -38,6 +39,7 @@ export interface MaterialiserDeps {
   readonly marketoToken: MarketoTokenService;
   readonly paypalToken: PaypalTokenService;
   readonly sfmcToken: SfmcTokenService;
+  readonly salesforceToken: SalesforceTokenService;
   readonly paylocityToken: PaylocityTokenService;
   readonly cventToken: CventTokenService;
   readonly coupaToken: CoupaTokenService;

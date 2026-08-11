@@ -55,6 +55,7 @@ import { ConnectorRegistryService } from './services/connectorRegistry.service.j
 import { MarketoTokenService } from './services/marketoToken.service.js';
 import { PaypalTokenService } from './services/paypalToken.service.js';
 import { SfmcTokenService } from './services/sfmcToken.service.js';
+import { SalesforceTokenService } from './services/salesforceToken.service.js';
 import { PaylocityTokenService } from './services/paylocityToken.service.js';
 import { CventTokenService } from './services/cventToken.service.js';
 import { CoupaTokenService } from './services/coupaToken.service.js';
@@ -152,6 +153,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     MarketoTokenService,
     PaypalTokenService,
     SfmcTokenService,
+    SalesforceTokenService,
     PaylocityTokenService,
     CventTokenService,
     CoupaTokenService,
@@ -221,6 +223,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     MarketoTokenService,
     PaypalTokenService,
     SfmcTokenService,
+    SalesforceTokenService,
     PaylocityTokenService,
     CventTokenService,
     CoupaTokenService,
