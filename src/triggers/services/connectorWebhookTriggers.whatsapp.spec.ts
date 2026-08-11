@@ -1,8 +1,10 @@
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { MIN_VERIFY_TOKEN_LENGTH as RUNNER_MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH as RUNNER_MAX_VERIFY_TOKEN_LENGTH, whatsappVerificationChallenge } from '@kineticflux/runner/challenges';
 import {
   CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES,
   CONNECTOR_MANAGED_SIGNATURE_KEYS,
   DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE,
+  MIN_VERIFY_TOKEN_LENGTH,
   MAX_VERIFY_TOKEN_LENGTH,
   SecretProvenanceENUM,
   VERIFY_TOKEN_KEY,
@@ -77,11 +79,12 @@ describe('verifyToken config plumbing', () => {
 
   // Every OTHER connector trigger's persisted config must stay byte-identical
   // to what it produced before this key existed.
-  it.each([
+  it.each<[string, Record<string, unknown>]>([
     ['absent', {}],
     ['empty', { [VERIFY_TOKEN_KEY]: '' }],
     ['whitespace only', { [VERIFY_TOKEN_KEY]: '   ' }],
     ['a non-string', { [VERIFY_TOKEN_KEY]: 12345 }],
+    ['below the shared minimum length', { [VERIFY_TOKEN_KEY]: 'a'.repeat(MIN_VERIFY_TOKEN_LENGTH - 1) }],
     ['over the length cap', { [VERIFY_TOKEN_KEY]: 'a'.repeat(MAX_VERIFY_TOKEN_LENGTH + 1) }],
   ])('omits the key entirely when the canvas value is %s', (_label, nodeData) => {
     expect(Object.keys(buildConnectorWebhookExtraConfig(spec, nodeData))).not.toContain(VERIFY_TOKEN_KEY);
@@ -105,17 +108,40 @@ describe('normalizeVerifyToken', () => {
     [null, null],
     [42, null],
     [{ token: TOKEN }, null],
+    ['a'.repeat(MIN_VERIFY_TOKEN_LENGTH), 'a'.repeat(MIN_VERIFY_TOKEN_LENGTH)],
+    ['a'.repeat(MIN_VERIFY_TOKEN_LENGTH - 1), null],
     ['a'.repeat(MAX_VERIFY_TOKEN_LENGTH), 'a'.repeat(MAX_VERIFY_TOKEN_LENGTH)],
     ['a'.repeat(MAX_VERIFY_TOKEN_LENGTH + 1), null],
   ])('normalizes %p', (input, expected) => {
     expect(normalizeVerifyToken(input)).toBe(expected);
   });
 
-  // The svc bound is a storage guard, not the security gate: the runner
-  // responder independently refuses a token under 8 characters. Passing a
-  // 3-char token through here is therefore correct — it will simply never
-  // verify.
-  it('does not enforce the responder minimum — that gate lives in the runner', () => {
-    expect(normalizeVerifyToken('abc')).toBe('abc');
+  /**
+   * THE anti-drift assertion.
+   *
+   * A save-time floor looser than the responder's is the worst of both worlds:
+   * the canvas accepts the token, it persists, and then every handshake 401s —
+   * which the operator sees only as Meta's opaque "couldn't be validated", with
+   * nothing anywhere pointing at token length. These are the SAME constants
+   * (svc re-exports the runner's rather than declaring its own), so this test
+   * documents the invariant and would fail loudly the day someone reintroduces
+   * a local copy.
+   */
+  it('shares its bounds with the runner responder — one definition, not two', () => {
+    expect(MIN_VERIFY_TOKEN_LENGTH).toBe(RUNNER_MIN_VERIFY_TOKEN_LENGTH);
+    expect(MAX_VERIFY_TOKEN_LENGTH).toBe(RUNNER_MAX_VERIFY_TOKEN_LENGTH);
+
+    // Behavioural half: the boundary svc enforces at save time is exactly the
+    // boundary the responder enforces at handshake time. A token one character
+    // short is rejected by BOTH, and one at the floor is accepted by BOTH.
+    const atFloor = 'a'.repeat(RUNNER_MIN_VERIFY_TOKEN_LENGTH);
+    const belowFloor = 'a'.repeat(RUNNER_MIN_VERIFY_TOKEN_LENGTH - 1);
+    const challenge = { query: { 'hub.mode': 'subscribe', 'hub.challenge': '1158201444' }, headers: {} };
+
+    expect(normalizeVerifyToken(atFloor)).toBe(atFloor);
+    expect(whatsappVerificationChallenge({ ...challenge, query: { ...challenge.query, 'hub.verify_token': atFloor }, config: { [VERIFY_TOKEN_KEY]: atFloor } })).not.toBeNull();
+
+    expect(normalizeVerifyToken(belowFloor)).toBeNull();
+    expect(whatsappVerificationChallenge({ ...challenge, query: { ...challenge.query, 'hub.verify_token': belowFloor }, config: { [VERIFY_TOKEN_KEY]: belowFloor } })).toBeNull();
   });
 });

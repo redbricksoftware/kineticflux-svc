@@ -1,5 +1,5 @@
-import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
-import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
@@ -38,6 +38,80 @@ interface RawBodyRequest extends Request {
 @Public()
 export class WebhooksController {
   constructor(private readonly ingress: WebhookIngressService) {}
+
+  /**
+   * Vendor endpoint-VERIFICATION handshake (Meta's `hub.mode=subscribe`).
+   *
+   * Opt-in per trigger: the route exists for every (flowId, triggerId) pair,
+   * but only a trigger whose component declares a verification responder can
+   * ever be answered — every other one takes the same uniform 401 an unknown
+   * trigger does. No path conflict with `webhook-runs.controller.ts`, which
+   * owns the deeper `GET :flowId/:triggerId/runs/:flowRunId`.
+   *
+   * Unlike the POST arm this NEVER resolves a signing secret (see
+   * `WebhookIngressService.verify` for why that is deliberate and not an
+   * oversight).
+   */
+  @Get(':flowId/:triggerId')
+  @UseGuards(WebhookRateLimitGuard)
+  @ApiOperation({
+    summary: 'Webhook endpoint verification (public, token-authed)',
+    description: [
+      '**Public route — no JWT auth.** Answers the GET ownership handshake some vendors require before they will create a webhook subscription (Meta: WhatsApp Cloud API, Messenger, Instagram).',
+      '',
+      'The vendor sends `hub.mode=subscribe`, `hub.verify_token` and `hub.challenge`. When the token matches the one stored on the trigger, the `hub.challenge` value is echoed back VERBATIM as `text/plain` — vendors compare the raw response bytes, so it is deliberately not JSON-encoded.',
+      '',
+      'Answering enqueues NO run and resolves NO signing secret: the verification token travels in a query string, so it is trigger config, never the Vault-held HMAC key that authenticates deliveries.',
+      '',
+      'Only a trigger whose component declares a verification responder can be answered. Everything else — unknown trigger, wrong flowId, deleted flow, unpublished trigger, disabled trigger, wrong or unconfigured token, malformed handshake — returns the same uniform 401 so an unauthenticated caller cannot tell those cases apart. Every outcome is recorded in `webhook_deliveries`.',
+      '',
+      'NOTE: the trigger must be PUBLISHED before the vendor can verify it — the publish gate applies here exactly as it does to deliveries.',
+    ].join('\n'),
+  })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
+  @ApiParam({ name: 'triggerId', type: String, format: 'uuid', description: 'Trigger id.' })
+  @ApiQuery({ name: 'hub.mode', required: true, description: 'Must be `subscribe`.', schema: { type: 'string', example: 'subscribe' } })
+  @ApiQuery({ name: 'hub.verify_token', required: true, description: 'The token configured on the trigger. Compared in constant time.', schema: { type: 'string' } })
+  @ApiQuery({ name: 'hub.challenge', required: true, description: 'One-time nonce echoed back verbatim on success.', schema: { type: 'string', example: '1158201444' } })
+  @ApiOkResponse({
+    description: 'Verification succeeded — the `hub.challenge` value as a bare `text/plain` body. No run was enqueued.',
+    schema: { type: 'string', example: '1158201444' },
+  })
+  @ApiUnauthorizedResponse({
+    description: 'Uniform rejection covering every failure mode (no matching trigger, unpublished, disabled, no verification responder, token mismatch, malformed handshake). The delivery log distinguishes them for operators.',
+  })
+  async verify(@Param('flowId', ParseUUIDPipe) flowId: string, @Param('triggerId', ParseUUIDPipe) triggerId: string, @Query() query: Record<string, unknown>, @Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<string> {
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers ?? {})) {
+      if (typeof v === 'string') headers[k.toLowerCase()] = v;
+      else if (Array.isArray(v)) headers[k.toLowerCase()] = v.join(', ');
+    }
+    // Express hands `?a=1&a=2` back as an array and `?a[b]=1` as an object. Only
+    // string values are forwarded: a responder comparing a token must never be
+    // handed a non-string it has to defend against, and neither shape is
+    // something a vendor sends.
+    const flatQuery: Record<string, string> = {};
+    for (const [k, v] of Object.entries(query ?? {})) {
+      if (typeof v === 'string') flatQuery[k] = v;
+    }
+
+    const result = await this.ingress.verify({
+      flowId,
+      triggerId,
+      query: flatQuery,
+      headers,
+      sourceIp: req.ip ?? null,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+    });
+
+    res.status(result.verification.status);
+    // The responder owns the media type: Meta reads the body as a bare string,
+    // and Express would otherwise infer `text/html` for a string return. With
+    // the global helmet `nosniff`, `text/plain` keeps the echoed bytes
+    // non-renderable in a browser.
+    res.type(result.verification.contentType);
+    return result.verification.body;
+  }
 
   @Post(':flowId/:triggerId')
   // svc-flows-runs-4: WebhookRateLimitGuard runs BEFORE this handler, so both the

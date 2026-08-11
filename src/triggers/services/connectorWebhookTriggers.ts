@@ -1,5 +1,6 @@
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
 
 /**
  * Manifest-driven registry of connector-scoped webhook triggers.
@@ -453,23 +454,33 @@ export const EVENT_TYPE_KEY = 'eventType';
 export const VERIFY_TOKEN_KEY = 'verifyToken';
 
 /**
- * Bounds on the canvas-authored verification token, matching the runner
- * responder's own limits (`MIN/MAX_VERIFY_TOKEN_LENGTH`).
+ * Bounds on the canvas-authored verification token.
  *
- * The flow-save path writes `node.data` straight into `Trigger.config` without
- * passing through class-validator — the same gap LOW-1 closed for `eventTypes`
- * — so an unbounded string would otherwise land in the jsonb unchecked. A
- * value outside the bounds is DROPPED rather than rejected: a bad token must
+ * IMPORTED, NOT MIRRORED. These are the very constants the runner responder
+ * enforces at handshake time, re-exported through the light
+ * `@kineticflux/runner/challenges` entry — so there is exactly ONE definition
+ * and the save-time bound cannot drift from the runtime one. Two independently
+ * maintained numbers here would produce the silent failure this import exists
+ * to prevent: a token the canvas accepts but every handshake then rejects with
+ * an opaque 401, visible to the operator only as "verification failed" inside
+ * the vendor's dashboard.
+ *
+ * The floor matters as much as the ceiling. The flow-save path writes
+ * `node.data` straight into `Trigger.config` without passing through
+ * class-validator — the same gap LOW-1 closed for `eventTypes` — so without it
+ * a two-character token would persist happily and fail forever.
+ *
+ * A value outside the bounds is DROPPED rather than rejected: a bad token must
  * never abort a flow save, and its absence makes the responder fail closed,
  * which is the correct outcome.
  */
-export const MAX_VERIFY_TOKEN_LENGTH = 256;
+export { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
 
-/** Non-strings, blanks and over-long values become `null` ("absent"). */
+/** Non-strings, blanks, too-short and over-long values become `null` ("absent"). */
 export function normalizeVerifyToken(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const token = raw.trim();
-  if (token.length === 0 || token.length > MAX_VERIFY_TOKEN_LENGTH) return null;
+  if (token.length < MIN_VERIFY_TOKEN_LENGTH || token.length > MAX_VERIFY_TOKEN_LENGTH) return null;
   return token;
 }
 

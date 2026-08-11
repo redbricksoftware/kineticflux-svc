@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
-import { challengeResponderFor, type ChallengeResponderSpec } from '@kineticflux/runner/challenges';
+import { challengeResponderFor, verificationResponderFor, type ChallengeResponderSpec } from '@kineticflux/runner/challenges';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -59,6 +59,44 @@ export interface WebhookChallengeResult {
 /** Narrow `ingress()`'s union. The 202 path is everything this returns false for. */
 export function isWebhookChallengeResult(result: WebhookIngressResult | WebhookChallengeResult): result is WebhookChallengeResult {
   return 'challenge' in result;
+}
+
+/** What the GET verification arm needs. No body — the handshake is entirely in the query. */
+export interface WebhookVerifyArgs {
+  flowId: string;
+  triggerId: string;
+  /** Query parameters, keys verbatim as sent (Meta uses dotted keys like `hub.mode`). */
+  query: Record<string, string>;
+  /** Request headers, keys already lowercased by the controller. */
+  headers: Record<string, string>;
+  sourceIp: string | null;
+  userAgent: string | null;
+}
+
+/**
+ * The only success shape of `verify()`.
+ *
+ * Carries an explicit `contentType` because these handshakes are NOT JSON:
+ * Meta compares the response BYTES to the nonce it sent, so a JSON-quoted
+ * `"1158201444"` fails verification. The responder — not svc — owns the exact
+ * bytes and the media type.
+ */
+export interface WebhookVerificationResult {
+  verification: { status: number; body: string; contentType: string };
+}
+
+/**
+ * Stable serialization of the query for the delivery log's `bodyHash`.
+ *
+ * Sorted so two requests with the same parameters in a different order hash
+ * alike. Only ever fed to a hash — never logged, never persisted — which is
+ * what makes it safe to include the verification token.
+ */
+function canonicalQuery(query: Record<string, string>): string {
+  return Object.keys(query)
+    .sort()
+    .map((k) => `${k}=${query[k] ?? ''}`)
+    .join('&');
 }
 
 /**
@@ -162,16 +200,111 @@ export class WebhookIngressService {
     // to the writer.
   ) {}
 
+  /**
+   * The GET arm: a vendor endpoint-VERIFICATION handshake.
+   *
+   * Meta (WhatsApp Cloud API, Messenger, Instagram) will not create a webhook
+   * subscription until the endpoint answers
+   * `GET …?hub.mode=subscribe&hub.verify_token=…&hub.challenge=…` by echoing the
+   * challenge as the whole response body. No body, no signature header, nothing
+   * to HMAC — so unlike the POST challenge seam there is no ordering in which
+   * this request could be authenticated first.
+   *
+   * SECURITY — what stands between an unauthenticated GET and a reflected response:
+   *  1. `WebhookRateLimitGuard` (per-IP fail-closed + per-trigger) at the controller;
+   *  2. the same four gates the POST arm runs, in the same order, via
+   *     {@link resolveTriggerForRequest} — so an unknown, mismatched, deleted or
+   *     unpublished trigger is a uniform 401 here exactly as it is there;
+   *  3. `trigger.enabled`, checked BEFORE answering: verifying would let a vendor
+   *     create a live subscription against a trigger the operator switched off;
+   *  4. the responder itself, which owns the constant-time token comparison and
+   *     the bound on what it will echo.
+   *
+   * NO SECRET IS RESOLVED ON THIS PATH — deliberately. The token the vendor
+   * sends travels in a query string (access logs, proxies, referrers), so it is
+   * a config value and never the Vault-held signing secret. Not touching Vault
+   * also means an unauthenticated GET flood cannot be used as a secret-resolution
+   * amplifier, and cannot reveal whether a signing secret exists.
+   *
+   * Every outcome writes a `webhook_deliveries` row, so an operator debugging
+   * "Meta says verification failed" can see whether the request arrived at all.
+   */
+  async verify(args: WebhookVerifyArgs): Promise<WebhookVerificationResult> {
+    const startedAt = Date.now();
+    // There is no body to hash. Hashing the canonical query gives the delivery
+    // log a stable discriminator between distinct verification attempts (and
+    // between retries of the same one) instead of the constant empty-buffer
+    // digest every GET would otherwise share. It is a hash, so the token in the
+    // query is not recoverable from it — and the raw query is never persisted
+    // or logged.
+    const bodyHash = createHash('sha256').update(canonicalQuery(args.query)).digest('hex');
+    // The signature header name comes from the trigger config, and no signature
+    // is involved on this path at all — so it stays undefined throughout,
+    // exactly as it does for the POST arm's pre-config rejections.
+    const sigHeaderRaw: string | undefined = void 0;
+
+    const trigger = await this.resolveTriggerForRequest({
+      flowId: args.flowId,
+      triggerId: args.triggerId,
+      startedAt,
+      bodyHash,
+      sourceIp: args.sourceIp,
+      userAgent: args.userAgent,
+    });
+
+    const cfg: WebhookTriggerConfig = {
+      ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+      ...(trigger.config as unknown as Partial<WebhookTriggerConfig>),
+    };
+
+    const verifier = verificationResponderFor(typeof cfg.componentId === 'string' ? cfg.componentId : null);
+    // `null` here is every trigger but the ones that opt in — which is what
+    // keeps this route inert for the rest of the catalogue.
+    const answered =
+      verifier && trigger.enabled
+        ? verifier.respond({
+            query: args.query,
+            headers: args.headers,
+            config: trigger.config ?? {},
+          })
+        : null;
+
+    if (!answered) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.SIGNATURE_INVALID,
+        status: 401,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        // Never interpolate the supplied or configured token — the logger
+        // redacts by KEY, so a token in a message string would survive.
+        errorMessage: verifier ? 'Endpoint verification refused: token mismatch, unconfigured token, or malformed handshake.' : 'Trigger declares no endpoint-verification responder.',
+      });
+      // Uniform 401, identical to every other reject on this route: a wrong
+      // token must be indistinguishable from an unknown trigger.
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    this.logger.log('Answered vendor endpoint-verification handshake (GET); no run enqueued', {
+      triggerId: trigger.triggerId,
+      flowId: trigger.flowId,
+      org_id: trigger.organizationId,
+      component_id: verifier?.componentId,
+      status: answered.status,
+    });
+    await this.recordChallenge(trigger, answered.status, { startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
+
+    return { verification: answered };
+  }
+
   async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult | WebhookChallengeResult> {
     const startedAt = Date.now();
     const bodyHash = createHash('sha256').update(args.rawBody).digest('hex');
-    // W10: sigHeaderRaw is read AFTER the trigger config is assembled so the
-    // correct signatureHeader key is used (it varies by trigger config, not
-    // by the global default).  For the early rejection paths that fire before
-    // cfg is assembled, sigHeaderRaw is undefined (we don't know the header
-    // name yet).  After cfg is assembled the correct value is resolved below.
-    let sigHeaderRaw: string | undefined = void 0;
-
     const trigger = await this.resolveTriggerForRequest({
       flowId: args.flowId,
       triggerId: args.triggerId,
@@ -189,7 +322,11 @@ export class WebhookIngressService {
     // W10: read sigHeaderRaw AFTER cfg is assembled so the correct
     // signatureHeader key is used (e.g. 'X-Adp-Signature' vs 'X-Kf-Signature').
     // The header name is trigger-config-specific, not a global constant.
-    sigHeaderRaw = args.headers[cfg.signatureHeader.toLowerCase()];
+    //
+    // Declared HERE rather than hoisted to the top of the method: the early
+    // rejection paths that used to need an always-undefined copy moved into
+    // `resolveTriggerForRequest`, so nothing above this line reads it any more.
+    const sigHeaderRaw: string | undefined = args.headers[cfg.signatureHeader.toLowerCase()];
 
     if (args.rawBody.length > cfg.maxBodyBytes) {
       // SECURITY (audit I4/W10): the per-trigger body-size cap is enforced BEFORE
@@ -790,14 +927,7 @@ export class WebhookIngressService {
    * signature header's NAME comes from the trigger config, which is not
    * assembled until after this returns.
    */
-  private async resolveTriggerForRequest(args: {
-    flowId: string;
-    triggerId: string;
-    startedAt: number;
-    bodyHash: string;
-    sourceIp: string | null;
-    userAgent: string | null;
-  }): Promise<Trigger> {
+  private async resolveTriggerForRequest(args: { flowId: string; triggerId: string; startedAt: number; bodyHash: string; sourceIp: string | null; userAgent: string | null }): Promise<Trigger> {
     // Destructured so the extracted block below stays byte-identical to what
     // `ingress()` ran before — it used these as locals.
     const { startedAt, bodyHash } = args;
