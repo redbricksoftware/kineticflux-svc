@@ -68,6 +68,6 @@ function materialiseS3(connectorInstanceId: string, instance: ConnectorInstance,
 export const s3Entries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY,
-    materialise: (ctx) => ({ authType: 'S3_ACCESS_KEY', creds: materialiseS3(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
+    materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY, creds: materialiseS3(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
   },
 ];

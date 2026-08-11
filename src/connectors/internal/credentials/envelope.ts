@@ -24,6 +24,7 @@ import type { ResolvedLdapBindCredentials } from './vendors/ldap.credentials.js'
 import type { ResolvedLinearApiKeyCredentials, ResolvedLinearOAuth2Credentials } from './vendors/linear.credentials.js';
 import type { ResolvedLinkedinOAuth2Credentials } from './vendors/linkedin.credentials.js';
 import type { ResolvedMarketoOAuth2Credentials } from './vendors/marketo.credentials.js';
+import type { ResolvedMcpBearerCredentials, ResolvedMcpNoneCredentials } from './vendors/mcp.credentials.js';
 import type { ResolvedMicrosoftOAuth2Credentials } from './vendors/microsoft.credentials.js';
 import type { ResolvedMongoDbCredentials } from './vendors/mongodb.credentials.js';
 import type { ResolvedNotionInternalCredentials, ResolvedNotionOAuth2Credentials } from './vendors/notion.credentials.js';
@@ -68,15 +69,15 @@ import type { ResolvedSquareOAuth2Credentials } from './vendors/square.credentia
  * The `authType` discriminator lets the runner-side
  * `connectorInstanceResolver` dispatch on shape without re-querying svc.
  *
- * NOTE: `S3_ACCESS_KEY` is a forward-declared string literal (not the
- * enum value) because the enum addition lands with Plan C; the
- * runner-side dispatcher is keyed off this string so envelopes built
- * today are compatible with the resolver shipping in this round.
- *
- * Spec: meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7
+ * Scope note: this file started as the SFTP connector's envelope (spec
+ * meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7, still
+ * the reference for the envelope's SHAPE and the runner-side dispatch contract)
+ * and has since grown to cover the whole connector catalog — ~70 auth schemes.
+ * Per-vendor field splits are documented on each arm below and in the matching
+ * `vendors/<vendor>.credentials.ts`.
  */
 export type ResolvedConnectorCredentialsEnvelope =
-  | { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials }
+  | { authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY; creds: ResolvedS3Credentials }
   | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials }
   | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials }
   // No MTLS_OAUTH2 (ADP) member: ADP creds never materialise into a
@@ -228,8 +229,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { vendor: 'generic_http'; authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS; creds: ResolvedGenericHttpOAuth2ClientCredentialsCredentials }
   // MCP server: Bearer or unauthenticated. serverUrl lives on metadata;
   // optional token lives in Vault.
-  | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.BEARER; creds: { serverUrl: string; token: string } }
-  | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.NONE; creds: { serverUrl: string } }
+  | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.BEARER; creds: ResolvedMcpBearerCredentials }
+  | { vendor: 'mcp'; authType: ConnectorAuthTypeENUM.NONE; creds: ResolvedMcpNoneCredentials }
   // Intercom: two auth modes, both single-field pure-Vault envelopes.
   // Access tokens are permanent — no refresh token, no expiry.
   | { authType: ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN; creds: ResolvedIntercomAccessTokenCredentials }
@@ -354,6 +355,9 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Runner sends Authorization: AnaplanAuthToken {accessToken}.
   // Fixed hosts auth.anaplan.com + api.anaplan.com — NO SSRF guard needed.
   | { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC; creds: ResolvedAnaplanBasicCredentials }
+  // LDAP simple bind: url + bindDN live on instance.metadata (non-secret);
+  // bindPassword is type=password (Vault) and IS forwarded — no JIT mint, the
+  // runner performs the bind itself. Nothing is withheld.
   | { authType: ConnectorAuthTypeENUM.LDAP_BIND; creds: ResolvedLdapBindCredentials }
   // AdRoll OAuth2 (authorization-code): two-field runner envelope — advertisableEid lives on
   // instance.metadata (discovered from GET /api/v1/organization/get_advertisables post-exchange);
@@ -362,6 +366,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Access tokens expire ~24 hours. Every API call also requires ?apikey={clientId}
   // (clientId stored non-secret on metadata, read by runner from the resolved envelope's metadata).
   | { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2; creds: ResolvedAdrollOAuth2Credentials }
+  // OneLogin OAuth2 (client_credentials): three-field envelope — subdomain and
+  // clientId live on instance.metadata (non-secret); clientSecret lives in Vault
+  // and is WITHHELD from the runner. svc mints the accessToken JIT at resolve
+  // time (never persisted in Vault) against {subdomain}.onelogin.com.
   | { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2; creds: ResolvedOneloginOAuth2Credentials }
   // Gusto: authorization-code OAuth2. companyUuid + environment from metadata,
   // accessToken refreshed svc-side on every near-expiry resolve. The SINGLE-USE
@@ -382,12 +390,16 @@ export type ResolvedConnectorCredentialsEnvelope =
 /**
  * Auth-types this endpoint will serve. Any other auth-type results in a
  * 400 — keeps the surface tight: the dispatcher on the runner-side only
- * knows these too. String literals (rather than enum values) because
- * S3_ACCESS_KEY is added to the enum by Plan C — keeping this list
- * forward-compatible avoids a build-order coupling.
+ * knows these too. Typed `ReadonlySet<ConnectorAuthTypeENUM>` so a typo or a
+ * dropped enum member is a compile error rather than a silent 400 at run time.
+ *
+ * Kept in parity with the materialiser registry in BOTH directions by
+ * `credentials/registry.spec.ts` — forward (every member here resolves to a
+ * materialiser or a facade fast path) and reverse (every registered
+ * materialiser's authType is listed here).
  */
-export const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
-  'S3_ACCESS_KEY',
+export const SUPPORTED_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set([
+  ConnectorAuthTypeENUM.S3_ACCESS_KEY,
   ConnectorAuthTypeENUM.SFTP,
   ConnectorAuthTypeENUM.BOT_TOKEN,
   // MTLS_OAUTH2 (ADP) is intentionally ABSENT: ADP cert/key/clientSecret must

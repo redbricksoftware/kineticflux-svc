@@ -32,6 +32,7 @@ import { SUPPORTED_AUTH_TYPES, type ResolvedConnectorCredentialsEnvelope } from 
 import { readMetadataString } from './credentials/helpers.js';
 import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
 import { materialiseGenericHttpApiKey, materialiseGenericHttpBasic, materialiseGenericHttpBearer, materialiseGenericHttpOAuth2 } from './credentials/vendors/generic-http.credentials.js';
+import type { ResolvedMcpBearerCredentials, ResolvedMcpNoneCredentials } from './credentials/vendors/mcp.credentials.js';
 import { resolveMaterialiser } from './credentials/registry.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
@@ -292,7 +293,8 @@ export class ConnectorInstanceInternalService {
         throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId} missing serverUrl in metadata`);
       }
       await this.guardEgress(vendor, instance.metadata ?? {});
-      return { vendor: 'mcp', authType: ConnectorAuthTypeENUM.NONE, creds: { serverUrl } };
+      const creds: ResolvedMcpNoneCredentials = { serverUrl };
+      return { vendor: 'mcp', authType: ConnectorAuthTypeENUM.NONE, creds };
     }
 
     if (!instance.secretRefId) {
@@ -424,7 +426,8 @@ export class ConnectorInstanceInternalService {
         if (typeof token !== 'string' || !token) {
           throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId}: Vault secret missing 'token' field`);
         }
-        return { vendor: 'mcp', authType: ConnectorAuthTypeENUM.BEARER, creds: { serverUrl, token } };
+        const creds: ResolvedMcpBearerCredentials = { serverUrl, token };
+        return { vendor: 'mcp', authType: ConnectorAuthTypeENUM.BEARER, creds };
       }
       throw new BadRequestException(`MCP connector does not support authType='${authType}'`);
     }

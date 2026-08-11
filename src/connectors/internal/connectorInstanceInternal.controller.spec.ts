@@ -17,7 +17,7 @@ const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const RUN_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
 
 const S3_ENVELOPE: ResolvedConnectorCredentialsEnvelope = {
-  authType: 'S3_ACCESS_KEY',
+  authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY,
   creds: {
     accessKeyId: 'AKIA123',
     secretAccessKey: 'secret456',
@@ -105,7 +105,7 @@ describe('ConnectorInstanceInternalController', () => {
 
   it('propagates the optional endpoint inside creds', async () => {
     const withEndpoint: ResolvedConnectorCredentialsEnvelope = {
-      authType: 'S3_ACCESS_KEY',
+      authType: ConnectorAuthTypeENUM.S3_ACCESS_KEY,
       creds: { ...S3_ENVELOPE.creds, endpoint: 'https://minio.example.com' },
     };
     const { mod } = buildModule(withEndpoint);

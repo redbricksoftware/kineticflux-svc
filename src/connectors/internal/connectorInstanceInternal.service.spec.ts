@@ -2835,7 +2835,7 @@ describe('ConnectorInstanceInternalService', () => {
         // materialisers are stubbed so their own field reads never run.
         metadata: { baseUrl: 'https://x.public.example', serverUrl: 'https://x.public.example', region: 'us-east-1', bucket: 'b' },
         connector: connectorStub(vendor, authType),
-        authType: authType as ConnectorAuthTypeENUM,
+        authType,
       });
       const { svc } = build({ instance, vaultValue: JSON.stringify({ token: 't', apiKey: 'k', accessToken: 'a' }) });
       spyAllMaterialisers();

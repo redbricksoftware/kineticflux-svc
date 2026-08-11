@@ -2,6 +2,7 @@ import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from './context.js';
 import { buildRegistry, registryKey, resolveMaterialiser, resolveMaterialiserFrom } from './registry.js';
 import { SUPPORTED_AUTH_TYPES } from './envelope.js';
+import { ALL_MATERIALISER_ENTRIES } from './vendors/index.js';
 
 const stub = (authType: ConnectorAuthTypeENUM, vendor?: string): MaterialiserEntry => ({ authType, vendor, materialise: () => ({ authType, creds: {} }) }) as unknown as MaterialiserEntry;
 
@@ -32,5 +33,15 @@ const FACADE_HANDLED = new Set<string>([ConnectorAuthTypeENUM.NONE, ConnectorAut
 describe('registry ↔ SUPPORTED_AUTH_TYPES parity', () => {
   it.each([...SUPPORTED_AUTH_TYPES].filter((t) => !FACADE_HANDLED.has(t)))('authType %s has a registry materialiser', (authType) => {
     expect(resolveMaterialiser(authType, undefined)).toBeDefined();
+  });
+
+  // Reverse direction. Without this, a vendor file can register a materialiser
+  // for an authType that was never added to SUPPORTED_AUTH_TYPES: it compiles,
+  // every suite stays green, and the first real run 400s at the service gate
+  // (connectorInstanceInternal.service.ts — `!SUPPORTED_AUTH_TYPES.has(authType)`)
+  // before the registry is ever consulted.
+  it('every registered materialiser authType is listed in SUPPORTED_AUTH_TYPES', () => {
+    const registered = [...new Set(ALL_MATERIALISER_ENTRIES.map((entry) => entry.authType))];
+    expect(registered.filter((authType) => !SUPPORTED_AUTH_TYPES.has(authType))).toEqual([]);
   });
 });
