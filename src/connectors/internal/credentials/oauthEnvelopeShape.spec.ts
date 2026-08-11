@@ -65,7 +65,7 @@ function makeDeps(): MaterialiserDeps {
     // pair the Phase-1 arm adds to the envelope. A mint failure degrades (the
     // two fields are simply absent), so a stub that resolves is what pins the
     // SUCCESS shape — the degrade shape is pinned in salesforce.credentials.spec.ts.
-    salesforceToken: { mintToken: jest.fn(async () => ({ accessToken: 'sf-fresh-access', instanceUrl: 'https://acme.my.salesforce.com' })) },
+    salesforceToken: { mintToken: jest.fn(() => Promise.resolve({ accessToken: 'sf-fresh-access', instanceUrl: 'https://acme.my.salesforce.com' })) },
   } as unknown as MaterialiserDeps;
 }
 

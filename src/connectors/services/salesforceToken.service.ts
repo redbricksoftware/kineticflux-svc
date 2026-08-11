@@ -120,8 +120,10 @@ export class SalesforceTokenService {
     } catch (err) {
       if (err instanceof SsrfPolicyError) {
         // Policy rejection, not an outage — permanent until the operator fixes
-        // the stored URL, so it must NOT be classified transient.
-        throw new Error(`Salesforce myDomainUrl is not allowed: ${err.message}`);
+        // the stored URL, so it must NOT be classified transient. Safe to keep
+        // as `cause`: an SsrfPolicyError is svc-authored and carries only the
+        // field name and the resolved address, never credential material.
+        throw new Error(`Salesforce myDomainUrl is not allowed: ${err.message}`, { cause: err });
       }
       // Network error (incl. AbortSignal.timeout firing) — log the host without
       // credentials. TransientMintError rather than relying on the message
