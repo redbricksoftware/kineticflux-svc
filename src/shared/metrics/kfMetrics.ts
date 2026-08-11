@@ -48,6 +48,19 @@ export const KFMetrics = {
   webhookReplayDegraded: meter.createCounter('kf.webhook_replay.degraded_total', {
     description: 'Webhook replay-guard Redis failures that degraded to the database dedup claim alone',
   }),
+  // Single-flight lease over connector-credential materialisation. `contended`
+  // counts resolves that had to WAIT for another resolve of the same instance —
+  // each one is a concurrent OAuth refresh that did NOT double-spend a
+  // single-use refresh token.
+  connectorRefreshLeaseContended: meter.createCounter('kf.connector_refresh_lease.contended_total', {
+    description: 'Connector-credential resolves that waited for a concurrent resolve of the same instance to finish',
+  }),
+  // The lease fails OPEN (see ConnectorRefreshLeaseService): a Redis error, or a
+  // holder outlasting the wait budget, resolves lock-free. A sustained rate means
+  // concurrent refreshes are once again possible — alert on it.
+  connectorRefreshLeaseDegraded: meter.createCounter('kf.connector_refresh_lease.degraded_total', {
+    description: 'Connector-credential resolves that proceeded without the single-flight lease (Redis error or exhausted wait budget)',
+  }),
   // Per-source-IP cap on the run-status polling endpoint (svc-35-F4). Same
   // fail-CLOSED semantics as the inbound webhook IP layer: an unauthenticated
   // caller doing a DB/Vault work-amplification attack is stopped here before

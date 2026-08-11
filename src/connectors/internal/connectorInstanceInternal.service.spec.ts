@@ -30,6 +30,8 @@ import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
+import type { Redis } from 'ioredis';
+import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
 // (`standardFields`) fields. The service only reads `connector.vendor` /
@@ -231,6 +233,15 @@ function build(
     secretRef?: SecretRef | null;
     vaultValue?: string;
     vaultError?: Error;
+    /**
+     * Stateful Vault payload: `resolve` reads `.value` and `update` writes it,
+     * so a second resolve sees what the first wrote. Needed by the concurrent-
+     * refresh tests, where the whole point is whether the loser re-reads the
+     * ROTATED refresh token or the one the winner already spent.
+     */
+    vaultStore?: { value: string };
+    /** Override the pass-through single-flight lease with a real one. */
+    refreshLease?: ConnectorRefreshLeaseService;
   } = {},
 ) {
   const { instance = buildS3Instance(), secretRef = buildSecretRef(), vaultValue = JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }), vaultError } = opts;
@@ -256,8 +267,14 @@ function build(
   // longer called for cred resolution.
   // SecretRefService.update() is now the canonical Phase-aware write-back path
   // (W0.12 fix). materialise*OAuth2 methods call it instead of vault.write.
-  const secretRefResolveFn = vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue);
-  const secretRefUpdateFn = jest.fn().mockResolvedValue(undefined);
+  const store = opts.vaultStore;
+  const secretRefResolveFn = vaultError ? jest.fn().mockRejectedValue(vaultError) : store ? jest.fn().mockImplementation(() => Promise.resolve(store.value)) : jest.fn().mockResolvedValue(vaultValue);
+  const secretRefUpdateFn = store
+    ? jest.fn().mockImplementation((_org: string, _refId: string, patch: { value: string }) => {
+        store.value = patch.value;
+        return Promise.resolve(undefined);
+      })
+    : jest.fn().mockResolvedValue(undefined);
   const secretRefService = { resolve: secretRefResolveFn, update: secretRefUpdateFn } as unknown as SecretRefService;
 
   // VaultClient read is still needed for non-SecretRef paths (e.g., platform config).
@@ -332,6 +349,14 @@ function build(
   const ssrfGuardFn = jest.fn().mockResolvedValue(undefined);
   const ssrfGuard = { enforceSchemaRegisteredUrlSsrfGuard: ssrfGuardFn } as unknown as CredentialSsrfGuardService;
 
+  // Single-flight lease over materialisation. Pass-through by default (run the
+  // work, no Redis) so every pre-existing test in this file is unaffected; the
+  // lease's own behaviour — including that the resolver actually takes it — is
+  // covered in credentials/refreshLease.service.spec.ts and by the
+  // concurrent-resolve tests at the bottom of this file.
+  const runExclusiveFn = jest.fn(<T>(_connectorInstanceId: string, work: () => Promise<T>): Promise<T> => work());
+  const refreshLease = opts.refreshLease ?? ({ runExclusive: runExclusiveFn } as unknown as ConnectorRefreshLeaseService);
+
   const svc = new ConnectorInstanceInternalService(
     instanceRead,
     secretRefRead,
@@ -362,10 +387,12 @@ function build(
     squareToken,
     flowRunRead,
     ssrfGuard,
+    refreshLease,
   );
   return {
     svc,
     ssrfGuardFn,
+    runExclusiveFn,
     instanceRead,
     secretRefRead,
     vault,
@@ -385,6 +412,8 @@ function build(
     xeroRefreshFn,
     zohoMintFn,
     yotpoMintFn,
+    gustoRefreshFn,
+    squareRefreshFn,
   };
 }
 
@@ -2814,5 +2843,149 @@ describe('ConnectorInstanceInternalService', () => {
         expect((err as Error).message).not.toMatch(/Credential resolution is not supported for connector authType/i);
       }
     });
+  });
+});
+
+/**
+ * Single-flight lease over credential materialisation (2026-08-10 plan,
+ * §Security-review follow-ups, [MED, class-wide]).
+ *
+ * Gusto is the worst case and the fixture here: its refresh token is SINGLE-USE
+ * with no reuse grace window, and its 2-hour access token puts a real flow on
+ * the refresh path roughly every 100 minutes — so two runs starting together
+ * used to read the SAME refresh token, both redeem it, and strand the
+ * connection. Nothing below is Gusto-specific in the implementation; the lease
+ * wraps the whole Vault-backed block in the resolver, so xero / quickbooks /
+ * zoom / jira / square inherit it unchanged.
+ */
+describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease', () => {
+  const GUSTO_ENV = { GUSTO_CLIENT_ID: 'gusto-client', GUSTO_CLIENT_SECRET: 'gusto-secret', GUSTO_OAUTH_REDIRECT_URI: 'https://api.kineticflux.com/oauth/gusto/callback' };
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const [k, v] of Object.entries(GUSTO_ENV)) {
+      saved[k] = process.env[k];
+      process.env[k] = v;
+    }
+  });
+
+  afterEach(() => {
+    for (const k of Object.keys(GUSTO_ENV)) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  function buildGustoInstance(): ConnectorInstance {
+    return {
+      connectorInstanceId: INSTANCE_ID,
+      organizationId: ORG_ID,
+      connectorId: '11111111-2222-3333-4444-555555555555',
+      name: 'My Gusto',
+      secretRefId: SECRET_REF_ID,
+      enabled: true,
+      lastUsedAt: null,
+      metadata: { companyUuid: 'company-1', environment: 'demo' },
+      connector: connectorStub('gusto', ConnectorAuthTypeENUM.GUSTO_OAUTH2),
+      standardFields: EMPTY_STANDARD_FIELDS,
+    } as ConnectorInstance;
+  }
+
+  /** An access token already past its expiry-safety margin → the refresh path. */
+  function expiredGustoPayload(): string {
+    return JSON.stringify({ accessToken: 'stale-access', refreshToken: 'single-use-rt-1', accessTokenExpiresAt: Date.now() - 60_000 });
+  }
+
+  /**
+   * A lease built over an in-memory Redis, so both resolves contend for real.
+   * Deliberately NOT the pass-through stub the rest of this file uses.
+   */
+  function realLease(): ConnectorRefreshLeaseService {
+    const keys = new Map<string, { value: string; expiresAt: number }>();
+    const live = (key: string) => {
+      const entry = keys.get(key);
+      if (entry && entry.expiresAt <= Date.now()) {
+        keys.delete(key);
+        return undefined;
+      }
+      return entry;
+    };
+    const redis = {
+      set: (key: string, value: string, _px: string, ttlMs: number, _nx: string): Promise<'OK' | null> => {
+        if (live(key)) return Promise.resolve(null);
+        keys.set(key, { value, expiresAt: Date.now() + ttlMs });
+        return Promise.resolve('OK');
+      },
+      eval: (_script: string, _n: number, key: string, token: string): Promise<number> => {
+        if (live(key)?.value === token) {
+          keys.delete(key);
+          return Promise.resolve(1);
+        }
+        return Promise.resolve(0);
+      },
+    };
+    return new ConnectorRefreshLeaseService(redis as unknown as Redis);
+  }
+
+  it('two concurrent resolves of one instance redeem the single-use refresh token EXACTLY ONCE', async () => {
+    const vaultStore = { value: expiredGustoPayload() };
+    const { svc, gustoRefreshFn } = build({ instance: buildGustoInstance(), vaultStore, refreshLease: realLease() });
+
+    const [a, b] = await Promise.all([svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID), svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)]);
+
+    // ONE refresh: the loser waited, re-read the SecretRef the winner wrote, and
+    // its expiry gate short-circuited before minting.
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
+    // Both callers still get usable credentials — the lease serialises, it never
+    // fails one of them.
+    expect((a as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-gusto-token');
+    expect((b as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-gusto-token');
+    // The rotated (not the spent) refresh token is what is persisted.
+    expect((JSON.parse(vaultStore.value) as { refreshToken: string }).refreshToken).toBe('rotated-gusto-rt');
+  });
+
+  it('LOCK-FREE CONTROL: without the lease the same scenario double-spends the refresh token', async () => {
+    // Proves the assertion above is not vacuous — and reproduces the reported
+    // bug exactly: both resolves redeem `single-use-rt-1`.
+    const vaultStore = { value: expiredGustoPayload() };
+    const { svc, gustoRefreshFn } = build({ instance: buildGustoInstance(), vaultStore });
+
+    await Promise.all([svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID), svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)]);
+
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(2);
+    const spentTwice = (gustoRefreshFn.mock.calls as unknown as Array<[{ refreshToken: string }]>).map((call) => call[0].refreshToken);
+    expect(spentTwice).toEqual(['single-use-rt-1', 'single-use-rt-1']);
+  });
+
+  it('the resolver takes the lease keyed on the connector instance id', async () => {
+    const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultStore: { value: expiredGustoPayload() } });
+
+    await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+    expect(runExclusiveFn).toHaveBeenCalledWith(INSTANCE_ID, expect.any(Function));
+  });
+
+  it('a Redis outage degrades to today’s lock-free behaviour rather than failing the resolve', async () => {
+    const redis = { set: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')), eval: jest.fn() } as unknown as Redis;
+    const { svc, gustoRefreshFn } = build({ instance: buildGustoInstance(), vaultStore: { value: expiredGustoPayload() }, refreshLease: new ConnectorRefreshLeaseService(redis) });
+
+    const resolved = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+    expect((resolved as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-gusto-token');
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('the leased region includes the SecretRef READ, so the loser cannot reuse a pre-rotation payload', async () => {
+    // The load-bearing placement detail. If the lease were taken AFTER the Vault
+    // read, the loser would hold the spent refresh token and mint with it.
+    const vaultStore = { value: expiredGustoPayload() };
+    const { svc, secretRefResolveFn, gustoRefreshFn } = build({ instance: buildGustoInstance(), vaultStore, refreshLease: realLease() });
+
+    await Promise.all([svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID), svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)]);
+
+    // Two resolves → two SecretRef reads, and the second happened after the
+    // first's write-back (which is why only one refresh was needed).
+    expect(secretRefResolveFn).toHaveBeenCalledTimes(2);
+    expect(gustoRefreshFn).toHaveBeenCalledTimes(1);
   });
 });

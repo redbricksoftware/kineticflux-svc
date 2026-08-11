@@ -33,6 +33,7 @@ import { ConnectorInstanceService } from './services/connectorInstance.service.j
 import { CredentialSsrfGuardService } from './services/credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './services/credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from './internal/connectorInstanceInternal.service.js';
+import { ConnectorRefreshLeaseService } from './internal/credentials/refreshLease.service.js';
 import { ConnectorSeedService } from './services/connectorSeed.service.js';
 import { SlackOauthService } from './services/slackOauth.service.js';
 import { GoogleOauthService } from './services/googleOauth.service.js';
@@ -125,6 +126,10 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     CredentialSsrfGuardService,
     CredentialValidationService,
     ConnectorSeedService,
+    // Single-flight lease serialising credential materialisation per connector
+    // instance, so concurrent resolves cannot double-spend a single-use OAuth
+    // refresh token. Vendor-agnostic: no materialiser references it.
+    ConnectorRefreshLeaseService,
     ConnectorInstanceInternalService,
     AdpProxyService,
     SlackOauthService,

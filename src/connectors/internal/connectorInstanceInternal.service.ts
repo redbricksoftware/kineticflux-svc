@@ -33,6 +33,7 @@ import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
 import { materialiseGenericHttpApiKey, materialiseGenericHttpBasic, materialiseGenericHttpBearer, materialiseGenericHttpOAuth2 } from './credentials/vendors/generic-http.credentials.js';
 import { resolveMaterialiser } from './credentials/registry.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
+import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 import type { MaterialiserDeps } from './credentials/context.js';
 
 /**
@@ -107,6 +108,9 @@ export class ConnectorInstanceInternalService {
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
     private readonly ssrfGuard: CredentialSsrfGuardService,
+    // Single-flight lease over credential materialisation. Deliberately LAST so
+    // adding a vendor token service above it stays a one-line change.
+    private readonly refreshLease: ConnectorRefreshLeaseService,
   ) {
     this.materialiserDeps = {
       logger: this.logger,
@@ -291,7 +295,40 @@ export class ConnectorInstanceInternalService {
     if (!instance.secretRefId) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot resolve credentials`);
     }
+    const secretRefId = instance.secretRefId;
 
+    // ── Single-flight lease over the Vault-backed path ───────────────────────
+    // Everything below is a read-modify-write on ONE SecretRef for the OAuth2
+    // materialisers: read `{accessToken, refreshToken}`, redeem the refresh
+    // grant, write the rotated pair back. Two runs resolving the same instance
+    // at once used to read the same refresh token and both redeem it — a
+    // double-spend that STRANDS the connection for a vendor whose refresh token
+    // is single-use with no reuse grace window (Gusto; xero / quickbooks / zoom
+    // / jira / square carry the same shape with longer-lived tokens).
+    //
+    // The lease wraps the WHOLE block rather than the refresh call so it stays
+    // vendor-agnostic: no materialiser knows it exists, and a vendor added later
+    // is covered without an edit. It is also what makes the loser correct — it
+    // re-executes this block after waiting, so it re-reads the SecretRef the
+    // winner just wrote and either short-circuits on the fresh expiry or mints
+    // against the CURRENT refresh token (a sequential rotation, not a race).
+    //
+    // Fail-open on Redis unavailability, argued on ConnectorRefreshLeaseService:
+    // this sits on the run critical path, and failing closed would trade a rare
+    // token race for every connector-using run failing during a Redis blip.
+    return this.refreshLease.runExclusive(connectorInstanceId, () => this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor));
+  }
+
+  /**
+   * The Vault-backed half of {@link resolveCredentialsEnvelope}: resolve the
+   * SecretRef, decrypt, parse, SSRF-guard, and dispatch to the materialiser.
+   *
+   * Extracted as its own method solely so the single-flight lease can wrap it
+   * as a unit — the loser must RE-READ the SecretRef after waiting, not reuse a
+   * payload it decrypted before the winner rotated it, and that is only true if
+   * the read lives inside the leased region.
+   */
+  private async materialiseFromVault(connectorInstanceId: string, instance: ConnectorInstance, secretRefId: string, authType: ConnectorAuthTypeENUM, vendor: string | undefined): Promise<ResolvedConnectorCredentialsEnvelope> {
     // Resolve the SecretRef. Include organizationId in the predicate even
     // though secretRefId is a PK — the dev MissingOrgFilterError guard requires
     // every tenant-scoped query to scope by orgId (defense-in-depth so a stale
@@ -300,10 +337,10 @@ export class ConnectorInstanceInternalService {
     // never be decrypted for a run (H3). This matches SecretRefService.resolve()
     // semantics — an inactive ref is treated as not-found.
     const secretRef = await this.secretRefRead.findOne({
-      where: { secretRefId: instance.secretRefId, organizationId: instance.organizationId, isActive: true },
+      where: { secretRefId, organizationId: instance.organizationId, isActive: true },
     });
     if (!secretRef) {
-      throw new NotFoundException(`SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
+      throw new NotFoundException(`SecretRef ${secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
     }
 
     // Decrypt from Vault — Phase-aware: routes through SecretRefService.resolve()
@@ -312,7 +349,7 @@ export class ConnectorInstanceInternalService {
     // Phase-2 orgs, causing JSON.parse to throw "is not valid JSON" (XC-secrets-F1).
     let rawValue: string;
     try {
-      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId, 'runner-credential-resolver');
+      rawValue = await this.secretRefService.resolve(instance.organizationId, secretRefId, 'runner-credential-resolver');
     } catch (err) {
       // Log a category string + error class/status (never err.message — the Vault
       // client may embed a response body or token in its message string and
