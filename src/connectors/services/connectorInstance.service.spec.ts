@@ -4115,6 +4115,12 @@ const URL_HOST_FIELD_RE =
  * but NOT to the switch (or vice versa).
  */
 const SSRF_DISPATCHED_VENDORS = new Set([
+  // qdrant/weaviate added 2026-08-11: their tenant cluster `baseUrl` is cased in
+  // credentialSsrfGuard.service.ts (one key per case) since the G3 land; the G3
+  // land ran only the registry/seed/ssrf-guard suites, so this invariant list
+  // was missed and main went red. Verified the guard cases exist before adding.
+  'qdrant',
+  'weaviate',
   'elasticsearch',
   'connectwise',
   'magento',
