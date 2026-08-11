@@ -101,11 +101,29 @@ describe('TriggerSignatureService', () => {
   // not fail any type check — it fails at ingress with a 500 "Unknown
   // signature strategy", i.e. only once a real vendor webhook arrives. This
   // closes that gap at build time.
-  describe('every strategy reachable from the override table is routable', () => {
-    const strategies = [...new Set([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.values()].map((s) => s.signatureStrategy))];
+  //
+  // LOW-3 (2026-08-03 security review): the source of members is
+  // `SignatureStrategyENUM` itself, NOT the override table. The override table
+  // is only ONE of the two ways a member reaches `TriggerSignatureService.verify`
+  // — the other is `PATCH .../triggers/:id` with `{"config":{"signatureStrategy":…}}`,
+  // whose `@IsEnum(SignatureStrategyENUM)` accepts every member of the enum
+  // including one that has no registered class. Scoping the sweep to the
+  // override table therefore let a newly-added enum member ship green and 500
+  // on the first real delivery. Iterating the enum makes the missing provider a
+  // failing suite instead.
+  describe('every SignatureStrategyENUM member is routable', () => {
+    const strategies = Object.values(SignatureStrategyENUM);
 
-    it('covers at least the four generic strategies plus every override', () => {
+    it('sweeps the whole enum, not just the override table', () => {
+      // Negative control on the sweep itself: if this list ever narrows to the
+      // override table's members the assertion below stops being a superset
+      // check and the suite quietly loses its reach.
+      const fromOverrideTable = new Set([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.values()].map((s) => s.signatureStrategy));
       expect(strategies.length).toBeGreaterThan(0);
+      for (const overridden of fromOverrideTable) {
+        expect(strategies).toContain(overridden);
+      }
+      expect(strategies.length).toBeGreaterThanOrEqual(fromOverrideTable.size);
     });
 
     it.each(strategies)('routes %s to a registered strategy', (strategy) => {

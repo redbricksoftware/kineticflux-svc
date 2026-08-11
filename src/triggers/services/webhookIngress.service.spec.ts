@@ -9,6 +9,75 @@ import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service
 import type { TriggerSignatureService } from './triggerSignature.service.js';
 import type { AcceptedClaimRow, ClaimAcceptedArgs, WebhookDeliveryClaim, WebhookDeliveryService } from './webhookDelivery.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { WebhookReplayGuardService, type WebhookReplayClaim, type WebhookReplayHandle } from './webhookReplayGuard.service.js';
+
+/**
+ * In-memory stand-in for the Redis-backed replay guard (MED-3), with the same
+ * observable semantics as the real one: `SET … NX PX` reserves an identity for a
+ * TTL, a second reservation of a live identity reports REPLAY plus whatever the
+ * winner has committed, `commit` swaps the value for the run it produced, and
+ * `release` frees the identity.
+ *
+ * Written as a real store rather than a permissive jest.fn() on purpose. A
+ * pass-through fake would make every suppression assertion below pass whether or
+ * not the guard is wired into `ingress()` at all — see the "stripped guard"
+ * negative control, which uses `alwaysFirstSeen()` to prove these tests bite.
+ */
+function makeReplayStore(): { replayGuard: { claim: jest.Mock; commit: jest.Mock; release: jest.Mock }; entries: Map<string, { value: string; expiresAt: number }> } {
+  const entries = new Map<string, { value: string; expiresAt: number }>();
+  const live = (key: string): { value: string; expiresAt: number } | undefined => {
+    const entry = entries.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      entries.delete(key);
+      return undefined;
+    }
+    return entry;
+  };
+
+  const replayGuard = {
+    claim: jest.fn((args: { triggerId: string; bodyHash: string; replayWindowSeconds: number }): Promise<WebhookReplayClaim> => {
+      const key = `${args.triggerId}:${args.bodyHash}`;
+      const ttlMs = Math.max(15 * 60, args.replayWindowSeconds) * 1000;
+      const held = live(key);
+      if (held) {
+        const sep = held.value.indexOf('|');
+        const prior = sep > 0 ? { flowRunId: held.value.slice(0, sep), enqueuedAt: new Date(held.value.slice(sep + 1)) } : null;
+        return Promise.resolve({ outcome: 'REPLAY', prior });
+      }
+      entries.set(key, { value: 'pending', expiresAt: Date.now() + ttlMs });
+      return Promise.resolve({ outcome: 'FIRST_SEEN', handle: { key, ttlMs } });
+    }),
+    commit: jest.fn((handle: WebhookReplayHandle, flowRunId: string, enqueuedAt: Date): Promise<void> => {
+      if (live(handle.key)) entries.set(handle.key, { value: `${flowRunId}|${enqueuedAt.toISOString()}`, expiresAt: Date.now() + handle.ttlMs });
+      return Promise.resolve();
+    }),
+    release: jest.fn((handle: WebhookReplayHandle): Promise<void> => {
+      entries.delete(handle.key);
+      return Promise.resolve();
+    }),
+  };
+
+  return { replayGuard, entries };
+}
+
+/** A guard that never remembers anything — i.e. the pre-MED-3 world. */
+function alwaysFirstSeen(): { claim: jest.Mock; commit: jest.Mock; release: jest.Mock } {
+  return {
+    claim: jest.fn((args: { triggerId: string; bodyHash: string }): Promise<WebhookReplayClaim> => Promise.resolve({ outcome: 'FIRST_SEEN', handle: { key: `${args.triggerId}:${args.bodyHash}`, ttlMs: 900_000 } })),
+    commit: jest.fn().mockResolvedValue(undefined),
+    release: jest.fn().mockResolvedValue(undefined),
+  };
+}
+
+/** A guard whose Redis is unreachable — every call degrades. */
+function degradedGuard(): { claim: jest.Mock; commit: jest.Mock; release: jest.Mock } {
+  return {
+    claim: jest.fn().mockResolvedValue({ outcome: 'DEGRADED' } satisfies WebhookReplayClaim),
+    commit: jest.fn().mockResolvedValue(undefined),
+    release: jest.fn().mockResolvedValue(undefined),
+  };
+}
 
 /**
  * Stateful stand-in for the `webhook_deliveries` ACCEPTED claim, enforcing the
@@ -113,6 +182,7 @@ function makeSvc(
     signatures: unknown;
     delivery: unknown;
     events: unknown;
+    replayGuard: unknown;
   }> = {},
 ) {
   const triggersRead = overrides.triggersRead ?? { findOne: jest.fn() };
@@ -141,6 +211,10 @@ function makeSvc(
   // assert on `record` still gets a working arbiter.
   const delivery = { ...makeClaimTable().delivery, ...((overrides.delivery as Record<string, unknown> | undefined) ?? {}) };
   const events = overrides.events ?? { sendMessage: jest.fn().mockResolvedValue(undefined) };
+  // Default: a real (in-memory) replay guard, so the whole suite runs against
+  // the guard rather than around it. Per-svc instance, so nothing leaks between
+  // tests.
+  const replayGuard = overrides.replayGuard ?? makeReplayStore().replayGuard;
 
   return {
     svc: new WebhookIngressService(
@@ -156,12 +230,14 @@ function makeSvc(
       signatures as unknown as TriggerSignatureService,
       delivery as unknown as WebhookDeliveryService,
       events as unknown as KFEventEmitterV2,
+      replayGuard as unknown as WebhookReplayGuardService,
     ),
     triggersRead: triggersRead as { findOne: jest.Mock },
     flowsRead: flowsRead as { findOne: jest.Mock },
     flowVersionsRead: flowVersionsRead as { findOne: jest.Mock },
     delivery: delivery as { record: jest.Mock; claimAccepted?: jest.Mock; attachRunToClaim?: jest.Mock; releaseClaim?: jest.Mock },
     events: events as { sendMessage: jest.Mock },
+    replayGuard: replayGuard as { claim: jest.Mock; commit: jest.Mock; release: jest.Mock },
   };
 }
 
@@ -774,6 +850,11 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
       enqueue: { enqueue },
       delivery,
+      // The DATABASE claim is the arbiter under test here, so the MED-3 replay
+      // guard is made transparent: with it enabled the loser is short-circuited
+      // before `claimAccepted` and this test would be measuring the other layer.
+      // Both-layers-enabled concurrency is covered in the replay-guard block.
+      replayGuard: alwaysFirstSeen(),
     });
 
     const first = ingressRun(svc, baseArgs);
@@ -806,6 +887,8 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
       triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
       enqueue: { enqueue },
       delivery,
+      // As above: this pins the database claim's arbitration, not the replay guard's.
+      replayGuard: alwaysFirstSeen(),
     });
 
     const first = ingressRun(svc, baseArgs);
@@ -881,16 +964,23 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
     expect(result.flowRunId).toBe('run-new');
   });
 
-  it('same bodyHash but OUTSIDE the dedup window — the stale claim is reclaimed and a new run is enqueued', async () => {
+  it('same bodyHash OUTSIDE the dedup window — the database claim alone would reclaim and re-enqueue (pre-MED-3 behaviour)', async () => {
     // The unique index is not windowed, so before the claim the second delivery
     // enqueued a run and then lost its delivery row to a swallowed 23505. The
     // conditional DO UPDATE makes the stale claim reclaimable instead.
+    //
+    // This is ALSO the exact replay hole MED-3 named, which is why the guard is
+    // stubbed out here (`alwaysFirstSeen`) rather than the test being deleted:
+    // the database claim's reclaim semantics still need pinning, and this is now
+    // reachable in production only while Redis is unavailable. The
+    // guard-enabled behaviour is asserted in the replay-guard block below.
     const enqueueMock = jest.fn().mockResolvedValueOnce({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' }).mockResolvedValueOnce({ flowRunId: 'run-2', enqueuedAt: new Date(), status: 'QUEUED' });
     const { delivery, rows } = makeClaimTable();
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
       enqueue: { enqueue: enqueueMock },
       delivery,
+      replayGuard: alwaysFirstSeen(),
     });
 
     await ingressRun(svc, baseArgs);
@@ -1488,12 +1578,15 @@ describe('WebhookIngressService — vendor endpoint-ownership challenge', () => 
     expect(delivery.claimAccepted).toHaveBeenCalledTimes(1);
     expect(delivery.attachRunToClaim).toHaveBeenCalledTimes(1);
 
-    // A retry of that SAME real delivery still dedups: it claims again (and
-    // loses, since the prior claim is live), but does not enqueue a second run.
+    // A retry of that SAME real delivery still dedups and still reports the
+    // original run. Since MED-3 the replay guard is the layer that catches it —
+    // it runs ahead of the database claim, so `claimAccepted` is not re-entered.
+    // What this test is really pinning is unchanged: the challenge left no claim
+    // behind, and the ordinary delivery's dedup still works around it.
     enqueueMock.mockClear();
     const dupResult = await ingressRun(svc, { ...baseArgs, rawBody: eventBody });
     expect(dupResult.flowRunId).toBe('run-1');
-    expect(delivery.claimAccepted).toHaveBeenCalledTimes(2);
+    expect(delivery.claimAccepted).toHaveBeenCalledTimes(1);
     expect(enqueueMock).not.toHaveBeenCalled();
   });
 
@@ -1775,5 +1868,202 @@ describe('WebhookIngressService — duplicate-delivery envelope reports the prio
 
     expect(dup.flowRunId).toBe('run-1');
     expect(dup.status).toBe(RunStatusENUM.QUEUED);
+  });
+});
+
+/**
+ * MED-3 (2026-08-03 trigger-workstream security review) — cross-vendor replay
+ * guard at the ingress chokepoint.
+ *
+ * The gap: `webhook_deliveries`' `(triggerId, bodyHash)` claim is bounded by
+ * DEDUP_WINDOW_MS (5 min), so a captured `(body, signature)` pair replayed at
+ * ≥5-minute intervals enqueued a brand-new run every time — indefinitely, for
+ * the eight vendors that gate on no timestamp at all.
+ *
+ * Every suppression assertion here is paired with a "stripped guard" control
+ * that reruns the same scenario against `alwaysFirstSeen()` and asserts the OLD
+ * behaviour, so none of them can pass vacuously if the guard stops being wired
+ * into `ingress()`.
+ */
+describe('WebhookIngressService — replay guard (MED-3)', () => {
+  const TRIGGER_ROW = {
+    triggerId: 'trigger-1',
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    enabled: true,
+    vertexId: 'v-1',
+    // Shopify: the worst case in the finding — a signature that is a pure
+    // function of the body, so a captured pair stays valid forever, and no
+    // timestamp is signed for a strategy-level window to bound it.
+    config: { signatureStrategy: SignatureStrategyENUM.SHOPIFY_HMAC, signatureHeader: 'X-Shopify-Hmac-Sha256', replayWindowSeconds: 300, componentId: 'shopify.shopify_events_trigger' },
+    signingSecretRefId: 'sr-shopify',
+  };
+
+  function makeReplaySvc(overrides: { replayGuard?: unknown; enqueue?: jest.Mock; delivery?: unknown; rows?: Map<string, AcceptedClaimRow> } = {}) {
+    const enqueueMock = overrides.enqueue ?? jest.fn().mockResolvedValueOnce({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' }).mockResolvedValueOnce({ flowRunId: 'run-2', enqueuedAt: new Date(), status: 'QUEUED' });
+    const table = makeClaimTable();
+    const built = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-shopify', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('shopify-app-client-secret') },
+      signatures: { verify: jest.fn().mockReturnValue({ ok: true }) },
+      enqueue: { enqueue: enqueueMock },
+      delivery: overrides.delivery ?? table.delivery,
+      ...(overrides.replayGuard ? { replayGuard: overrides.replayGuard } : {}),
+    });
+    return { ...built, enqueueMock, rows: table.rows };
+  }
+
+  /** Push every live database claim past DEDUP_WINDOW_MS so only the guard is left. */
+  function ageClaimsPastDedupWindow(rows: Map<string, AcceptedClaimRow>): void {
+    for (const row of rows.values()) row.receivedAt = new Date(Date.now() - 10 * 60_000);
+  }
+
+  it('a byte-exact replay past the database dedup window enqueues NO second run', async () => {
+    const { svc, enqueueMock, rows } = makeReplaySvc();
+
+    const first = await ingressRun(svc, baseArgs);
+    ageClaimsPastDedupWindow(rows);
+    const replay = await ingressRun(svc, baseArgs);
+
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    // Answered with the ORIGINAL run, not a new one and not a 401.
+    expect(replay.flowRunId).toBe(first.flowRunId);
+    expect(replay.flowRunId).toBe('run-1');
+  });
+
+  it('STRIPPED-GUARD CONTROL: the same scenario re-enqueues without the guard, so the assertion above is not vacuous', async () => {
+    const { svc, enqueueMock, rows } = makeReplaySvc({ replayGuard: alwaysFirstSeen() });
+
+    await ingressRun(svc, baseArgs);
+    ageClaimsPastDedupWindow(rows);
+    const replay = await ingressRun(svc, baseArgs);
+
+    expect(enqueueMock).toHaveBeenCalledTimes(2);
+    expect(replay.flowRunId).toBe('run-2');
+  });
+
+  it('records the suppression in the delivery log so a replay is visible to operators', async () => {
+    const { delivery } = makeClaimTable();
+    const { svc, rows } = makeReplaySvc({ delivery });
+
+    await ingressRun(svc, baseArgs);
+    ageClaimsPastDedupWindow(rows);
+    await ingressRun(svc, baseArgs);
+
+    expect(delivery.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        result: WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED,
+        status: 409,
+        triggerId: 'trigger-1',
+        organizationId: 'org-1',
+      }),
+    );
+    const replayRow = (delivery.record.mock.calls as unknown as Array<[{ result: WebhookDeliveryResultENUM; errorMessage: string | null }]>).find((call) => call[0].result === WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED);
+    expect(replayRow?.[0].errorMessage).toContain('replay guard');
+  });
+
+  it('a DIFFERENT body from the same trigger is a different identity and still runs', async () => {
+    const { svc, enqueueMock, rows } = makeReplaySvc();
+
+    await ingressRun(svc, baseArgs);
+    ageClaimsPastDedupWindow(rows);
+    const other = await ingressRun(svc, { ...baseArgs, rawBody: Buffer.from(JSON.stringify({ hello: 'different' })) });
+
+    expect(enqueueMock).toHaveBeenCalledTimes(2);
+    expect(other.flowRunId).toBe('run-2');
+  });
+
+  it('the identity is scoped per trigger — the same body on another trigger is not suppressed', async () => {
+    // One shared guard store across two services, exactly as one Redis is shared
+    // across svc replicas. A guard keyed on bodyHash alone would suppress here.
+    const shared = makeReplayStore().replayGuard;
+    const enqueueA = jest.fn().mockResolvedValue({ flowRunId: 'run-a', enqueuedAt: new Date(), status: 'QUEUED' });
+    const enqueueB = jest.fn().mockResolvedValue({ flowRunId: 'run-b', enqueuedAt: new Date(), status: 'QUEUED' });
+    const a = makeReplaySvc({ replayGuard: shared, enqueue: enqueueA });
+    const other = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue({ ...TRIGGER_ROW, triggerId: 'trigger-2' }) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-shopify', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('shopify-app-client-secret') },
+      signatures: { verify: jest.fn().mockReturnValue({ ok: true }) },
+      enqueue: { enqueue: enqueueB },
+      replayGuard: shared,
+    });
+
+    await ingressRun(a.svc, baseArgs);
+    const second = await ingressRun(other.svc, { ...baseArgs, triggerId: 'trigger-2' });
+
+    expect(enqueueA).toHaveBeenCalledTimes(1);
+    expect(enqueueB).toHaveBeenCalledTimes(1);
+    expect(second.flowRunId).toBe('run-b');
+  });
+
+  it('the identity TTL is never shorter than the trigger’s signature timestamp tolerance', async () => {
+    // What makes replay protection airtight for the timestamp-gated vendors:
+    // outside the tolerance the strategy rejects, inside it the guard does.
+    const { svc, replayGuard } = makeReplaySvc();
+    await ingressRun(svc, baseArgs);
+
+    expect(replayGuard.claim).toHaveBeenCalledWith(expect.objectContaining({ triggerId: 'trigger-1', replayWindowSeconds: 300 }));
+    const handle = (await (replayGuard.claim.mock.results[0].value as Promise<WebhookReplayClaim>)) as { outcome: 'FIRST_SEEN'; handle: WebhookReplayHandle };
+    expect(handle.handle.ttlMs).toBeGreaterThanOrEqual(300 * 1000);
+  });
+
+  it('degrades to the database claim alone when Redis is unreachable — a blip must not 500 the delivery', async () => {
+    const guard = degradedGuard();
+    const { svc, enqueueMock } = makeReplaySvc({ replayGuard: guard });
+
+    const first = await ingressRun(svc, baseArgs);
+
+    expect(first.flowRunId).toBe('run-1');
+    expect(guard.claim).toHaveBeenCalledTimes(1);
+    // Nothing is committed or released against an identity that was never held.
+    expect(guard.commit).not.toHaveBeenCalled();
+    expect(guard.release).not.toHaveBeenCalled();
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed enqueue releases the identity so the sender’s retry is NOT suppressed', async () => {
+    // Mirrors SVC-BUG-302 for the guard: holding an identity for a run that
+    // never existed would drop that body for the whole TTL.
+    const enqueueMock = jest.fn().mockRejectedValueOnce(new Error('queue unavailable')).mockResolvedValueOnce({ flowRunId: 'run-2', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc, replayGuard } = makeReplaySvc({ enqueue: enqueueMock });
+
+    await expect(ingressRun(svc, baseArgs)).rejects.toThrow('queue unavailable');
+    expect(replayGuard.release).toHaveBeenCalledTimes(1);
+
+    const retry = await ingressRun(svc, baseArgs);
+    expect(retry.flowRunId).toBe('run-2');
+    expect(enqueueMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('two concurrent deliveries of the same body produce exactly one run', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeReplaySvc({ enqueue: enqueueMock });
+
+    const [a, b] = await Promise.all([ingressRun(svc, baseArgs), ingressRun(svc, baseArgs).catch((e: unknown) => e)]);
+
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    expect(a.flowRunId).toBe('run-1');
+    // The loser either sees the winner's run id (202) or reports the in-flight
+    // conflict (409); it never enqueues.
+    if (b instanceof ConflictException) expect(b.getStatus()).toBe(409);
+    else expect((b as WebhookIngressResult).flowRunId).toBe('run-1');
+  });
+
+  it('runs only AFTER signature verification — an unsigned forgery never reaches the guard', async () => {
+    // Otherwise an unauthenticated caller could both fill Redis and poison an
+    // identity it does not hold the secret for.
+    const guard = makeReplayStore().replayGuard;
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-shopify', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('shopify-app-client-secret') },
+      signatures: { verify: jest.fn().mockReturnValue({ ok: false, reason: 'SIGNATURE_INVALID' }) },
+      replayGuard: guard,
+    });
+
+    await expect(ingressRun(svc, baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(guard.claim).not.toHaveBeenCalled();
   });
 });

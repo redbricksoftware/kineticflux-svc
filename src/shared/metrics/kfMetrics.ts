@@ -34,6 +34,20 @@ export const KFMetrics = {
   webhookIpRlRedisError: meter.createCounter('kf.webhook_rate_limit.ip_redis_error_total', {
     description: 'Webhook per-IP rate-limit Redis errors (fail-closed → 429); a sustained rate means Redis is down for the ingress guard',
   }),
+  // Cross-vendor inbound-webhook replay guard (MED-3). `suppressed` counts
+  // signature-verified deliveries whose identity was already seen inside the
+  // guard's TTL — i.e. duplicate executions that did NOT happen. A sustained
+  // non-zero rate on one trigger is either a sender retrying hard or a genuine
+  // replay; both are worth a look.
+  webhookReplaySuppressed: meter.createCounter('kf.webhook_replay.suppressed_total', {
+    description: 'Signature-verified webhook deliveries suppressed as replays of an already-seen delivery identity',
+  }),
+  // The guard fails OPEN on a Redis error (see WebhookReplayGuardService).
+  // A sustained rate means the extended replay window is gone and only the
+  // 5-minute database dedup claim remains — alert on it.
+  webhookReplayDegraded: meter.createCounter('kf.webhook_replay.degraded_total', {
+    description: 'Webhook replay-guard Redis failures that degraded to the database dedup claim alone',
+  }),
   // Per-source-IP cap on the run-status polling endpoint (svc-35-F4). Same
   // fail-CLOSED semantics as the inbound webhook IP layer: an unauthenticated
   // caller doing a DB/Vault work-amplification attack is stopped here before

@@ -26,6 +26,7 @@ import { TriggerSignatureService } from './services/triggerSignature.service.js'
 import { TriggerSyncService } from './services/triggerSync.service.js';
 import { WebhookDeliveryService } from './services/webhookDelivery.service.js';
 import { WebhookIngressService } from './services/webhookIngress.service.js';
+import { WebhookReplayGuardService } from './services/webhookReplayGuard.service.js';
 import { AdpSharedSecretStrategy } from './strategies/adpSharedSecret.strategy.js';
 import { ApiKeyStrategy } from './strategies/apiKey.strategy.js';
 import { CalendlySignatureStrategy } from './strategies/calendly.strategy.js';
@@ -78,6 +79,9 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     ZoomSignatureStrategy,
     TriggerSignatureService,
     WebhookDeliveryService,
+    // Cross-vendor inbound replay guard (MED-3). Chokepoint service, not a
+    // per-strategy one: every SignatureStrategyENUM member inherits it.
+    WebhookReplayGuardService,
     WebhookIngressService,
     TriggerCrudService,
     TriggerPollScheduler,

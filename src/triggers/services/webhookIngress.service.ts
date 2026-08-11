@@ -13,6 +13,8 @@ import { awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
+import { WebhookReplayGuardService, type WebhookReplayHandle } from './webhookReplayGuard.service.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /** Small awaitable delay for the in-flight-duplicate poll (SVC-BUG-251). */
@@ -153,6 +155,7 @@ export class WebhookIngressService {
     private readonly signatures: TriggerSignatureService,
     private readonly delivery: WebhookDeliveryService,
     private readonly events: KFEventEmitterV2,
+    private readonly replayGuard: WebhookReplayGuardService,
     // SVC-BUG-251: the `WebhookDelivery` READ-REPLICA repository that used to be
     // injected here is gone. Dedup state is read-your-write by definition, so
     // every read of it now goes through WebhookDeliveryService, which is bound
@@ -650,6 +653,68 @@ export class WebhookIngressService {
       }
     }
 
+    // ── Replay guard (MED-3, 2026-08-03 trigger-workstream security review) ──
+    // A second, longer-lived memory of this delivery identity in Redis. The
+    // database claim below is bounded by DEDUP_WINDOW_MS (5 min) and its own
+    // spec pins the consequence — outside that window a stale claim is
+    // RECLAIMED and a captured (body, signature) pair enqueues a brand-new run,
+    // forever, for the eight vendors that gate on no timestamp. This closes the
+    // window for the timestamp-gated vendors outright (the TTL is never shorter
+    // than the strategy's own tolerance) and narrows it for the rest.
+    //
+    // Runs at the CHOKEPOINT, not per strategy: every vendor — including ones
+    // added after this line was written — inherits it with no per-vendor arm to
+    // forget. Placed AFTER signature verification so an unauthenticated caller
+    // can neither consume Redis memory nor poison an identity it did not sign,
+    // and AFTER the challenge branches so answering a vendor's endpoint-ownership
+    // handshake twice (an operator clicking "Validate" again) is not mistaken
+    // for a replay.
+    //
+    // Fail-open on a Redis error is deliberate and argued on the guard class.
+    const replay = await this.replayGuard.claim({
+      triggerId: trigger.triggerId,
+      bodyHash,
+      replayWindowSeconds: cfg.replayWindowSeconds,
+    });
+    if (replay.outcome === 'REPLAY') {
+      KFMetrics.webhookReplaySuppressed.add(1);
+      this.logger.warn(`Webhook replay suppressed for trigger=${trigger.triggerId} bodyHash=${bodyHash.slice(0, 12)}… — this delivery identity was already seen; no run enqueued`, {
+        triggerId: trigger.triggerId,
+        org_id: trigger.organizationId,
+      });
+      // REPLAY_WINDOW_EXPIRED is the closest existing member of the Postgres
+      // `webhook_deliveries_result_enum`, and `errorMessage` carries the precise
+      // reason. A dedicated member would need a shared-dto change plus an
+      // `ALTER TYPE … ADD VALUE` migration; noted as a follow-up rather than
+      // taken here. The logged status is 409 (the operator-truthful "duplicate")
+      // even when the HTTP answer below is the friendly 202 — the same
+      // log-status/HTTP-status split every other reject on this route uses.
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED,
+        status: 409,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Duplicate delivery identity suppressed by the replay guard.',
+      });
+      // Answered exactly like an in-window duplicate: the prior run's 202 when
+      // it is known, 409 while the winner is still in flight. Deliberately NOT a
+      // 401 — no run is enqueued either way, so the security property is already
+      // held, and a sustained non-2xx to a retrying vendor gets the customer's
+      // subscription auto-disabled at the vendor (Shopify removes a webhook
+      // after 8 consecutive failures). Suppressing the run is the control;
+      // punishing the sender is not.
+      return await this.duplicateDeliveryResult(trigger, bodyHash, replay.prior ? { flowRunId: replay.prior.flowRunId, receivedAt: replay.prior.enqueuedAt } : null);
+    }
+    // Held only on the FIRST_SEEN path; null when Redis degraded, which makes
+    // every commit/release below a no-op and leaves pre-guard behaviour intact.
+    const replayHandle: WebhookReplayHandle | null = replay.outcome === 'FIRST_SEEN' ? replay.handle : null;
+
     // Body-hash idempotency (HIGH-3 / svc-36-F1 / SVC-BUG-251): claim the
     // ACCEPTED delivery row for this (triggerId, bodyHash) BEFORE enqueueing.
     // Webhook senders routinely retry on a lost 202, and two retries in flight
@@ -677,6 +742,9 @@ export class WebhookIngressService {
       // The claim is the gate on execution, so unlike the audit-log writes it
       // must NOT be swallowed: enqueueing without a claim is exactly the
       // double-execution this fix removes. Fail the delivery; the sender retries.
+      // Hand back the replay identity first, or the retry we are inviting would
+      // be suppressed for the whole TTL by a run that never existed.
+      if (replayHandle) await this.replayGuard.release(replayHandle);
       this.logger.error(`Webhook dedup claim failed for trigger=${trigger.triggerId}: ${(err as Error).message}`, {
         triggerId: trigger.triggerId,
         org_id: trigger.organizationId,
@@ -698,6 +766,11 @@ export class WebhookIngressService {
     }
 
     if (!claim.won) {
+      // Reachable when the database window outlives the Redis one (an operator
+      // who raised WEBHOOK_DEDUP_WINDOW_MS past WEBHOOK_REPLAY_TTL_SECONDS) or
+      // after a Redis flush. The database is the arbiter, so drop the identity
+      // we just took rather than holding one for a delivery that never enqueued.
+      if (replayHandle) await this.replayGuard.release(replayHandle);
       return await this.duplicateDeliveryResult(trigger, bodyHash, claim.prior);
     }
 
@@ -735,6 +808,8 @@ export class WebhookIngressService {
         latencyMs: Date.now() - startedAt,
         errorMessage: `Enqueue failed: ${(err as Error).message}`,
       });
+      // Same reason as the claim release above, for the same retry.
+      if (replayHandle) await this.replayGuard.release(replayHandle);
       await this.events.sendMessage('webhook.rejected', {
         triggerId: trigger.triggerId,
         flowId: trigger.flowId,
@@ -769,6 +844,12 @@ export class WebhookIngressService {
         org_id: trigger.organizationId,
       });
     }
+
+    // Stamp the same run onto the replay identity, so a replay arriving after
+    // the database claim has aged out is still answered with THIS run rather
+    // than a bare conflict. Swallows its own failures for the same reason the
+    // claim stamp above does — the run exists either way.
+    if (replayHandle) await this.replayGuard.commit(replayHandle, runId, enqueuedRun.enqueuedAt);
 
     await this.events.sendMessage('webhook.accepted', {
       triggerId: trigger.triggerId,
@@ -870,9 +951,14 @@ export class WebhookIngressService {
    * `prior` being null means the claim was released or reclaimed between the
    * conflict and the read (a losing enqueue rolling back). Treated as
    * in-progress: 409, and the retry proceeds normally.
+   *
+   * The parameter is the structural `{flowRunId, receivedAt}` pair rather than
+   * `AcceptedClaimRow` because the replay guard (MED-3) reaches this path with a
+   * prior sourced from Redis, which has no `webhookDeliveryId` to offer and no
+   * reason to fabricate one. `AcceptedClaimRow` satisfies the narrower shape.
    */
-  private async duplicateDeliveryResult(trigger: Trigger, bodyHash: string, prior: AcceptedClaimRow | null): Promise<WebhookIngressResult> {
-    let claimRow = prior;
+  private async duplicateDeliveryResult(trigger: Trigger, bodyHash: string, prior: Pick<AcceptedClaimRow, 'flowRunId' | 'receivedAt'> | null): Promise<WebhookIngressResult> {
+    let claimRow: Pick<AcceptedClaimRow, 'flowRunId' | 'receivedAt'> | null = prior;
     for (let attempt = 0; attempt < DUPLICATE_INFLIGHT_POLL_ATTEMPTS && !claimRow?.flowRunId; attempt += 1) {
       await sleep(DUPLICATE_INFLIGHT_POLL_INTERVAL_MS);
       claimRow = await this.delivery.findAcceptedClaim(trigger.organizationId, trigger.triggerId, bodyHash);
