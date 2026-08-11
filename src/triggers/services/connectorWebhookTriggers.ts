@@ -189,6 +189,65 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     },
   ],
   [
+    'clickup.clickup_events_trigger',
+    {
+      // ClickUp's `X-Signature` is a bare hex HMAC-SHA256 of the raw body — no
+      // prefix, no timestamp — i.e. byte-identical to Linear's wire format, so
+      // it reuses HMAC_SHA256_HEX through this entry rather than a new class
+      // (developer.clickup.com "Webhook signature", verified 2026-08-10).
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_HEX,
+      signatureHeader: 'X-Signature',
+      // ClickUp signs no timestamp, so replay protection is structurally
+      // unavailable on this vendor; the ingress-level (triggerId, bodyHash)
+      // dedup is the mitigation, same as Shopify.
+      timestampHeader: null,
+      // `webhook.secret` is returned ONCE in the response body of
+      // `POST /api/v2/team/{team_id}/webhook`. The create call takes no secret
+      // parameter, so the caller cannot choose it. This is exactly the property
+      // that made ClickUp "skipped, not shipped" in batch T-B — the
+      // `PUT …/signing-secret` intake path (HIGH-1 remediation) is what
+      // unblocked it, and the note on HmacSha256HexStrategy foresaw this.
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+    },
+  ],
+  [
+    'hubspot.hubspot_events_trigger',
+    {
+      // `X-HubSpot-Signature-v3: <base64 hmacSha256("POST" + requestUri +
+      // rawBody + timestamp)>` with `X-HubSpot-Request-Timestamp` in
+      // MILLISECONDS — the only scheme here that signs the request URI, so it
+      // needs its own strategy (developers.hubspot.com "Validating requests",
+      // verified 2026-08-10).
+      signatureStrategy: SignatureStrategyENUM.HUBSPOT_V3,
+      signatureHeader: 'X-HubSpot-Signature-v3',
+      // Separate header, but it is inside the signed message, so it is
+      // authenticated and safe to gate on.
+      timestampHeader: 'X-HubSpot-Request-Timestamp',
+      // HubSpot documents "reject if older than 5 minutes" == the 300s platform
+      // default, so it is intentionally NOT restated here.
+      // Keyed by the APP's client secret, issued by HubSpot when the app is
+      // created. There is no per-subscription secret and no way to set one.
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+    },
+  ],
+  [
+    'intercom.intercom_events_trigger',
+    {
+      // Intercom's `X-Hub-Signature: sha1=<hex hmacSha1(rawBody)>` — SHA-1 is
+      // the only scheme Intercom documents, which is why HMAC_SHA1 exists;
+      // see HmacSha1Strategy for why verifying it beats not verifying at all
+      // (developers.intercom.com webhook models, verified 2026-08-10).
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA1,
+      signatureHeader: 'X-Hub-Signature',
+      // Intercom signs no timestamp; the envelope's `created_at` is body data,
+      // not an authenticated header, so it must not be gated on.
+      timestampHeader: null,
+      // Keyed by the app's `client_secret` from its Basic Info page. Intercom
+      // generates it; the subscriber cannot set it.
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+    },
+  ],
+  [
     'shopify.shopify_events_trigger',
     {
       // `X-Shopify-Hmac-Sha256: <base64 hmacSha256(rawBody)>` — BASE64, which
@@ -436,6 +495,36 @@ export function matchesEventTypeFilter(config: Record<string, unknown> | null | 
 
   // No filter authored at all → accept every verified delivery.
   return true;
+}
+
+/**
+ * Connector webhook triggers whose vendor delivers a top-level JSON **ARRAY**.
+ *
+ * The ingress rejects array bodies for everything else (W16): a flow graph
+ * expects a JSON object at the trigger vertex's `inputs.body`, and having every
+ * connector defend against non-object bodies is worse than rejecting them once.
+ * That rule is right for the 18 vendors that send an object, and wrong for the
+ * ones that batch — HubSpot POSTs `[{…}, {…}]` for app webhook subscriptions,
+ * so under the blanket rule every legitimate delivery would pass signature
+ * verification and then 400. A trigger that cannot fire is exactly the class
+ * HIGH-1 was raised for, so the exception is declared rather than the trigger
+ * shipped broken.
+ *
+ * DECLARED PER componentId, NOT INFERRED. Accepting an array whenever one shows
+ * up would relax the rule for every trigger at once, including the ones whose
+ * vendor never sends arrays. Membership here is a statement about a documented
+ * vendor payload shape, and it should be added only with that documentation in
+ * hand.
+ *
+ * The W16 DoS reasoning is unaffected: `cfg.maxBodyBytes` (1MB by default) is
+ * enforced BEFORE the body is parsed, so the array is bounded by the same cap
+ * that bounds an object — this widens the accepted SHAPE, never the size.
+ */
+export const ARRAY_BODY_WEBHOOK_TRIGGERS: ReadonlySet<string> = new Set(['hubspot.hubspot_events_trigger']);
+
+/** True when this trigger's vendor delivers a top-level JSON array. */
+export function allowsArrayBody(componentId: unknown): boolean {
+  return typeof componentId === 'string' && ARRAY_BODY_WEBHOOK_TRIGGERS.has(componentId);
 }
 
 /** Everything `TriggerSyncService` needs to provision one connector webhook trigger. */

@@ -30,9 +30,11 @@ import { WebhookReplayGuardService } from './services/webhookReplayGuard.service
 import { AdpSharedSecretStrategy } from './strategies/adpSharedSecret.strategy.js';
 import { ApiKeyStrategy } from './strategies/apiKey.strategy.js';
 import { CalendlySignatureStrategy } from './strategies/calendly.strategy.js';
+import { HmacSha1Strategy } from './strategies/hmacSha1.strategy.js';
 import { HmacSha256Strategy } from './strategies/hmacSha256.strategy.js';
 import { HmacSha256Base64Strategy } from './strategies/hmacSha256Base64.strategy.js';
 import { HmacSha256HexStrategy } from './strategies/hmacSha256Hex.strategy.js';
+import { HubSpotV3SignatureStrategy } from './strategies/hubspotV3.strategy.js';
 import { NoneStrategy } from './strategies/none.strategy.js';
 import { AirtableHmacSha256Strategy } from './strategies/airtableHmacSha256.strategy.js';
 import { MondayJwtStrategy } from './strategies/mondayJwt.strategy.js';
@@ -65,6 +67,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     HmacSha256Strategy,
     HmacSha256Base64Strategy,
     HmacSha256HexStrategy,
+    HmacSha1Strategy,
     AdpSharedSecretStrategy,
     NoneStrategy,
     AirtableHmacSha256Strategy,
@@ -77,6 +80,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     ShopifyHmacStrategy,
     CalendlySignatureStrategy,
     ZoomSignatureStrategy,
+    HubSpotV3SignatureStrategy,
     TriggerSignatureService,
     WebhookDeliveryService,
     // Cross-vendor inbound replay guard (MED-3). Chokepoint service, not a

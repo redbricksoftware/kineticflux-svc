@@ -59,6 +59,18 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   'airtable.airtable_webhook_trigger': TriggerKindENUM.WEBHOOK,
   'notion.notion_webhook_trigger': TriggerKindENUM.WEBHOOK,
   'gitlab.gitlab_webhook_trigger': TriggerKindENUM.WEBHOOK,
+
+  // ── Wave-2 trigger tail (hubspot / intercom / clickup) ───────────────────
+  // Added WITH the triggers rather than after them: the drift test only fires
+  // once svc's runner pin carries the manifests, and T6 exists because "add
+  // the catalog entry later" is the silent failure mode. All three verify a
+  // real vendor signature (HUBSPOT_V3, HMAC_SHA1, HMAC_SHA256_HEX) and are
+  // VENDOR_MINTED, i.e. the operator pastes the vendor's secret through
+  // `PUT …/triggers/:triggerId/signing-secret` — the same shipped, working
+  // shape stripe/shopify already have in this map, not a delivery gap.
+  'hubspot.hubspot_events_trigger': TriggerKindENUM.WEBHOOK,
+  'intercom.intercom_events_trigger': TriggerKindENUM.WEBHOOK,
+  'clickup.clickup_events_trigger': TriggerKindENUM.WEBHOOK,
 };
 
 // ── EXCLUDED FROM CATALOG (documented, tested — see trigger-catalog.spec.ts) ──

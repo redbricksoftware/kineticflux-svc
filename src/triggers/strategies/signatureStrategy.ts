@@ -17,15 +17,25 @@ export interface VerifyArgs {
   /** Signature header name. */
   signatureHeader: string;
   /**
-   * Expected `aud` claim, for the token-bearing strategies (today: only
-   * `MONDAY_JWT`). `aud` is the *only* thing binding a vendor-minted bearer
-   * token to ONE endpoint, so without it a token minted for any other endpoint
-   * of the same vendor app verifies here.
+   * The canonical public URL of THIS ingress endpoint, derived per-request.
    *
-   * ENFORCED-WHEN-CONFIGURED: a non-empty string makes the audience check
-   * mandatory; `undefined`/`null`/`''` skips it. The optionality is what lets a
-   * strategy be unit-tested without an ambient base URL — on the real ingress
-   * path it is ALWAYS populated.
+   * Consumed by every strategy whose scheme binds a delivery to one endpoint,
+   * which is two distinct shapes today:
+   *
+   *  - `MONDAY_JWT` reads it as the expected `aud` claim. `aud` is the *only*
+   *    thing binding a vendor-minted bearer token to ONE endpoint, so without
+   *    it a token minted for any other endpoint of the same vendor app
+   *    verifies here. ENFORCED-WHEN-CONFIGURED: a non-empty string makes the
+   *    audience check mandatory; `undefined`/`null`/`''` skips it.
+   *  - `HUBSPOT_V3` puts it INSIDE the signed message (HubSpot signs
+   *    `method + requestUri + body + timestamp`), and REFUSES to verify
+   *    without it — for a scheme whose whole point is the endpoint binding,
+   *    falling back to body-only signing would silently discard the property.
+   *
+   * The two differ on the empty case on purpose: skipping an optional extra
+   * check is safe, while dropping the URI out of an HMAC changes what is being
+   * verified. Both are unit-testable without an ambient base URL — on the real
+   * ingress path the value is ALWAYS populated.
    *
    * SEC-MONDAY-AUD — PLUMBED (2026-08-03). `WebhookIngressService.ingress`
    * passes `webhookIngressUrl(trigger.flowId, trigger.triggerId)`, i.e.

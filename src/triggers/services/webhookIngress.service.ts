@@ -9,7 +9,7 @@ import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { awaitsVendorSecret } from './connectorWebhookTriggers.js';
+import { allowsArrayBody, awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
@@ -589,7 +589,13 @@ export class WebhookIngressService {
     // Arrays and scalars are rejected here so connectors don't need to
     // defensively handle non-object bodies. This also prevents a DoS vector
     // where a deeply-nested array triggers O(n) spread in downstream handling.
-    if (typeof body !== 'object' || Array.isArray(body)) {
+    //
+    // EXCEPT for the vendors that batch: HubSpot's app webhooks POST a JSON
+    // array of events, so for the componentIds in `ARRAY_BODY_WEBHOOK_TRIGGERS`
+    // an array IS the documented delivery shape and must reach the trigger.
+    // Scalars stay rejected for those too, and the size cap above (which runs
+    // before the parse) still bounds the payload — see the set's docblock.
+    if (typeof body !== 'object' || (Array.isArray(body) && !allowsArrayBody(cfg.componentId))) {
       await this.recordReject({
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
