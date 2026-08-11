@@ -80,7 +80,7 @@ describe('SalesforceTokenService', () => {
       ['cloud metadata', 'https://169.254.169.254'],
       ['userinfo smuggling the host', 'https://acme.my.salesforce.com@evil.example.com'],
     ])('rejects %s', async (_label, url) => {
-      await expect(service.mintToken(url, CONSUMER_KEY, CONSUMER_SECRET)).rejects.toThrow(/salesforce\.com host/);
+      await expect(service.mintToken(url, CONSUMER_KEY, CONSUMER_SECRET)).rejects.toThrow(/myDomainUrl must/);
       expect(fetchPinnedMock).not.toHaveBeenCalled();
     });
 
@@ -88,8 +88,48 @@ describe('SalesforceTokenService', () => {
       ['My Domain', 'https://acme.my.salesforce.com'],
       ['sandbox My Domain', 'https://acme--uat.sandbox.my.salesforce.com'],
       ['login', 'https://login.salesforce.com'],
+      ['bare origin with a trailing slash', 'https://acme.my.salesforce.com/'],
     ])('accepts %s', (_label, url) => {
       expect(SalesforceTokenService.isValidMyDomainUrl(url)).toBe(true);
+    });
+  });
+
+  // SEV-LOW, pre-land review: the earlier string-level pattern admitted a
+  // trailing `(\/.*)?`, so `https://acme.my.salesforce.com/?x=` passed the host
+  // check and the tokenUrl concatenation produced
+  // `https://acme.my.salesforce.com/?x=/services/oauth2/token` — the
+  // client_secret POST aimed at `/` with the path smuggled into the query.
+  // In-allowlist host, so no cross-host leak, but silently mis-targeted.
+  describe('myDomainUrl must be a BARE ORIGIN — no path/query/fragment/userinfo/port', () => {
+    it.each([
+      ['query-string smuggle (the reported case)', 'https://acme.my.salesforce.com/?x='],
+      ['query string', 'https://acme.my.salesforce.com/?foo=bar'],
+      ['path', 'https://acme.my.salesforce.com/foo'],
+      ['deep path', 'https://acme.my.salesforce.com/services/oauth2/token'],
+      ['fragment', 'https://acme.my.salesforce.com/#f'],
+      ['userinfo on an in-allowlist host', 'https://user@acme.my.salesforce.com'],
+      ['userinfo with password', 'https://user:pass@acme.my.salesforce.com'],
+      ['explicit port', 'https://acme.my.salesforce.com:8443'],
+      ['unparseable', 'https://'],
+    ])('rejects %s before any egress', async (_label, url) => {
+      expect(SalesforceTokenService.isValidMyDomainUrl(url)).toBe(false);
+      await expect(service.mintToken(url, CONSUMER_KEY, CONSUMER_SECRET)).rejects.toThrow(/myDomainUrl/);
+      expect(fetchPinnedMock).not.toHaveBeenCalled();
+    });
+
+    // Negative control: proves the cases above are caught by the NEW bare-origin
+    // rules rather than incidentally by the host check — every one of them is on
+    // a legitimate salesforce.com host, so a host-only guard would pass them all.
+    it('negative control: every rejected case above is on an in-allowlist host', () => {
+      for (const url of ['https://acme.my.salesforce.com/?x=', 'https://acme.my.salesforce.com/foo', 'https://acme.my.salesforce.com/#f', 'https://user@acme.my.salesforce.com']) {
+        expect(new URL(url).hostname).toBe('acme.my.salesforce.com');
+      }
+    });
+
+    it('the token URL is built from the parsed origin, so no smuggled path can survive', async () => {
+      respondWith(200, { access_token: ACCESS_TOKEN, instance_url: INSTANCE_URL });
+      await service.mintToken('https://acme.my.salesforce.com/', CONSUMER_KEY, CONSUMER_SECRET);
+      expect(fetchPinnedMock.mock.calls[0][0]).toBe('https://acme.my.salesforce.com/services/oauth2/token');
     });
   });
 
@@ -145,9 +185,24 @@ describe('SalesforceTokenService', () => {
       await expect(service.mintToken(MY_DOMAIN_URL, CONSUMER_KEY, CONSUMER_SECRET)).rejects.toThrow(/missing instance_url/);
     });
 
-    it('rejects an instance_url outside salesforce.com — the vendor response is not trusted to set the runner base URL', async () => {
-      respondWith(200, { access_token: ACCESS_TOKEN, instance_url: 'https://evil.example.com' });
-      await expect(service.mintToken(MY_DOMAIN_URL, CONSUMER_KEY, CONSUMER_SECRET)).rejects.toThrow(/outside salesforce\.com/);
+    // The vendor response is not trusted to set the runner's base URL just
+    // because it arrived over TLS — it gets the SAME bare-origin gate as the
+    // operator-supplied myDomainUrl.
+    it.each([
+      ['a host outside salesforce.com', 'https://evil.example.com'],
+      ['a smuggled query string', 'https://acme.my.salesforce.com/?x='],
+      ['a path', 'https://acme.my.salesforce.com/services'],
+      ['userinfo', 'https://user@acme.my.salesforce.com'],
+      ['plain http', 'http://acme.my.salesforce.com'],
+    ])('rejects an instance_url carrying %s', async (_label, instanceUrl) => {
+      respondWith(200, { access_token: ACCESS_TOKEN, instance_url: instanceUrl });
+      await expect(service.mintToken(MY_DOMAIN_URL, CONSUMER_KEY, CONSUMER_SECRET)).rejects.toThrow(/instance_url that/);
+    });
+
+    it('normalises a returned instance_url to its bare origin', async () => {
+      respondWith(200, { access_token: ACCESS_TOKEN, instance_url: 'https://acme.my.salesforce.com/' });
+      const result = await service.mintToken(MY_DOMAIN_URL, CONSUMER_KEY, CONSUMER_SECRET);
+      expect(result.instanceUrl).toBe('https://acme.my.salesforce.com');
     });
 
     it('a non-JSON 200 body is treated as a missing access_token, not a crash', async () => {

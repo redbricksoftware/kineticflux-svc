@@ -51,17 +51,60 @@ export class SalesforceTokenService {
   private readonly logger = new Logger(SalesforceTokenService.name);
 
   /**
-   * HTTPS URLs whose host is a subdomain of `salesforce.com`. Byte-identical to
-   * the runner's `ALLOWED_MY_DOMAIN_URL_PATTERN` — the two guards must not
-   * drift, since they gate the same field on the same credential.
+   * Hostnames that are `salesforce.com` or a subdomain of it, matched on LABEL
+   * boundaries so `evilsalesforce.com` cannot pass. Applied to a PARSED
+   * `URL.hostname` (already lowercased, IDN already punycoded, userinfo already
+   * split off) rather than to the raw string — see `checkMyDomainUrl`.
    */
-  private static readonly ALLOWED_MY_DOMAIN_URL_PATTERN = /^https:\/\/([A-Za-z0-9-]+\.)*salesforce\.com(\/.*)?$/;
+  private static readonly ALLOWED_MY_DOMAIN_HOST_PATTERN = /^([a-z0-9-]+\.)*salesforce\.com$/;
 
   private static readonly MINT_TIMEOUT_MS = 30_000;
 
-  /** True when `myDomainUrl` is an HTTPS URL on a Salesforce host. */
+  /**
+   * Returns a rejection reason, or undefined when `rawUrl` is a bare HTTPS
+   * Salesforce ORIGIN safe to use as a token-endpoint base.
+   *
+   * "Bare origin" is the load-bearing part, and the reason this validates a
+   * PARSED URL rather than regex-matching the raw string. The earlier
+   * string-level pattern admitted a trailing `(\/.*)?`, so
+   * `https://acme.my.salesforce.com/?x=` passed and then concatenating
+   * `/services/oauth2/token` produced
+   * `https://acme.my.salesforce.com/?x=/services/oauth2/token` — a POST
+   * carrying `client_secret` aimed at `/` with the intended path smuggled into
+   * the query string. The host stayed in-allowlist so nothing leaked
+   * cross-origin, but the request was silently mis-targeted and failed
+   * opaquely. Rejecting any path/query/fragment/userinfo/port up front makes
+   * that unrepresentable, and `mintToken` then builds from `URL.origin` rather
+   * than by string surgery.
+   *
+   * Same rejection shape as the runner's CLASS-4 `assertDataPlaneHostFloor`
+   * (basePassthrough.ts). Deliberately re-implemented locally rather than
+   * imported: svc must not take a source dependency on the runner package.
+   */
+  private static checkMyDomainUrl(rawUrl: string): string | undefined {
+    let url: URL;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      return 'is not a valid URL';
+    }
+    if (url.protocol !== 'https:') return 'must use https://';
+    if (url.username !== '' || url.password !== '') return 'must not contain userinfo (user:pass@)';
+    if (!SalesforceTokenService.ALLOWED_MY_DOMAIN_HOST_PATTERN.test(url.hostname)) {
+      return 'must be on a salesforce.com host (e.g. https://acme.my.salesforce.com)';
+    }
+    if (url.port !== '') return 'must not specify a port';
+    // `new URL` normalises a bare origin to pathname '/', so '' and '/' are the
+    // only non-path values reachable here.
+    if (url.pathname !== '/' && url.pathname !== '') return 'must be a bare origin with no path';
+    if (url.search !== '') return 'must not contain a query string';
+    if (url.hash !== '') return 'must not contain a fragment';
+    return undefined;
+  }
+
+  /** True when `myDomainUrl` is a bare HTTPS origin on a Salesforce host. */
   static isValidMyDomainUrl(myDomainUrl: string): boolean {
-    return SalesforceTokenService.ALLOWED_MY_DOMAIN_URL_PATTERN.test(myDomainUrl);
+    return SalesforceTokenService.checkMyDomainUrl(myDomainUrl) === undefined;
   }
 
   /**
@@ -74,11 +117,14 @@ export class SalesforceTokenService {
    * @throws TransientMintError on network/5xx (retryable), Error otherwise
    */
   async mintToken(myDomainUrl: string, consumerKey: string, consumerSecret: string): Promise<{ accessToken: string; instanceUrl: string }> {
-    if (!SalesforceTokenService.isValidMyDomainUrl(myDomainUrl)) {
-      throw new Error('Salesforce myDomainUrl must be an https:// URL on a salesforce.com host (e.g. https://acme.my.salesforce.com).');
+    const reason = SalesforceTokenService.checkMyDomainUrl(myDomainUrl);
+    if (reason !== undefined) {
+      throw new Error(`Salesforce myDomainUrl ${reason}.`);
     }
 
-    const tokenUrl = `${myDomainUrl.replace(/\/+$/, '')}/services/oauth2/token`;
+    // Built from the PARSED origin, not by string concatenation: `checkMyDomainUrl`
+    // has already rejected everything that could survive into the join.
+    const tokenUrl = `${new URL(myDomainUrl).origin}/services/oauth2/token`;
 
     const bodyParams = new URLSearchParams({
       grant_type: 'client_credentials',
@@ -156,16 +202,22 @@ export class SalesforceTokenService {
     if (typeof body.instance_url !== 'string' || !body.instance_url) {
       throw new Error('Salesforce token response missing instance_url — cannot determine the tenant REST API base URL');
     }
-    if (!SalesforceTokenService.isValidMyDomainUrl(body.instance_url)) {
+    const instanceReason = SalesforceTokenService.checkMyDomainUrl(body.instance_url);
+    if (instanceReason !== undefined) {
       // The value is vendor-supplied, but it becomes the runner's base URL, so
-      // it gets the same host allowlist as the operator-supplied one rather
-      // than being trusted because it arrived over TLS.
-      throw new Error('Salesforce token response returned an instance_url outside salesforce.com');
+      // it gets the same bare-origin allowlist as the operator-supplied one
+      // rather than being trusted because it arrived over TLS. Salesforce
+      // returns a bare origin here in practice; anything else is drift worth
+      // failing on rather than normalising away.
+      throw new Error(`Salesforce token response returned an instance_url that ${instanceReason}`);
     }
 
     return {
       accessToken: body.access_token,
-      instanceUrl: body.instance_url.replace(/\/+$/, ''),
+      // Normalised through the parser for the same reason tokenUrl is: the
+      // runner joins a user-supplied path onto this, so it must be an origin
+      // with no trailing slash and nothing else to smuggle through.
+      instanceUrl: new URL(body.instance_url).origin,
     };
   }
 }
