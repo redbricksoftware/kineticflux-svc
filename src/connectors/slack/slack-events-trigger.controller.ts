@@ -128,9 +128,18 @@ type SlackClaimOutcome = 'CLAIMED' | 'DUPLICATE_ENQUEUED' | 'RETRY_LATER';
  *
  * Bounds the crash window: a process that dies between claiming and confirming
  * would otherwise strand the claim until the retention prune (2h) and lose the
- * message. Chosen ABOVE Slack's first retry delay (~1 min) so a merely-slow
- * enqueue is never taken over by the retry racing it — the takeover is for a
- * dead owner, not a busy one.
+ * message.
+ *
+ * Placed against Slack's actual retry schedule — three attempts, "nearly
+ * immediate", then +1 minute, then +5 minutes
+ * (https://docs.slack.dev/apis/events-api/). Two minutes sits BETWEEN the
+ * second and third: the first two retries of a merely-slow enqueue are asked to
+ * come back rather than allowed to take a live claim from under it, and the
+ * final retry can still recover a claim whose owner died.
+ *
+ * The 503s this produces cannot get an app's subscription auto-disabled: Slack
+ * disables only when failures exceed 95% of attempts in 60 minutes, and never
+ * below 1,000 events/hour.
  */
 const CLAIM_TAKEOVER_AFTER = '2 minutes';
 
