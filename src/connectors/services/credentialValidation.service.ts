@@ -454,9 +454,9 @@ export class CredentialValidationService {
     // Removal keys are dropped before this pass: they are asking for the field
     // to be gone, and every format decorator (@Matches, @IsPublicUrl, @Length)
     // would reject `''`/`null` as a malformed value.
-    const patchForDto = Object.fromEntries(Object.entries(patch).filter(([, value]) => !isCredsFieldRemoval(value)));
     const DtoClass = this.getCredsDTOClass(connector, authType);
     if (DtoClass) {
+      const patchForDto = Object.fromEntries(Object.entries(patch).filter(([, value]) => !isCredsFieldRemoval(value)));
       const instance = plainToInstance(DtoClass, patchForDto);
       const dtoErrors = await validate(instance, {
         whitelist: true,
