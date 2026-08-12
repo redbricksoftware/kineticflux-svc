@@ -241,7 +241,9 @@ export class GitHubWebhookTriggerController {
     // SECURITY (XC-webhooks-ingress-F2): reject an empty signing secret BEFORE
     // computing the HMAC.  HMAC with an empty key is publicly computable — any
     // caller can forge a valid signature.  The generic ingress enforces this at
-    // webhookIngress.service.ts:285-306; vendor controllers must match it.
+    // `webhookIngress.service.ts` (its `if (!secret)` branch); vendor
+    // controllers must match it. Named rather than line-numbered: the line
+    // numbers this comment used to carry had already drifted by ~200 lines.
     if (!signingSecret) {
       this.logger.error(`GitHub trigger ${triggerId} resolved an empty signing secret — rejecting as 401`);
       throw new UnauthorizedException({ error: 'unauthorized' });
