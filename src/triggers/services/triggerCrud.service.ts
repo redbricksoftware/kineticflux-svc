@@ -19,6 +19,7 @@ import {
 import { randomBytes } from 'node:crypto';
 import { DataSource, EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { omitUndefined } from '../../shared/omitUndefined.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
@@ -408,9 +409,15 @@ export class TriggerCrudService {
     }
     // ── end SCHEDULE branch ──────────────────────────────────────────────────
 
+    // `omitUndefined`, not a bare spread: `dto.config` is a
+    // `WebhookTriggerConfigDTO` INSTANCE built by the global ValidationPipe, and
+    // every declared property it carries is an own key — undefined for the ones
+    // the client omitted. Spreading it raw overwrites the platform defaults
+    // with undefined, so a create carrying a partial config stored a trigger
+    // with no `signatureStrategy` at all. See {@link omitUndefined}.
     const config: WebhookTriggerConfig = {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
-      ...(dto.config ?? {}),
+      ...omitUndefined(dto.config ?? {}),
     };
 
     // W3: extend the transaction over the optional name/enabled patch so the
@@ -516,19 +523,37 @@ export class TriggerCrudService {
     // edits flow through the graph re-save (TriggerSyncService reconcile), never
     // this webhook-config patch — so ignore dto.config for SCHEDULE rows.
     if (dto.config && row.kind !== TriggerKindENUM.SCHEDULE) {
+      // The PATCH's actually-supplied fields. `dto.config` is a
+      // `WebhookTriggerConfigDTO` instance from the global ValidationPipe, so
+      // EVERY declared property is an own key — undefined for the ones the
+      // client omitted — and spreading it raw over the stored blob wiped them
+      // all (`{...stored, ...dto}` reads like a merge, behaves like a replace).
+      // MED-4's reconcile healed the five signature keys on the next flow save
+      // and nothing healed the rest: `maxBodyBytes`, `captureBody`,
+      // `sessionKeyStrategy`, and — worst — the user's `eventTypes` filter,
+      // whose loss silently WIDENS the trigger to fire on every vendor event.
+      // See {@link omitUndefined} for the class-field mechanism.
+      //
+      // Stripped ONCE, before the guard, so the guard and the merge see the
+      // same object: the guard already treats `undefined` as "not supplied"
+      // (which is exactly why a partial PATCH sailed past it and still wiped),
+      // and an explicit `null` survives the strip and is still rejected as a
+      // client edit of a connector-managed field.
+      const patch = omitUndefined(dto.config) as Record<string, unknown>;
+
       // MED-2: the override table is the authority for a connector row's
       // verification config, not the client.
-      this.assertConnectorSignatureNotClientEdited(row, dto.config as unknown as Record<string, unknown>);
+      this.assertConnectorSignatureNotClientEdited(row, patch);
       row.config = {
         ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
         ...row.config,
-        ...dto.config,
+        ...patch,
       };
       // LOW-1: `@IsArray() @IsString({ each: true })` on the DTO gives no length
       // cap, and the flow-save path bypasses class-validator entirely. Apply the
       // SAME normalizer both write paths use so the two cannot disagree about
       // what lands in the jsonb the runner walks on every delivery.
-      if (dto.config.eventTypes !== undefined) {
+      if (patch[EVENT_TYPES_KEY] !== undefined) {
         row.config[EVENT_TYPES_KEY] = normalizeEventTypes(row.config[EVENT_TYPES_KEY]);
       }
     }

@@ -4,7 +4,7 @@ import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { FlowRun, PermissionENUM, SecretRef, Trigger, TriggerWithSecretDTO, WebhookDelivery, type FlowGraph } from '@kineticflux/shared-dto';
+import { FlowRun, PermissionENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerWithSecretDTO, WebhookDelivery, type FlowGraph } from '@kineticflux/shared-dto';
 import { signHmacSha256 } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import express from 'express';
@@ -420,17 +420,19 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       // client near it and the ingress keeps routing on it.
       expect(stored['componentId']).toBe('slack.slack_chat_trigger');
 
-      // NOT asserted here, deliberately: that `vendor` / `signatureStrategy`
-      // survive this PATCH. THEY DO NOT — and that is a PRE-EXISTING svc defect
-      // this test found, reported separately, NOT something this change caused.
-      // `plainToInstance(WebhookTriggerConfigDTO, {...})` materialises EVERY
-      // declared property as an own key (value `undefined`) under
-      // `useDefineForClassFields`, so `update()`'s
-      // `{...DEFAULT, ...row.config, ...dto.config}` spreads those undefineds over
-      // the stored blob and wipes every field the client did not send. It predates
-      // this change and reproduces with an `eventTypes`-only PATCH. Pinning the
-      // wipe here would encode a bug as the contract, so the assertion is omitted
-      // and the defect is escalated instead.
+      // The rest of the stored config SURVIVES a single-field PATCH. This
+      // assertion was deliberately omitted when this test was written, because
+      // it was then FALSE: `plainToInstance(WebhookTriggerConfigDTO, {...})`
+      // materialises every declared property as an own key valued `undefined`
+      // under `useDefineForClassFields`, and `update()` spread those undefineds
+      // straight over the stored blob, wiping every field the client did not
+      // send. Fixed by stripping the unsupplied keys at the merge (see
+      // `omitUndefined`), and this is the end-to-end proof through the REAL
+      // ValidationPipe rather than a hand-built DTO.
+      expect(stored['signatureStrategy']).toBe(SignatureStrategyENUM.HMAC_SHA256);
+      expect(stored['vendor']).toBe('slack');
+      expect(stored['secretProvenance']).toBe('VENDOR_MINTED');
+      expect(stored['replayWindowSeconds']).toBe(300);
     });
 
     it('400s a PATCH naming a strategy the ingress cannot evaluate', async () => {
