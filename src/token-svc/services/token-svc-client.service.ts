@@ -67,13 +67,31 @@ function creditHoldStatusOf(body: unknown): CreditHoldStatus | null {
 }
 
 export interface RecordUsageAdminResponse {
-  id: string;
+  /**
+   * The recorded usage event's id, or `null` when token-svc accepted the
+   * submission without minting an event.
+   *
+   * There is exactly one such case: `METERING_ENABLED === 'false'`, where
+   * `UsageService.record` short-circuits to `{ event: null, skipped: true }` and
+   * `AdminUsageController` serializes an EXPLICIT `id: null` alongside zeroed
+   * costs. It is not an error and not a 4xx — the submission was accepted and
+   * there is nothing left to send. (token-svc also puts a `skipped: true` on
+   * that body; svc does not declare it, because `id === null` is the same
+   * statement and a second spelling of it could only drift.)
+   *
+   * `null` therefore means "no usage event to reference", and every caller
+   * already treats it that way: `runEventsConsumer` leaves the vertex row's
+   * `usageEventId` null, both retry paths skip their backfill, and
+   * `replayRejection` resolves the record with a null id — the same outcome its
+   * connector twin documents for `{ skipped: true }`.
+   */
+  id: string | null;
   replayed: boolean;
   costCents: string;
   costUsd: string;
   /**
    * The fate of a `creditReservationId` named on the usage body, since token-svc
-   * `4b3e49f`. `null` means "no verdict" — see {@link asCreditHoldStatus} for
+   * `4b3e49f`. `null` means "no verdict" — see {@link creditHoldStatusOf} for
    * the three ways that happens.
    *
    * A settling caller should treat `expired` as: the charge landed and is billed

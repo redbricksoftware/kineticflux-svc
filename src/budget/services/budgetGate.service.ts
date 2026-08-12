@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import { TokenSvcClientService, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { TokenSvcClientService, type CreditHoldStatus, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import { platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
@@ -90,7 +90,19 @@ export interface CreditReservation {
  * never mistaken for a reclaimed hold.
  */
 export type CreditHeartbeatResult = 'extended' | 'expired' | 'noop' | 'unknown';
-export type CreditSettlement = 'consumed' | 'expired' | 'noop' | 'unknown';
+
+/**
+ * Every value {@link CreditConsumeResponse.status} can carry, plus this class's
+ * own `'unknown'`. Derived from `CreditHoldStatus` rather than re-spelled: the
+ * settlement verdicts are token-svc's to define, so a new one must arrive here
+ * as a compile obligation instead of silently falling outside a union that
+ * happened to list the same three strings.
+ *
+ * `extendCredits`' union is NOT derived the same way — it shares 'expired' and
+ * 'noop' by coincidence of English, not because it is the same set (it has
+ * `extended` and no `consumed`), and tying them together would be a false claim.
+ */
+export type CreditSettlement = CreditHoldStatus | 'unknown';
 
 @Injectable()
 export class BudgetGate {

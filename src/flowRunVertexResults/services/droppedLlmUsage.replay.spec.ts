@@ -2,17 +2,19 @@ import { BadRequestException, ConflictException, NotFoundException, Unprocessabl
 import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { RecordUsageAdminResponse, TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
 
-function makeSvc(record: Partial<DroppedLlmUsageRecord> | null, connectorResp: { id?: string; skipped?: boolean } = { id: 'connector-evt-replayed' }) {
+const LLM_REPLAY_OK: RecordUsageAdminResponse = { id: 'evt-replayed', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null };
+
+function makeSvc(record: Partial<DroppedLlmUsageRecord> | null, connectorResp: { id?: string; skipped?: boolean } = { id: 'connector-evt-replayed' }, llmResp: RecordUsageAdminResponse = LLM_REPLAY_OK) {
   const findOne = jest.fn().mockResolvedValue(record);
   const update = jest.fn().mockResolvedValue({ affected: 1 });
   const repo = { findOne, update } as unknown as Repository<DroppedLlmUsageRecord>;
   const emit = jest.fn();
   const events = { emit } as unknown as KFEventEmitterV2;
-  const recordUsageAdmin = jest.fn().mockResolvedValue({ id: 'evt-replayed', replayed: false, costCents: '5', costUsd: '$0.05' });
+  const recordUsageAdmin = jest.fn().mockResolvedValue(llmResp);
   const recordConnectorUsageAdmin = jest.fn().mockResolvedValue(connectorResp);
   const tokenSvc = { recordUsageAdmin, recordConnectorUsageAdmin } as unknown as TokenSvcClientService;
   // ctor: (repo, readRepo, readRuns, events, tokenSvc) — tokenSvc is the NEW 5th arg.
@@ -37,6 +39,24 @@ describe('DroppedLlmUsageService.replayRejection', () => {
     expect(update).toHaveBeenCalledWith({ id: 'drop-1' }, expect.objectContaining({ resolvedUsageEventId: 'evt-replayed', resolvedAt: expect.any(Date) as unknown }));
     expect(emit).toHaveBeenCalledWith('metering.record_replayed', expect.objectContaining({ id: 'drop-1', organizationId: 'org-1', usageEventId: 'evt-replayed' }));
     expect(result).toEqual({ resolved: true, usageEventId: 'evt-replayed' });
+  });
+
+  /**
+   * The LLM twin of the connector lane's "accepted but minted no event" case
+   * below. token-svc's metering-disabled short-circuit answers the LLM usage
+   * POST with an explicit `id: null`, so this lane can resolve a record with no
+   * event id exactly as the connector lane can — the submission was accepted and
+   * there is nothing left to replay.
+   *
+   * Only the connector arm hedged (`.id ?? null`) because only IT was typed
+   * honestly; `RecordUsageAdminResponse.id` claimed `string`, so nothing here
+   * ever had to consider the case.
+   */
+  it('resolves with a null usageEventId when token-svc accepted the LLM body but minted no event', async () => {
+    const { svc, update, emit } = makeSvc(REJECT, undefined, { id: null, replayed: false, costCents: '0', costUsd: '$0.00', creditHoldStatus: null });
+    await expect(svc.replayRejection('drop-1')).resolves.toEqual({ resolved: true, usageEventId: null });
+    expect(update).toHaveBeenCalledWith({ id: 'drop-1' }, expect.objectContaining({ resolvedUsageEventId: null, resolvedAt: expect.any(Date) as unknown }));
+    expect(emit).toHaveBeenCalledWith('metering.record_replayed', expect.objectContaining({ usageEventId: null }));
   });
 
   it('404s when the record does not exist', async () => {

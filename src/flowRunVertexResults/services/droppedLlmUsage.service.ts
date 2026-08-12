@@ -209,10 +209,11 @@ export class DroppedLlmUsageService {
    * list — a connector body has no `llm`/`model` and would fail the LLM contract
    * on every field it does not carry.
    *
-   * `usageEventId` is nullable because `recordConnectorUsageAdmin` may answer
-   * `{ skipped: true }` with no id (connector metering disabled for the org).
-   * That still resolves the record: the submission was accepted and there is
-   * nothing left to replay.
+   * `usageEventId` is nullable because EITHER lane may accept the submission
+   * without minting an event: the connector lane answers `{ skipped: true }`
+   * with no id, and the LLM lane answers an explicit `id: null` — both when
+   * metering is off. That still resolves the record: the submission was
+   * accepted and there is nothing left to replay.
    */
   async replayRejection(id: string): Promise<{ resolved: true; usageEventId: string | null }> {
     const record = await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.findOne({ where: { id } }));
@@ -242,6 +243,10 @@ export class DroppedLlmUsageService {
       );
     }
 
+    // Only the connector arm coalesces: its `id` is OPTIONAL (absent on
+    // `{ skipped: true }`), while the LLM arm's is already `string | null`
+    // because token-svc sends an explicit null there. Same outcome, different
+    // wire spelling — not an oversight in either arm.
     const usageEventId = isConnector ? ((await this.tokenSvc.recordConnectorUsageAdmin(body as never)).id ?? null) : (await this.tokenSvc.recordUsageAdmin(body as never)).id;
 
     await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.update({ id }, { resolvedAt: new Date(), resolvedUsageEventId: usageEventId }));

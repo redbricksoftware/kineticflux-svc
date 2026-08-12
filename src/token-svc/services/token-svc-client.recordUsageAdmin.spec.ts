@@ -2,7 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { BadGatewayException } from '@nestjs/common';
 import nock from 'nock';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
-import { TokenSvcClientService } from './token-svc-client.service.js';
+import { TokenSvcClientService, type RecordUsageAdminResponse } from './token-svc-client.service.js';
 
 describe('TokenSvcClientService.recordUsageAdmin', () => {
   const baseUrl = 'http://token-svc.test';
@@ -230,6 +230,54 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
         costUsd: '$0.10',
         creditHoldStatus: 'expired',
       });
+    });
+  });
+
+  /**
+   * The metering-disabled short-circuit. `UsageService.record` returns
+   * `{ event: null, skipped: true }` when `METERING_ENABLED === 'false'`, and
+   * `AdminUsageController` serializes that as an EXPLICIT `id: null` — not an
+   * absent key, and not a 4xx. It is the only response shape with no usage event
+   * behind it, so it is the only one where `id` is not an id.
+   *
+   * Every consumer already treats a falsy id as "nothing to reference"
+   * (`runEventsConsumer` leaves `usageEventId` null, both retry paths skip their
+   * backfill, `replayRejection` resolves the record with a null id). What was
+   * wrong was the DECLARED type: `id: string` promised something the wire does
+   * not, which is why the LLM replay arm never hedged where its connector twin
+   * did.
+   */
+  describe('metering-disabled response', () => {
+    // Compile-time half of the guard: the declared type must ADMIT the shape
+    // token-svc actually sends. This literal does not type-check against an
+    // `id: string`, so narrowing the field back is a typecheck failure rather
+    // than a runtime surprise months later.
+    const METERING_OFF_WIRE = { id: null, replayed: false, costCents: '0', costUsd: '$0.00', creditHoldStatus: null } satisfies RecordUsageAdminResponse;
+
+    it('passes an explicit id:null through rather than coercing it to a string', async () => {
+      // `skipped: true` rides along undeclared: `id === null` already carries the
+      // same information for every svc caller, and the connector twin declares
+      // `skipped` only because ITS id is absent rather than null.
+      const scope = nock(baseUrl)
+        .post('/v1/admin/usage')
+        .matchHeader('x-admin-key', adminKey)
+        .reply(201, { ...METERING_OFF_WIRE, skipped: true });
+
+      const result = await svc.recordUsageAdmin({
+        orgId: 'org-1',
+        name: 'flow-run:v',
+        occurredAt: '2026-05-21T00:00:00.000Z',
+        llm: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        inputTokens: '100',
+        outputTokens: '200',
+      });
+
+      expect(result.id).toBeNull();
+      expect(result.replayed).toBe(false);
+      expect(result.costCents).toBe('0');
+      expect(result.creditHoldStatus).toBeNull();
+      expect(scope.isDone()).toBe(true);
     });
   });
 });
