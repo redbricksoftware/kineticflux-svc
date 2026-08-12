@@ -107,6 +107,24 @@ export const KFMetrics = {
   assistUsagePostFailed: meter.createCounter('kf.assist.usage_post_failed_total', {
     description: 'Assist LLM usage posts to token-svc that failed — spend that happened but was not billed',
   }),
+  // A credit hold that token-svc found ALREADY EXPIRED when the usage POST that
+  // named it tried to settle it (TOK-BUG-012, surfaced to svc by token-svc
+  // `4b3e49f`). Unlike the counter above, nothing was lost from the ledger: the
+  // charge landed and the PLATFORM arm priced it from actual cost, not from the
+  // hold. What was lost is the CAP — the reaper handed this run's capacity back
+  // mid-work and it may already have been re-reserved, so the charge that just
+  // landed can put the org over its allotment.
+  //
+  // The local heartbeat catches the same condition when it can (and those cases
+  // never reach here: the holder drops the id instead of naming it), so a
+  // non-zero rate here is specifically the gap the heartbeat CANNOT see — a hold
+  // reaped between its last five-minute tick and the POST. Sustained non-zero
+  // means the heartbeat interval is too slack for token-svc's max-hold TTL, or
+  // token-svc was unreachable long enough for holds to lapse under it.
+  // `site` says which settle path observed it.
+  creditHoldExpiredAtSettle: meter.createCounter('kf.credit.hold_expired_at_settle_total', {
+    description: 'Credit holds token-svc reported as already expired when the usage POST settled them — the charge landed but may be over-cap',
+  }),
   // FLOWIO-TYPES-FU (f): a flow whose PUBLISHED interface was valid when it was
   // saved but no longer derives to a schema — a field `type` that fell out of
   // the I/O vocabulary, an ENUM with no values. Nothing re-validates rows at

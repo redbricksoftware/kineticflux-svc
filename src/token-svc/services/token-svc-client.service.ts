@@ -27,11 +27,63 @@ import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouti
 import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
 import type { ServedModelDTO } from '@kineticflux/shared-dto/tiers/servedModel.dto';
 
+/**
+ * What became of a credit hold that was named for settlement — the verdict
+ * token-svc's `CreditReservationService.consumeIn` reached.
+ *
+ * `expired` (TOK-BUG-012) is the load-bearing one: the reaper had ALREADY
+ * reclaimed the hold, so its capacity was handed back and may already belong to
+ * another reservation. `consumed` is the ordinary transition and `noop` covers
+ * an unknown, released or already-settled handle.
+ */
+export type CreditHoldStatus = 'consumed' | 'expired' | 'noop';
+
+const CREDIT_HOLD_STATUSES: readonly string[] = ['consumed', 'expired', 'noop'];
+
+/**
+ * Narrow token-svc's `creditHoldStatus` to the union svc declares, or to `null`
+ * for "no verdict".
+ *
+ * Three inputs land on null, and keeping them indistinguishable is deliberate —
+ * none of them is a verdict a caller can act on:
+ *  - `null`, which both token-svc usage surfaces send (`?? null`) when no hold
+ *    was named, on an idempotent replay, or when metering is off;
+ *  - ABSENT, which is what a token-svc older than `4b3e49f` sends, so an
+ *    out-of-order deploy degrades to exactly the behaviour svc had before this
+ *    field existed rather than to a fabricated verdict;
+ *  - an UNRECOGNIZED string. Like `blockedBy` on the reserve response, this set
+ *    is token-svc-owned and may grow; the declared type here is closed, so a
+ *    value svc does not know must not be smuggled through it.
+ *
+ * It takes the whole BODY rather than the field so that a null/undefined body
+ * lands on "no verdict" too, instead of throwing on the property read. The only
+ * caller that acts on this value is a metering write, and a metering write must
+ * degrade rather than fail: a throw here would be caught upstream and reported
+ * as a lost charge for a charge that actually landed.
+ */
+function creditHoldStatusOf(body: unknown): CreditHoldStatus | null {
+  const raw = (body as { creditHoldStatus?: unknown } | null | undefined)?.creditHoldStatus;
+  return typeof raw === 'string' && CREDIT_HOLD_STATUSES.includes(raw) ? (raw as CreditHoldStatus) : null;
+}
+
 export interface RecordUsageAdminResponse {
   id: string;
   replayed: boolean;
   costCents: string;
   costUsd: string;
+  /**
+   * The fate of a `creditReservationId` named on the usage body, since token-svc
+   * `4b3e49f`. `null` means "no verdict" — see {@link asCreditHoldStatus} for
+   * the three ways that happens.
+   *
+   * A settling caller should treat `expired` as: the charge landed and is billed
+   * correctly (the PLATFORM arm prices credits from the event's own cost, not
+   * from the hold), but the netting was lost and this org may now be over its
+   * cap, because the capacity it was holding went back to the pool mid-work.
+   * There is nothing to undo — the money is spent — so it is an operational
+   * signal, not an error.
+   */
+  creditHoldStatus: CreditHoldStatus | null;
 }
 
 /**
@@ -98,7 +150,7 @@ export interface CreditExtendResponse {
  */
 export interface CreditConsumeResponse {
   consumed: boolean;
-  status: 'consumed' | 'expired' | 'noop';
+  status: CreditHoldStatus;
 }
 
 /** Release has no `expired` arm — token-svc folds expired into `noop` here. */
@@ -196,9 +248,16 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * so nets the hold against the charge inside token-svc's own usage
    * transaction, instead of leaving both counted against the cap until a
    * separate release lands.
+   *
+   * The response reports what became of that hold in `creditHoldStatus`
+   * (token-svc `4b3e49f`), which is why naming it here is now strictly better
+   * than settling separately: one round-trip, no double-count window, AND the
+   * verdict. It is normalized rather than trusted — see
+   * {@link creditHoldStatusOf}.
    */
-  recordUsageAdmin(body: PostAdminUsageWithHoldsDTO): Promise<RecordUsageAdminResponse> {
-    return this.adminPost('/v1/admin/usage', body);
+  async recordUsageAdmin(body: PostAdminUsageWithHoldsDTO): Promise<RecordUsageAdminResponse> {
+    const raw = await this.adminPost<Omit<RecordUsageAdminResponse, 'creditHoldStatus'> & { creditHoldStatus?: unknown }>('/v1/admin/usage', body);
+    return { ...raw, creditHoldStatus: creditHoldStatusOf(raw) };
   }
 
   /**
@@ -271,12 +330,19 @@ export class TokenSvcClientService implements OnModuleDestroy {
   }
 
   /**
-   * WS-D/R4 — settle a hold as spent WITHOUT a usage POST. Prefer naming the
-   * hold via `creditReservationId` on the usage body when there is one: that
-   * nets the hold against the charge inside token-svc's own transaction, where
-   * this is a separate round-trip that briefly double-counts. Use this only for
-   * holders that have no usage POST, or when the caller needs the `expired`
-   * signal (the usage path discards it).
+   * WS-D/R4 — settle a hold as spent WITHOUT a usage POST.
+   *
+   * Use this ONLY for a holder that has no usage POST to name the hold on. When
+   * there IS one, name `creditReservationId` on that body instead: it nets the
+   * hold against the charge inside token-svc's own transaction, where this is a
+   * separate round-trip that briefly double-counts.
+   *
+   * It used to have a second reason to exist — "the caller needs the `expired`
+   * signal, which the usage path discards" — and that is no longer true. Since
+   * token-svc `4b3e49f` the usage response carries `creditHoldStatus`, so the
+   * verdict arrives on the POST the caller was already making. Nothing in svc
+   * settles this way today; if you are reaching for it to learn a hold's fate,
+   * read {@link RecordUsageAdminResponse.creditHoldStatus} instead.
    */
   consumeCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditConsumeResponse> {
     return this.adminPost<CreditConsumeResponse>(`/v1/admin/organizations/${orgId}/credit/consume`, { reservationId }, undefined, signal);

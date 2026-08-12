@@ -192,7 +192,8 @@ export class AssistUsageRecorder {
 
   async recordAssistUsage(input: AssistUsageInput): Promise<'posted' | 'failed'> {
     try {
-      await this.tokenSvc.recordUsageAdmin(buildAssistUsageBody(input));
+      const { creditHoldStatus } = await this.tokenSvc.recordUsageAdmin(buildAssistUsageBody(input));
+      if (creditHoldStatus === 'expired') this.reportExpiredHold(input);
       return 'posted';
     } catch (err) {
       KFMetrics.assistUsagePostFailed.add(1, { event: input.eventName, source: input.source });
@@ -204,5 +205,34 @@ export class AssistUsageRecorder {
       );
       return 'failed';
     }
+  }
+
+  /**
+   * token-svc found the hold this post named already reaped (TOK-BUG-012), a
+   * verdict it has reported on the usage response since `4b3e49f`. Before that,
+   * the only way to see it was a second `/credit/consume` round-trip that
+   * double-counted the hold against its own charge for the width of the request
+   * — so this is the workaround being retired, not merely a new log line.
+   *
+   * Deliberately NOT an error and NOT a `'failed'` return: the LLM call already
+   * happened, the event was recorded, and token-svc's PLATFORM arm priced the
+   * credits from the event's own cost rather than from the hold — so the org is
+   * billed correctly. What was lost is the netting, and what it tells us is that
+   * this org's capacity went back to the pool mid-turn and this charge may put
+   * it over cap. There is nothing to undo and nothing to retry; the next gate
+   * reads the true balance on its own. So: report it and move on.
+   *
+   * The caller's own liveness check (`liveCreditHoldId`) already drops a hold
+   * the heartbeat PROVED dead, so reaching here means the hold died in the gap
+   * the heartbeat cannot see — between its last tick and this POST.
+   */
+  private reportExpiredHold(input: AssistUsageInput): void {
+    KFMetrics.creditHoldExpiredAtSettle.add(1, { site: input.eventName });
+    this.log.warn(
+      `assist usage post settled against an EXPIRED credit hold org=${input.organizationId} event=${input.eventName} ` +
+        `creditReservationId=${input.creditReservationId ?? 'null'} idempotencyKey=${input.idempotencyKey} — token-svc's reaper had already ` +
+        `reclaimed it, so the capacity may be re-reserved and this charge may be over-cap. The spend IS billed (credits are priced from actual ` +
+        `cost, not from the hold); only the netting was lost, and the next reserve reads a correct balance.`,
+    );
   }
 }

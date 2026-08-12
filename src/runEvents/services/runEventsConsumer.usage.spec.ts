@@ -139,7 +139,10 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     // 3 USD/Mtok input × 100 tokens + 15 USD/Mtok output × 200 tokens
     // = 300 micros + 3000 micros = 3300 micros
     pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
-    const mockResp: RecordUsageAdminResponse = { id: 'evt-1', replayed: false, costCents: '5', costUsd: '$0.05' };
+    // `creditHoldStatus: null` throughout this file is the truthful value, not
+    // filler: flow-run LLM usage takes no credit hold, so it never names a
+    // `creditReservationId` and token-svc has no verdict to report.
+    const mockResp: RecordUsageAdminResponse = { id: 'evt-1', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null };
     tokenSvcClient.recordUsageAdmin.mockResolvedValue(mockResp);
 
     const event: RunEvent = {
@@ -235,7 +238,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
 
   it('on unknown model, costMicros=0 and usageEventId is still attempted', async () => {
     pricingCache.lookup.mockReturnValue(null); // no pricing entry
-    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-2', replayed: false, costCents: '0', costUsd: '$0' });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-2', replayed: false, costCents: '0', costUsd: '$0', creditHoldStatus: null });
 
     const event: RunEvent = {
       type: 'vertex-failed',
@@ -260,7 +263,9 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       if (model === 'gpt-4o') return { inputPerMtok: 2.5, outputPerMtok: 10.0 };
       return null;
     });
-    tokenSvcClient.recordUsageAdmin.mockResolvedValueOnce({ id: 'evt-embed', replayed: false, costCents: '0', costUsd: '$0' }).mockResolvedValueOnce({ id: 'evt-chat', replayed: false, costCents: '1', costUsd: '$0.01' });
+    tokenSvcClient.recordUsageAdmin
+      .mockResolvedValueOnce({ id: 'evt-embed', replayed: false, costCents: '0', costUsd: '$0', creditHoldStatus: null })
+      .mockResolvedValueOnce({ id: 'evt-chat', replayed: false, costCents: '1', costUsd: '$0.01', creditHoldStatus: null });
 
     const event: RunEvent = {
       type: 'vertex-built',
@@ -300,7 +305,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     // must be forwarded to token-svc identically to vertex-failed — otherwise
     // the tokens are billed to nobody.
     pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
-    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-handled', replayed: false, costCents: '5', costUsd: '$0.05' });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-handled', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null });
 
     const event: RunEvent = {
       type: 'vertex-failed-handled',
@@ -352,7 +357,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
   it('STT record forwards durationSec to token-svc and costs by audio-second locally', async () => {
     // whisper-1 local rate: 100 micros/sec (audioSecondMicros). 600s → 60000 micros.
     pricingCache.lookup.mockReturnValue({ inputPerMtok: 0, outputPerMtok: 0, audioSecondMicros: 100 });
-    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-stt', replayed: false, costCents: '6', costUsd: '$0.06' });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-stt', replayed: false, costCents: '6', costUsd: '$0.06', creditHoldStatus: null });
 
     const event: RunEvent = {
       type: 'vertex-built',
@@ -372,7 +377,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
   it('TTS record forwards characterCount to token-svc and costs by character locally', async () => {
     // tts-1 local rate: 15 micros/char (charMicros). 2000 chars → 30000 micros.
     pricingCache.lookup.mockReturnValue({ inputPerMtok: 0, outputPerMtok: 0, charMicros: 15 });
-    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-tts', replayed: false, costCents: '3', costUsd: '$0.03' });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-tts', replayed: false, costCents: '3', costUsd: '$0.03', creditHoldStatus: null });
 
     const event: RunEvent = {
       type: 'vertex-built',
@@ -393,7 +398,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
   // the runner's LlmUsageWireDTO onto the token-svc admin usage POST body.
   it('forwards providerSource/tierKey/tierVersion for a KF_TIER record served by a failover backup', async () => {
     pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
-    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-tier', replayed: false, costCents: '5', costUsd: '$0.05' });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-tier', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null });
 
     const event: RunEvent = {
       type: 'vertex-built',
@@ -419,7 +424,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
 
   it('defaults providerSource to BYO and omits tierKey/tierVersion when the wire record carries none', async () => {
     pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
-    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-byo', replayed: false, costCents: '5', costUsd: '$0.05' });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-byo', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null });
 
     const event: RunEvent = {
       type: 'vertex-built',

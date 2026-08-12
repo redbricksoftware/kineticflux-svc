@@ -410,8 +410,12 @@ export class BudgetGate {
    * PREFER naming the hold on the usage body (`creditReservationId`): token-svc
    * consumes it inside the same transaction that records the charge, so the hold
    * and the charge are never both counted against the allotment. This method is
-   * a separate round-trip and exists for two cases — holders with no usage POST,
-   * and callers that need the `expired` signal, which the usage path discards.
+   * a separate round-trip and now exists for ONE case — a holder with no usage
+   * POST to name the hold on. It had a second — "the caller needs the `expired`
+   * signal, which the usage path discards" — until token-svc `4b3e49f` put that
+   * verdict on the usage response as `creditHoldStatus`, which is where every
+   * settling path in svc reads it from today (`AssistUsageRecorder`,
+   * `DiagnosisJobService`). No caller in svc settles this way.
    *
    * `expired` means token-svc's reaper already handed the capacity back and it
    * may ALREADY belong to another reservation. Re-gate; do not bill against it.

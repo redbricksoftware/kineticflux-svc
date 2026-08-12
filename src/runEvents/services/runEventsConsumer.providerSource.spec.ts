@@ -55,7 +55,7 @@ function makeConsumer() {
   };
   const pricingCache = { lookup: jest.fn().mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 }) };
   const tokenSvc = {
-    recordUsageAdmin: jest.fn<Promise<RecordUsageAdminResponse>, [Record<string, unknown>]>().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '5', costUsd: '$0.05' }),
+    recordUsageAdmin: jest.fn<Promise<RecordUsageAdminResponse>, [Record<string, unknown>]>().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null }),
   };
   const stepTraceFlush = { resolveFlowId: jest.fn().mockResolvedValue(null), flushIfPresent: jest.fn().mockResolvedValue(undefined) };
   const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) };

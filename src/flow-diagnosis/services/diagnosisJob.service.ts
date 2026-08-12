@@ -321,7 +321,27 @@ export class DiagnosisJobService {
       },
     };
     try {
-      await this.tokenSvc.recordUsageAdmin(body);
+      const { creditHoldStatus } = await this.tokenSvc.recordUsageAdmin(body);
+      // The hold's fate, reported on the POST itself since token-svc `4b3e49f`.
+      // `liveCreditHoldId` above already dropped a hold the heartbeat PROVED
+      // dead, so an `expired` here is the case it structurally cannot see: the
+      // reaper took the hold between the last five-minute tick and this POST.
+      //
+      // NOT a failure and NOT a USAGE_POST_FAILED stamp — the post succeeded and
+      // the spend is billed (credits are priced from the event's own cost, not
+      // from the hold). The loss is the netting plus the cap guarantee: the
+      // capacity went back to the pool mid-diagnosis and may already be
+      // re-reserved, so this charge can sit over the allotment. Nothing to
+      // repair — the next reserve reads a correct balance — so it is reported,
+      // not raised.
+      if (creditHoldStatus === 'expired') {
+        KFMetrics.creditHoldExpiredAtSettle.add(1, { site: 'auto_diagnosis' });
+        this.log.warn(
+          `diagnosis ${diagnosisId}: usage post settled against an EXPIRED credit hold ${creditReservationId ?? 'null'} for org=${organizationId} — ` +
+            `token-svc's reaper had already reclaimed it, so the capacity may be re-reserved and this charge may be over-cap. The spend IS billed; ` +
+            `only the netting was lost. A recurring rate here means the heartbeat interval is too slack for token-svc's max-hold TTL.`,
+        );
+      }
     } catch (err) {
       this.log.warn(`diagnosis ${diagnosisId}: token-svc usage post failed (diagnosis stays COMPLETED, flagging USAGE_POST_FAILED): ${err instanceof Error ? err.message : String(err)}`);
       await this.diagWrite.update({ diagnosisId, organizationId }, { failReason: 'USAGE_POST_FAILED' });

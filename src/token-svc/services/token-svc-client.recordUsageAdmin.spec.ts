@@ -130,4 +130,106 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
     expect(result.replayed).toBe(true);
     expect(scope.isDone()).toBe(true);
   });
+
+  /**
+   * The credit-hold verdict, added by token-svc `4b3e49f` (its roulette
+   * 2026-08-12-usageservice-1-1). Until then the usage POST consumed the hold
+   * named on its body but reported nothing about what it found, so the only way
+   * to see TOK-BUG-012's `expired` was a SECOND `/credit/consume` round-trip
+   * that briefly double-counted the hold against the charge.
+   *
+   * Pinning the PARSE matters more than pinning the field: a verdict svc
+   * mis-reads is worse than one it never had. `expired` means the reaper freed
+   * this hold's capacity — it may already belong to another reservation, so the
+   * charge that just landed can be over-cap — while every other value is
+   * routine. Inventing either direction misreports the org's ledger.
+   */
+  describe('creditHoldStatus', () => {
+    function recordWithVerdict(reply: Record<string, unknown>) {
+      nock(baseUrl)
+        .post('/v1/admin/usage')
+        .matchHeader('x-admin-key', adminKey)
+        .reply(201, { id: 'evt-hold', replayed: false, costCents: '10', costUsd: '$0.10', ...reply });
+
+      return svc.recordUsageAdmin({
+        orgId: 'org-1',
+        name: 'assist_turn',
+        occurredAt: '2026-05-21T00:00:00.000Z',
+        llm: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        inputTokens: '100',
+        outputTokens: '200',
+        creditReservationId: '22222222-2222-4222-8222-222222222222',
+      });
+    }
+
+    it.each(['consumed', 'expired', 'noop'] as const)('parses the %s verdict off the usage response', async (status) => {
+      await expect(recordWithVerdict({ creditHoldStatus: status })).resolves.toMatchObject({ creditHoldStatus: status });
+    });
+
+    /**
+     * The compat arm, and the reason the client normalizes instead of trusting
+     * the wire: against a token-svc older than `4b3e49f` the key is simply not
+     * there. Absent must mean "no verdict" — identical to the behaviour svc had
+     * before this field existed — and must NEVER be read as a verdict, least of
+     * all as `expired`.
+     */
+    it('reports null when the field is ABSENT — a pre-4b3e49f token-svc degrades to "no verdict"', async () => {
+      await expect(recordWithVerdict({})).resolves.toMatchObject({ creditHoldStatus: null });
+    });
+
+    // Both HTTP surfaces serialize the service's `undefined` as `?? null`, which
+    // is what a caller sees when no hold was named, on an idempotent replay, or
+    // when metering is off.
+    it('reports null on an explicit null (no hold named, idempotent replay, or metering off)', async () => {
+      await expect(recordWithVerdict({ creditHoldStatus: null })).resolves.toMatchObject({ creditHoldStatus: null });
+    });
+
+    /**
+     * Negative control on the normalizer. `blockedBy` on the reserve response is
+     * already documented here as an OPEN string set that token-svc may grow, and
+     * this union is no different — but the declared type is a CLOSED three-value
+     * union, so an unrecognized status must not be smuggled through it. Null is
+     * the honest answer: it is by definition not a verdict svc knows how to act
+     * on. Without this case the two tests above pass on a client that simply
+     * assigns the raw field through.
+     */
+    it('reports null for an unrecognized status rather than leaking it into the declared union', async () => {
+      await expect(recordWithVerdict({ creditHoldStatus: 'reaped' })).resolves.toMatchObject({ creditHoldStatus: null });
+    });
+
+    /**
+     * A body that is not an object at all. The only thing acting on this value
+     * is a metering write, which must degrade rather than fail — a throw on the
+     * property read would be caught upstream and reported as a lost charge for
+     * a charge that actually landed. `recordUsageAdmin` used to discard the body
+     * entirely for that caller, so reading a field out of it must not introduce
+     * a way to break on garbage.
+     */
+    it('reports null without throwing when the body is not an object', async () => {
+      await expect(recordWithVerdict({})).resolves.toBeDefined();
+
+      nock(baseUrl).post('/v1/admin/usage').reply(201, 'null', { 'content-type': 'application/json' });
+      const result = await svc.recordUsageAdmin({
+        orgId: 'org-1',
+        name: 'assist_turn',
+        occurredAt: '2026-05-21T00:00:00.000Z',
+        llm: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        inputTokens: '100',
+        outputTokens: '200',
+      });
+      expect(result.creditHoldStatus).toBeNull();
+    });
+
+    it('leaves the rest of the response untouched while normalizing the verdict', async () => {
+      await expect(recordWithVerdict({ creditHoldStatus: 'expired' })).resolves.toEqual({
+        id: 'evt-hold',
+        replayed: false,
+        costCents: '10',
+        costUsd: '$0.10',
+        creditHoldStatus: 'expired',
+      });
+    });
+  });
 });

@@ -23,11 +23,14 @@ import { PostAdminUsageDTO } from '@kineticflux/shared-dto/token-svc/index';
  * FLUX-UX-1 C3 — token-svc no longer declares it, so sending it would now fail
  * `forbidNonWhitelisted` on the wire.)
  *
- * It is a no-op if the named hold is absent or no longer `held`, and token-svc
- * DISCARDS the consume result — **a usage POST can never tell svc that a hold
- * had already expired**. Callers that need that distinction must heartbeat
- * (`BudgetGate.extendCredits` / `CreditHoldHeartbeat`) or settle explicitly via
- * `BudgetGate.consumeCredits`.
+ * It is a no-op if the named hold is absent or no longer `held` — but the POST
+ * now REPORTS which of those it was, as `creditHoldStatus` on the response
+ * (token-svc `4b3e49f`; see `RecordUsageAdminResponse`). This comment used to
+ * say the opposite ("a usage POST can never tell svc that a hold had already
+ * expired") and sent callers who needed the distinction to a separate
+ * `BudgetGate.consumeCredits` round-trip; that workaround is retired. The
+ * heartbeat (`CreditHoldHeartbeat`) is still the right way to keep a hold ALIVE
+ * during the work — it just is not the only way to learn that one died.
  */
 export class PostAdminUsageWithHoldsDTO extends PostAdminUsageDTO {
   @ApiPropertyOptional({ type: String, format: 'uuid', description: 'Credit reservation to net this charge against, inside token-svc’s usage transaction.' })

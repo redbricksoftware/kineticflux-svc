@@ -1,4 +1,5 @@
 import { jest as jestEsm } from '@jest/globals';
+import { Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, ProviderSourceENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRunVertexResult.dto';
@@ -105,7 +106,12 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
   };
 
   const tokenSvc = {
-    recordUsageAdmin: jest.fn<Promise<{ id: string; replayed: boolean; costCents: string; costUsd: string }>, [unknown]>(() => Promise.resolve({ id: 'evt-1', replayed: false, costCents: '1', costUsd: '0.01' })),
+    recordUsageAdmin: jest.fn<Promise<{ id: string; replayed: boolean; costCents: string; costUsd: string; creditHoldStatus: 'consumed' | 'expired' | 'noop' | null }>, [unknown]>(() =>
+      Promise.resolve({ id: 'evt-1', replayed: false, costCents: '1', costUsd: '0.01', creditHoldStatus: 'consumed' as const }),
+    ),
+    // Never called by this service — asserted as such below. Present on the
+    // mock so that assertion is about a method that exists on the real client.
+    consumeCredits: jest.fn(),
   };
 
   const events = { emit: jest.fn() };
@@ -268,6 +274,81 @@ describe('DiagnosisJobService.run — happy path', () => {
       expect(body.providerSource).toBe(ProviderSourceENUM.PLATFORM);
     });
 
+    /**
+     * The heartbeat's `isAlive()` is a LOCAL belief, refreshed once every five
+     * minutes; token-svc's max-hold TTL can reap a hold in the gap between the
+     * last tick and this POST. In that window the id is named — correctly, on
+     * the evidence svc had — and only token-svc knows it was already gone.
+     *
+     * Since token-svc `4b3e49f` it says so, on the response to the POST svc was
+     * already making. That closes the half of the signal the local heartbeat
+     * structurally cannot see, and it is the reason a separate `/credit/consume`
+     * round-trip is no longer the only way to learn it.
+     */
+    it('WARNs when token-svc reports the named hold was already EXPIRED — the half the local heartbeat cannot see', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const { svc, tokenSvc, creditHoldHandle } = build();
+        creditHoldHandle.isAlive.mockReturnValue(true);
+        tokenSvc.recordUsageAdmin.mockResolvedValueOnce({ id: 'evt-1', replayed: false, costCents: '1', costUsd: '0.01', creditHoldStatus: 'expired' });
+
+        await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+
+        const lines = (warn.mock.calls as unknown as unknown[][]).map((c) => String(c[0]));
+        const line = lines.find((l) => l.includes('cred-1'));
+        expect(line).toBeDefined();
+        expect(line).toMatch(/expired/i);
+        expect(line).toContain(ORG);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    /**
+     * Negative control: the routine verdicts are silent. Without it the test
+     * above passes on a service that warns after every usage post, and the
+     * `expired` signal would be indistinguishable from normal operation.
+     */
+    it.each(['consumed', 'noop', null] as const)('says nothing when the verdict is %s', async (creditHoldStatus) => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const { svc, tokenSvc, creditHoldHandle } = build();
+        creditHoldHandle.isAlive.mockReturnValue(true);
+        tokenSvc.recordUsageAdmin.mockResolvedValueOnce({ id: 'evt-1', replayed: false, costCents: '1', costUsd: '0.01', creditHoldStatus });
+
+        await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    // The diagnosis is COMPLETED and the spend is billed regardless: an expired
+    // hold costs the netting, not the charge, so it must not be stamped as the
+    // USAGE_POST_FAILED advisory that a genuinely lost charge earns.
+    it('does not flag USAGE_POST_FAILED on an expired hold — the post succeeded', async () => {
+      const { svc, tokenSvc, diagWrite } = build();
+      tokenSvc.recordUsageAdmin.mockResolvedValueOnce({ id: 'evt-1', replayed: false, costCents: '1', costUsd: '0.01', creditHoldStatus: 'expired' });
+
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+
+      expect(diagWrite.update.mock.calls.some((c) => (c[1] as { failReason?: string })?.failReason === 'USAGE_POST_FAILED')).toBe(false);
+    });
+
+    /**
+     * The regression guard on the workaround this change retires: the verdict
+     * arrives on the usage POST, so settling a hold costs exactly ONE round-trip.
+     * Reintroducing `/credit/consume` here would double-count the hold against
+     * its own charge for the width of that second request.
+     */
+    it('settles the hold in ONE round-trip — no separate consumeCredits call', async () => {
+      const { svc, tokenSvc } = build();
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+
+      expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+      expect(tokenSvc.consumeCredits).not.toHaveBeenCalled();
+    });
   });
 
   it('emits diagnosis.completed mirroring the diagnosis.created payload shape', async () => {

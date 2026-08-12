@@ -177,3 +177,97 @@ describe('AssistUsageRecorder.recordAssistUsage', () => {
     }
   });
 });
+
+/**
+ * The credit-hold verdict now rides back on the usage response (token-svc
+ * `4b3e49f`), so the settle path finally learns what became of the hold it
+ * named — without the second `/credit/consume` round-trip that used to be the
+ * only way to see it.
+ *
+ * It is handled HERE rather than at the five Assist call sites for the reason
+ * this class exists: the wire shape and the failure posture live in one place.
+ *
+ * What `expired` can and cannot mean at this point is the whole design: the LLM
+ * call already happened and the charge already landed, so there is nothing to
+ * refuse and nothing to repair. token-svc's PLATFORM arm prices credits from
+ * the event's own cost, so the org IS billed correctly either way; what was lost
+ * is the netting, and what was gained is the knowledge that this org may now be
+ * over its cap because the reaper handed its capacity back mid-turn. That is an
+ * operational fact, so it gets a WARN and a counter, not an exception.
+ */
+describe('AssistUsageRecorder — the credit-hold verdict on the usage response', () => {
+  function recorderReturning(response: Record<string, unknown>) {
+    const recordUsageAdmin = jest.fn().mockResolvedValue(response);
+    return { recorder: new AssistUsageRecorder(fakeTokenSvc(recordUsageAdmin)), recordUsageAdmin };
+  }
+
+  it('WARNs with the org and the reservation id when token-svc reports the hold EXPIRED', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const { recorder } = recorderReturning({ id: 'evt-1', replayed: false, costCents: '10', costUsd: '$0.10', creditHoldStatus: 'expired' });
+      await recorder.recordAssistUsage(input({ creditReservationId: CREDIT_RES_ID }));
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = String((warn.mock.calls as unknown as unknown[][])[0][0]);
+      // The ids are what makes the line actionable — an operator has to be able
+      // to find WHICH org and WHICH hold. Case-insensitive on the condition
+      // itself so the assertion pins the meaning, not the prose.
+      for (const fragment of [ORG_ID, CREDIT_RES_ID, 'assist_turn']) {
+        expect(line).toContain(fragment);
+      }
+      expect(line).toMatch(/expired/i);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  /**
+   * Negative control. `consumed` is the ordinary settle and `noop` an
+   * already-settled handle; `null` covers a replay, a hold-less post and a
+   * pre-`4b3e49f` token-svc. Warning on any of them would make the signal
+   * worthless — an alert that fires on every Assist turn is not an alert — and
+   * without this case the test above passes on a recorder that warns
+   * unconditionally.
+   */
+  it.each([
+    ['consumed', { creditHoldStatus: 'consumed' }],
+    ['noop', { creditHoldStatus: 'noop' }],
+    ['an explicit null', { creditHoldStatus: null }],
+    ['an absent field (older token-svc)', {}],
+  ])('stays silent on %s', async (_label, verdict) => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const { recorder } = recorderReturning({ id: 'evt-1', replayed: false, costCents: '10', costUsd: '$0.10', ...verdict });
+      await recorder.recordAssistUsage(input({ creditReservationId: CREDIT_RES_ID }));
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // A dead hold is not a failed post: the event was recorded and the org was
+  // charged. Reporting 'failed' here would make callers stamp a lost-charge
+  // advisory over a charge that actually landed.
+  it("still answers 'posted' when the hold expired — the charge landed", async () => {
+    const { recorder } = recorderReturning({ id: 'evt-1', replayed: false, costCents: '10', costUsd: '$0.10', creditHoldStatus: 'expired' });
+    await expect(recorder.recordAssistUsage(input({ creditReservationId: CREDIT_RES_ID }))).resolves.toBe('posted');
+  });
+
+  /**
+   * The regression guard on the workaround this change retires: the verdict
+   * comes back on the POST svc was already making, so settling a hold must cost
+   * exactly ONE token-svc round-trip. Reintroducing the `/credit/consume` call
+   * would double-count the hold against its own charge for the width of the
+   * second request — which is precisely why it was only ever a workaround.
+   */
+  it('settles the hold in ONE round-trip — no separate consumeCredits call', async () => {
+    const recordUsageAdmin = jest.fn().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '10', costUsd: '$0.10', creditHoldStatus: 'expired' });
+    const consumeCredits = jest.fn();
+    const recorder = new AssistUsageRecorder({ recordUsageAdmin, consumeCredits } as unknown as TokenSvcClientService);
+
+    await recorder.recordAssistUsage(input({ creditReservationId: CREDIT_RES_ID }));
+
+    expect(recordUsageAdmin).toHaveBeenCalledTimes(1);
+    expect(consumeCredits).not.toHaveBeenCalled();
+  });
+});
