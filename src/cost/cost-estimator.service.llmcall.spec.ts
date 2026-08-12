@@ -137,4 +137,49 @@ describe('CostEstimatorService — llmCall', () => {
     expect(parseFloat(extEntry!.expectedUsd)).toBe(0);
     expect(result.warnings.some((w) => /no LlmComponent/.test(w))).toBe(true);
   });
+
+  it('names the component from its manifest in the warning, not a hardcoded "LlmExtract"', () => {
+    // The llmCall arm serves LlmRouter too; a router with no model wired must
+    // not be reported to the user as an LlmExtract.
+    const routerManifests: Record<string, ComponentManifestDTO> = {
+      'kineticflux.llm-router': manifest('kineticflux.llm-router', { kind: 'llmCall', modelFrom: { handleInput: 'llm' } }),
+    };
+    const routerSvc = new CostEstimatorService(makeCache(), routerManifests);
+    const flowData: FlowGraph = {
+      nodes: [{ id: 'router', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm-router' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const result = routerSvc.estimate({ flowData, sampleSizesByVertexId: {} });
+    expect(result.warnings.some((w) => w.startsWith('llm-router vertex router:'))).toBe(true);
+    expect(result.warnings.some((w) => /LlmExtract/.test(w))).toBe(false);
+  });
+
+  it('resolves the model handle named by contract.modelFrom.handleInput, not a hardcoded "llm"', () => {
+    // `modelFrom.handleInput` exists on both contract arms precisely so a
+    // component can name its own model-handle input; a component that calls it
+    // something other than 'llm' must still price.
+    const manifests: Record<string, ComponentManifestDTO> = {
+      'kineticflux.llm': llmManifest,
+      'kineticflux.summarizer': manifest(
+        'kineticflux.summarizer',
+        { kind: 'llmCall', modelFrom: { handleInput: 'model' }, promptInputs: ['data'], retryFactor: 1 },
+        { inputs: [{ kind: 'handle', name: 'model', displayName: 'Model', accepts: 'LlmClient' }] as unknown as InputDefinitionDTO[] },
+      ),
+    };
+    const customSvc = new CostEstimatorService(makeCache(), manifests);
+    const flowData: FlowGraph = {
+      nodes: [
+        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'gpt-4o-mini', maxTokens: 1024 } },
+        { id: 'sum', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.summarizer', data: 'some text to summarize' } },
+      ],
+      edges: [{ id: 'e1', source: 'llm', target: 'sum', sourceHandle: 'llm', targetHandle: 'model' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const result = customSvc.estimate({ flowData, sampleSizesByVertexId: {} });
+    const entry = result.perVertex.find((v) => v.vertexId === 'sum')!;
+    expect(entry.resolvedModelId).toBe('gpt-4o-mini');
+    expect(parseFloat(entry.expectedUsd)).toBeGreaterThan(0);
+    expect(result.warnings.some((w) => /no LlmComponent/.test(w))).toBe(false);
+  });
 });

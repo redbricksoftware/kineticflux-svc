@@ -115,6 +115,50 @@ describe('CostEstimatorController', () => {
     });
   });
 
+  describe('client-supplied numerics never reach the estimator as garbage', () => {
+    const ORG = '00000000-0000-0000-0000-000000000000';
+    const FLOW = '11111111-1111-1111-1111-111111111111';
+
+    beforeEach(() => {
+      flowRepo.findOne.mockResolvedValue({ flowId: FLOW, organizationId: ORG });
+      svc.propagate.mockReturnValue({ outputCharSize: new Map(), missingSampleVertexIds: [] });
+      svc.estimate.mockReturnValue({ perVertex: [], total: { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' }, warnings: [] });
+    });
+
+    async function post(body: unknown) {
+      return request(app.getHttpServer() as Server)
+        .post(`/organizations/${ORG}/flows/${FLOW}/cost-estimate`)
+        .send(body as object);
+    }
+
+    it('400s a non-numeric sample size and names the offending vertex', async () => {
+      const res = await post({ flowData: { nodes: [], edges: [] }, sampleSizesByVertexId: { v1: 'huge' } });
+      expect(res.status).toBe(400);
+      const messages = (res.body as { message: string[] }).message;
+      expect(messages.join(' ')).toContain('sampleSizesByVertexId["v1"] must be a finite number between 0 and 1000000000');
+      expect(svc.estimate).not.toHaveBeenCalled();
+    });
+
+    it('400s an Infinity smuggled in as a JSON numeric literal', async () => {
+      // JSON has no Infinity literal, but 1e999 parses to one — so this is a
+      // wire-reachable value, not a synthetic one.
+      const res = await post(JSON.parse('{"flowData":{"nodes":[],"edges":[]},"sampleSizesByVertexId":{},"iterationsByLoopVertexId":{"loop":1e999}}'));
+      expect(res.status).toBe(400);
+      expect(svc.estimate).not.toHaveBeenCalled();
+    });
+
+    it('400s a negative iteration override', async () => {
+      const res = await post({ flowData: { nodes: [], edges: [] }, sampleSizesByVertexId: {}, expectedIterationsByAgentVertexId: { agent: -4 } });
+      expect(res.status).toBe(400);
+    });
+
+    it('still accepts a large-but-plausible override — svc clamps and warns rather than 400ing', async () => {
+      const res = await post({ flowData: { nodes: [], edges: [] }, sampleSizesByVertexId: {}, iterationsByLoopVertexId: { loop: 250_000 } });
+      expect(res.status).toBe(201);
+      expect(svc.estimate).toHaveBeenCalled();
+    });
+  });
+
   describe('UUID validation — ParseUUIDPipe on @Param', () => {
     it('rejects non-UUID orgId on POST /cost-estimate with 400', async () => {
       const res = await request(app.getHttpServer() as Server)

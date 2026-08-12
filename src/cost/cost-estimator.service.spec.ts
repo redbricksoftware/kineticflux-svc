@@ -233,6 +233,168 @@ describe('CostEstimatorService', () => {
   });
 });
 
+/**
+ * Token accounting through `estimate()`. The other suites drive the Agent arm
+ * with literal strings, an empty `sampleSizesByVertexId` and no `tools` wiring,
+ * which leaves three branches of the shared prompt tokenizer unexercised end-to-end:
+ * the cacheable/fresh split, the tool-growth contribution, and the
+ * chars→tokens conversion for upstream-flowed inputs.
+ *
+ * Sizes are chosen so every expected number is hand-computable: cl100k_base
+ * (Claude + older GPT) is exactly 4.0 chars/token, o200k_base is 3.7.
+ */
+describe('CostEstimatorService — Agent token accounting', () => {
+  const AGENT = 'kineticflux.agent-c';
+  const llmManifest = manifest('kineticflux.llm', { kind: 'llmHandle', modelFrom: 'model' }, { outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }] });
+
+  function agentManifest(extra: Partial<Extract<ComponentCostContractDTO, { kind: 'agent' }>> = {}): ComponentManifestDTO {
+    return manifest(AGENT, {
+      kind: 'agent',
+      modelFrom: { handleInput: 'llm' },
+      promptInputs: ['input', 'systemPrompt'],
+      iterationsFrom: 'maxIterations',
+      expectedIterations: 3,
+      toolGrowthFactor: 0.5,
+      cacheableInputs: ['systemPrompt'],
+      providerCacheable: 'anthropic-explicit',
+      ...extra,
+    });
+  }
+
+  /** $0-cost data source emitting a fixed char payload. */
+  function sourceManifest(componentId: string, chars: number): ComponentManifestDTO {
+    return manifest(componentId, { kind: 'apiCall', pricePerCallMicros: '0', outputSize: { kind: 'fixed', chars } });
+  }
+
+  const sizeManifests: Record<string, ComponentManifestDTO> = {
+    'kineticflux.llm': llmManifest,
+    'core.src4000': sourceManifest('core.src4000', 4000),
+    'core.src800': sourceManifest('core.src800', 800),
+    'core.tool2000': manifest('core.tool2000', { kind: 'tool', outputSize: { kind: 'fixed', chars: 2000 } }),
+    'core.sampled': manifest('core.sampled', { kind: 'dbCall', outputSize: { kind: 'unknown' } }),
+  };
+
+  /** llm + agent, with `wires` fanning data sources into named agent inputs. */
+  function agentFlow(wires: Array<{ id: string; componentId: string; targetHandle: string }>, modelId = 'claude-haiku-4-5', maxTokens = 1000): FlowGraph {
+    return {
+      nodes: [
+        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: modelId, maxTokens } },
+        { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: AGENT, maxIterations: 3 } },
+        ...wires.map((w) => ({ id: w.id, position: { x: 0, y: 0 }, data: { componentId: w.componentId } })),
+      ],
+      edges: [{ id: 'llmEdge', source: 'llm', target: 'agent', sourceHandle: 'llm', targetHandle: 'llm' }, ...wires.map((w) => ({ id: `edge-${w.id}`, source: w.id, target: 'agent', sourceHandle: 'result', targetHandle: w.targetHandle }))],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+  }
+
+  it('splits cacheable vs fresh input tokens and prices the cache-creation/read rates', () => {
+    const svcC = new CostEstimatorService(makeCache(), { ...sizeManifests, [AGENT]: agentManifest() });
+    const r = svcC.estimate({
+      flowData: agentFlow([
+        { id: 'sys', componentId: 'core.src4000', targetHandle: 'systemPrompt' },
+        { id: 'usr', componentId: 'core.src800', targetHandle: 'input' },
+      ]),
+      sampleSizesByVertexId: {},
+    });
+    const agent = r.perVertex.find((v) => v.vertexId === 'agent')!;
+    // 4000 chars / 4.0 = 1000 cacheable; 800 / 4.0 = 200 fresh.
+    expect(agent.cacheableInputTokens).toBe('1000');
+    expect(agent.freshInputTokens).toBe('200');
+    expect(agent.inputTokens).toBe('1200');
+    // claude-haiku-4-5: in 1.0, out 5.0, cacheCreate 1.25, cacheRead 0.1 per Mtok;
+    // maxTokens 1000 → out cost 0.005/iteration; toolGrowthFactor 0.5 grows fresh.
+    //   i0: 1000×1.25/1e6 + 200×1.0/1e6      + 0.005 = 0.006450
+    //   i1: 1000×0.10/1e6 + 200×1.5×1.0/1e6  + 0.005 = 0.005400
+    //   i2: 1000×0.10/1e6 + 200×2.0×1.0/1e6  + 0.005 = 0.005500
+    expect(agent.lowUsd).toBe('0.006450');
+    expect(agent.expectedUsd).toBe('0.017350');
+    expect(parseFloat(agent.highUsd)).toBeCloseTo(0.01735 * 1.1, 9);
+  });
+
+  it('bills the whole prompt at the input rate when the contract declares no cache support', () => {
+    // Negative control for the split above: same graph, same tokens, no
+    // providerCacheable/cacheableInputs → every token bills at inputPerMtok.
+    //   i0: 1200×1.0/1e6 + 0.005 = 0.006200
+    //   i1: 1200×1.5/1e6 + 0.005 = 0.006800
+    //   i2: 1200×2.0/1e6 + 0.005 = 0.007400
+    const svcC = new CostEstimatorService(makeCache(), {
+      ...sizeManifests,
+      [AGENT]: agentManifest({ cacheableInputs: undefined, providerCacheable: undefined }),
+    });
+    const r = svcC.estimate({
+      flowData: agentFlow([
+        { id: 'sys', componentId: 'core.src4000', targetHandle: 'systemPrompt' },
+        { id: 'usr', componentId: 'core.src800', targetHandle: 'input' },
+      ]),
+      sampleSizesByVertexId: {},
+    });
+    const agent = r.perVertex.find((v) => v.vertexId === 'agent')!;
+    expect(agent.cacheableInputTokens).toBe('0');
+    expect(agent.freshInputTokens).toBe('1200');
+    expect(agent.expectedUsd).toBe('0.020400');
+  });
+
+  it('adds tool-emitting vertices at toolGrowthFactor, always on the fresh side', () => {
+    const svcC = new CostEstimatorService(makeCache(), { ...sizeManifests, [AGENT]: agentManifest() });
+    const r = svcC.estimate({
+      flowData: agentFlow([
+        { id: 'sys', componentId: 'core.src4000', targetHandle: 'systemPrompt' },
+        { id: 'usr', componentId: 'core.src800', targetHandle: 'input' },
+        { id: 'tool', componentId: 'core.tool2000', targetHandle: 'tools' },
+      ]),
+      sampleSizesByVertexId: {},
+    });
+    const agent = r.perVertex.find((v) => v.vertexId === 'agent')!;
+    // tool: 2000 chars / 4.0 = 500 tokens × 0.5 growth = 250, added to fresh.
+    expect(agent.freshInputTokens).toBe('450');
+    expect(agent.cacheableInputTokens).toBe('1000');
+    //   i0: 0.00125 + 450×1.0/1e6     + 0.005 = 0.006700
+    //   i1: 0.00010 + 450×1.5/1e6     + 0.005 = 0.005775
+    //   i2: 0.00010 + 450×2.0/1e6     + 0.005 = 0.006000
+    expect(agent.expectedUsd).toBe('0.018475');
+  });
+
+  it("converts upstream-flowed sample chars with the model's own chars/token ratio", () => {
+    const svcC = new CostEstimatorService(makeCache(), { ...sizeManifests, [AGENT]: agentManifest() });
+    const flowData = agentFlow([{ id: 'sampled', componentId: 'core.sampled', targetHandle: 'input' }]);
+    // cl100k_base (Claude): 4000 / 4.0 = 1000 tokens exactly.
+    const claude = svcC.estimate({ flowData, sampleSizesByVertexId: { sampled: 4000 } });
+    expect(claude.perVertex.find((v) => v.vertexId === 'agent')!.freshInputTokens).toBe('1000');
+
+    // o200k_base (gpt-4o family): 4000 / 3.7 = 1081.08… → 1081.
+    const gpt = svcC.estimate({
+      flowData: agentFlow([{ id: 'sampled', componentId: 'core.sampled', targetHandle: 'input' }], 'gpt-4o-mini'),
+      sampleSizesByVertexId: { sampled: 4000 },
+    });
+    expect(gpt.perVertex.find((v) => v.vertexId === 'agent')!.freshInputTokens).toBe('1081');
+  });
+
+  it("resolves the Agent's model handle from contract.modelFrom.handleInput", () => {
+    const svcC = new CostEstimatorService(makeCache(), {
+      ...sizeManifests,
+      [AGENT]: agentManifest({ modelFrom: { handleInput: 'brain' } }),
+    });
+    const flowData = agentFlow([]);
+    flowData.edges[0].targetHandle = 'brain';
+    const r = svcC.estimate({ flowData, sampleSizesByVertexId: {} });
+    const agent = r.perVertex.find((v) => v.vertexId === 'agent')!;
+    expect(agent.resolvedModelId).toBe('claude-haiku-4-5');
+    expect(r.warnings.some((w) => /no LlmComponent/.test(w))).toBe(false);
+  });
+
+  it('bounds the simulated iteration count so an absurd maxIterations cannot hang the estimator', () => {
+    const svcC = new CostEstimatorService(makeCache(), { ...sizeManifests, [AGENT]: agentManifest() });
+    const flowData = agentFlow([{ id: 'usr', componentId: 'core.src800', targetHandle: 'input' }]);
+    (flowData.nodes.find((n) => n.id === 'agent')!.data as Record<string, unknown>).maxIterations = 1_000_000_000;
+    const started = Date.now();
+    const r = svcC.estimate({ flowData, sampleSizesByVertexId: {} });
+    expect(Date.now() - started).toBeLessThan(2000);
+    const agent = r.perVertex.find((v) => v.vertexId === 'agent')!;
+    expect(agent.highUsd).toMatch(/^\d+(\.\d+)?$/);
+    expect(r.warnings.some((w) => w.includes('agent') && w.includes('iteration'))).toBe(true);
+  });
+});
+
 describe('CostEstimatorService — Loop body multiplication', () => {
   // Manifests for loop tests
   const apiCallManifest = manifest('core.apiCall', {
@@ -256,16 +418,25 @@ describe('CostEstimatorService — Loop body multiplication', () => {
     });
   }
 
-  /** A flow: [loop] → [apiCall] (body) → [loopEnd (not in manifests, just an id)] */
+  /**
+   * A flow: [loop] --item--> [apiCall] (body) --> [loopEnd].
+   *
+   * Mirrors what the canvas actually persists: the body hangs off the Loop's
+   * `item` handle and terminates at the paired LoopEnd. Body membership is
+   * `forward(item) ∩ backward(loopEnd)` — the same rule the engine applies in
+   * `Graph.subGraphFrom` — so a fixture without the `item` handle or without a
+   * path into LoopEnd describes a graph that could not run.
+   */
   function loopFlow(loopEndId = 'loopEnd'): FlowGraph {
     return {
       nodes: [
         { id: 'loop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', loopEndId } },
         { id: 'body', position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } },
+        { id: loopEndId, position: { x: 0, y: 0 }, data: { componentId: 'core.loop-end' } },
       ],
       edges: [
-        { id: 'e1', source: 'loop', target: 'body' },
-        // loopEnd is a node id referenced but not in nodes — that's fine for BFS termination
+        { id: 'e1', source: 'loop', target: 'body', sourceHandle: 'item' },
+        { id: 'e2', source: 'body', target: loopEndId, sourceHandle: 'result', targetHandle: 'bodyResult' },
       ],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
@@ -317,33 +488,88 @@ describe('CostEstimatorService — Loop body multiplication', () => {
     expect(loopRow?.loopIterationsUsed).toBe(10);
   });
 
+  /**
+   * `depth` nested Loops around one apiCall body:
+   *   loop0 --item--> loop1 --item--> … --> body --> end_{n-1} --> … --> end0
+   * Each loopN pairs with endN, so the body sits inside every loop and its
+   * multiplier is the product of all of their iteration counts.
+   */
+  function nestedLoopFlow(depth: number, bodyComponentId = 'core.apiCall'): FlowGraph {
+    const nodes: FlowGraph['nodes'] = [];
+    const edges: FlowGraph['edges'] = [];
+    for (let i = 0; i < depth; i++) {
+      nodes.push({ id: `loop${i}`, position: { x: 0, y: 0 }, data: { componentId: 'core.loop', loopEndId: `end${i}` } });
+      nodes.push({ id: `end${i}`, position: { x: 0, y: 0 }, data: { componentId: 'core.loop-end' } });
+      const next = i === depth - 1 ? 'body' : `loop${i + 1}`;
+      edges.push({ id: `in${i}`, source: `loop${i}`, target: next, sourceHandle: 'item' });
+      const back = i === depth - 1 ? 'body' : `end${i + 1}`;
+      edges.push({ id: `out${i}`, source: back, target: `end${i}`, sourceHandle: 'result', targetHandle: 'bodyResult' });
+    }
+    nodes.push({ id: 'body', position: { x: 0, y: 0 }, data: { componentId: bodyComponentId } });
+    return { nodes, edges, viewport: { x: 0, y: 0, zoom: 1 } };
+  }
+
   it('compounds nested loop iterations (outer 5, inner 3 → body × 15)', () => {
     const svcL = new CostEstimatorService(makeCache(), {
       'core.loop': loopManifest,
       'core.apiCall': apiCallManifest,
     });
-    // outer loop → inner loop → body → (inner loopEnd) → (outer loopEnd)
-    const flowData: FlowGraph = {
-      nodes: [
-        { id: 'outerLoop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', loopEndId: 'outerEnd' } },
-        { id: 'innerLoop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', loopEndId: 'innerEnd' } },
-        { id: 'body', position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } },
-      ],
-      edges: [
-        { id: 'e1', source: 'outerLoop', target: 'innerLoop' },
-        { id: 'e2', source: 'innerLoop', target: 'body' },
-        { id: 'e3', source: 'body', target: 'innerEnd' },
-      ],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
     const r = svcL.estimate({
-      flowData,
+      flowData: nestedLoopFlow(2),
       sampleSizesByVertexId: {},
-      sampleArrayLengthsByLoopVertexId: { outerLoop: 5, innerLoop: 3 },
+      sampleArrayLengthsByLoopVertexId: { loop0: 5, loop1: 3 },
     });
     const bodyRow = r.perVertex.find((v) => v.vertexId === 'body');
     // outer 5 × inner 3 = 15; $0.001 × 15 = $0.015
     expect(parseFloat(bodyRow!.expectedUsd)).toBeCloseTo(0.015, 5);
+  });
+
+  it("does NOT multiply a vertex wired from the Loop's `done` handle (post-loop, runs once)", () => {
+    const svcL = makeLoopSvc();
+    const flowData = loopFlow();
+    flowData.nodes.push({ id: 'summary', position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } });
+    // `done` fires once, after every iteration — its consumers are post-loop.
+    flowData.edges.push({ id: 'e3', source: 'loop', target: 'summary', sourceHandle: 'done', targetHandle: 'input' });
+
+    const r = svcL.estimate({
+      flowData,
+      sampleSizesByVertexId: {},
+      sampleArrayLengthsByLoopVertexId: { loop: 100 },
+    });
+    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'body')!.expectedUsd)).toBeCloseTo(0.1, 6);
+    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'summary')!.expectedUsd)).toBeCloseTo(0.001, 6);
+  });
+
+  it('does NOT multiply a post-loop vertex that a BODY vertex feeds past LoopEnd', () => {
+    const svcL = makeLoopSvc();
+    const flowData = loopFlow();
+    flowData.nodes.push({ id: 'after', position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } });
+    // `after` is forward-reachable from the body but has no path INTO LoopEnd,
+    // so the engine leaves it in the parent graph: it runs once, not per item.
+    flowData.edges.push({ id: 'e3', source: 'body', target: 'after', sourceHandle: 'result', targetHandle: 'input' });
+
+    const r = svcL.estimate({
+      flowData,
+      sampleSizesByVertexId: {},
+      sampleArrayLengthsByLoopVertexId: { loop: 100 },
+    });
+    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'body')!.expectedUsd)).toBeCloseTo(0.1, 6);
+    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'after')!.expectedUsd)).toBeCloseTo(0.001, 6);
+  });
+
+  it('warns and multiplies nothing when no body is wired from the `item` handle', () => {
+    const svcL = makeLoopSvc();
+    const flowData: FlowGraph = {
+      nodes: [
+        { id: 'loop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', loopEndId: 'loopEnd' } },
+        { id: 'summary', position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } },
+      ],
+      edges: [{ id: 'e1', source: 'loop', target: 'summary', sourceHandle: 'done', targetHandle: 'input' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const r = svcL.estimate({ flowData, sampleSizesByVertexId: {}, sampleArrayLengthsByLoopVertexId: { loop: 100 } });
+    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'summary')!.expectedUsd)).toBeCloseTo(0.001, 6);
+    expect(r.warnings.some((w) => w.includes('loop') && w.includes('item'))).toBe(true);
   });
 
   it('emits Loop reporting row with loopIterationsUsed and loopIterationsSource', () => {
@@ -372,32 +598,127 @@ describe('CostEstimatorService — Loop body multiplication', () => {
   });
 
   it('emits overflow warning when Loop multiplication brings a vertex cost >= $100K', () => {
-    // apiCall at $1 per call × 200,000 iterations (clamped to 100K) = $100K exactly → warning.
-    const expensiveApiCallManifest = manifest('core.expensiveApiCall', {
-      kind: 'apiCall',
-      pricePerCallMicros: '1000000', // $1.00
-      outputSize: { kind: 'fixed', chars: 100 },
-    });
     const svcOverflow = new CostEstimatorService(makeCache(), {
       'core.loop': loopManifest,
-      'core.expensiveApiCall': expensiveApiCallManifest,
+      // $1.00 per call
+      'core.apiCall': manifest('core.apiCall', { kind: 'apiCall', pricePerCallMicros: '1000000', outputSize: { kind: 'fixed', chars: 100 } }),
     });
-    const flowData: FlowGraph = {
-      nodes: [
-        { id: 'loop', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', loopEndId: 'loopEnd' } },
-        { id: 'body', position: { x: 0, y: 0 }, data: { componentId: 'core.expensiveApiCall' } },
-      ],
-      edges: [{ id: 'e1', source: 'loop', target: 'body' }],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
     // 100,000 iterations × $1.00 per call = $100,000 — exactly at the warning threshold.
     const r = svcOverflow.estimate({
-      flowData,
+      flowData: loopFlow(),
       sampleSizesByVertexId: {},
       sampleArrayLengthsByLoopVertexId: { loop: 100_000 },
     });
     const bodyRow = r.perVertex.find((v) => v.vertexId === 'body');
     expect(parseFloat(bodyRow!.expectedUsd)).toBeCloseTo(100_000, 0);
     expect(r.warnings.some((w) => w.includes('body') && w.includes('$100,000') && w.includes('Loop iteration multiplication'))).toBe(true);
+  });
+
+  // The response DTO pins every money field to /^\d+(\.\d+)?$/ and numeric(12,6),
+  // so no input — however absurd — may produce a string outside that contract.
+  const MONEY = /^\d+(\.\d+)?$/;
+  const CEILING = '999999.999999';
+
+  it('clamps a vertex cost that breaches numeric(12,6) after Loop multiplication, and says so', () => {
+    const svcOverflow = new CostEstimatorService(makeCache(), {
+      'core.loop': loopManifest,
+      // $100 per call × 100,000 iterations = $10,000,000 — well past the ceiling.
+      'core.apiCall': manifest('core.apiCall', { kind: 'apiCall', pricePerCallMicros: '100000000', outputSize: { kind: 'fixed', chars: 100 } }),
+    });
+    const r = svcOverflow.estimate({
+      flowData: loopFlow(),
+      sampleSizesByVertexId: {},
+      sampleArrayLengthsByLoopVertexId: { loop: 100_000 },
+    });
+    const bodyRow = r.perVertex.find((v) => v.vertexId === 'body')!;
+    expect(bodyRow.expectedUsd).toBe(CEILING);
+    expect(bodyRow.lowUsd).toMatch(MONEY);
+    expect(bodyRow.highUsd).toBe(CEILING);
+    expect(r.total.expectedUsd).toMatch(MONEY);
+    // The clamped number is a lie about magnitude on its own — the warning must
+    // carry the real one.
+    expect(r.warnings.some((w) => w.includes('body') && w.includes('10000000') && w.includes('999999.999999'))).toBe(true);
+  });
+
+  it('never emits exponential notation, even when nesting drives the product past 1e21', () => {
+    const svcOverflow = new CostEstimatorService(makeCache(), {
+      'core.loop': loopManifest,
+      'core.apiCall': manifest('core.apiCall', { kind: 'apiCall', pricePerCallMicros: '100000000', outputSize: { kind: 'fixed', chars: 100 } }),
+    });
+    // 4 nested loops × 100K each = 1e20 iterations; × $100/call = $1e22, which
+    // toFixed(6) would render as "1e+22" — a DTO-contract violation.
+    const r = svcOverflow.estimate({
+      flowData: nestedLoopFlow(4),
+      sampleSizesByVertexId: {},
+      sampleArrayLengthsByLoopVertexId: { loop0: 100_000, loop1: 100_000, loop2: 100_000, loop3: 100_000 },
+    });
+    for (const v of r.perVertex) {
+      expect(v.lowUsd).toMatch(MONEY);
+      expect(v.expectedUsd).toMatch(MONEY);
+      expect(v.highUsd).toMatch(MONEY);
+    }
+    expect(r.total.lowUsd).toMatch(MONEY);
+    expect(r.total.expectedUsd).toMatch(MONEY);
+    expect(r.total.highUsd).toMatch(MONEY);
+    expect(r.perVertex.find((v) => v.vertexId === 'body')!.expectedUsd).toBe(CEILING);
+  });
+
+  it('clamps the TOTAL when several clamped vertices sum past the ceiling', () => {
+    const svcOverflow = new CostEstimatorService(makeCache(), {
+      'core.loop': loopManifest,
+      'core.apiCall': manifest('core.apiCall', { kind: 'apiCall', pricePerCallMicros: '100000000', outputSize: { kind: 'fixed', chars: 100 } }),
+    });
+    const flowData = loopFlow();
+    flowData.nodes.push({ id: 'body2', position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } });
+    flowData.edges.push({ id: 'e3', source: 'loop', target: 'body2', sourceHandle: 'item', targetHandle: 'input' });
+    flowData.edges.push({ id: 'e4', source: 'body2', target: 'loopEnd', sourceHandle: 'result', targetHandle: 'bodyResult' });
+
+    const r = svcOverflow.estimate({
+      flowData,
+      sampleSizesByVertexId: {},
+      sampleArrayLengthsByLoopVertexId: { loop: 100_000 },
+    });
+    expect(r.total.expectedUsd).toBe(CEILING);
+    expect(r.total.highUsd).toBe(CEILING);
+    expect(r.warnings.some((w) => w.toLowerCase().includes('total'))).toBe(true);
+  });
+
+  it('ignores a non-finite sampled iteration count instead of multiplying by NaN', () => {
+    const svcL = makeLoopSvc();
+    const r = svcL.estimate({
+      flowData: loopFlow(),
+      sampleSizesByVertexId: {},
+      sampleArrayLengthsByLoopVertexId: { loop: Number.NaN },
+    });
+    const bodyRow = r.perVertex.find((v) => v.vertexId === 'body')!;
+    expect(bodyRow.expectedUsd).toMatch(MONEY);
+    // Falls through to the contract default (5), exactly as if no sample existed.
+    expect(parseFloat(bodyRow.expectedUsd)).toBeCloseTo(0.005, 6);
+    expect(r.perVertex.find((v) => v.vertexId === 'loop')!.loopIterationsSource).toBe('default');
+  });
+
+  it('ignores a non-finite iteration override instead of multiplying by NaN', () => {
+    const svcL = makeLoopSvc();
+    const r = svcL.estimate({
+      flowData: loopFlow(),
+      sampleSizesByVertexId: {},
+      iterationsByLoopVertexId: { loop: Number.POSITIVE_INFINITY },
+      sampleArrayLengthsByLoopVertexId: { loop: 4 },
+    });
+    const bodyRow = r.perVertex.find((v) => v.vertexId === 'body')!;
+    expect(bodyRow.expectedUsd).toMatch(MONEY);
+    // Falls back to the sample (4), not to Infinity.
+    expect(parseFloat(bodyRow.expectedUsd)).toBeCloseTo(0.004, 6);
+  });
+
+  it('warns when an over-ceiling iteration override is clamped, instead of clamping silently', () => {
+    const svcL = makeLoopSvc();
+    const r = svcL.estimate({
+      flowData: loopFlow(),
+      sampleSizesByVertexId: {},
+      iterationsByLoopVertexId: { loop: 250_000 },
+    });
+    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'body')!.expectedUsd)).toBeCloseTo(100, 6);
+    expect(r.warnings.some((w) => w.includes('250000') && w.includes('100K'))).toBe(true);
   });
 });

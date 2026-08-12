@@ -89,6 +89,36 @@ describe('estimateAgentCost', () => {
     expect(r.highUsd).toMatch(/^\d+\.\d{6}$/);
     expect(parseFloat(r.lowUsd)).toBe(0);
   });
+
+  it('clamps a cost past numeric(12,6) instead of throwing (it used to 500 the request)', () => {
+    // 200 billion input tokens is not a real prompt, but the Loop multiplier can
+    // reach the same magnitude, and it runs AFTER this handler — so the two must
+    // share one policy or the "protection" only covers half the arithmetic.
+    // 4 iterations at 1.0/Mtok with 0.5 growth: 200K+300K+400K+500K = $1.4M,
+    // ×1.1 safety = $1,540,000.022528 high.
+    expect(() => call({ freshTokens: 2e11, maxIterations: 4 })).not.toThrow();
+    const r = call({ freshTokens: 2e11, maxIterations: 4 });
+    expect(r.highUsd).toBe('999999.999999');
+    expect(r.expectedUsd).toMatch(/^\d+(\.\d+)?$/);
+    expect(r.warning).toMatch(/exceeds the 999999\.999999 reporting ceiling/);
+    // The clamped value understates by design; the real magnitude is in the text.
+    expect(r.warning).toContain('1540000');
+  });
+
+  it('bounds the simulated iteration count so an absurd maxIterations cannot spin the request', () => {
+    const started = Date.now();
+    const r = call({ maxIterations: 1_000_000_000 });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(r.warning).toMatch(/simulation ceiling/);
+    // 10,000 simulated iterations, not 1e9 — and still a valid money string.
+    expect(r.highUsd).toMatch(/^\d+(\.\d+)?$/);
+  });
+
+  it('leaves an in-range cost unclamped and unwarned (negative control)', () => {
+    const r = call({ maxIterations: 100 });
+    expect(r.warning).toBeUndefined();
+    expect(parseFloat(r.highUsd)).toBeLessThan(999_999.999999);
+  });
 });
 
 describe('estimateAgentCost — Anthropic cache split', () => {

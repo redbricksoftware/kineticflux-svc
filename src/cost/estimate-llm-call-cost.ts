@@ -1,5 +1,6 @@
 import type { CostRangeStringified } from './handlers/types.js';
 import type { ModelPricing } from './pricing-table.js';
+import { describeUsd, MAX_USD_AMOUNT_STRING, toUsdAmount } from './usd-amount.js';
 
 export function estimateLlmCallCost(params: { modelId: string | null; inputTokens: number; outputTokens: number; retryFactor: number; lookupPricing: (id: string) => ModelPricing | null }): CostRangeStringified {
   const { modelId, inputTokens, outputTokens, retryFactor, lookupPricing } = params;
@@ -27,9 +28,16 @@ export function estimateLlmCallCost(params: { modelId: string | null; inputToken
   const expected = singleCallUsd * retryFactor;
   const high = singleCallUsd * retryFactor;
 
+  // Same clamp policy as the agent handler: the emitted strings must always fit
+  // the response DTO's numeric(12,6) money contract.
+  const lowAmount = toUsdAmount(low);
+  const expectedAmount = toUsdAmount(expected);
+  const highAmount = toUsdAmount(high);
+
   return {
-    lowUsd: low.toFixed(6),
-    expectedUsd: expected.toFixed(6),
-    highUsd: high.toFixed(6),
+    lowUsd: lowAmount.usd,
+    expectedUsd: expectedAmount.usd,
+    highUsd: highAmount.usd,
+    ...(lowAmount.clamped || expectedAmount.clamped || highAmount.clamped ? { warning: `estimated cost ${describeUsd(high)} exceeds the ${MAX_USD_AMOUNT_STRING} reporting ceiling; shown clamped` } : {}),
   };
 }

@@ -11,8 +11,27 @@ import { estimateTokensFromSchema } from './estimate-tokens-from-schema.js';
 import { estimateLlmCallCost } from './estimate-llm-call-cost.js';
 import { PricingCacheService } from './pricing-cache.service.js';
 import { charsToTokens, countTokens } from './tokenizer.js';
+import { describeUsd, MAX_USD_AMOUNT_STRING, toUsdAmount } from './usd-amount.js';
 
 const DEFAULT_MAX_OUT_TOKENS = 4096;
+
+/** Hard ceiling on Loop iterations the estimator will multiply by. */
+const MAX_LOOP_ITERATIONS = 100_000;
+
+/**
+ * The Loop component's body-driving output handle.
+ *
+ * The engine builds the body sub-graph from exactly this handle — runner
+ * `Graph.subGraphFrom` skips every outgoing edge whose `fromOutput !== 'item'`
+ * — and the sibling `done` handle carries POST-loop vertices, which execute
+ * once, after the last iteration. Body membership below must match that rule:
+ * traversing all handles classified a `done`-wired summariser as body and
+ * multiplied its cost by the iteration count (up to 100K×).
+ */
+const LOOP_BODY_SOURCE_HANDLE = 'item';
+
+/** Contract arms that name their model-handle input via `modelFrom.handleInput`. */
+type ModelHandleContract = Extract<ComponentCostContractDTO, { kind: 'agent' | 'llmCall' }>;
 
 function nodeData(n: FlowNode): Record<string, unknown> {
   return n.data ?? {};
@@ -23,10 +42,22 @@ function getComponentId(node: FlowNode): string | null {
   return typeof v === 'string' ? v : null;
 }
 
-function findUpstreamLlm(agentVertexId: string, flowData: FlowGraph, manifestById: Record<string, ComponentManifestDTO>): { node: FlowNode; manifest: ComponentManifestDTO } | null {
+/**
+ * The input handle the vertex receives its LlmClient on. Both contract arms
+ * carry `modelFrom.handleInput` for exactly this purpose; the 'llm' fallback
+ * covers a manifest that shipped without it (manifests are runtime JSON from
+ * the runner package, not a compile-time guarantee).
+ */
+function modelHandleInput(contract: ModelHandleContract): string {
+  const declared = contract.modelFrom?.handleInput;
+  return typeof declared === 'string' && declared.length > 0 ? declared : 'llm';
+}
+
+function findUpstreamLlm(vertexId: string, flowData: FlowGraph, manifestById: Record<string, ComponentManifestDTO>, contract: ModelHandleContract): { node: FlowNode; manifest: ComponentManifestDTO } | null {
+  const handle = modelHandleInput(contract);
   for (const e of flowData.edges ?? []) {
-    if (e.target !== agentVertexId) continue;
-    if ((e.targetHandle ?? null) !== 'llm') continue;
+    if (e.target !== vertexId) continue;
+    if ((e.targetHandle ?? null) !== handle) continue;
     const upstream = (flowData.nodes ?? []).find((n) => n.id === e.source);
     if (!upstream) continue;
     const componentId = getComponentId(upstream);
@@ -46,41 +77,49 @@ function asInt(v: unknown, fallback: number): number {
   return fallback;
 }
 
+/** Source vertex ids feeding `vertexId`, indexed by the input handle they land on. */
+function inboundSourcesByTargetHandle(vertexId: string, flowData: FlowGraph): Map<string, string[]> {
+  const inbound = new Map<string, string[]>();
+  for (const e of flowData.edges ?? []) {
+    if (e.target !== vertexId) continue;
+    const handle = String(e.targetHandle ?? '');
+    const list = inbound.get(handle) ?? [];
+    list.push(e.source);
+    inbound.set(handle, list);
+  }
+  return inbound;
+}
+
 /**
- * Mixed-strategy tokenization (per spec §5.4):
+ * Mixed-strategy tokenization (per spec §5.4), shared by the `agent` and
+ * `llmCall` arms — both size a prompt the same way and drifted apart when the
+ * llmCall arm carried its own copy:
  *   - Literal-string inputs: tokenize directly via js-tiktoken (exact for OpenAI;
  *     ~5-15% for Claude via cl100k_base proxy).
  *   - Upstream-flowed inputs (sample-derived char counts): convert via the
  *     encoding-aware chars/token ratio.
  *
- * Returns { cacheableTokens, freshTokens } split based on contract.cacheableInputs.
- * When cacheableInputs is absent/empty, all tokens go to freshTokens.
- * Tool tokens always go to freshTokens (× toolGrowthFactor).
+ * Returns { cacheableTokens, freshTokens }, split on `cacheableInputs`. When
+ * that is absent/empty — which is every llmCall caller — all tokens are fresh.
+ * Tool tokens are always fresh (× toolGrowthFactor); `toolGrowthFactor`
+ * undefined means the contract has no tools concept and the handle is ignored.
  */
-function computeBaseTokens(
-  agentNode: FlowNode,
-  agentVertexId: string,
-  contract: Extract<ComponentCostContractDTO, { kind: 'agent' }>,
+function tokenizePromptInputs(
+  node: FlowNode,
+  vertexId: string,
   flowData: FlowGraph,
   outputCharSize: Map<string, number>,
   modelId: string,
+  contract: { promptInputs?: readonly string[]; cacheableInputs?: readonly string[]; toolGrowthFactor?: number },
 ): { cacheableTokens: number; freshTokens: number } {
-  const data = nodeData(agentNode);
+  const data = nodeData(node);
   const cacheableInputs = new Set(contract.cacheableInputs ?? []);
+  const inboundByTargetHandle = inboundSourcesByTargetHandle(vertexId, flowData);
 
   let cacheableTokens = 0;
   let freshTokens = 0;
 
-  const inboundByTargetHandle = new Map<string, string[]>();
-  for (const e of flowData.edges ?? []) {
-    if (e.target !== agentVertexId) continue;
-    const handle = String(e.targetHandle ?? '');
-    const list = inboundByTargetHandle.get(handle) ?? [];
-    list.push(e.source);
-    inboundByTargetHandle.set(handle, list);
-  }
-
-  for (const inputName of contract.promptInputs) {
+  for (const inputName of contract.promptInputs ?? []) {
     const sources = inboundByTargetHandle.get(inputName) ?? [];
     let tokens = 0;
     if (sources.length > 0) {
@@ -98,18 +137,65 @@ function computeBaseTokens(
     }
   }
 
-  // Tools contribution (each connected tool-emitting vertex × growth, in tokens).
-  // Tool tokens are always fresh (not cacheable).
-  const toolSources = inboundByTargetHandle.get('tools') ?? [];
-  for (const s of toolSources) {
-    freshTokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId) * contract.toolGrowthFactor;
+  if (contract.toolGrowthFactor !== undefined) {
+    // Tools contribution (each connected tool-emitting vertex × growth, in tokens).
+    for (const s of inboundByTargetHandle.get('tools') ?? []) {
+      freshTokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId) * contract.toolGrowthFactor;
+    }
   }
 
   return { cacheableTokens, freshTokens };
 }
 
-function add6(a: string, b: string): string {
-  return (parseFloat(a) + parseFloat(b)).toFixed(6);
+/** Clamp a resolved iteration count into [0, MAX_LOOP_ITERATIONS]; non-finite → 0. */
+function clampIterations(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(MAX_LOOP_ITERATIONS, Math.floor(n)));
+}
+
+/**
+ * Loop body membership: forward-reachable from the Loop's `item` handle ∩
+ * backward-reachable from the paired LoopEnd. That intersection is the engine's
+ * own definition (runner `Graph.subGraphFrom` steps 1-4) and is mirrored by
+ * svc's `flowGraph.validator` and the canvas' `getLoopBodyVertexIds`. The
+ * backward half is load-bearing: a body vertex that also fans out PAST LoopEnd
+ * must not drag that post-loop vertex into the body.
+ */
+function computeLoopBody(loopVertexId: string, endVertexId: string, outboundEdgesBySource: Map<string, FlowGraph['edges']>, inboundEdgesByTarget: Map<string, FlowGraph['edges']>): { bodyVertexIds: Set<string>; reachesEnd: boolean } {
+  const forward = new Set<string>();
+  const queue: string[] = [];
+  let reachesEnd = false;
+
+  for (const e of outboundEdgesBySource.get(loopVertexId) ?? []) {
+    if ((e.sourceHandle ?? null) !== LOOP_BODY_SOURCE_HANDLE) continue;
+    queue.push(e.target);
+  }
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    // Stop AT the LoopEnd: it terminates the body and is not part of it.
+    if (cur === endVertexId) {
+      reachesEnd = true;
+      continue;
+    }
+    if (cur === loopVertexId || forward.has(cur)) continue;
+    forward.add(cur);
+    for (const e of outboundEdgesBySource.get(cur) ?? []) queue.push(e.target);
+  }
+
+  const backward = new Set<string>();
+  const bwdQueue: string[] = [endVertexId];
+  while (bwdQueue.length > 0) {
+    const cur = bwdQueue.shift()!;
+    if (backward.has(cur)) continue;
+    backward.add(cur);
+    for (const e of inboundEdgesByTarget.get(cur) ?? []) bwdQueue.push(e.source);
+  }
+
+  const bodyVertexIds = new Set<string>();
+  for (const id of forward) {
+    if (backward.has(id) && id !== endVertexId) bodyVertexIds.add(id);
+  }
+  return { bodyVertexIds, reachesEnd };
 }
 
 /** Internal type used for Loop body tracking. */
@@ -159,12 +245,16 @@ export class CostEstimatorService {
     // resolve iteration count (override > sample > default), then post-multiply
     // those vertices' costs after the per-vertex dispatch.
 
-    // Pre-index outbound edges by source for O(V+E) BFS instead of O(V×E).
+    // Pre-index edges both ways for O(V+E) BFS instead of O(V×E).
     const outboundEdgesBySource = new Map<string, (typeof flowData.edges)[number][]>();
+    const inboundEdgesByTarget = new Map<string, (typeof flowData.edges)[number][]>();
     for (const e of flowData.edges ?? []) {
-      const list = outboundEdgesBySource.get(e.source) ?? [];
-      list.push(e);
-      outboundEdgesBySource.set(e.source, list);
+      const outList = outboundEdgesBySource.get(e.source) ?? [];
+      outList.push(e);
+      outboundEdgesBySource.set(e.source, outList);
+      const inList = inboundEdgesByTarget.get(e.target) ?? [];
+      inList.push(e);
+      inboundEdgesByTarget.set(e.target, inList);
     }
 
     const loopBodyByVertexId = new Map<string, LoopBody[]>();
@@ -183,43 +273,40 @@ export class CostEstimatorService {
         continue;
       }
 
-      // BFS over outbound edges; stop traversing edges that lead into endVertexId (the body's terminator).
-      const visited = new Set<string>();
-      const queue: string[] = [node.id];
-      while (queue.length > 0) {
-        const cur = queue.shift()!;
-        for (const e of outboundEdgesBySource.get(cur) ?? []) {
-          if (e.target === endVertexId) continue;
-          if (visited.has(e.target)) continue;
-          visited.add(e.target);
-          queue.push(e.target);
-        }
+      const { bodyVertexIds, reachesEnd } = computeLoopBody(node.id, endVertexId, outboundEdgesBySource, inboundEdgesByTarget);
+      if (bodyVertexIds.size === 0 && !reachesEnd) {
+        // Same condition the engine rejects the graph on at run time
+        // (`subGraphFrom: end vertex … is not reachable from start.item`).
+        warnings.push(`Loop vertex ${node.id}: no body sub-graph found between the '${LOOP_BODY_SOURCE_HANDLE}' handle and LoopEnd ${endVertexId}; body cost not multiplied`);
       }
-      visited.delete(node.id);
 
       // Resolve iteration count: override > sample array length > contract default.
+      // Each source is checked for finiteness first: a NaN/Infinity here becomes
+      // the multiplier below, and `(cost * NaN).toFixed(6)` is the string "NaN",
+      // which violates the response DTO's money contract.
       const override = input.iterationsByLoopVertexId?.[node.id];
+      const sampled = input.sampleArrayLengthsByLoopVertexId?.[node.id];
       let iterations: number;
       let source: 'override' | 'sample' | 'default';
 
-      if (override != null && Number.isFinite(override)) {
-        iterations = Math.max(0, Math.min(100_000, Math.floor(override)));
+      if (typeof override === 'number' && Number.isFinite(override)) {
+        iterations = clampIterations(override);
         source = 'override';
-      } else if (input.sampleArrayLengthsByLoopVertexId?.[node.id] != null) {
-        const n = input.sampleArrayLengthsByLoopVertexId[node.id];
-        iterations = Math.max(0, Math.min(100_000, Math.floor(n)));
+        if (override > MAX_LOOP_ITERATIONS) warnings.push(`Loop vertex ${node.id}: iteration override ${override} exceeds 100K; clamped to 100K. Real cost may differ.`);
+      } else if (typeof sampled === 'number' && Number.isFinite(sampled)) {
+        iterations = clampIterations(sampled);
         source = 'sample';
-        if (n > 100_000) warnings.push(`Loop vertex ${node.id}: sampled iteration count ${n} exceeds 100K; clamped to 100K. Real cost may differ.`);
-        if (n === 0) warnings.push(`Loop vertex ${node.id}: sampled iteration count = 0; body cost shown as zero`);
+        if (sampled > MAX_LOOP_ITERATIONS) warnings.push(`Loop vertex ${node.id}: sampled iteration count ${sampled} exceeds 100K; clamped to 100K. Real cost may differ.`);
+        if (sampled === 0) warnings.push(`Loop vertex ${node.id}: sampled iteration count = 0; body cost shown as zero`);
       } else {
-        iterations = contract.defaultIterations;
+        iterations = clampIterations(contract.defaultIterations);
         source = 'default';
         warnings.push(`Loop vertex ${node.id}: iteration count guessed at ${iterations}; supply a sample or override for accuracy`);
       }
 
-      const body: LoopBody = { bodyVertexIds: visited, iterations, source };
+      const body: LoopBody = { bodyVertexIds, iterations, source };
       loopIterationsByVertexId.set(node.id, body);
-      for (const bv of visited) {
+      for (const bv of bodyVertexIds) {
         const list = loopBodyByVertexId.get(bv) ?? [];
         list.push(body);
         loopBodyByVertexId.set(bv, list);
@@ -246,10 +333,10 @@ export class CostEstimatorService {
 
       switch (contract.kind) {
         case 'agent': {
-          const upstream = findUpstreamLlm(node.id, flowData, this.manifestById);
+          const upstream = findUpstreamLlm(node.id, flowData, this.manifestById, contract);
           if (!upstream) {
             cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
-            warnings.push(`Agent vertex ${node.id}: no LlmComponent connected; cost not estimated`);
+            warnings.push(`${manifest.name} vertex ${node.id}: no LlmComponent connected; cost not estimated`);
             break;
           }
           const upstreamData = nodeData(upstream.node);
@@ -260,10 +347,10 @@ export class CostEstimatorService {
           const maxIterations = asInt(nodeData(node)[contract.iterationsFrom], 1);
           const maxOutTokens = asInt(upstreamData['maxTokens'], DEFAULT_MAX_OUT_TOKENS);
 
-          const { cacheableTokens, freshTokens } = resolvedModelId ? computeBaseTokens(node, node.id, contract, flowData, sizes.outputCharSize, resolvedModelId) : { cacheableTokens: 0, freshTokens: 0 };
+          const { cacheableTokens, freshTokens } = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract) : { cacheableTokens: 0, freshTokens: 0 };
 
           const expectedItersOverride = input.expectedIterationsByAgentVertexId?.[node.id];
-          const effectiveContract = expectedItersOverride != null ? { ...contract, expectedIterations: Math.max(0, Math.floor(expectedItersOverride)) } : contract;
+          const effectiveContract = typeof expectedItersOverride === 'number' && Number.isFinite(expectedItersOverride) ? { ...contract, expectedIterations: Math.max(0, Math.floor(expectedItersOverride)) } : contract;
 
           cost = estimateAgentCost({
             contract: effectiveContract,
@@ -274,9 +361,6 @@ export class CostEstimatorService {
             freshTokens,
             lookupPricing: (id) => this.pricingCache.lookup(id),
           });
-          if (cost.warning) {
-            warnings.push(`Agent vertex ${node.id}: ${cost.warning}`);
-          }
 
           // Surface token breakdown for the web CostEstimator widget.
           llmVendor = upstream.manifest.vendor ?? null;
@@ -301,10 +385,10 @@ export class CostEstimatorService {
           cost = estimateApiCallCost({ pricePerCallMicros: contract.pricePerCallMicros });
           break;
         case 'llmCall': {
-          const upstream = findUpstreamLlm(node.id, flowData, this.manifestById);
+          const upstream = findUpstreamLlm(node.id, flowData, this.manifestById, contract);
           if (!upstream) {
             cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
-            warnings.push(`LlmExtract vertex ${node.id}: no LlmComponent connected; cost not estimated`);
+            warnings.push(`${manifest.name} vertex ${node.id}: no LlmComponent connected; cost not estimated`);
             break;
           }
           const upstreamData = nodeData(upstream.node);
@@ -312,30 +396,9 @@ export class CostEstimatorService {
           const modelIdRaw = upstreamData[llmContract.modelFrom];
           resolvedModelId = typeof modelIdRaw === 'string' ? modelIdRaw : null;
 
-          // Compute base input tokens from promptInputs (literal strings or upstream char sizes).
-          let baseTokens = 0;
-          if (resolvedModelId) {
-            const inboundByTargetHandle = new Map<string, string[]>();
-            for (const e of flowData.edges ?? []) {
-              if (e.target !== node.id) continue;
-              const handle = String(e.targetHandle ?? '');
-              const list = inboundByTargetHandle.get(handle) ?? [];
-              list.push(e.source);
-              inboundByTargetHandle.set(handle, list);
-            }
-            const data = nodeData(node);
-            for (const inputName of contract.promptInputs ?? []) {
-              const sources = inboundByTargetHandle.get(inputName) ?? [];
-              if (sources.length > 0) {
-                for (const s of sources) {
-                  baseTokens += charsToTokens(sizes.outputCharSize.get(s) ?? 0, resolvedModelId);
-                }
-              } else {
-                const literal = data[inputName];
-                if (typeof literal === 'string') baseTokens += countTokens(literal, resolvedModelId);
-              }
-            }
-          }
+          // Base input tokens from promptInputs — same tokenization the agent arm
+          // uses; this arm declares no cacheableInputs and no tools, so it is all fresh.
+          const baseTokens = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract).freshTokens : 0;
 
           // schemaInput/retryFactor are optional on the llmCall arm: single-shot
           // callers (LlmExtract) supply them; a model-handle router (LlmRouter)
@@ -350,9 +413,6 @@ export class CostEstimatorService {
             retryFactor: contract.retryFactor ?? 1,
             lookupPricing: (id) => this.pricingCache.lookup(id),
           });
-          if (cost.warning) {
-            warnings.push(`LlmExtract vertex ${node.id}: ${cost.warning}`);
-          }
           llmVendor = upstream.manifest.vendor ?? null;
           inputTokens = String(Math.floor(baseTokens));
           outputTokens = String(outputTokensEst);
@@ -384,6 +444,12 @@ export class CostEstimatorService {
         }
       }
 
+      // One place where a handler-reported warning becomes a user-facing one, so
+      // every arm surfaces its clamps and unknown-model notes the same way.
+      if (cost.warning) {
+        warnings.push(`${manifest.name} vertex ${node.id}: ${cost.warning}`);
+      }
+
       perVertex.push({
         vertexId: node.id,
         componentName: manifest.name,
@@ -402,15 +468,24 @@ export class CostEstimatorService {
     }
 
     // ---- Loop multiplier post-process ----
-    // Multiply body vertices' costs by loop iteration counts.
+    // Multiply body vertices' costs by loop iteration counts. Nested loops
+    // compound (100K per level), so this is where an ordinary graph can drive a
+    // value past numeric(12,6) — and past 1e21, where toFixed() switches to
+    // exponential notation and breaks the response DTO's money regex outright.
     for (const v of perVertex) {
       const memberships = loopBodyByVertexId.get(v.vertexId) ?? [];
       if (memberships.length === 0) continue;
       const multiplier = memberships.reduce((acc, m) => acc * m.iterations, 1);
-      v.lowUsd = (parseFloat(v.lowUsd) * multiplier).toFixed(6);
-      v.expectedUsd = (parseFloat(v.expectedUsd) * multiplier).toFixed(6);
-      v.highUsd = (parseFloat(v.highUsd) * multiplier).toFixed(6);
-      if (parseFloat(v.expectedUsd) >= 100_000) {
+      const rawExpected = parseFloat(v.expectedUsd) * multiplier;
+      const low = toUsdAmount(parseFloat(v.lowUsd) * multiplier);
+      const expected = toUsdAmount(rawExpected);
+      const high = toUsdAmount(parseFloat(v.highUsd) * multiplier);
+      v.lowUsd = low.usd;
+      v.expectedUsd = expected.usd;
+      v.highUsd = high.usd;
+      if (low.clamped || expected.clamped || high.clamped) {
+        warnings.push(`Vertex ${v.vertexId}: estimated cost ${describeUsd(rawExpected)} after Loop iteration multiplication exceeds the ${MAX_USD_AMOUNT_STRING} reporting ceiling; shown clamped — verify iteration counts.`);
+      } else if (parseFloat(v.expectedUsd) >= 100_000) {
         warnings.push(`Vertex ${v.vertexId}: estimated cost exceeds $100,000 after Loop iteration multiplication; verify iteration counts.`);
       }
     }
@@ -437,14 +512,23 @@ export class CostEstimatorService {
 
     perVertex.sort((a, b) => parseFloat(b.highUsd) - parseFloat(a.highUsd));
 
-    let total = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
+    // Totals carry the same numeric(12,6) contract as the rows, and several
+    // clamped rows still sum past the ceiling.
+    let lowTotal = 0;
+    let expectedTotal = 0;
+    let highTotal = 0;
     for (const v of perVertex) {
-      total = {
-        lowUsd: add6(total.lowUsd, v.lowUsd),
-        expectedUsd: add6(total.expectedUsd, v.expectedUsd),
-        highUsd: add6(total.highUsd, v.highUsd),
-      };
+      lowTotal += parseFloat(v.lowUsd);
+      expectedTotal += parseFloat(v.expectedUsd);
+      highTotal += parseFloat(v.highUsd);
     }
+    const lowAmount = toUsdAmount(lowTotal);
+    const expectedAmount = toUsdAmount(expectedTotal);
+    const highAmount = toUsdAmount(highTotal);
+    if (lowAmount.clamped || expectedAmount.clamped || highAmount.clamped) {
+      warnings.push(`Total estimated cost ${describeUsd(expectedTotal)} exceeds the ${MAX_USD_AMOUNT_STRING} reporting ceiling; the total is shown clamped.`);
+    }
+    const total = { lowUsd: lowAmount.usd, expectedUsd: expectedAmount.usd, highUsd: highAmount.usd };
 
     return { perVertex, total, warnings };
   }

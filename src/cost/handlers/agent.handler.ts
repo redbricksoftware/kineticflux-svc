@@ -1,8 +1,20 @@
 // svc/src/cost/handlers/agent.handler.ts
 import type { AgentHandlerInput, CostRangeStringified } from './types.js';
 import type { ModelPricing } from '../pricing-table.js';
+import { describeUsd, MAX_USD_AMOUNT_STRING, toUsdAmount } from '../usd-amount.js';
 
 export type { AgentHandlerInput, CostRangeStringified } from './types.js';
+
+/**
+ * Ceiling on how many iterations this handler will SIMULATE.
+ *
+ * `maxIterations` is read straight off the client-supplied graph (the estimate
+ * endpoint takes an inline `flowData`), and the per-iteration cost is summed in
+ * a loop — so `{"maxIterations": 1e9}` would spin the request thread for minutes.
+ * The Agent component's own schema caps the input at 100, so this ceiling is
+ * three orders of magnitude above anything a real graph can run.
+ */
+const MAX_SIMULATED_ITERATIONS = 10_000;
 
 // Per spec 2026-05-10-cost-estimator-accuracy §5.7: with a real tokenizer
 // (js-tiktoken), the chars/4 inaccuracy that justified 1.25× is gone. Residual
@@ -39,8 +51,14 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
   const safeExpectedIters = Number.isFinite(input.contract.expectedIterations) && input.contract.expectedIterations >= 0 ? input.contract.expectedIterations : 0;
   const safeGrowth = Number.isFinite(input.contract.toolGrowthFactor) && input.contract.toolGrowthFactor >= 0 ? input.contract.toolGrowthFactor : 0;
 
+  const notes: string[] = [];
+
   const maxOut = safeMaxOutTokens;
-  const itersMax = Math.floor(safeMaxIterations);
+  const requestedItersMax = Math.floor(safeMaxIterations);
+  const itersMax = Math.min(requestedItersMax, MAX_SIMULATED_ITERATIONS);
+  if (requestedItersMax > MAX_SIMULATED_ITERATIONS) {
+    notes.push(`maxIterations ${requestedItersMax} exceeds the estimator's ${MAX_SIMULATED_ITERATIONS}-iteration simulation ceiling; the high bound is computed at ${MAX_SIMULATED_ITERATIONS} iterations`);
+  }
   const itersExp = Math.min(safeExpectedIters, itersMax);
   const growth = safeGrowth;
 
@@ -85,11 +103,23 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
   }
   const high = highRaw * SAFETY_MULTIPLIER_HIGH;
 
-  if (high >= 1_000_000) throw new Error(`cost overflow for numeric(12,6): ${high}`);
+  // Clamp rather than throw. This used to `throw new Error('cost overflow for
+  // numeric(12,6)')`, which reached the controller as a 500 — for a request
+  // whose only sin was an expensive graph, and after the Loop multiplier (which
+  // runs LATER, in the service) had already made the same class of breach
+  // unthrowable. One policy now covers both: the emitted string always fits the
+  // DTO contract, and the warning carries the real magnitude.
+  const lowAmount = toUsdAmount(low);
+  const expectedAmount = toUsdAmount(expected);
+  const highAmount = toUsdAmount(high);
+  if (lowAmount.clamped || expectedAmount.clamped || highAmount.clamped) {
+    notes.push(`estimated cost ${describeUsd(high)} exceeds the ${MAX_USD_AMOUNT_STRING} reporting ceiling; shown clamped`);
+  }
 
   return {
-    lowUsd: low.toFixed(6),
-    expectedUsd: expected.toFixed(6),
-    highUsd: high.toFixed(6),
+    lowUsd: lowAmount.usd,
+    expectedUsd: expectedAmount.usd,
+    highUsd: highAmount.usd,
+    ...(notes.length > 0 ? { warning: notes.join('; ') } : {}),
   };
 }
