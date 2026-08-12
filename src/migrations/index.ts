@@ -80,6 +80,7 @@ import { AddTemplatesPendingMetadata1780540000000 } from './1780540000000-AddTem
 import { AddChallengeWebhookDeliveryResultEnumValue1780550000000 } from './1780550000000-AddChallengeWebhookDeliveryResultEnumValue.js';
 import { AddGustoSquareAuthTypes1780560000000 } from './1780560000000-AddGustoSquareAuthTypes.js';
 import { AddProServiceQuotesFlowActiveUniqueIndex1780570000000 } from './1780570000000-AddProServiceQuotesFlowActiveUniqueIndex.js';
+import { AddSlackProcessedEventsEnqueuedAt1780580000000 } from './1780580000000-AddSlackProcessedEventsEnqueuedAt.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -170,4 +171,5 @@ export const MIGRATIONS = [
   AddChallengeWebhookDeliveryResultEnumValue1780550000000,
   AddGustoSquareAuthTypes1780560000000,
   AddProServiceQuotesFlowActiveUniqueIndex1780570000000,
+  AddSlackProcessedEventsEnqueuedAt1780580000000,
 ];

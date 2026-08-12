@@ -1,4 +1,4 @@
-import { deriveSlackChatSession, shouldDropSlackEvent } from './slack-chat-session.js';
+import { deriveSlackChatSession, normalizeSessionKeyStrategy, shouldDropSlackEvent } from './slack-chat-session.js';
 
 describe('deriveSlackChatSession', () => {
   it('DM → continuous per-user session', () => {
@@ -16,6 +16,103 @@ describe('deriveSlackChatSession', () => {
     const r = deriveSlackChatSession({ team_id: 'T', event: { type: 'app_mention', channel: 'C1', user: 'U9', ts: '5.5', text: '<@B> hi' } });
     expect(r.sessionId).toBe('slack:T:C1:5.5');
     expect(r.channelRef).toEqual({ channel: 'C1', threadTs: '5.5' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Session-key strategies (roulette 1-2)
+// ---------------------------------------------------------------------------
+
+describe('deriveSlackChatSession — sessionKeyStrategy', () => {
+  /** Two messages in the SAME channel but DIFFERENT threads, from DIFFERENT users. */
+  const threadA = { team_id: 'T', event: { type: 'message', channel: 'C1', user: 'U1', ts: '1.1', text: 'a' } };
+  const threadB = { team_id: 'T', event: { type: 'message', channel: 'C1', user: 'U2', ts: '2.2', text: 'b' } };
+  /** Same user, a DIFFERENT channel. */
+  const otherChannel = { team_id: 'T', event: { type: 'message', channel: 'C2', user: 'U1', ts: '3.3', text: 'c' } };
+
+  describe('THREAD (default, unchanged grammar)', () => {
+    it('produces the SAME key with an explicit THREAD as with no argument at all', () => {
+      // Back-compat pin: existing sessions were keyed by the no-argument call.
+      expect(deriveSlackChatSession(threadA, 'THREAD').sessionId).toBe(deriveSlackChatSession(threadA).sessionId);
+    });
+    it('separates two threads in one channel', () => {
+      expect(deriveSlackChatSession(threadA, 'THREAD').sessionId).toBe('slack:T:C1:1.1');
+      expect(deriveSlackChatSession(threadB, 'THREAD').sessionId).toBe('slack:T:C1:2.2');
+    });
+    it('keeps the IM special case', () => {
+      const r = deriveSlackChatSession({ team_id: 'T', event: { type: 'message', channel_type: 'im', channel: 'D1', user: 'U9', ts: '1.1', text: 'hi' } }, 'THREAD');
+      expect(r.sessionId).toBe('slack:T:im:U9');
+    });
+  });
+
+  describe('CHANNEL', () => {
+    it('collapses every thread in a channel onto one session', () => {
+      expect(deriveSlackChatSession(threadA, 'CHANNEL').sessionId).toBe('slack:T:channel:C1');
+      expect(deriveSlackChatSession(threadB, 'CHANNEL').sessionId).toBe('slack:T:channel:C1');
+    });
+    it('separates different channels', () => {
+      expect(deriveSlackChatSession(otherChannel, 'CHANNEL').sessionId).toBe('slack:T:channel:C2');
+    });
+    it('is not the THREAD key (the strategy actually changes the key)', () => {
+      expect(deriveSlackChatSession(threadA, 'CHANNEL').sessionId).not.toBe(deriveSlackChatSession(threadA, 'THREAD').sessionId);
+    });
+    it('falls back to "unknown" when the event carries no channel', () => {
+      expect(deriveSlackChatSession({ team_id: 'T', event: { type: 'message', user: 'U1', ts: '1.1', text: 'a' } }, 'CHANNEL').sessionId).toBe('slack:T:channel:unknown');
+    });
+  });
+
+  describe('USER', () => {
+    it('follows one user across channels and threads', () => {
+      expect(deriveSlackChatSession(threadA, 'USER').sessionId).toBe('slack:T:user:U1');
+      expect(deriveSlackChatSession(otherChannel, 'USER').sessionId).toBe('slack:T:user:U1');
+    });
+    it('separates different users in the same channel', () => {
+      expect(deriveSlackChatSession(threadB, 'USER').sessionId).toBe('slack:T:user:U2');
+    });
+    it('is not the THREAD key (the strategy actually changes the key)', () => {
+      expect(deriveSlackChatSession(threadA, 'USER').sessionId).not.toBe(deriveSlackChatSession(threadA, 'THREAD').sessionId);
+    });
+    it('falls back to "unknown" when the event carries no user', () => {
+      expect(deriveSlackChatSession({ team_id: 'T', event: { type: 'message', channel: 'C1', ts: '1.1', text: 'a' } }, 'USER').sessionId).toBe('slack:T:user:unknown');
+    });
+  });
+
+  describe('reply address is strategy-independent', () => {
+    // channelRef is WHERE the bot replies; sessionKeyStrategy scopes conversation
+    // MEMORY. Varying the reply address with the memory scope would move replies
+    // out of the thread they answer, so channelRef stays byte-identical.
+    for (const strategy of ['THREAD', 'CHANNEL', 'USER'] as const) {
+      it(`${strategy}: keeps the triggering thread as the reply address`, () => {
+        const r = deriveSlackChatSession({ team_id: 'T', event: { type: 'message', channel: 'C1', user: 'U1', ts: '2.2', thread_ts: '1.0', text: 'x' } }, strategy);
+        expect(r.channelRef).toEqual({ channel: 'C1', threadTs: '1.0' });
+        expect(r.principalId).toBe('slack:T:U1');
+        expect(r.senderId).toBe('U1');
+        expect(r.text).toBe('x');
+      });
+    }
+  });
+});
+
+describe('normalizeSessionKeyStrategy', () => {
+  it.each(['THREAD', 'CHANNEL', 'USER'] as const)('passes %s through as supported', (raw) => {
+    expect(normalizeSessionKeyStrategy(raw)).toEqual({ strategy: raw, unsupported: null });
+  });
+
+  it('reports CUSTOM as unsupported and falls back to THREAD', () => {
+    // CUSTOM cannot be honoured at ingress: the runner's config schema describes
+    // it as "supplied by the flow author via a preceding component", and a
+    // trigger has no preceding component nor any config field carrying a key.
+    expect(normalizeSessionKeyStrategy('CUSTOM')).toEqual({ strategy: 'THREAD', unsupported: 'CUSTOM' });
+  });
+
+  it('reports an unrecognised strategy as unsupported and falls back to THREAD', () => {
+    expect(normalizeSessionKeyStrategy('PER_MOON_PHASE')).toEqual({ strategy: 'THREAD', unsupported: 'PER_MOON_PHASE' });
+  });
+
+  it('is case-sensitive — a lowercase strategy is NOT silently accepted', () => {
+    // The runner enum is uppercase; accepting 'thread' here would hide a real
+    // config error rather than surface it.
+    expect(normalizeSessionKeyStrategy('thread')).toEqual({ strategy: 'THREAD', unsupported: 'thread' });
   });
 });
 

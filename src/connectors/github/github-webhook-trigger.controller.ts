@@ -130,8 +130,11 @@ function buildEventType(githubEvent: string, payload: unknown): string {
  * RunsEnqueueService and returns 204. A trigger with NO `config.eventType`
  * accepts every event type (see the accept-all note on the filter below).
  * On signature mismatch: 401.
- * On unknown triggerId, or a row that is not a GitHub trigger: 401 (uniform
- * with signature failure — no enumeration).
+ * On unknown triggerId, a row that is not a GitHub trigger, or a trigger with
+ * no signingSecretRef: 401 (all uniform with signature failure — no
+ * enumeration). A signingSecretRef that FAILS to resolve is still 500: that is
+ * a Vault/transport fault, reachable identically for any triggerId, so it says
+ * nothing about this trigger.
  * On valid signature but eventType mismatch: 204 with no enqueue (accepted
  * delivery, no work to do — GitHub expects 2xx to stop retrying).
  */
@@ -147,6 +150,8 @@ export class GitHubWebhookTriggerController {
 
   constructor(
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
+    // Writer repo — used only to stamp `lastTriggeredAt` on accepted deliveries.
+    @InjectRepository(Trigger) private readonly triggersWrite: Repository<Trigger>,
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
@@ -211,9 +216,18 @@ export class GitHubWebhookTriggerController {
     }
 
     // Resolve signing secret.
+    //
+    // SECURITY (roulette 1-3, in-class with the Slack ingress): a trigger with
+    // no signing secret is answered with the SAME uniform 401 as an unknown
+    // trigger, not a 500. The 500 was thrown BEFORE signature verification, so
+    // an unauthenticated caller could walk triggerIds with a garbage signature
+    // and read "500 vs 401" as "this trigger exists (and is misconfigured) vs
+    // it does not". The generic ingress already answers this condition with a
+    // uniform 401; vendor controllers must match it. The ERROR log below is how
+    // operators still see the misconfiguration.
     if (!trigger.signingSecretRefId) {
-      this.logger.error(`GitHub trigger ${triggerId} has no signingSecretRefId — cannot verify`);
-      throw new InternalServerErrorException({ error: 'internal_error' });
+      this.logger.error(`GitHub trigger ${triggerId} has no signingSecretRefId — cannot verify; rejecting as 401`);
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     let signingSecret: string;
@@ -303,5 +317,31 @@ export class GitHubWebhookTriggerController {
         [trigger.vertexId]: { data: JSON.stringify(normalized) },
       },
     });
+
+    await this.stampLastTriggeredAt(trigger);
+  }
+
+  /**
+   * Stamp `lastTriggeredAt` for an accepted delivery (roulette 1-5, in-class
+   * with the Slack ingress).
+   *
+   * The generic ingress does this (`webhookIngress.service.ts`, right after the
+   * enqueue); the vendor controllers did not, so a working GitHub trigger read
+   * "never fired" in the editor forever.
+   *
+   * DELIBERATE DIVERGENCE from the generic path, which lets this UPDATE throw:
+   * here the run is already enqueued, so a 5xx would tell GitHub the delivery
+   * failed and provoke a redelivery for a run that already exists. That is the
+   * same argument the generic path itself makes one statement later, for its
+   * own `attachRunToClaim` audit write. Awaited rather than fire-and-forget so
+   * a failure cannot surface as an unhandled promise rejection.
+   */
+  private async stampLastTriggeredAt(trigger: Trigger): Promise<void> {
+    try {
+      // Belt-and-braces org-scoping, matching every other query on this path.
+      await this.triggersWrite.update({ triggerId: trigger.triggerId, organizationId: trigger.organizationId }, { lastTriggeredAt: new Date() });
+    } catch (err) {
+      this.logger.error(`Failed to stamp lastTriggeredAt for GitHub trigger ${trigger.triggerId}: ${(err as Error).message}`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
+    }
   }
 }

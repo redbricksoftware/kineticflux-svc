@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
-import { GoneException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import { GoneException, InternalServerErrorException, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
@@ -86,12 +86,14 @@ function messageEventBody(overrides: Record<string, unknown> = {}): string {
 describe('SlackEventsTriggerController', () => {
   let controller: SlackEventsTriggerController;
   let triggersRead: { findOne: jest.Mock };
+  let triggersWrite: { update: jest.Mock };
   let secrets: { resolve: jest.Mock };
   let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
   let ds: { query: jest.Mock };
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
+    triggersWrite = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
     ds = { query: jest.fn() };
@@ -102,6 +104,12 @@ describe('SlackEventsTriggerController', () => {
         {
           provide: getRepositoryToken(Trigger, 'read'),
           useValue: triggersRead,
+        },
+        {
+          // Writer repo — separate double from the replica so a test can prove
+          // WHICH connection the lastTriggeredAt stamp went through.
+          provide: getRepositoryToken(Trigger),
+          useValue: triggersWrite,
         },
         {
           provide: SecretRefService,
@@ -305,19 +313,84 @@ describe('SlackEventsTriggerController', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Missing signingSecretRefId → 500
+  // Secret resolution — roulette 1-3 (uniform 401) and 1-7 (untested guards)
   // -------------------------------------------------------------------------
 
-  describe('missing signingSecretRefId', () => {
-    it('throws 500 when trigger has no signingSecretRefId (config error)', async () => {
-      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ signingSecretRefId: null }));
-
+  describe('signing-secret resolution', () => {
+    /** Drives one signed delivery and returns whatever the handler threw. */
+    async function deliverAndCatch(): Promise<unknown> {
       const ts = freshTimestamp();
       const body = messageEventBody();
       const sig = makeSlackSignature(ts, body);
+      try {
+        await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), sig, ts);
+        return null;
+      } catch (err) {
+        return err;
+      }
+    }
 
-      const req = makeRawBodyRequest(body);
-      await expect(controller.ingress(TRIGGER_ID, req, sig, ts)).rejects.toThrow(InternalServerErrorException);
+    it('throws 401 — NOT 500 — when the trigger has no signingSecretRefId', async () => {
+      // roulette 1-3: the 500 was thrown BEFORE signature verification, so it
+      // told an unauthenticated caller "this triggerId exists".
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ signingSecretRefId: null }));
+
+      const err = await deliverAndCatch();
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(err).not.toBeInstanceOf(InternalServerErrorException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      // The Vault read must not even be attempted.
+      expect(secrets.resolve).not.toHaveBeenCalled();
+    });
+
+    it('answers a secret-less trigger INDISTINGUISHABLY from an unknown trigger', async () => {
+      // The oracle closes only if the two responses are identical in status AND
+      // body — a difference in either is still enumerable.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ signingSecretRefId: null }));
+      const misconfigured = (await deliverAndCatch()) as UnauthorizedException;
+
+      triggersRead.findOne.mockResolvedValue(null);
+      const unknown = (await deliverAndCatch()) as UnauthorizedException;
+
+      expect(misconfigured.getStatus()).toBe(unknown.getStatus());
+      expect(misconfigured.getResponse()).toEqual(unknown.getResponse());
+    });
+
+    it('throws 401 when the resolved signing secret is EMPTY (XC-webhooks-ingress-F2)', async () => {
+      // HMAC keyed on '' is publicly computable — anyone could forge a valid
+      // signature — so this must reject BEFORE the HMAC is computed. Previously
+      // untested (roulette 1-7).
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue('');
+
+      const err = await deliverAndCatch();
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('rejects a signature FORGED with the empty key (the exact attack the guard blocks)', async () => {
+      // Negative control that makes the test above non-vacuous: this request
+      // carries a signature that IS correct under the resolved (empty) secret,
+      // so only the emptiness guard can be what rejects it.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue('');
+
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const forged = makeSlackSignature(ts, body, ''); // HMAC keyed on ''
+
+      await expect(controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), forged, ts)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('throws 500 when the Vault resolve REJECTS (transport fault, not a statement about the trigger)', async () => {
+      // Previously untested (roulette 1-7). Distinct from the missing-ref case
+      // above: a resolve failure is reachable identically for any triggerId.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockRejectedValue(new Error('vault unreachable'));
+
+      const err = await deliverAndCatch();
+      expect(err).toBeInstanceOf(InternalServerErrorException);
       expect(runs.enqueue).not.toHaveBeenCalled();
     });
   });
@@ -500,12 +573,19 @@ describe('SlackEventsTriggerController', () => {
     });
 
     it('enqueues exactly once for duplicate event_id delivery', async () => {
-      // Atomic-claim dedup (SVC-BUG-301): ONE statement per delivery —
-      //   first ingress:  INSERT … ON CONFLICT DO NOTHING RETURNING → [row] (won) → enqueue
-      //   second ingress: same INSERT → [] (conflict) → skip, no enqueue
-      ds.query
-        .mockResolvedValueOnce([{ eventId: 'Ev_CHAT_001' }]) // first ingress: claim won
-        .mockResolvedValueOnce([]); // second ingress: claim lost (already held)
+      // Atomic-claim dedup (SVC-BUG-301) + completion state (roulette 1-4):
+      //   first ingress:  INSERT … ON CONFLICT DO NOTHING RETURNING → [row] (won)
+      //                   → enqueue → UPDATE … SET "enqueuedAt" (confirm)
+      //   second ingress: same INSERT → [] (conflict)
+      //                   → UPDATE (takeover) → [] (claim is too young)
+      //                   → SELECT "enqueuedAt" → confirmed → skip, no enqueue
+      const claimed = { eventId: 'Ev_CHAT_001' };
+      ds.query.mockImplementation((sql: string): Promise<unknown[]> => {
+        const statement = sql.trim().slice(0, 6).toUpperCase();
+        if (statement === 'INSERT') return Promise.resolve(ds.query.mock.calls.filter(([s]) => String(s).startsWith('INSERT')).length === 1 ? [claimed] : []);
+        if (statement === 'SELECT') return Promise.resolve([{ enqueuedAt: new Date() }]);
+        return Promise.resolve([]); // both UPDATE shapes: confirm, and a takeover that does not fire
+      });
 
       const ts = freshTimestamp();
       const body = makeChatPayload();
@@ -526,13 +606,18 @@ describe('SlackEventsTriggerController', () => {
       await controller.ingress(TRIGGER_ID, req2, sig2, ts2);
 
       expect(runs.enqueue).toHaveBeenCalledTimes(1); // only the first ingress enqueued
-      // One claim statement per delivery — the SELECT that used to precede it is
-      // what created the TOCTOU window and is gone.
-      expect(ds.query).toHaveBeenCalledTimes(2);
-      for (const [sql] of ds.query.mock.calls as Array<[string]>) {
+      // The claim is still ONE statement per delivery — the SELECT that used to
+      // PRECEDE it is what created the TOCTOU window and is still gone. (The
+      // SELECT this delivery does make comes AFTER a lost claim, and reads the
+      // completion state rather than deciding whether to claim.)
+      const inserts = (ds.query.mock.calls as Array<[string]>).filter(([sql]) => sql.trim().startsWith('INSERT'));
+      expect(inserts).toHaveLength(2);
+      for (const [sql] of inserts) {
         expect(sql).toMatch(/^INSERT INTO slack_processed_events/);
         expect(sql).toMatch(/ON CONFLICT \("triggerId", "eventId"\) DO NOTHING RETURNING/);
       }
+      // …and no statement decides ownership before the INSERT.
+      expect((ds.query.mock.calls as Array<[string]>)[0][0].trim()).toMatch(/^INSERT/);
     });
 
     it('enqueues with correct sessionId, principalId, and ChatInbound seed for a valid app_mention', async () => {
@@ -576,35 +661,339 @@ describe('SlackEventsTriggerController', () => {
   });
 
   // -------------------------------------------------------------------------
+  // Chat branch honours the configured event-type filter — roulette 1-1
+  // -------------------------------------------------------------------------
+
+  describe('chat branch — event-type filter', () => {
+    function chatRow(eventTypes: string[]): Trigger {
+      return makeTriggerRow({ config: { sessionKeyStrategy: 'THREAD', eventTypes } });
+    }
+
+    function chatBodyOfType(type: string): string {
+      return JSON.stringify({
+        type: 'event_callback',
+        team_id: 'T_TEAM1',
+        event_id: `Ev_FILTER_${type}`,
+        authorizations: [{ user_id: 'U_BOT' }],
+        event: { type, user: 'U_HUMAN', channel: 'C_CHAN1', ts: '1717000000.123456', text: 'Hello bot!', channel_type: 'channel' },
+      });
+    }
+
+    function deliver(body: string): Promise<unknown> {
+      const ts = freshTimestamp();
+      return controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
+    }
+
+    beforeEach(() => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-chat-filter' });
+      ds.query.mockResolvedValue([{ eventId: 'claimed' }]);
+    });
+
+    it('drops a plain message on an app_mention-only chat trigger (no run, no LLM spend)', async () => {
+      // The defect: shouldDropSlackEvent hardcodes acceptance of BOTH message
+      // and app_mention, and the chat branch returned before any config filter,
+      // so this bot answered — and paid for — every message in the channel.
+      triggersRead.findOne.mockResolvedValue(chatRow(['app_mention']));
+
+      await expect(deliver(chatBodyOfType('message'))).resolves.toBeUndefined();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      // Dropped BEFORE the dedup claim — a filtered event must not consume one.
+      expect(ds.query).not.toHaveBeenCalled();
+    });
+
+    it('still fires for the event type it IS subscribed to', async () => {
+      triggersRead.findOne.mockResolvedValue(chatRow(['app_mention']));
+
+      await deliver(chatBodyOfType('app_mention'));
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('the DEFAULT config (app_mention + message) keeps both firing — no behaviour change', async () => {
+      triggersRead.findOne.mockResolvedValue(chatRow(['app_mention', 'message']));
+
+      await deliver(chatBodyOfType('message'));
+      await deliver(chatBodyOfType('app_mention'));
+      expect(runs.enqueue).toHaveBeenCalledTimes(2);
+    });
+
+    it('an EMPTY eventTypes array is accept-all, not a filter nothing matches', async () => {
+      triggersRead.findOne.mockResolvedValue(chatRow([]));
+
+      await deliver(chatBodyOfType('message'));
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Chat branch honours sessionKeyStrategy — roulette 1-2
+  // -------------------------------------------------------------------------
+
+  describe('chat branch — sessionKeyStrategy', () => {
+    function chatRow(sessionKeyStrategy: string): Trigger {
+      return makeTriggerRow({ config: { sessionKeyStrategy, eventTypes: ['app_mention', 'message'] } });
+    }
+
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T_TEAM1',
+      event_id: 'Ev_STRATEGY_001',
+      authorizations: [{ user_id: 'U_BOT' }],
+      event: { type: 'app_mention', user: 'U_HUMAN', channel: 'C_CHAN1', ts: '1717000000.123456', text: 'Hello bot!', channel_type: 'channel' },
+    });
+
+    async function deliverAndReadSession(strategy: string): Promise<{ sessionId: unknown; seeded: Record<string, unknown> }> {
+      triggersRead.findOne.mockResolvedValue(chatRow(strategy));
+      const ts = freshTimestamp();
+      await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
+      const arg = runs.enqueue.mock.calls[0][0] as EnqueueRunInput & Record<string, unknown>;
+      const inputs = arg.inputs as Record<string, { data: string }>;
+      return { sessionId: arg['sessionId'], seeded: JSON.parse(inputs[VERTEX_ID].data) as Record<string, unknown> };
+    }
+
+    beforeEach(() => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-strategy' });
+      ds.query.mockResolvedValue([{ eventId: 'Ev_STRATEGY_001' }]);
+    });
+
+    it('THREAD keys the session by thread root (unchanged)', async () => {
+      const { sessionId, seeded } = await deliverAndReadSession('THREAD');
+      expect(sessionId).toBe('slack:T_TEAM1:C_CHAN1:1717000000.123456');
+      expect(seeded['sessionId']).toBe('slack:T_TEAM1:C_CHAN1:1717000000.123456');
+    });
+
+    it('CHANNEL keys the session by channel', async () => {
+      const { sessionId, seeded } = await deliverAndReadSession('CHANNEL');
+      expect(sessionId).toBe('slack:T_TEAM1:channel:C_CHAN1');
+      // The seeded ChatInbound must agree with the enqueue's own sessionId.
+      expect(seeded['sessionId']).toBe('slack:T_TEAM1:channel:C_CHAN1');
+    });
+
+    it('USER keys the session by user', async () => {
+      const { sessionId, seeded } = await deliverAndReadSession('USER');
+      expect(sessionId).toBe('slack:T_TEAM1:user:U_HUMAN');
+      expect(seeded['sessionId']).toBe('slack:T_TEAM1:user:U_HUMAN');
+    });
+
+    it('CUSTOM cannot be evaluated at ingress: logs an ERROR naming it and falls back to THREAD', async () => {
+      // The runner advertises CUSTOM as "supplied by the flow author via a
+      // preceding component" — a trigger HAS no preceding component, and no
+      // config field carries a key. A silent THREAD fallback would leave the
+      // operator believing a setting was honoured, so it fails loudly.
+      const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      const { sessionId } = await deliverAndReadSession('CUSTOM');
+
+      expect(sessionId).toBe('slack:T_TEAM1:C_CHAN1:1717000000.123456');
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('sessionKeyStrategy=CUSTOM'), expect.anything());
+      logError.mockRestore();
+    });
+
+    it('an unrecognised strategy is reported the same way', async () => {
+      const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      const { sessionId } = await deliverAndReadSession('PER_MOON_PHASE');
+
+      expect(sessionId).toBe('slack:T_TEAM1:C_CHAN1:1717000000.123456');
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('sessionKeyStrategy=PER_MOON_PHASE'), expect.anything());
+      logError.mockRestore();
+    });
+
+    it('a SUPPORTED strategy logs no error (negative control)', async () => {
+      const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await deliverAndReadSession('CHANNEL');
+
+      expect(logError).not.toHaveBeenCalled();
+      logError.mockRestore();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Non-object JSON bodies — roulette 1-6
+  // -------------------------------------------------------------------------
+
+  describe('valid JSON that is not an object', () => {
+    function deliver(body: string, trigger: Trigger): Promise<unknown> {
+      triggersRead.findOne.mockResolvedValue(trigger);
+      const ts = freshTimestamp();
+      return controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
+    }
+
+    const chatTrigger = (): Trigger => makeTriggerRow({ config: { sessionKeyStrategy: 'THREAD', eventTypes: ['message'] } });
+
+    beforeEach(() => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      ds.query.mockResolvedValue([{ eventId: 'x' }]);
+    });
+
+    // 'null' is the case that actually threw: `p['authorizations']` (chat) and
+    // `p['event_id']` (event branch) are bare reads on a null payload.
+    it.each(['null', '42', '"a string"', 'true', '[]'])('answers 200 and drops a %s body instead of 500ing', async (body) => {
+      await expect(deliver(body, chatTrigger())).resolves.toBeUndefined();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it.each(['null', '42', '[]'])('does the same on the EVENT branch for a %s body', async (body) => {
+      await expect(deliver(body, makeTriggerRow({ config: { eventTypes: [] } }))).resolves.toBeUndefined();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('warns rather than silently swallowing', async () => {
+      const logWarn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      await deliver('null', chatTrigger());
+      expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('non-object JSON body'));
+      logWarn.mockRestore();
+    });
+
+    it('invalid JSON after a valid signature warns and answers 200 (roulette 1-7)', async () => {
+      // Previously untested. Signature is computed over the malformed body, so
+      // this reaches the parse — it is not rejected earlier.
+      const logWarn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      await expect(deliver('{not json', chatTrigger())).resolves.toBeUndefined();
+
+      expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('invalid JSON body'));
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      logWarn.mockRestore();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // lastTriggeredAt stamp — roulette 1-5
+  // -------------------------------------------------------------------------
+
+  describe('lastTriggeredAt', () => {
+    function deliver(body: string): Promise<unknown> {
+      const ts = freshTimestamp();
+      return controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
+    }
+
+    const chatBody = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T_TEAM1',
+      event_id: 'Ev_STAMP_001',
+      authorizations: [{ user_id: 'U_BOT' }],
+      event: { type: 'app_mention', user: 'U_HUMAN', channel: 'C_CHAN1', ts: '1717000000.123456', text: 'hi', channel_type: 'channel' },
+    });
+
+    beforeEach(() => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-stamp' });
+      ds.query.mockResolvedValue([{ eventId: 'Ev_STAMP_001' }]);
+    });
+
+    it('stamps on the WRITER repo, org-scoped, after an accepted event delivery', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+
+      await deliver(messageEventBody());
+
+      expect(triggersWrite.update).toHaveBeenCalledTimes(1);
+      const [criteria, patch] = triggersWrite.update.mock.calls[0] as [Record<string, unknown>, { lastTriggeredAt: unknown }];
+      expect(criteria).toEqual({ triggerId: TRIGGER_ID, organizationId: ORG_ID });
+      expect(patch.lastTriggeredAt).toBeInstanceOf(Date);
+    });
+
+    it('stamps on the chat branch too', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { sessionKeyStrategy: 'THREAD', eventTypes: ['app_mention'] } }));
+
+      await deliver(chatBody);
+
+      expect(triggersWrite.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('does NOT stamp a delivery that was filtered out (nothing fired)', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventTypes: ['reaction_added'] } }));
+
+      await deliver(messageEventBody());
+
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      expect(triggersWrite.update).not.toHaveBeenCalled();
+    });
+
+    it('does NOT stamp when the enqueue fails', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      runs.enqueue.mockRejectedValueOnce(new Error('budget gate closed'));
+
+      await expect(deliver(messageEventBody())).rejects.toThrow('budget gate closed');
+      expect(triggersWrite.update).not.toHaveBeenCalled();
+    });
+
+    it('a failed stamp does NOT fail the delivery (the run already exists)', async () => {
+      // Failing here would tell Slack the delivery failed and provoke a retry
+      // for a run that exists. Cost of swallowing: a stale editor timestamp.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      triggersWrite.update.mockRejectedValueOnce(new Error('deadlock detected'));
+      const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(deliver(messageEventBody())).resolves.toBeUndefined();
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('lastTriggeredAt'), expect.anything());
+      logError.mockRestore();
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // SVC-BUG-301 — concurrent redelivery of the same event_id
   // -------------------------------------------------------------------------
 
   describe('SVC-BUG-301 — dedup is an atomic claim, not check-then-act', () => {
     /**
      * Stateful stand-in for `slack_processed_events` that enforces the real
-     * PRIMARY KEY ("triggerId","eventId") semantics, so both a check-then-act
-     * and an atomic-claim implementation can be driven through it:
-     *   SELECT → the row, if claimed
+     * PRIMARY KEY ("triggerId","eventId") semantics AND the `enqueuedAt`
+     * completion state, so both a check-then-act and an atomic-claim
+     * implementation can be driven through it:
      *   INSERT … ON CONFLICT DO NOTHING RETURNING → [] when already claimed
+     *   UPDATE … SET "enqueuedAt" = now()         → confirms the claim
+     *   UPDATE … SET "processedAt" = now() WHERE "enqueuedAt" IS NULL AND
+     *          "processedAt" < now() - interval   → takes an ABANDONED claim over
+     *   SELECT "enqueuedAt"                       → the claim's completion state
      *   DELETE → releases the claim
+     *
+     * The takeover predicate is evaluated against the row's real age, so a test
+     * only sees a takeover if it has actually aged the row via `age()`.
      */
-    function makeProcessedEventsTable(): jest.Mock {
-      const claimed = new Set<string>();
-      return jest.fn((sql: string, params: unknown[]): Promise<unknown[]> => {
+    function makeProcessedEventsTable(): jest.Mock & { age: (eventId: string, ms: number) => void; rows: Map<string, { processedAt: number; enqueuedAt: number | null }> } {
+      const rows = new Map<string, { processedAt: number; enqueuedAt: number | null }>();
+      // Mirrors CLAIM_TAKEOVER_AFTER ('2 minutes') in the controller.
+      const TAKEOVER_MS = 2 * 60 * 1000;
+      const fn = jest.fn((sql: string, params: unknown[]): Promise<unknown[]> => {
         const key = `${String(params[0])}|${String(params[1])}`;
         const statement = sql.trim().slice(0, 6).toUpperCase();
-        if (statement.startsWith('SELECT')) return Promise.resolve(claimed.has(key) ? [{ '1': 1 }] : []);
+        const row = rows.get(key);
+        if (statement.startsWith('SELECT')) return Promise.resolve(row ? [{ enqueuedAt: row.enqueuedAt === null ? null : new Date(row.enqueuedAt) }] : []);
         if (statement.startsWith('INSERT')) {
-          if (claimed.has(key)) return Promise.resolve([]); // ON CONFLICT DO NOTHING → nothing returned
-          claimed.add(key);
+          if (row) return Promise.resolve([]); // ON CONFLICT DO NOTHING → nothing returned
+          rows.set(key, { processedAt: Date.now(), enqueuedAt: null });
           return Promise.resolve([{ eventId: params[1] }]);
         }
+        if (statement.startsWith('UPDATE')) {
+          if (!row) return Promise.resolve([]);
+          if (sql.includes('SET "enqueuedAt"')) {
+            row.enqueuedAt = Date.now();
+            return Promise.resolve([]);
+          }
+          // Takeover: only an unconfirmed claim older than the window.
+          if (row.enqueuedAt === null && Date.now() - row.processedAt >= TAKEOVER_MS) {
+            row.processedAt = Date.now();
+            return Promise.resolve([{ eventId: params[1] }]);
+          }
+          return Promise.resolve([]);
+        }
         if (statement.startsWith('DELETE')) {
-          claimed.delete(key);
+          rows.delete(key);
           return Promise.resolve([]);
         }
         return Promise.resolve([]);
-      });
+      }) as jest.Mock & { age: (eventId: string, ms: number) => void; rows: Map<string, { processedAt: number; enqueuedAt: number | null }> };
+      fn.rows = rows;
+      fn.age = (eventId: string, ms: number): void => {
+        const row = rows.get(`${TRIGGER_ID}|${eventId}`);
+        if (row) row.processedAt -= ms;
+      };
+      return fn;
     }
 
     /** An enqueue that parks until the test releases it — the race window. */
@@ -641,8 +1030,12 @@ describe('SlackEventsTriggerController', () => {
       return controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
     }
 
+    /** The stateful table backing `ds.query` for this describe. */
+    let table: ReturnType<typeof makeProcessedEventsTable>;
+
     beforeEach(() => {
-      ds.query = makeProcessedEventsTable();
+      table = makeProcessedEventsTable();
+      ds.query = table;
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
     });
 
@@ -658,9 +1051,10 @@ describe('SlackEventsTriggerController', () => {
       const first = deliver(body);
       await parked.started; // the first delivery is now suspended INSIDE enqueue()
 
-      // The retry runs entirely within that window.
-      const second = await deliver(body);
-      expect(second).toBeUndefined();
+      // The retry runs entirely within that window. It is answered 503, not 200
+      // (roulette 1-4): the claim's owner has not confirmed an enqueue, so its
+      // outcome is unknown and Slack must be asked to come back.
+      await expect(deliver(body)).rejects.toBeInstanceOf(ServiceUnavailableException);
 
       // Negative control on the race itself: if the first delivery had already
       // finished, this would not be testing concurrency at all.
@@ -687,7 +1081,7 @@ describe('SlackEventsTriggerController', () => {
 
       const first = deliver(body);
       await parked.started;
-      await deliver(body);
+      await expect(deliver(body)).rejects.toBeInstanceOf(ServiceUnavailableException);
       parked.resolve();
       await first;
 
@@ -770,6 +1164,120 @@ describe('SlackEventsTriggerController', () => {
       await deliver(withId('Ev_B'));
 
       expect(runs.enqueue).toHaveBeenCalledTimes(2);
+    });
+
+    // -----------------------------------------------------------------------
+    // roulette 1-4 — a claim that is merely HELD is not a delivered message
+    // -----------------------------------------------------------------------
+
+    describe('the claim carries completion state, not just possession', () => {
+      it('closes the loss window: the retry is told to come back, so the failed enqueue still gets re-delivered', async () => {
+        // The whole sequence the residual described:
+        //   #1 claims → parks inside enqueue()
+        //   #2 (Slack's retry) loses the claim   ← used to answer 200 here
+        //   #1's enqueue throws → releases the claim, 500s to nobody
+        // Old behaviour: Slack already accepted #2's 200 → no run, no retry,
+        // message lost forever. Now #2 gets a 503, so Slack comes back and the
+        // released claim is available to it.
+        triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+        const body = chatBody();
+
+        let failFirst!: (err: Error) => void;
+        const parked = new Promise<never>((_, reject) => (failFirst = reject));
+        let markStarted!: () => void;
+        const started = new Promise<void>((r) => (markStarted = r));
+        runs.enqueue.mockImplementationOnce(async () => {
+          markStarted();
+          return await parked;
+        });
+
+        const first = deliver(body);
+        await started;
+
+        // The retry lands inside the window and is asked to come back.
+        await expect(deliver(body)).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+        failFirst(new Error('budget gate closed'));
+        await expect(first).rejects.toThrow('budget gate closed');
+
+        // Slack's next attempt now succeeds — nothing was silently swallowed.
+        runs.enqueue.mockResolvedValueOnce({ flowRunId: 'run-recovered', status: 'QUEUED', enqueuedAt: new Date() });
+        await expect(deliver(body)).resolves.toBeUndefined();
+        expect(runs.enqueue).toHaveBeenCalledTimes(2);
+      });
+
+      it('a retry after a CONFIRMED enqueue is answered 200, not 503', async () => {
+        // Negative control for the test above: 503 must be reserved for claims
+        // whose outcome is genuinely unknown, or every retry of a delivered
+        // event would be answered with an error.
+        triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+        runs.enqueue.mockResolvedValue({ flowRunId: 'run-6', status: 'QUEUED', enqueuedAt: new Date() });
+        const body = chatBody();
+
+        await deliver(body);
+        await expect(deliver(body)).resolves.toBeUndefined();
+        expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('confirms the claim only AFTER the enqueue returns', async () => {
+        triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+        const parked = makeParkedEnqueue();
+        const body = chatBody();
+
+        const first = deliver(body);
+        await parked.started;
+
+        const key = `${TRIGGER_ID}|Ev_RACE_001`;
+        expect(table.rows.get(key)?.enqueuedAt).toBeNull();
+        expect(table.rows.get(key)?.processedAt).toEqual(expect.any(Number));
+
+        parked.resolve();
+        await first;
+
+        expect(table.rows.get(key)?.enqueuedAt).toEqual(expect.any(Number));
+      });
+
+      it('takes over a claim abandoned by a dead process, so the message is not lost to a crash', async () => {
+        // A process that dies between claiming and confirming would otherwise
+        // strand the delivery until the 2h retention prune.
+        triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+        const body = chatBody();
+
+        // Simulate the crash: the claim exists, unconfirmed, and nobody is
+        // coming back for it.
+        runs.enqueue.mockImplementationOnce(() => new Promise(() => undefined));
+        void deliver(body);
+        await new Promise((r) => setImmediate(r));
+        expect(table.rows.get(`${TRIGGER_ID}|Ev_RACE_001`)?.enqueuedAt).toBeNull();
+
+        // Inside the window the retry is still asked to come back…
+        await expect(deliver(body)).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+        // …and past it, the retry takes the claim over and runs.
+        table.age('Ev_RACE_001', 3 * 60 * 1000);
+        runs.enqueue.mockResolvedValueOnce({ flowRunId: 'run-takeover', status: 'QUEUED', enqueuedAt: new Date() });
+        await expect(deliver(body)).resolves.toBeUndefined();
+        expect(runs.enqueue).toHaveBeenCalledTimes(2);
+      });
+
+      it('two simultaneous retries cannot BOTH take over an abandoned claim', async () => {
+        triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+        const body = chatBody();
+
+        runs.enqueue.mockImplementationOnce(() => new Promise(() => undefined));
+        void deliver(body);
+        await new Promise((r) => setImmediate(r));
+        table.age('Ev_RACE_001', 3 * 60 * 1000);
+
+        runs.enqueue.mockResolvedValue({ flowRunId: 'run-7', status: 'QUEUED', enqueuedAt: new Date() });
+        const outcomes = await Promise.allSettled([deliver(body), deliver(body)]);
+
+        expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+        expect(outcomes.filter((o) => o.status === 'rejected')).toHaveLength(1);
+        // One takeover → exactly one additional enqueue (the parked first
+        // delivery never got past its own).
+        expect(runs.enqueue).toHaveBeenCalledTimes(2);
+      });
     });
   });
 });

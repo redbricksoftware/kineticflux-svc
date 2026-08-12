@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { GoneException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import { GoneException, InternalServerErrorException, Logger, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
@@ -80,6 +80,7 @@ function pushPayload(repo = 'acme/my-repo'): string {
 describe('GitHubWebhookTriggerController', () => {
   let controller: GitHubWebhookTriggerController;
   let triggersRead: { findOne: jest.Mock };
+  let triggersWrite: { update: jest.Mock };
   let secrets: { resolve: jest.Mock };
   let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
   // Default Redis mock: every SET NX claim succeeds ('OK' = first time we see
@@ -88,6 +89,7 @@ describe('GitHubWebhookTriggerController', () => {
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
+    triggersWrite = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
     redis = { set: (jest.fn() as RedisSetMock).mockResolvedValue('OK') };
@@ -98,6 +100,12 @@ describe('GitHubWebhookTriggerController', () => {
         {
           provide: getRepositoryToken(Trigger, 'read'),
           useValue: triggersRead,
+        },
+        {
+          // Writer repo — separate double from the replica so a test can prove
+          // WHICH connection the lastTriggeredAt stamp went through.
+          provide: getRepositoryToken(Trigger),
+          useValue: triggersWrite,
         },
         {
           provide: SecretRefService,
@@ -383,14 +391,103 @@ describe('GitHubWebhookTriggerController', () => {
   // -------------------------------------------------------------------------
 
   describe('missing signingSecretRefId', () => {
-    it('throws InternalServerErrorException when trigger has no signingSecretRefId (config error)', async () => {
-      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ signingSecretRefId: null }));
-
+    /** Drives one signed delivery and returns whatever the handler threw. */
+    async function deliverAndCatch(): Promise<unknown> {
       const body = pushPayload();
       const sig = makeGitHubSignature(body);
-      const req = makeRawBodyRequest(body);
-      await expect(controller.ingress(TRIGGER_ID, req, sig, 'push')).rejects.toThrow(InternalServerErrorException);
+      try {
+        await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), sig, 'push');
+        return null;
+      } catch (err) {
+        return err;
+      }
+    }
+
+    it('throws 401 — NOT 500 — when trigger has no signingSecretRefId (roulette 1-3)', async () => {
+      // The 500 was thrown BEFORE signature verification, so it told an
+      // unauthenticated caller "this triggerId exists".
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ signingSecretRefId: null }));
+
+      const err = await deliverAndCatch();
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(err).not.toBeInstanceOf(InternalServerErrorException);
       expect(runs.enqueue).not.toHaveBeenCalled();
+      expect(secrets.resolve).not.toHaveBeenCalled();
+    });
+
+    it('answers a secret-less trigger INDISTINGUISHABLY from an unknown trigger', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ signingSecretRefId: null }));
+      const misconfigured = (await deliverAndCatch()) as UnauthorizedException;
+
+      triggersRead.findOne.mockResolvedValue(null);
+      const unknown = (await deliverAndCatch()) as UnauthorizedException;
+
+      expect(misconfigured.getStatus()).toBe(unknown.getStatus());
+      expect(misconfigured.getResponse()).toEqual(unknown.getResponse());
+    });
+
+    it('still throws 500 when the Vault resolve REJECTS (a transport fault says nothing about the trigger)', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockRejectedValue(new Error('vault unreachable'));
+
+      expect(await deliverAndCatch()).toBeInstanceOf(InternalServerErrorException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // lastTriggeredAt stamp — roulette 1-5
+  // -------------------------------------------------------------------------
+
+  describe('lastTriggeredAt', () => {
+    function deliver(eventType = 'push'): Promise<void> {
+      const body = pushPayload();
+      return controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeGitHubSignature(body), eventType);
+    }
+
+    beforeEach(() => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-stamp', status: 'QUEUED', enqueuedAt: new Date() });
+    });
+
+    it('stamps on the WRITER repo, org-scoped, after an accepted delivery', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+
+      await deliver();
+
+      expect(triggersWrite.update).toHaveBeenCalledTimes(1);
+      const [criteria, patch] = triggersWrite.update.mock.calls[0] as [Record<string, unknown>, { lastTriggeredAt: unknown }];
+      expect(criteria).toEqual({ triggerId: TRIGGER_ID, organizationId: ORG_ID });
+      expect(patch.lastTriggeredAt).toBeInstanceOf(Date);
+    });
+
+    it('does NOT stamp a delivery filtered out by the event-type filter', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'github.github_webhook_trigger', eventTypes: ['issues.opened'] } }));
+
+      await deliver();
+
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      expect(triggersWrite.update).not.toHaveBeenCalled();
+    });
+
+    it('does NOT stamp when the enqueue fails', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      runs.enqueue.mockRejectedValueOnce(new Error('budget gate closed'));
+
+      await expect(deliver()).rejects.toThrow('budget gate closed');
+      expect(triggersWrite.update).not.toHaveBeenCalled();
+    });
+
+    it('a failed stamp does NOT fail the delivery (the run already exists)', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      triggersWrite.update.mockRejectedValueOnce(new Error('deadlock detected'));
+      const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(deliver()).resolves.toBeUndefined();
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('lastTriggeredAt'), expect.anything());
+      logError.mockRestore();
     });
   });
 

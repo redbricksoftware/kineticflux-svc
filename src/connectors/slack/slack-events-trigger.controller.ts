@@ -1,4 +1,4 @@
-import { Controller, GoneException, Headers, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Controller, GoneException, Headers, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, ServiceUnavailableException, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -9,7 +9,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { timingSafeEqual, createHmac } from 'node:crypto';
-import { deriveSlackChatSession, shouldDropSlackEvent } from './slack-chat-session.js';
+import { deriveSlackChatSession, normalizeSessionKeyStrategy, shouldDropSlackEvent } from './slack-chat-session.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 
 // ---------------------------------------------------------------------------
@@ -90,6 +90,51 @@ interface SlackTriggerConfig {
 }
 
 /**
+ * Does this already-signature-verified delivery match the trigger's configured
+ * event-type filter? An empty (or absent) array means "accept all".
+ *
+ * Shared by BOTH ingress branches on purpose. The chat branch used to skip the
+ * filter entirely and rely on `shouldDropSlackEvent`'s hardcoded
+ * `message`/`app_mention` acceptance, so a chat trigger configured for
+ * `['app_mention']` still fired — and spent LLM credits — on every plain
+ * channel message.
+ *
+ * The generic ingress's `matchesEventTypeFilter` additionally honours a legacy
+ * singular `eventType` key. It is deliberately NOT adopted here: no Slack
+ * authoring path writes that key, and honouring it would NARROW live triggers
+ * whose stored config happens to carry a stale scalar. Filtering decides only
+ * which VERIFIED deliveries are interesting — never whether one is authentic.
+ */
+function matchesConfiguredEventTypes(cfg: SlackTriggerConfig, payloadEventType: string): boolean {
+  const configured: string[] = Array.isArray(cfg.eventTypes) ? cfg.eventTypes : [];
+  return configured.length === 0 || configured.includes(payloadEventType);
+}
+
+/**
+ * Outcome of claiming one (triggerId, eventId) Slack delivery.
+ *
+ * - `CLAIMED`             — this request owns the delivery and must process it.
+ * - `DUPLICATE_ENQUEUED`  — a sibling delivery already ran `enqueue()` to
+ *                           completion; answer 200 so Slack stops retrying.
+ * - `RETRY_LATER`         — the claim is held but its owner has NOT confirmed
+ *                           the enqueue yet (or the claim vanished under us).
+ *                           Answer non-2xx so Slack retries; see
+ *                           {@link SlackEventsTriggerController.claimSlackEvent}.
+ */
+type SlackClaimOutcome = 'CLAIMED' | 'DUPLICATE_ENQUEUED' | 'RETRY_LATER';
+
+/**
+ * How long a claim may sit un-confirmed before a retry may take it over.
+ *
+ * Bounds the crash window: a process that dies between claiming and confirming
+ * would otherwise strand the claim until the retention prune (2h) and lose the
+ * message. Chosen ABOVE Slack's first retry delay (~1 min) so a merely-slow
+ * enqueue is never taken over by the retry racing it — the takeover is for a
+ * dead owner, not a busy one.
+ */
+const CLAIM_TAKEOVER_AFTER = '2 minutes';
+
+/**
  * Normalise a raw Slack Events API payload into the typed trigger output shape
  * that the runner's SlackEventsTrigger.build() expects via `ctx.inputs.data`.
  */
@@ -149,7 +194,17 @@ function normalizeSlackPayload(raw: unknown): {
  * matches the trigger config).
  * On signature mismatch or stale timestamp: 401.
  * On unknown triggerId: 401 (uniform — no enumeration).
- * On valid signature but no matching signingSecretRef: 500 (config error).
+ * On a trigger with no signingSecretRef: 401, uniform with every other
+ * pre-verification reject. Nothing about it is observable to the caller: a
+ * misconfigured trigger and a nonexistent one answer identically, so the 401s
+ * cannot be differenced to enumerate which triggerIds exist. The
+ * misconfiguration is still surfaced to operators — as an ERROR log, not as a
+ * distinguishable status code. Matches the generic ingress, which records the
+ * same condition as ERROR and answers 401 (`webhookIngress.service.ts`, the
+ * `if (!secret)` branch).
+ * On a signingSecretRef that FAILS to resolve: 500 — that is a Vault/transport
+ * fault, not a statement about this trigger, and it is reachable identically
+ * for any triggerId, so it leaks nothing.
  */
 @ApiTags('Webhooks')
 @Controller('triggers/slack/events')
@@ -165,6 +220,8 @@ export class SlackEventsTriggerController {
 
   constructor(
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
+    // Writer repo — used only to stamp `lastTriggeredAt` on accepted deliveries.
+    @InjectRepository(Trigger) private readonly triggersWrite: Repository<Trigger>,
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
     @InjectDataSource() private readonly ds: DataSource,
@@ -187,7 +244,8 @@ export class SlackEventsTriggerController {
   @ApiHeader({ name: 'X-Slack-Signature', required: true, description: 'v0=<hex-encoded-HMAC-SHA256>.' })
   @ApiHeader({ name: 'X-Slack-Request-Timestamp', required: true, description: 'Unix epoch seconds (integer string).' })
   @ApiResponse({ status: 200, description: 'Signature valid. url_verification challenge echoed, or run enqueued (or event-type skipped).' })
-  @ApiResponse({ status: 401, description: 'Signature invalid, stale timestamp, or unknown trigger.' })
+  @ApiResponse({ status: 401, description: 'Signature invalid, stale timestamp, unknown trigger, or a trigger with no usable signing secret (all uniform — no enumeration).' })
+  @ApiResponse({ status: 503, description: 'A concurrent delivery of the same event_id holds the dedup claim and has not yet confirmed its enqueue. Slack should retry.' })
   @Post(':triggerId')
   async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-slack-signature') signature: string, @Headers('x-slack-request-timestamp') timestamp: string): Promise<unknown> {
     // Fail fast on missing auth headers — before any DB I/O.
@@ -223,9 +281,18 @@ export class SlackEventsTriggerController {
     }
 
     // Resolve signing secret from Vault.
+    //
+    // SECURITY (roulette 1-3): a trigger with no signing secret is answered
+    // with the SAME uniform 401 as an unknown trigger, not a 500. The 500 was
+    // an enumeration oracle: it is thrown BEFORE signature verification, so an
+    // unauthenticated caller could walk triggerIds with a garbage signature and
+    // read "500 vs 401" as "this trigger exists (and is misconfigured) vs it
+    // does not". The generic ingress already answers this condition with a
+    // uniform 401; vendor controllers must match it. The ERROR log below is how
+    // operators still see the misconfiguration.
     if (!trigger.signingSecretRefId) {
-      this.logger.error(`Slack trigger ${triggerId} has no signingSecretRefId — cannot verify`);
-      throw new InternalServerErrorException({ error: 'internal_error' });
+      this.logger.error(`Slack trigger ${triggerId} has no signingSecretRefId — cannot verify; rejecting as 401`);
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     let signingSecret: string;
@@ -270,19 +337,38 @@ export class SlackEventsTriggerController {
       return;
     }
 
+    // A body that is valid JSON but not a JSON OBJECT (`null`, a number, a
+    // string, an array) is not a Slack envelope. Guarded ONCE here rather than
+    // per-dereference: `payload?.['type']` below is optional-chained but the
+    // later `p['authorizations']` / `p['event_id']` reads are not, so a `null`
+    // body used to survive the handshake check and then TypeError into a 500 —
+    // reachable by anyone holding the signing secret, i.e. by Slack itself on a
+    // malformed delivery. Answered exactly like the invalid-JSON path above:
+    // warn and 200, so a sender that cannot be helped by retrying does not.
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      this.logger.warn(`Slack trigger ${triggerId}: non-object JSON body after signature passed`);
+      return undefined;
+    }
+
     const p = payload as Record<string, unknown>;
 
     // Handle Slack's url_verification handshake ONLY after signature passes.
     // Echo the challenge value back in a 200 JSON response.
-    if (p?.['type'] === 'url_verification') {
+    if (p['type'] === 'url_verification') {
       return { challenge: p['challenge'] };
     }
+
+    // Event type from the event_callback envelope — read once, used by both the
+    // chat branch and the event branch so the two apply the SAME filter.
+    const event = (p['event'] ?? {}) as Record<string, unknown>;
+    const payloadEventType = typeof event['type'] === 'string' ? event['type'] : '';
 
     // ---------------------------------------------------------------------------
     // Chat branch: triggers with config.sessionKeyStrategy (SlackChatTrigger)
     // ---------------------------------------------------------------------------
     const cfgUnknown = trigger.config;
-    const isChat = typeof cfgUnknown['sessionKeyStrategy'] === 'string';
+    const rawSessionKeyStrategy = cfgUnknown['sessionKeyStrategy'];
+    const isChat = typeof rawSessionKeyStrategy === 'string';
 
     if (isChat) {
       // Bot user id from the Slack envelope authorizations[].user_id — needed
@@ -294,15 +380,41 @@ export class SlackEventsTriggerController {
       // edit/delete subtypes, non-message types, empty text.
       if (shouldDropSlackEvent(p, botUserId)) return undefined;
 
+      // The trigger's OWN event-type filter, which this branch used to skip
+      // (roulette 1-1). `shouldDropSlackEvent` accepts `message` and
+      // `app_mention` unconditionally — that is a loop/noise guard, not the
+      // author's subscription — so an `['app_mention']` chat bot fired, and
+      // paid an LLM turn, for every plain message in the channel. Applied
+      // BEFORE the dedup claim so a filtered-out event does not consume one.
+      if (!matchesConfiguredEventTypes(cfg, payloadEventType)) {
+        // Valid delivery, not subscribed. 200 so Slack does not retry.
+        return undefined;
+      }
+
       // Duplicate-delivery guard: Slack retries on timeout. Dedupe on event_id
       // so we never post a second reply for the same delivery attempt.
       // See {@link claimSlackEvent} for the ordering rationale.
       const eventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
-      if (eventId && !(await this.claimSlackEvent(triggerId, eventId))) {
-        return undefined; // another delivery of this event holds the claim
+      if (eventId) {
+        const outcome = await this.claimSlackEvent(triggerId, eventId);
+        if (outcome === 'DUPLICATE_ENQUEUED') return undefined;
+        if (outcome === 'RETRY_LATER') throw new ServiceUnavailableException({ error: 'delivery_in_flight' });
       }
 
-      const chat = deriveSlackChatSession(p);
+      // roulette 1-2: honour the configured strategy. CUSTOM (and any
+      // unrecognised value) cannot be evaluated here — see
+      // {@link normalizeSessionKeyStrategy} — so it is logged at ERROR and
+      // falls back to the schema default rather than silently pretending the
+      // stored setting was THREAD all along.
+      const { strategy, unsupported } = normalizeSessionKeyStrategy(rawSessionKeyStrategy);
+      if (unsupported !== null) {
+        this.logger.error(`Slack chat trigger ${triggerId} is configured with sessionKeyStrategy=${unsupported}, which this ingress cannot evaluate — falling back to THREAD. Conversation memory will be thread-scoped, not as configured.`, {
+          triggerId,
+          org_id: trigger.organizationId,
+        });
+      }
+
+      const chat = deriveSlackChatSession(p, strategy);
       try {
         await this.runs.enqueue({
           organizationId: trigger.organizationId,
@@ -334,17 +446,17 @@ export class SlackEventsTriggerController {
         throw err;
       }
 
+      // Confirm the claim (the run exists) so a later retry of the same
+      // event_id is answered 200 instead of being told to retry.
+      if (eventId) await this.confirmSlackEventEnqueued(triggerId, eventId);
+      await this.stampLastTriggeredAt(trigger);
+
       return undefined;
     }
 
-    // Extract the event type from the event_callback envelope.
-    const event = (p?.['event'] ?? {}) as Record<string, unknown>;
-    const payloadEventType = typeof event['type'] === 'string' ? event['type'] : '';
-
     // Apply event-type filter from trigger config. An empty array means
     // "accept all event types".
-    const configuredEventTypes: string[] = Array.isArray(cfg.eventTypes) ? cfg.eventTypes : [];
-    if (configuredEventTypes.length > 0 && !configuredEventTypes.includes(payloadEventType)) {
+    if (!matchesConfiguredEventTypes(cfg, payloadEventType)) {
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 200 (empty body) so Slack does not retry.
       return undefined;
@@ -356,8 +468,10 @@ export class SlackEventsTriggerController {
     // re-sending the same event_id — without dedup a successful-but-slow enqueue
     // fires a second run.  Same atomic claim as the chat branch.
     const eventBranchEventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
-    if (eventBranchEventId && !(await this.claimSlackEvent(triggerId, eventBranchEventId))) {
-      return undefined; // another delivery of this event holds the claim
+    if (eventBranchEventId) {
+      const outcome = await this.claimSlackEvent(triggerId, eventBranchEventId);
+      if (outcome === 'DUPLICATE_ENQUEUED') return undefined;
+      if (outcome === 'RETRY_LATER') throw new ServiceUnavailableException({ error: 'delivery_in_flight' });
     }
 
     // Normalise the payload into the typed trigger output shape.
@@ -379,6 +493,9 @@ export class SlackEventsTriggerController {
       throw err;
     }
 
+    if (eventBranchEventId) await this.confirmSlackEventEnqueued(triggerId, eventBranchEventId);
+    await this.stampLastTriggeredAt(trigger);
+
     // Return undefined — NestJS sends 200 with empty body by default.
     // The @HttpCode decorator is intentionally omitted here so url_verification
     // (above) can return 200 + JSON. For normal events, respond 200 (Slack
@@ -388,9 +505,36 @@ export class SlackEventsTriggerController {
   }
 
   /**
-   * Atomically claim one (triggerId, eventId) delivery. Returns true when THIS
-   * request won the claim and must therefore process the event; false when
-   * another delivery of the same Slack event already holds it.
+   * Stamp `lastTriggeredAt` for an accepted delivery.
+   *
+   * The generic ingress does this (`webhookIngress.service.ts`, right after the
+   * enqueue); the vendor controllers did not, so a working Slack/GitHub trigger
+   * read "never fired" in the editor forever.
+   *
+   * DELIBERATE DIVERGENCE from the generic path, which lets this UPDATE throw:
+   * here the run is already enqueued, so a 5xx would tell Slack the delivery
+   * failed and provoke a retry for a run that already exists. That is the same
+   * argument the generic path itself makes one statement later, for its own
+   * `attachRunToClaim` audit write. A failed stamp costs a stale editor
+   * timestamp; a failed delivery costs a duplicate reply.
+   *
+   * Awaited rather than fire-and-forget: an un-awaited rejection here would be
+   * an unhandled promise rejection, and the write is a single indexed UPDATE.
+   */
+  private async stampLastTriggeredAt(trigger: Trigger): Promise<void> {
+    try {
+      // Belt-and-braces org-scoping, matching every other query on this path:
+      // triggerId is the globally-unique PK, and the org is already in hand.
+      await this.triggersWrite.update({ triggerId: trigger.triggerId, organizationId: trigger.organizationId }, { lastTriggeredAt: new Date() });
+    } catch (err) {
+      this.logger.error(`Failed to stamp lastTriggeredAt for Slack trigger ${trigger.triggerId}: ${(err as Error).message}`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
+    }
+  }
+
+  /**
+   * Atomically claim one (triggerId, eventId) delivery, reporting whether THIS
+   * request owns it, whether a sibling delivery already completed it, or
+   * whether the caller should ask Slack to come back later.
    *
    * SVC-BUG-301 — the claim is the INSERT, and it happens BEFORE `enqueue()`.
    *
@@ -412,20 +556,91 @@ export class SlackEventsTriggerController {
    * The ordering this replaces was deliberate (svc-15-F1: insert-first risked
    * losing the message when `enqueue()` threw) — that property is preserved by
    * {@link releaseSlackEvent}, which compensates the claim on the failure path
-   * instead of never taking it. The residual exposure is a process death
-   * between the claim and the enqueue failure; the retention prune (default 2h)
-   * clears such a stranded claim, and Slack's own retries are exhausted well
-   * before that either way.
+   * instead of never taking it.
    *
    * The PK is (triggerId, eventId) so each trigger dedupes its own deliveries
    * independently — two triggers in the same workspace receiving the same Slack
    * event_id do not block each other (svc-15-F2).
+   *
+   * ---------------------------------------------------------------------------
+   * WHY THE CLAIM CARRIES STATE (`enqueuedAt`) — roulette 1-4
+   * ---------------------------------------------------------------------------
+   * Holding the claim is not the same as having enqueued the run, and answering
+   * a retry 200 for a claim that is merely HELD lost messages:
+   *
+   *   1. delivery #1 claims, enters `enqueue()`, and is slow (>3s).
+   *   2. Slack times out and retries; delivery #2 loses the claim and — under
+   *      the old code — answered 200. Slack considers the event delivered and
+   *      schedules no further retry.
+   *   3. delivery #1's `enqueue()` throws. It releases the claim and 500s, but
+   *      nobody is listening: Slack already accepted #2's 200.
+   *
+   * Net effect: the compensating release worked perfectly and the message was
+   * still lost forever, with no run and no retry. The release can only invite a
+   * retry that has not already been answered.
+   *
+   * `enqueuedAt` closes it. A claim is confirmed only once the run exists
+   * ({@link confirmSlackEventEnqueued}), so a losing delivery can tell the two
+   * cases apart: confirmed → a genuine duplicate, answer 200; unconfirmed → the
+   * outcome is not yet known, answer non-2xx so Slack retries. Slack retries on
+   * any non-2xx, and by its next attempt (~1 min) the owner has either
+   * confirmed (→ 200) or released (→ the retry claims it and runs).
+   *
+   * A dead owner cannot strand the delivery either: a claim left unconfirmed
+   * for {@link CLAIM_TAKEOVER_AFTER} is taken over by the next retry. The
+   * takeover is itself a conditional UPDATE, so two simultaneous retries cannot
+   * both win it — the loser sees the bumped `processedAt` and backs off.
+   *
+   * RESIDUAL, accepted: if the process dies between claiming and confirming AND
+   * Slack exhausts its retries inside the takeover window, the message is still
+   * lost — but loudly (503s in the delivery logs) rather than silently (a 200
+   * for a run that never existed).
    */
-  private async claimSlackEvent(triggerId: string, eventId: string): Promise<boolean> {
+  private async claimSlackEvent(triggerId: string, eventId: string): Promise<SlackClaimOutcome> {
     // DataSource.query() returns Promise<any>; cast explicitly to avoid
     // no-unsafe-assignment / no-unsafe-member-access from ESLint.
     const claimed = (await this.ds.query('INSERT INTO slack_processed_events ("triggerId", "eventId") VALUES ($1, $2) ON CONFLICT ("triggerId", "eventId") DO NOTHING RETURNING "eventId"', [triggerId, eventId])) as unknown as Array<unknown>;
-    return claimed.length > 0;
+    if (claimed.length > 0) return 'CLAIMED';
+
+    // Lost the insert. Take the claim over only if it is BOTH unconfirmed and
+    // older than the takeover window — the predicate is the arbiter, so a
+    // second retry racing this one finds `processedAt` already bumped and does
+    // not also win it.
+    const takenOver = (await this.ds.query('UPDATE slack_processed_events SET "processedAt" = now() WHERE "triggerId" = $1 AND "eventId" = $2 AND "enqueuedAt" IS NULL AND "processedAt" < now() - $3::interval RETURNING "eventId"', [
+      triggerId,
+      eventId,
+      CLAIM_TAKEOVER_AFTER,
+    ])) as unknown as Array<unknown>;
+    if (takenOver.length > 0) {
+      this.logger.warn(`Slack trigger ${triggerId}: took over an unconfirmed dedup claim for event ${eventId} older than ${CLAIM_TAKEOVER_AFTER} — the previous delivery never confirmed an enqueue`);
+      return 'CLAIMED';
+    }
+
+    const rows = (await this.ds.query('SELECT "enqueuedAt" FROM slack_processed_events WHERE "triggerId" = $1 AND "eventId" = $2', [triggerId, eventId])) as unknown as Array<{ enqueuedAt: Date | null } | undefined>;
+    // A row that vanished between the two statements was released by its owner
+    // after a failed enqueue. Treated as RETRY_LATER rather than re-claimed
+    // here: Slack's next attempt takes it cleanly, and a retry loop inside a
+    // public ingress handler is not worth the rarity of this interleaving.
+    if (rows[0]?.enqueuedAt != null) return 'DUPLICATE_ENQUEUED';
+    return 'RETRY_LATER';
+  }
+
+  /**
+   * Confirm a claim once the run exists, so later retries of the same event_id
+   * are answered as genuine duplicates rather than told to come back.
+   *
+   * Best-effort: the run is already enqueued, so a failed UPDATE must not fail
+   * the delivery. The cost of swallowing is that a retry of this exact event —
+   * which Slack only sends if our 200 was lost — is answered 503 until the
+   * takeover window elapses, rather than 200. The cost of NOT swallowing is a
+   * duplicate run for a delivery that actually succeeded.
+   */
+  private async confirmSlackEventEnqueued(triggerId: string, eventId: string): Promise<void> {
+    try {
+      await this.ds.query('UPDATE slack_processed_events SET "enqueuedAt" = now() WHERE "triggerId" = $1 AND "eventId" = $2', [triggerId, eventId]);
+    } catch (err) {
+      this.logger.error(`Failed to confirm Slack dedup claim trigger=${triggerId} event=${eventId} — retries of this event will be asked to come back until the takeover window elapses: ${(err as Error).message}`);
+    }
   }
 
   /**
