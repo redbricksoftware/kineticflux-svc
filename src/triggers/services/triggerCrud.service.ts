@@ -740,6 +740,35 @@ export class TriggerCrudService {
     // The refusal that keeps the generic path strong. `secretProvenance` is a
     // property of the VENDOR, reconciled from the override table on every flow
     // save — so this is not a toggle a caller can flip to unlock the path.
+    //
+    // ── OPERATOR-FACING: THE RECLASSIFICATION DEAD ZONE ────────────────────
+    // "Reconciled on every flow save" is also this refusal's one rough edge,
+    // and it is worth recognising from the outside rather than debugging from
+    // scratch.
+    //
+    // When a vendor is newly classified VENDOR_MINTED (both Slack triggers
+    // were, 2026-08-12), rows PROVISIONED BEFORE that change carry no
+    // `secretProvenance` at all. Nothing rewrites them on read — the reconcile
+    // runs on the flow-save path — so between the code landing and the next
+    // save of that flow, such a row sits in a dead zone:
+    //
+    //   • it cannot verify, because svc minted a secret the vendor never saw;
+    //   • it cannot be FIXED, because this refusal answers 400
+    //     `trigger_secret_is_platform_minted` to the operator pasting the very
+    //     secret that would fix it;
+    //   • and it does not even read as "awaiting a vendor secret" in the UI or
+    //     at ingress, because `awaitsVendorSecret` keys on the same absent
+    //     field — so the deliveries fail as ordinary signature mismatches.
+    //
+    // THE FIX IS TO RE-SAVE THE FLOW ONCE. That single save stamps the
+    // provenance, at which point the row reads "awaiting vendor secret" and
+    // this endpoint accepts the operator's real secret.
+    //
+    // Deliberately NOT worked around here. Trusting a caller-supplied hint, or
+    // re-deriving provenance from the override table at this call site, would
+    // put a second authority on the field and reopen exactly what the refusal
+    // exists to close. Pre-launch the affected population is "rows in local dev
+    // DBs", so a documented one-step recovery beats a second code path.
     if (!isVendorMintedConfig(row.config)) {
       throw new BadRequestException({
         error: 'trigger_secret_is_platform_minted',

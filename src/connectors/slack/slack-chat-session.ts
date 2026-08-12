@@ -82,6 +82,35 @@ export function shouldDropSlackEvent(payload: Record<string, unknown>, botUserId
  * following THREAD's positional shape, so they cannot collide with a THREAD key
  * (that would need a channel literally named `channel`/`user` AND a message ts
  * equal to a channel id).
+ *
+ * ── DISCLOSURE: WHAT `USER` MEANS IN FRONT OF OTHER PEOPLE ────────────────
+ * USER keys on `<team>:user:<user>` and nothing else — not the channel, not
+ * the DM. That is the point (one assistant that remembers you wherever you
+ * talk to it), but it has a consequence the key grammar alone does not make
+ * obvious, and which the operator selecting it is the one who must understand:
+ *
+ *   ONE memory spans every channel and every DM, while replies are still
+ *   posted IN THE CHANNEL the message arrived on (`channelRef` is deliberately
+ *   strategy-independent — see above).
+ *
+ * So context a user established privately in a DM can inform — and be quoted
+ * back by — a reply the bot posts in a public channel, in front of an audience
+ * that never saw the original. Nothing here leaks across USERS or across orgs;
+ * the surprise is entirely within one user's own history, and it is a surprise
+ * about AUDIENCE, not about access control. CHANNEL and THREAD do not have it,
+ * because their memory never outlives the place it was created in.
+ *
+ * This is a product decision, not a bug, and USER stays as-is. What it needs is
+ * DISCLOSURE AT THE POINT OF SELECTION: whenever a canvas control for
+ * `sessionKeyStrategy` ships, its option text and the manual entry must say
+ * that USER shares one memory across channels and DMs while replying in-channel
+ * — not merely "scopes memory per user". Today the strategy is settable only
+ * through the trigger CRUD API (the Slack triggers declare no canvas inputs, so
+ * `flowGraph.validator` 422s UNKNOWN_INPUT), which is why no UI copy exists to
+ * carry the warning yet.
+ *
+ * Tracked with the canvas-input decision as `2026-08-12-slackcanvasinp-1-1`
+ * (and this note as `2026-08-12-userstratdocs-1-1`) in the review tracker.
  */
 export function deriveSlackChatSession(payload: Record<string, unknown>, strategy: SlackSessionKeyStrategy = SessionKeyStrategyENUM.THREAD): DerivedChatSession {
   const team = typeof payload['team_id'] === 'string' ? payload['team_id'] : '';
