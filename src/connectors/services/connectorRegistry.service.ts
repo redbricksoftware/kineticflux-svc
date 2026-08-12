@@ -351,6 +351,7 @@ import {
   zuoraTestCredentials,
 } from '@kineticflux/runner/credentials';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { matchesRequiredWhen } from '../utils/credsRemoval.util.js';
 
 /**
  * Per-vendor test adapter contract. Each adapter runs the smallest authenticated
@@ -815,19 +816,6 @@ export class ConnectorRegistryService {
     }
     return reg.testAdapter;
   }
-}
-
-/**
- * Evaluates a `requiredWhen` rule against the sibling field's current value.
- * Matches the modal's runtime behaviour: a string `equals` is normalised to a
- * single-element array and the sibling value is compared by strict equality
- * against any element. Returns `false` when the sibling value isn't a string
- * (the schema only permits string-typed discriminators today — `select` etc.).
- */
-function matchesRequiredWhen(siblingValue: unknown, equals: string | string[]): boolean {
-  if (typeof siblingValue !== 'string') return false;
-  const choices = Array.isArray(equals) ? equals : [equals];
-  return choices.includes(siblingValue);
 }
 
 /**

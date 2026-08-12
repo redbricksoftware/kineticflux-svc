@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import type { MaterialiseContext, MaterialiserEntry } from '../context.js';
+import { matchesRequiredWhen } from '../../../utils/credsRemoval.util.js';
 
 /**
  * Resolved credential payload for a vendor ConnectorInstance whose authType is
@@ -47,19 +48,6 @@ function materialiseSingleApiKey(connectorInstanceId: string, parsed: Record<str
     throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
   }
   return { apiKey };
-}
-
-/**
- * Mirror of the connector registry's `requiredWhen` evaluator: a `string`
- * `equals` is normalised to a single-element array and the sibling value is
- * compared by strict equality against any element. Returns `false` when the
- * sibling value isn't a string (the schema only permits string-typed
- * discriminators).
- */
-function matchesRequiredWhen(siblingValue: unknown, equals: string | string[]): boolean {
-  if (typeof siblingValue !== 'string') return false;
-  const choices = Array.isArray(equals) ? equals : [equals];
-  return choices.includes(siblingValue);
 }
 
 /**

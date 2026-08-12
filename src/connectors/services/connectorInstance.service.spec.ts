@@ -179,6 +179,44 @@ function buildSftpConnector(overrides: Partial<Connector> = {}): Connector {
   };
 }
 
+const REDIS_CONNECTOR_ID = 'redisred-1111-2222-3333-444444444444';
+/** redis-streams carries BOTH number-typed fields: `port` (required) and `db` (optional). */
+function buildRedisConnector(overrides: Partial<Connector> = {}): Connector {
+  return {
+    connectorId: REDIS_CONNECTOR_ID,
+    vendor: 'redis-streams',
+    displayName: 'Redis Streams',
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'redis',
+    authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.REDIS_CONNECTION],
+    docsUrl: null,
+    status: ConnectorStatusENUM.GA,
+    deprecationNote: null,
+    standardFields: EMPTY_STANDARD_FIELDS,
+    ...overrides,
+  };
+}
+
+const OLLAMA_CONNECTOR_ID = '0114a11a-5555-6666-7777-888888888888';
+/** Ollama is vaultless (single required `url` field, no secret) — the NONE-mode merge arm. */
+function buildOllamaConnector(overrides: Partial<Connector> = {}): Connector {
+  return {
+    connectorId: OLLAMA_CONNECTOR_ID,
+    vendor: 'ollama',
+    displayName: 'Ollama',
+    category: ConnectorCategoryENUM.LLM,
+    icon: 'ollama',
+    authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.OLLAMA_CONNECTION],
+    docsUrl: null,
+    status: ConnectorStatusENUM.GA,
+    deprecationNote: null,
+    standardFields: EMPTY_STANDARD_FIELDS,
+    ...overrides,
+  };
+}
+
 function buildS3Connector(overrides: Partial<Connector> = {}): Connector {
   return {
     connectorId: S3_CONNECTOR_ID,
@@ -1612,6 +1650,226 @@ describe('ConnectorInstanceService', () => {
         (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(vaultErr);
 
         await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR)).rejects.toBe(vaultErr);
+      });
+    });
+
+    // ─── 2026-08-12-numfieldremov-1-1: the field-removal contract ─────────────
+    //
+    // A credsJsonPatch is a partial overlay, so an absent key means "leave
+    // alone" — clearing a stored field needs its own wire expression. Both
+    // `''` (what the credential modal ships, since it holds every field as a
+    // string) and `null` (the honest JSON form) mean "clear this field", for
+    // EVERY schema field type, and the merge DELETES the key rather than
+    // storing a normalised empty value.
+    //
+    // The reported gap was number-typed fields: `''` failed their primitive
+    // check and `null` 400'd everywhere, so `sftp.port` / `redis-streams.db`
+    // had no removal expression at all and the modal's deletion was silently
+    // dropped. Deleting rather than storing `''` is what makes the fix safe:
+    // `materialiseRedisConnection` does `parseInt(String(db))`, so a stored
+    // `db: ''` would throw at RESOLVE time on every run of every flow using
+    // the instance.
+    describe('credsJsonPatch — clearing a field (removal contract)', () => {
+      function sftpInstanceWith(metadata: Record<string, unknown>): ConnectorInstance {
+        return {
+          ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
+          authType: ConnectorAuthTypeENUM.SFTP,
+          metadata,
+          secretRefId: SECRET_REF_ID,
+        };
+      }
+
+      function redisInstanceWith(metadata: Record<string, unknown>): ConnectorInstance {
+        return {
+          ...buildInstance({ connectorId: REDIS_CONNECTOR_ID }),
+          authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
+          metadata,
+          secretRefId: SECRET_REF_ID,
+        };
+      }
+
+      function savedMetadata(instanceWrite: MockRepo<ConnectorInstance>): Record<string, unknown> {
+        return callArg<ConnectorInstance>(instanceWrite.save).metadata as Record<string, unknown>;
+      }
+
+      describe('fast path (non-secret fields)', () => {
+        it("clears an OPTIONAL number field sent as '' (sftp port)", async () => {
+          const { svc, instanceWrite } = build([sftpInstanceWith({ host: 'sftp.example.com', port: 2222, username: 'svc_user', authMode: 'password' })], [buildSftpConnector()]);
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { port: '' } }, ACTOR);
+
+          const metadata = savedMetadata(instanceWrite);
+          expect(Object.prototype.hasOwnProperty.call(metadata, 'port')).toBe(false);
+          expect(metadata).toEqual({ host: 'sftp.example.com', username: 'svc_user', authMode: 'password' });
+        });
+
+        it('clears an OPTIONAL number field sent as null (redis db)', async () => {
+          const { svc, instanceWrite } = build([redisInstanceWith({ host: 'redis.example.com', port: 6379, db: 7 })], [buildRedisConnector()]);
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { db: null } }, ACTOR);
+
+          expect(Object.prototype.hasOwnProperty.call(savedMetadata(instanceWrite), 'db')).toBe(false);
+        });
+
+        it('rejects clearing a REQUIRED number field (redis port)', async () => {
+          const { svc, instanceWrite } = build([redisInstanceWith({ host: 'redis.example.com', port: 6379, db: 0 })], [buildRedisConnector()]);
+
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { port: '' } }, ACTOR), { messagePattern: /invalid credsjsonpatch/i, property: 'port', constraintKey: 'required' });
+          expect(instanceWrite.save).not.toHaveBeenCalled();
+        });
+
+        it("clears an OPTIONAL text field by DELETING the key, not by storing '' (sftp hostKeyFingerprint)", async () => {
+          // Storing '' would round-trip as a value: the resolver's
+          // `typeof merged.hostKeyFingerprint === 'string'` test would keep
+          // handing the runner an empty pin instead of null.
+          const { svc, instanceWrite } = build([sftpInstanceWith({ host: 'sftp.example.com', username: 'svc_user', authMode: 'password', hostKeyFingerprint: 'SHA256:abc' })], [buildSftpConnector()]);
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { hostKeyFingerprint: '' } }, ACTOR);
+
+          const metadata = savedMetadata(instanceWrite);
+          expect(Object.prototype.hasOwnProperty.call(metadata, 'hostKeyFingerprint')).toBe(false);
+        });
+
+        it('rejects clearing a REQUIRED text field (sftp host)', async () => {
+          const { svc, instanceWrite } = build([sftpInstanceWith({ host: 'sftp.example.com', username: 'svc_user', authMode: 'password' })], [buildSftpConnector()]);
+
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '' } }, ACTOR), { property: 'host', constraintKey: 'required' });
+          expect(instanceWrite.save).not.toHaveBeenCalled();
+        });
+
+        it('clears an OPTIONAL select field (redis ssl)', async () => {
+          const { svc, instanceWrite } = build([redisInstanceWith({ host: 'redis.example.com', port: 6379, ssl: 'true' })], [buildRedisConnector()]);
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { ssl: '' } }, ACTOR);
+
+          expect(Object.prototype.hasOwnProperty.call(savedMetadata(instanceWrite), 'ssl')).toBe(false);
+        });
+
+        it('clears an OPTIONAL url field whose requiredWhen condition does NOT hold (generic_http tokenUrl on a BEARER instance)', async () => {
+          // Leftover from a previous OAuth2 configuration: the field is
+          // conditionally required, but not in the mode this instance is in.
+          const httpInstance = {
+            ...buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID }),
+            authType: ConnectorAuthTypeENUM.BEARER,
+            metadata: { authType: 'BEARER', tokenUrl: 'https://old.example.com/oauth/token' },
+            secretRefId: SECRET_REF_ID,
+          } as ConnectorInstance;
+          const { svc, instanceWrite } = build([httpInstance], [buildGenericHttpConnector()]);
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { tokenUrl: '' } }, ACTOR);
+
+          expect(Object.prototype.hasOwnProperty.call(savedMetadata(instanceWrite), 'tokenUrl')).toBe(false);
+        });
+
+        it('rejects clearing a url field whose requiredWhen condition DOES hold (generic_http tokenUrl in OAuth2 mode)', async () => {
+          const httpInstance = {
+            ...buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID }),
+            authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
+            metadata: { authType: 'OAUTH2_CLIENT_CREDENTIALS', clientId: 'cid', tokenUrl: 'https://idp.example.com/oauth/token' },
+            secretRefId: SECRET_REF_ID,
+          } as ConnectorInstance;
+          const { svc, instanceWrite } = build([httpInstance], [buildGenericHttpConnector()]);
+
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { tokenUrl: '' } }, ACTOR), { property: 'tokenUrl', constraintKey: 'required' });
+          expect(instanceWrite.save).not.toHaveBeenCalled();
+        });
+
+        it('reports a rejected removal ALONGSIDE the other patch errors in one 400', async () => {
+          const { svc } = build([sftpInstanceWith({ host: 'sftp.example.com', username: 'svc_user', authMode: 'password' })], [buildSftpConnector()]);
+
+          const err = (await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '', notAField: 'x' } }, ACTOR).then(
+            () => {
+              throw new Error('expected rejection');
+            },
+            (e: unknown) => e,
+          )) as { response?: { errors?: Array<{ property?: string }> } };
+          expect(err.response?.errors?.map((e) => e.property).sort()).toEqual(['host', 'notAField']);
+        });
+
+        it('a repeat clear is a no-op — proof the key was deleted rather than stored empty', async () => {
+          // If the first clear had stored `port: ''`, the second identical
+          // patch would still compare unequal (stored '' vs deleted) and save
+          // again. The no-op short-circuit only fires when the merge is a
+          // true fixpoint.
+          const { svc, instanceWrite, events } = build([sftpInstanceWith({ host: 'sftp.example.com', username: 'svc_user', authMode: 'password' })], [buildSftpConnector()]);
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { port: '' } }, ACTOR);
+
+          expect(instanceWrite.save).not.toHaveBeenCalled();
+          expect(events.emit).not.toHaveBeenCalledWith('connector_instance.updated', expect.anything());
+        });
+
+        it('still rejects a wrong-typed (non-sentinel) value on a number field', async () => {
+          // Negative control: widening the number check for the sentinel must
+          // not widen it for '22'.
+          const { svc } = build([sftpInstanceWith({ host: 'sftp.example.com', port: 22, username: 'svc_user', authMode: 'password' })], [buildSftpConnector()]);
+
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { port: '22' } }, ACTOR), { property: 'port', constraintKey: 'type' });
+        });
+      });
+
+      describe('vaultless NONE-mode arm', () => {
+        it('rejects clearing a required field (ollama baseUrl)', async () => {
+          const ollamaInstance = {
+            ...buildInstance({ connectorId: OLLAMA_CONNECTOR_ID }),
+            authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+            metadata: { baseUrl: 'https://ollama.example.com' },
+            secretRefId: null,
+          } as ConnectorInstance;
+          const { svc, instanceWrite } = build([ollamaInstance], [buildOllamaConnector()]);
+
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { baseUrl: '' } }, ACTOR), { property: 'baseUrl', constraintKey: 'required' });
+          expect(instanceWrite.save).not.toHaveBeenCalled();
+        });
+
+        it('clears a stale optional field (generic_http NONE mode)', async () => {
+          const httpInstance = {
+            ...buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID }),
+            authType: ConnectorAuthTypeENUM.NONE,
+            metadata: { authType: 'NONE', headerName: 'X-Old-Key' },
+            secretRefId: null,
+          } as ConnectorInstance;
+          const { svc, instanceWrite } = build([httpInstance], [buildGenericHttpConnector()]);
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { headerName: '' } }, ACTOR);
+
+          expect(Object.prototype.hasOwnProperty.call(savedMetadata(instanceWrite), 'headerName')).toBe(false);
+        });
+      });
+
+      describe('rotate arm (secret-typed / discriminator fields)', () => {
+        it('clearing an OPTIONAL vault field writes a new envelope without the key (redis caCert)', async () => {
+          const { svc, secretRefService } = build([redisInstanceWith({ host: 'redis.example.com', port: 6379 })], [buildRedisConnector()]);
+          (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ password: 'hunter2', caCert: '-----BEGIN CERTIFICATE-----\nstale\n-----END CERTIFICATE-----\n' }));
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { caCert: '' } }, ACTOR);
+
+          const created = callArg<{ value: string }>(secretRefService.create, 1);
+          const envelope = JSON.parse(created.value) as Record<string, unknown>;
+          expect(Object.prototype.hasOwnProperty.call(envelope, 'caCert')).toBe(false);
+          expect(envelope.password).toBe('hunter2');
+        });
+
+        it('rejects clearing a vault field that is conditionally required (sftp privateKey in ssh_key mode)', async () => {
+          const { svc, secretRefService } = build([sftpInstanceWith({ host: 'sftp.example.com', username: 'svc_user', authMode: 'ssh_key' })], [buildSftpConnector()]);
+          (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ privateKey: '-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----\n' }));
+
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { privateKey: '' } }, ACTOR), { property: 'privateKey', constraintKey: 'required' });
+          expect(secretRefService.create).not.toHaveBeenCalled();
+        });
+      });
+
+      describe('testInstance', () => {
+        it('probes with the field cleared rather than with the stale stored value', async () => {
+          const { svc, secretRefService, connectorRegistry } = build([redisInstanceWith({ host: 'redis.example.com', port: 6379, db: 7 })], [buildRedisConnector()]);
+          (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ password: 'hunter2' }));
+          const runSpy = jest.spyOn(connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+
+          await svc.testInstance(ORG_A, INSTANCE_ID, { db: '' });
+
+          const probed = callArg<Record<string, unknown>>(runSpy as unknown as jest.Mock, 1);
+          expect(Object.prototype.hasOwnProperty.call(probed, 'db')).toBe(false);
+        });
       });
     });
   });

@@ -69,6 +69,7 @@ import { CventTokenService } from './cventToken.service.js';
 import { CoupaTokenService } from './coupaToken.service.js';
 import type { FormatOnlyEntry, ValidationDeps, ValidationEntry } from '../internal/credentials/validation.types.js';
 import { ALL_VALIDATION_ENTRIES } from '../internal/credentials/vendors/index.js';
+import { collectRemovalErrors, isCredsFieldRemoval, isFieldEffectivelyRequired } from '../utils/credsRemoval.util.js';
 
 // Single source of truth for the five generic_http auth modes. Consumed by BOTH
 // validateGenericHttpCredsShape (strict per-mode validation) and getCredsDTOClass's
@@ -377,12 +378,23 @@ export class CredentialValidationService {
    *   1. Every key in the patch must be a declared schema field (the schema's
    *      unknown-key gate). A typo from the modal must not silently land on
    *      `metadata` and corrupt the row's shape.
-   *   2. Each value must match the declared schema field type's primitive
-   *      kind (string for text/url/password/pem/select; number for number).
-   *   3. Each present field must satisfy the per-vendor DTO's class-validator
+   *   2. A value of `''` or `null` is a REMOVAL (`isCredsFieldRemoval`), not a
+   *      value: it asks for the stored field to be cleared, and the caller's
+   *      merge deletes the key. It is accepted only for a field that is not
+   *      (conditionally) required once the patch is applied, and it skips both
+   *      checks below — a removal has no primitive kind and no format.
+   *   3. Every other value must match the declared schema field type's
+   *      primitive kind (string for text/url/password/pem/select; number for
+   *      number).
+   *   4. Each present field must satisfy the per-vendor DTO's class-validator
    *      decorators (`@Matches`, `@IsUrl`, `@Length`, etc.). `skipMissingProperties`
    *      keeps a partial patch from failing on absent required fields — only
    *      the keys actually present in the patch are validated.
+   *
+   * `currentCreds` is the field-set the patch overlays (the instance's stored
+   * metadata on the fast path). It is needed ONLY to evaluate `requiredWhen`
+   * for rule 2 — whether a field may be cleared depends on a discriminator the
+   * patch itself usually doesn't carry.
    *
    * Address CLASS (private/loopback/metadata) is deliberately NOT checked here:
    * the SSRF guard runs at egress (resolveCredentialsEnvelope →
@@ -393,9 +405,11 @@ export class CredentialValidationService {
    * so the patch contains only metadata-classified non-discriminator fields by
    * construction.
    */
-  async validateMetadataPatch(connector: Connector, authType: ConnectorAuthTypeENUM, schema: CredentialSchemaDTO, patch: Record<string, unknown>): Promise<void> {
+  async validateMetadataPatch(connector: Connector, authType: ConnectorAuthTypeENUM, schema: CredentialSchemaDTO, patch: Record<string, unknown>, currentCreds: Record<string, unknown>): Promise<void> {
     const fieldByKey = new Map(schema.fields.map((f) => [f.key, f]));
-    const errors: Array<{ property: string; constraints: Record<string, string> }> = [];
+    // Removals that the schema does not permit (a still-required field).
+    // Collected first so they report alongside the unknown-key / type rows.
+    const errors: Array<{ property: string; constraints: Record<string, string> }> = collectRemovalErrors(schema, currentCreds, patch);
     for (const [key, value] of Object.entries(patch)) {
       const field = fieldByKey.get(key);
       if (!field) {
@@ -405,6 +419,10 @@ export class CredentialValidationService {
         });
         continue;
       }
+      // A removal carries no value to type-check — `''` is not a string-typed
+      // value here, it is the absence of one, and requiring it to match the
+      // field's primitive kind is what left `number` fields unclearable.
+      if (isCredsFieldRemoval(value)) continue;
       // Schema-driven primitive-kind check. Tighter format validation runs
       // below via the per-vendor class-validator DTO.
       const expected = field.type === 'number' ? 'number' : 'string';
@@ -432,9 +450,14 @@ export class CredentialValidationService {
     // `whitelist: true` is set WITHOUT `forbidNonWhitelisted: true` because
     // the schema-driven unknown-key block above already rejects extra keys;
     // adding the class-validator gate here would double-report on a typo.
+    //
+    // Removal keys are dropped before this pass: they are asking for the field
+    // to be gone, and every format decorator (@Matches, @IsPublicUrl, @Length)
+    // would reject `''`/`null` as a malformed value.
+    const patchForDto = Object.fromEntries(Object.entries(patch).filter(([, value]) => !isCredsFieldRemoval(value)));
     const DtoClass = this.getCredsDTOClass(connector, authType);
     if (DtoClass) {
-      const instance = plainToInstance(DtoClass, patch);
+      const instance = plainToInstance(DtoClass, patchForDto);
       const dtoErrors = await validate(instance, {
         whitelist: true,
         skipMissingProperties: true,
@@ -445,6 +468,24 @@ export class CredentialValidationService {
           errors: dtoErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
         });
       }
+    }
+  }
+
+  /**
+   * The removal half of `validateMetadataPatch`, on its own, for the vaultless
+   * NONE-mode merge arm (generic_http NONE / OLLAMA_CONNECTION).
+   *
+   * That arm deliberately runs no shape validation — it predates the
+   * schema-driven fast path and merges the patch straight onto metadata. It
+   * still has to honour the removal contract, though: without this, `''` on
+   * Ollama's required `baseUrl` would "save" an instance whose only credential
+   * is now empty. Scoped to removals so the arm's existing tolerance for
+   * everything else is unchanged.
+   */
+  assertRemovalsAllowed(schema: CredentialSchemaDTO, currentCreds: Record<string, unknown>, patch: Record<string, unknown>): void {
+    const errors = collectRemovalErrors(schema, currentCreds, patch);
+    if (errors.length > 0) {
+      throw new BadRequestException({ message: 'Invalid credsJsonPatch', errors });
     }
   }
 
@@ -489,13 +530,10 @@ export class CredentialValidationService {
       // the submitted creds. The condition's `equals` may be a scalar or an array of
       // accepted values (CredentialFieldRequiredWhenDTO). Previously any `requiredWhen`
       // field was treated as unconditionally optional, so e.g. an SFTP key passphrase
-      // went unenforced even when authMode demanded it.
-      let isRequired = field.required;
-      if (field.requiredWhen !== undefined) {
-        const target = field.requiredWhen.equals;
-        const actual = credsJson[field.requiredWhen.fieldKey];
-        isRequired = Array.isArray(target) ? typeof actual === 'string' && target.includes(actual) : actual === target;
-      }
+      // went unenforced even when authMode demanded it. The evaluator is shared with
+      // the removal gate so a field the patch path says is clearable is never one this
+      // path says is required.
+      const isRequired = isFieldEffectivelyRequired(field, credsJson);
       if (isRequired && (value === undefined || value === null || value === '')) {
         errors.push({ property: field.key, constraints: { required: `'${field.key}' is required` } });
       }

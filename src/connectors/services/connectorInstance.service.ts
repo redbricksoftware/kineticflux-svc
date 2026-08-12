@@ -27,6 +27,7 @@ import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { isVaultField } from '../utils/vaultField.util.js';
+import { mergeCredsPatch } from '../utils/credsRemoval.util.js';
 
 // Wall-clock bound for the best-effort provider-side OAuth token revocation on
 // instance delete. Revocation is fire-and-forget — a hung provider must NOT
@@ -311,7 +312,11 @@ export class ConnectorInstanceService {
           organizationId,
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
-        const mergedMetadata = { ...(instance.metadata ?? {}), ...dto.credsJsonPatch };
+        // This arm runs no shape validation, but a removal still has to be
+        // legal — clearing Ollama's required `baseUrl` must 400, not save an
+        // instance with no endpoint.
+        if (schema) this.credentialValidation.assertRemovalsAllowed(schema, instance.metadata ?? {}, dto.credsJsonPatch);
+        const mergedMetadata = mergeCredsPatch(instance.metadata ?? {}, dto.credsJsonPatch);
         metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
         instance.metadata = mergedMetadata;
       } else if (schema && !patchTouchesSecretsOrDiscriminator) {
@@ -324,8 +329,8 @@ export class ConnectorInstanceService {
           organizationId,
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
-        await this.credentialValidation.validateMetadataPatch(connector, effectiveAuthType, schema, dto.credsJsonPatch);
-        const mergedMetadata = { ...(instance.metadata ?? {}), ...dto.credsJsonPatch };
+        await this.credentialValidation.validateMetadataPatch(connector, effectiveAuthType, schema, dto.credsJsonPatch, instance.metadata ?? {});
+        const mergedMetadata = mergeCredsPatch(instance.metadata ?? {}, dto.credsJsonPatch);
         metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
         instance.metadata = mergedMetadata;
       } else {
@@ -370,8 +375,11 @@ export class ConnectorInstanceService {
           ...existingVaultJson,
         };
 
-        // Apply patch on top.
-        const mergedCredsJson: Record<string, unknown> = { ...currentCredsJson, ...dto.credsJsonPatch };
+        // Apply patch on top. A removal drops the key from the rebuilt
+        // envelope, so a cleared secret is genuinely absent from the new
+        // SecretRef rather than written as an empty string; if the field is
+        // still required, validateCredsShape below reports it missing.
+        const mergedCredsJson: Record<string, unknown> = mergeCredsPatch(currentCredsJson, dto.credsJsonPatch);
 
         // Validate the merged shape — patch could produce an invalid combination.
         await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, mergedCredsJson);
@@ -854,7 +862,9 @@ export class ConnectorInstanceService {
    *   1. Load the instance (org-scoped → 404 for cross-org attempts).
    *   2. Resolve the Connector row to get vendor + effectiveAuthType.
    *   3. Resolve the stored vault via secretRefService.resolve().
-   *   4. Merge: { metadata, ...vault, ...credsJsonPatch } — patch wins.
+   *   4. Merge: { metadata, ...vault } overlaid by credsJsonPatch — patch
+   *      wins, and a patched `''`/`null` CLEARS the field (mergeCredsPatch)
+   *      so the probe sees exactly what a Save of the same patch would store.
    *   5. Delegate to ConnectorRegistryService.validateAndRun() which shape-
    *      validates then calls the runner test adapter.
    *   6. Return the CredentialTestResponseDTO (same shape as the create-mode
@@ -911,17 +921,10 @@ export class ConnectorInstanceService {
         throw err;
       }
       const vaultJson = JSON.parse(vaultRaw) as Record<string, unknown>;
-      mergedCredsJson = {
-        ...(instance.metadata ?? {}),
-        ...vaultJson,
-        ...credsJsonPatch,
-      };
+      mergedCredsJson = mergeCredsPatch({ ...(instance.metadata ?? {}), ...vaultJson }, credsJsonPatch);
     } else {
       // NONE-mode vaultless instance (e.g. generic_http/NONE) — no vault to load.
-      mergedCredsJson = {
-        ...(instance.metadata ?? {}),
-        ...credsJsonPatch,
-      };
+      mergedCredsJson = mergeCredsPatch(instance.metadata ?? {}, credsJsonPatch);
     }
 
     this.logger.debug(`testInstance org=${organizationId} vendor=${vendor} instanceId=${connectorInstanceId} patchKeys=[${Object.keys(credsJsonPatch).join(',')}]`);
