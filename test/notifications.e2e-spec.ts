@@ -1,7 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import request from 'supertest';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import type { NotificationDTO, NotificationListDTO } from '@kineticflux/shared-dto/notification/notification.dto';
@@ -68,7 +68,10 @@ describe('Notifications (e2e)', () => {
 
   afterAll(async () => {
     if (createdNotificationIds.length > 0) {
-      await ds.getRepository(Notification).delete(createdNotificationIds.map((id) => ({ notificationId: id })));
+      // Org-scoped, not by bare id: `notifications` is a registered tenant table
+      // (missing-org-filter.guard.ts), so a PK-only DELETE throws under the dev
+      // guard. Both orgs appear because one row is deliberately seeded into orgB.
+      await ds.getRepository(Notification).delete({ organizationId: In([orgA.org.organizationId, orgB.org.organizationId]), notificationId: In(createdNotificationIds) });
     }
     await deleteBootstrappedUser(ds, userA);
     await deleteBootstrappedUser(ds, userA2);

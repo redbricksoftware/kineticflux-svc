@@ -193,6 +193,57 @@ describe('installMissingOrgFilterGuard', () => {
     await expect(qr.query('SELECT * FROM "assist_user_configs" WHERE "userId" = $1 AND "organizationId" = $2', ['u1', 'org-A'])).resolves.toEqual([]);
   });
 
+  // roulette 2026-08-12-notification-1-7: both notification-center tables carry
+  // organizationId and are now registered, so the guard covers this module too.
+  describe('notification-center tables (roulette 1-7)', () => {
+    it('throws for the PK-only mark-read UPDATE that 1-6 replaced', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      await expect(qr.query('UPDATE "notifications" SET "readAt" = $1 WHERE "notificationId" = $2', [new Date(), 'n1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+    });
+
+    it('passes for the org+user-scoped mark-read UPDATE that replaced it', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      await expect(qr.query('UPDATE "notifications" SET "readAt" = $1 WHERE "notificationId" = $2 AND "organizationId" = $3 AND "userId" = $4', [new Date(), 'n1', 'org-A', 'u1'])).resolves.toEqual([]);
+    });
+
+    it('throws for an unscoped billing_event_deliveries read', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      await expect(qr.query('SELECT * FROM "billing_event_deliveries" WHERE "eventKey" = $1', ['id:e1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+    });
+
+    it('lets the claim INSERT … ON CONFLICT through (inserts always carry organizationId via column metadata)', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      await expect(qr.query('INSERT INTO "billing_event_deliveries" ("organizationId","eventKey","recipientKey","claimedAt","deliveryCount") VALUES ($1,$2,$3,NOW(),1) ON CONFLICT DO NOTHING RETURNING "id"', ['org-A', 'id:e1', 'u1'])).resolves.toEqual([]);
+    });
+
+    it('lets the retention prune through on its @cross-org marker — the sweep is age-keyed, not tenant-keyed', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      const sql = `
+        /* @cross-org: platform retention prune of the billing-event delivery claim table */
+        DELETE FROM "billing_event_deliveries"
+        WHERE "claimedAt" < now() - $1::interval
+      `;
+      await expect(qr.query(sql, ['72 hours'])).resolves.toEqual([]);
+    });
+
+    it('throws for the SAME prune DELETE with the marker removed (the marker is what exempts it, not the shape)', async () => {
+      const { ds } = makeFakeDataSource();
+      installMissingOrgFilterGuard(ds);
+      const qr = ds.createQueryRunner();
+      await expect(qr.query('DELETE FROM "billing_event_deliveries" WHERE "claimedAt" < now() - $1::interval', ['72 hours'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+    });
+  });
+
   // MCP-server review follow-up (2026-07-26): `mcp_server_flows` is join-scoped
   // (no organizationId column — see the TENANT_SCOPED_TABLES doc), so the
   // service's real child query must NOT trip the guard. This also pins the

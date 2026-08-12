@@ -105,8 +105,12 @@ export interface EmitBillingEventResult {
  * threshold alerts that is the desired behavior anyway ("don't tell me the same
  * thing twice today"), and it disappears entirely once the producer stamps a real
  * event id (see `deriveBillingEventKey`).
+ *
+ * Exported because it is also a FLOOR on claim retention:
+ * `BillingEventDeliveriesPruneScheduler` must never delete a claim younger than
+ * this, or the prune itself re-opens the duplicate this window suppresses.
  */
-const BILLING_EVENT_DEDUPE_WINDOW_HOURS = 24;
+export const BILLING_EVENT_DEDUPE_WINDOW_HOURS = 24;
 
 /**
  * Deterministic JSON with keys sorted at every level, so two structurally equal

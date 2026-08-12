@@ -37,6 +37,13 @@ export const TENANT_SCOPED_TABLES = [
   // svc-03-F4: per-user Assist BYO-key config rows are tenant-scoped (point at
   // secret material); include them so a future org-leak regression trips this guard.
   'assist_user_configs',
+  // roulette 2026-08-12-notification-1-7: the SVC-BUG-111 delivery-claim table
+  // carries `organizationId` NOT NULL (FK -> organizations, ON DELETE CASCADE),
+  // so it IS tenant-scoped. Its only write is an INSERT … ON CONFLICT (exempt),
+  // and its only other statement is BillingEventDeliveriesPruneScheduler's
+  // age-based DELETE, which spans orgs by design and carries the @cross-org
+  // marker.
+  'billing_event_deliveries',
   // ROULETTE-2B: has organizationId + idx_dropped_llm_usage_org_occurred. Cross-org
   // platform reads (aggregate, replay) run under withPlatformContext (exempt);
   // per-run reads carry an organizationId predicate; inserts are exempt.
@@ -44,6 +51,11 @@ export const TENANT_SCOPED_TABLES = [
   'flows',
   'flow_runs',
   'flow_secret_bindings',
+  // roulette 2026-08-12-notification-1-7: in-app notification rows are
+  // (organizationId, userId)-scoped on every read AND every write —
+  // registering them required first giving markRead's UPDATE its tenant
+  // predicate back (1-6), which was PK-only.
+  'notifications',
   // Note: organizationId is nullable for platform admins; queries that filter by `organizationId IS NULL` are legitimate.
   'role_memberships',
   // svc-30-F2: pro_service_quotes has an organizationId FK and is tenant-scoped.
