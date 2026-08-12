@@ -617,12 +617,23 @@ export class CredentialValidationService {
    * the secret-typed primitives that belong in Vault. Task 5 widens the
    * registry to cover these, at which point the extra-fields branch below
    * becomes unreachable.
+   *
+   * An empty value is stored as ABSENT, never as `''`. This is the same
+   * invariant the credsJsonPatch removal contract enforces, applied at the
+   * other door: `validateCredsViaSchema` reads `''` as "not provided" for
+   * required-ness and then skips its type check, so before this a full
+   * credsJson carrying `{ db: '' }` sailed through into a number-typed
+   * metadata slot — and `materialiseRedisConnection` does
+   * `parseInt(String(db))`, so the instance threw "db must be a number
+   * between 0 and 15" on every subsequent run. A required field never reaches
+   * here empty: validateCredsShape rejects it first.
    */
   splitViaSchema(schema: CredentialSchemaDTO, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
     const knownKeys = new Set(schema.fields.map((f) => f.key));
     const schemaFields: Record<string, unknown> = {};
     const extraFields: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(credsJson)) {
+      if (isCredsFieldRemoval(value)) continue;
       if (knownKeys.has(key)) {
         schemaFields[key] = value;
       } else {

@@ -3232,6 +3232,32 @@ describe('ConnectorInstanceService', () => {
       expect(vaultEnvelope).toHaveProperty('certificatePem');
       expect(vaultEnvelope).toHaveProperty('privateKeyPem');
     });
+
+    // The other door onto the same hazard the removal contract closes
+    // (2026-08-12-numfieldremov-1-1). validateCredsViaSchema reads '' as "not
+    // provided" for required-ness and then SKIPS its type check, so a full
+    // credsJson carrying an empty optional field used to store the empty
+    // string — and in a number-typed slot that is not cosmetic:
+    // materialiseRedisConnection does parseInt(String(db)), so the instance
+    // threw "db must be a number between 0 and 15" on every later run.
+    it('create stores an empty optional field as ABSENT, not as an empty string', async () => {
+      const { svc, instanceWrite } = build([], [buildRedisConnector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      await svc.create(
+        ORG_A,
+        {
+          connectorId: REDIS_CONNECTOR_ID,
+          name: 'Redis with a blank db',
+          credsJson: { host: 'redis.example.com', port: 6379, db: '', username: '' },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
+        },
+        ACTOR,
+      );
+
+      const metadata = callArg<ConnectorInstance>(instanceWrite.save).metadata as Record<string, unknown>;
+      expect(metadata).toEqual({ host: 'redis.example.com', port: 6379 });
+    });
   });
 
   // ─── testInstance (bug #21: vault-merge test path) ───────────────────────
