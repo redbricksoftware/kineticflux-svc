@@ -90,6 +90,14 @@ interface SlackTriggerConfig {
 }
 
 /**
+ * The chat trigger's manifest component id, as TriggerSyncService stamps it into
+ * `Trigger.config.componentId`. Deciding the chat branch on this rather than on
+ * a config field a client can PATCH is what keeps the two branches from being
+ * reroutable from outside.
+ */
+const SLACK_CHAT_TRIGGER_COMPONENT_ID = 'slack.slack_chat_trigger';
+
+/**
  * Does this already-signature-verified delivery match the trigger's configured
  * event-type filter? An empty (or absent) array means "accept all".
  *
@@ -375,11 +383,23 @@ export class SlackEventsTriggerController {
     const payloadEventType = typeof event['type'] === 'string' ? event['type'] : '';
 
     // ---------------------------------------------------------------------------
-    // Chat branch: triggers with config.sessionKeyStrategy (SlackChatTrigger)
+    // Chat branch: SlackChatTrigger rows
     // ---------------------------------------------------------------------------
+    // `componentId` is the authority. It is written by TriggerSyncService from
+    // the vertex's own manifest, is absent from `WebhookTriggerConfigDTO` (so
+    // the ValidationPipe whitelists away any client attempt to set it), and is
+    // healed onto older rows on every flow save.
+    //
+    // The presence of `sessionKeyStrategy` remains a FALLBACK, used only for a
+    // row carrying no componentId at all — the shape that predates trigger
+    // tagging. It must not be the primary test now that the key is a whitelisted
+    // DTO field: a client could otherwise PATCH `sessionKeyStrategy` onto their
+    // `slack_events_trigger` and silently reroute it into this branch, where its
+    // component would be handed a ChatInbound payload it cannot read.
     const cfgUnknown = trigger.config;
     const rawSessionKeyStrategy = cfgUnknown['sessionKeyStrategy'];
-    const isChat = typeof rawSessionKeyStrategy === 'string';
+    const componentId = cfgUnknown['componentId'];
+    const isChat = componentId === SLACK_CHAT_TRIGGER_COMPONENT_ID || (componentId === undefined && typeof rawSessionKeyStrategy === 'string');
 
     if (isChat) {
       // Bot user id from the Slack envelope authorizations[].user_id — needed

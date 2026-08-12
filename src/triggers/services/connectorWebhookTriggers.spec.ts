@@ -1,4 +1,4 @@
-import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { SessionKeyStrategyENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import {
   ARRAY_BODY_WEBHOOK_TRIGGERS,
@@ -8,6 +8,7 @@ import {
   DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE,
   MAX_EVENT_TYPES,
   MAX_EVENT_TYPE_LENGTH,
+  SESSION_KEY_STRATEGY_KEY,
   SecretProvenanceENUM,
   allowsArrayBody,
   awaitsVendorSecret,
@@ -18,6 +19,7 @@ import {
   matchesEventTypeFilter,
   normalizeEventType,
   normalizeEventTypes,
+  toSessionKeyStrategy,
 } from './connectorWebhookTriggers.js';
 
 /** Minimal manifest shape the index derivation actually reads. */
@@ -30,6 +32,20 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     it('includes ADP and Slack event triggers (catches a stale runner pin)', () => {
       expect(CONNECTOR_WEBHOOK_TRIGGER_INDEX.has('adp.adp_trigger')).toBe(true);
       expect(CONNECTOR_WEBHOOK_TRIGGER_INDEX.has('slack.slack_events_trigger')).toBe(true);
+    });
+
+    // The provisioning half of 2026-08-12-slackchatprov-1-1. The chat trigger
+    // shipped without `webhookSignature`, so it never entered this index and
+    // TriggerSyncService never provisioned a Trigger row or a signing secret for
+    // it — the row its ingress keys on could only come from a direct DB write.
+    // Also a stale-runner-pin guard: this fails if svc's pin predates the flag.
+    it('includes the Slack CHAT trigger — it is provisioned by the same manifest-driven path', () => {
+      const spec = CONNECTOR_WEBHOOK_TRIGGER_INDEX.get('slack.slack_chat_trigger');
+      expect(spec).toBeDefined();
+      expect(spec!.vendor).toBe('slack');
+      // Same Slack v0 HMAC scheme as slack_events_trigger, verified by the same
+      // controller — so it takes the platform default, with no override entry.
+      expect(spec!.signature).toEqual(DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE);
     });
 
     it('excludes the generic webhook trigger (it uses the requireSignature toggle path)', () => {
@@ -451,6 +467,50 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     it('REGRESSION — an ordinary filter list is carried through untouched', () => {
       expect(normalizeEventTypes(['push', 'merge_request', 'issue'])).toEqual(['push', 'merge_request', 'issue']);
       expect(buildConnectorWebhookExtraConfig(spec, { eventTypes: ['push'] })['eventTypes']).toEqual(['push']);
+    });
+  });
+
+  // ─── Chat session scoping (2026-08-12-slackchatprov-1-1) ─────────────────
+
+  describe('sessionKeyStrategy — the key the flow-save path never copied', () => {
+    const spec = { componentId: 'slack.slack_chat_trigger', vendor: 'slack', signature: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE };
+
+    it.each(Object.values(SessionKeyStrategyENUM))('carries an authored %s through to the stored config', (strategy) => {
+      expect(buildConnectorWebhookExtraConfig(spec, { [SESSION_KEY_STRATEGY_KEY]: strategy })[SESSION_KEY_STRATEGY_KEY]).toBe(strategy);
+    });
+
+    // Absent is meaningful, not a gap: the runner schema defaults to THREAD and
+    // the ingress reads absent as THREAD. Writing a default here would store a
+    // choice the author never made.
+    it('omits the key entirely when the canvas authored nothing', () => {
+      expect(Object.keys(buildConnectorWebhookExtraConfig(spec, {}))).not.toContain(SESSION_KEY_STRATEGY_KEY);
+    });
+
+    // Load-bearing, not tidiness: a `slack_events_trigger` row carrying this key
+    // is what the legacy ingress fallback reads as "this is a chat trigger", and
+    // it would then be handed a ChatInbound payload its component cannot read.
+    it('never invents the key for a non-chat connector trigger', () => {
+      const events = { componentId: 'slack.slack_events_trigger', vendor: 'slack', signature: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE };
+      expect(Object.keys(buildConnectorWebhookExtraConfig(events, { eventTypes: ['app_mention'] }))).not.toContain(SESSION_KEY_STRATEGY_KEY);
+    });
+
+    it.each([
+      ['the removed CUSTOM member', 'CUSTOM'],
+      ['an unrecognised value', 'PER_MOON_PHASE'],
+      ['a lowercase value — the vocabulary is case-sensitive', 'thread'],
+      ['a non-string', 42],
+      ['null', null],
+    ])('drops %s rather than aborting the flow save', (_label, raw) => {
+      expect(Object.keys(buildConnectorWebhookExtraConfig(spec, { [SESSION_KEY_STRATEGY_KEY]: raw }))).not.toContain(SESSION_KEY_STRATEGY_KEY);
+    });
+
+    it('toSessionKeyStrategy is the one membership test the save path and the ingress share', () => {
+      for (const strategy of Object.values(SessionKeyStrategyENUM)) {
+        expect(toSessionKeyStrategy(strategy)).toBe(strategy);
+      }
+      for (const raw of ['CUSTOM', 'thread', '', 42, null, undefined, {}, ['THREAD']]) {
+        expect(toSessionKeyStrategy(raw)).toBeNull();
+      }
     });
   });
 

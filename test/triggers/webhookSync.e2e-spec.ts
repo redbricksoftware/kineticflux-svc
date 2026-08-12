@@ -229,4 +229,130 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
   it('rotate-by-vertex 404s when no trigger exists for the vertex', async () => {
     await request(httpServer(app)).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/does-not-exist/rotate`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(404);
   });
+
+  // ---------------------------------------------------------------------------
+  // Slack CHAT trigger provisioning — 2026-08-12-slackchatprov-1-1
+  // ---------------------------------------------------------------------------
+  //
+  // Three gaps made this component unreachable end-to-end and each is only
+  // observable through the real stack: the runner manifest carried no
+  // `webhookSignature`, so no Trigger row and no signing secret were ever
+  // provisioned; `buildConnectorWebhookExtraConfig` never copied
+  // `sessionKeyStrategy`; and the key was absent from `WebhookTriggerConfigDTO`,
+  // so the ValidationPipe this suite installs (whitelist + forbidNonWhitelisted,
+  // production parity) 400'd any client that sent it. These run against real
+  // Postgres + the real pipe for exactly that reason.
+
+  describe('Slack chat trigger provisioning', () => {
+    function makeChatGraph(vertexId: string, data: Record<string, unknown> = {}): FlowGraph {
+      return {
+        nodes: [
+          {
+            id: vertexId,
+            type: 'component',
+            position: { x: 0, y: 0 },
+            data: { componentId: 'slack.slack_chat_trigger', ...data },
+          },
+        ] as FlowGraph['nodes'],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+    }
+
+    async function saveGraph(graph: FlowGraph): Promise<FlowWithTriggerSecretsDTO> {
+      const res = await request(httpServer(app)).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: graph }).expect(200);
+      return jsonBody<FlowWithTriggerSecretsDTO>(res);
+    }
+
+    async function readTrigger(vertexId: string): Promise<Trigger> {
+      return ds.getRepository(Trigger).findOneOrFail({ where: { organizationId: org.org.organizationId, flowId: org.flow.flowId, vertexId } });
+    }
+
+    it('provisions a Trigger row AND a signing secret from a chat vertex', async () => {
+      const vertexId = `chat-${Date.now()}-1`;
+
+      const saved = await saveGraph(makeChatGraph(vertexId));
+
+      // Gap 1: without the manifest's webhookSignature flag the vertex was not
+      // in CONNECTOR_WEBHOOK_TRIGGER_INDEX, so neither of these existed.
+      expect(saved.triggerSecrets?.[vertexId]?.signingSecret).toMatch(/^[0-9a-f]{64}$/);
+
+      const row = await readTrigger(vertexId);
+      const config = row.config as Record<string, unknown>;
+      expect(row.enabled).toBe(true);
+      // The secret is stored by reference; the plaintext above was the one-time reveal.
+      expect(row.signingSecretRefId).toEqual(expect.any(String));
+      expect(config['componentId']).toBe('slack.slack_chat_trigger');
+      expect(config['vendor']).toBe('slack');
+      // Slack v0 HMAC, same as slack_events_trigger — the platform default, no
+      // override entry needed.
+      expect(config['signatureStrategy']).toBe('HMAC_SHA256');
+      // Absent, not defaulted: the author chose nothing, and both the runner
+      // schema and the ingress read absent as THREAD.
+      expect(config).not.toHaveProperty('sessionKeyStrategy');
+    });
+
+    it('carries a canvas-authored sessionKeyStrategy into the stored config', async () => {
+      const vertexId = `chat-${Date.now()}-2`;
+
+      await saveGraph(makeChatGraph(vertexId, { sessionKeyStrategy: 'CHANNEL', eventTypes: ['app_mention'] }));
+
+      const config = (await readTrigger(vertexId)).config as Record<string, unknown>;
+      expect(config['sessionKeyStrategy']).toBe('CHANNEL');
+      expect(config['eventTypes']).toEqual(['app_mention']);
+    });
+
+    it('drops an unevaluable canvas value rather than failing the flow save', async () => {
+      const vertexId = `chat-${Date.now()}-3`;
+
+      // CUSTOM was removed from the vocabulary; a graph that still names it must
+      // still save (a bad filter never aborts a save) but must not store it.
+      await saveGraph(makeChatGraph(vertexId, { sessionKeyStrategy: 'CUSTOM' }));
+
+      expect((await readTrigger(vertexId)).config as Record<string, unknown>).not.toHaveProperty('sessionKeyStrategy');
+    });
+
+    it('accepts a client PATCH carrying sessionKeyStrategy and round-trips it into config', async () => {
+      const vertexId = `chat-${Date.now()}-4`;
+      await saveGraph(makeChatGraph(vertexId));
+      const { triggerId } = await readTrigger(vertexId);
+
+      // Gap 3: before the DTO field existed this was a 400 from the pipe, so no
+      // client could configure session scoping at all.
+      const res = await request(httpServer(app))
+        .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}`)
+        .set('Authorization', `Bearer ${userEdit.accessToken}`)
+        .send({ config: { sessionKeyStrategy: 'USER' } })
+        .expect(200);
+
+      expect(jsonBody<TriggerWithSecretDTO>(res).config['sessionKeyStrategy']).toBe('USER');
+      // …and the patch is additive: the server-derived keys the ingress routes
+      // on survive it. (A whitelisted DTO field is spread over the stored blob,
+      // so a field the client omitted must not come back as undefined.)
+      expect((await readTrigger(vertexId)).config as Record<string, unknown>).toMatchObject({
+        sessionKeyStrategy: 'USER',
+        componentId: 'slack.slack_chat_trigger',
+        vendor: 'slack',
+        signatureStrategy: 'HMAC_SHA256',
+      });
+    });
+
+    it('400s a PATCH naming a strategy the ingress cannot evaluate', async () => {
+      const vertexId = `chat-${Date.now()}-5`;
+      await saveGraph(makeChatGraph(vertexId));
+      const { triggerId } = await readTrigger(vertexId);
+
+      // Unlike the flow-save path, a client naming a specific value is told it
+      // is not one — @IsEnum on the DTO. Both the removed member and a typo.
+      for (const sessionKeyStrategy of ['CUSTOM', 'thread', 'PER_MOON_PHASE']) {
+        await request(httpServer(app))
+          .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}`)
+          .set('Authorization', `Bearer ${userEdit.accessToken}`)
+          .send({ config: { sessionKeyStrategy } })
+          .expect(400);
+      }
+
+      expect((await readTrigger(vertexId)).config as Record<string, unknown>).not.toHaveProperty('sessionKeyStrategy');
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SessionKeyStrategyENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
 
@@ -434,6 +434,13 @@ export const EVENT_TYPES_KEY = 'eventTypes';
 export const EVENT_TYPE_KEY = 'eventType';
 
 /**
+ * Chat-trigger session scoping (`slack.slack_chat_trigger`). Copied by KEY like
+ * the event filters above, and for the same reason: it is a canvas-authored
+ * user choice, not something this table declares.
+ */
+export const SESSION_KEY_STRATEGY_KEY = 'sessionKeyStrategy';
+
+/**
  * Config key holding a vendor endpoint-VERIFICATION token (Meta's
  * `hub.verify_token`), copied verbatim from `node.data` like the filter keys
  * above.
@@ -531,6 +538,24 @@ export function normalizeEventType(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   if (raw.length === 0 || raw.length > MAX_EVENT_TYPE_LENGTH) return null;
   return raw;
+}
+
+/**
+ * Coerce an arbitrary stored/authored value into a session-key strategy an
+ * ingress can evaluate; `null` when it is not one.
+ *
+ * THE single membership test for this vocabulary inside svc — the save path
+ * ({@link buildConnectorWebhookExtraConfig}) and the Slack chat ingress
+ * (`normalizeSessionKeyStrategy`) both route through it, so what may be STORED
+ * and what may be HONOURED cannot drift apart. The vocabulary itself is
+ * shared-dto's `SessionKeyStrategyENUM`, which the runner's chat-trigger config
+ * schema and `WebhookTriggerConfigDTO` also validate against.
+ *
+ * Case-sensitive on purpose: the vocabulary is uppercase, so a lowercase value
+ * is a config error and must surface as one rather than be repaired.
+ */
+export function toSessionKeyStrategy(raw: unknown): SessionKeyStrategyENUM | null {
+  return typeof raw === 'string' && (Object.values(SessionKeyStrategyENUM) as string[]).includes(raw) ? (raw as SessionKeyStrategyENUM) : null;
 }
 
 /**
@@ -689,6 +714,27 @@ export function buildConnectorWebhookExtraConfig(spec: ConnectorWebhookTriggerSp
   const verifyToken = normalizeVerifyToken(nodeData[VERIFY_TOKEN_KEY]);
   if (verifyToken !== null) {
     extraConfig[VERIFY_TOKEN_KEY] = verifyToken;
+  }
+
+  // Chat session scoping: same "only when authored" rule, and here it is
+  // load-bearing rather than merely tidy. Writing this key unconditionally would
+  // put it on EVERY connector webhook trigger, and a legacy chat row is
+  // recognised at ingress by its presence — a `slack_events_trigger` carrying it
+  // would be routed down the chat branch and handed a ChatInbound payload its
+  // component cannot read. (Rows provisioned from here also carry `componentId`,
+  // which the ingress prefers precisely because it cannot be reached this way.)
+  //
+  // Absent is a MEANINGFUL state, not a gap: the runner's chat-trigger schema
+  // declares `.default('THREAD')` and the ingress reads absent as THREAD, so a
+  // chat trigger saved without an explicit choice behaves correctly. Writing a
+  // default here would only add a key the author never chose. An unrecognised
+  // value is dropped rather than rejected, matching `normalizeEventTypes` — a
+  // bad filter must never abort a flow save. The PATCH path is stricter (the
+  // DTO `@IsEnum`s and 400s) because there the client is naming a value and
+  // deserves to be told it is not one.
+  const sessionKeyStrategy = toSessionKeyStrategy(nodeData[SESSION_KEY_STRATEGY_KEY]);
+  if (sessionKeyStrategy !== null) {
+    extraConfig[SESSION_KEY_STRATEGY_KEY] = sessionKeyStrategy;
   }
 
   return extraConfig;

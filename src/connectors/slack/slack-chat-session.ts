@@ -1,4 +1,5 @@
-import { ChannelKindENUM, PrincipalTypeENUM } from '@kineticflux/shared-dto/enums/conversation.enum';
+import { ChannelKindENUM, PrincipalTypeENUM, SessionKeyStrategyENUM } from '@kineticflux/shared-dto/enums/conversation.enum';
+import { toSessionKeyStrategy } from '../../triggers/services/connectorWebhookTriggers.js';
 
 const DROP_SUBTYPES = new Set(['message_changed', 'message_deleted', 'bot_message', 'channel_join', 'channel_leave']);
 
@@ -13,46 +14,41 @@ export interface DerivedChatSession {
 }
 
 /**
- * The session-key strategies this ingress can actually evaluate.
+ * The session-key strategies this ingress can evaluate.
  *
- * The runner's `SlackChatTrigger.configSchema` advertises a fourth member,
- * `CUSTOM`, and states that the value "must match the value the svc ingress
- * uses" — see {@link normalizeSessionKeyStrategy} for why CUSTOM is not in this
- * union.
+ * Now an alias of shared-dto's `SessionKeyStrategyENUM` rather than a local
+ * union. When this file was written the runner advertised a fourth member,
+ * `CUSTOM`, and the enum carried it too, so a local union was the only way to
+ * say "the three I can honour". Both have since dropped it (runner
+ * `slack_chat_trigger` v2, shared-dto v0.0.301) precisely because no ingress can
+ * honour it — see the enum's own doc comment — so the platform vocabulary and
+ * the evaluable set are one and the same, and the alias exists only to keep the
+ * name this module's callers already use.
  */
-export type SlackSessionKeyStrategy = 'THREAD' | 'CHANNEL' | 'USER';
-
-const SUPPORTED_STRATEGIES: ReadonlySet<string> = new Set<SlackSessionKeyStrategy>(['THREAD', 'CHANNEL', 'USER']);
+export type SlackSessionKeyStrategy = SessionKeyStrategyENUM;
 
 /**
  * Map a stored `config.sessionKeyStrategy` onto a strategy this ingress can
  * evaluate, reporting anything it could not honour so the caller can log it.
  *
- * CUSTOM IS DELIBERATELY UNSUPPORTED, not merely unimplemented. The runner
- * documents it as "session key supplied by the flow author via a preceding
- * component" — but a trigger is by definition the FIRST vertex of a run, so
- * there is no preceding component, and no field in `configSchema` carries a
- * key or a template the ingress could evaluate. The session key must exist
- * BEFORE the run is enqueued (it is what the conversation row is keyed by), so
- * nothing produced inside the run can supply it. A CUSTOM row therefore has no
- * honest interpretation here.
+ * Membership comes from `toSessionKeyStrategy`, the same test the flow-save path
+ * uses to decide what may be STORED — so what can be stored and what can be
+ * honoured cannot drift. Both sit downstream of `SessionKeyStrategyENUM`, which
+ * `WebhookTriggerConfigDTO` `@IsEnum`s on the PATCH path and the runner's config
+ * schema validates on the canvas side.
  *
- * There is no earlier place to reject it: `sessionKeyStrategy` is absent from
- * `WebhookTriggerConfigDTO` (so the trigger CRUD path 400s the whole field
- * under the global `forbidNonWhitelisted` ValidationPipe) and absent from
- * `buildConnectorWebhookExtraConfig` (so the flow-graph sync path never writes
- * it either). With no save-time seam to reject at, the ingress falls back to
- * the schema default — THREAD — and the caller logs the misconfiguration at
- * ERROR so it is visible rather than silent.
- *
- * Comparison is case-sensitive on purpose: the runner enum is uppercase, so a
- * lowercase value is a config error and must surface as one, not be repaired.
+ * A value this returns as `unsupported` is now a genuinely exceptional state
+ * rather than the expected one: as of the provisioning fix all three write paths
+ * reject or drop an unknown value before it reaches storage. What remains
+ * reachable is a legacy row, a hand-written DB row, or a member removed from the
+ * vocabulary after rows were written under it. The fallback stays THREAD — the
+ * schema default, and the behaviour such a row already had — and the caller logs
+ * at ERROR so it is visible rather than silent.
  */
 export function normalizeSessionKeyStrategy(raw: unknown): { strategy: SlackSessionKeyStrategy; unsupported: string | null } {
-  if (typeof raw === 'string' && SUPPORTED_STRATEGIES.has(raw)) {
-    return { strategy: raw as SlackSessionKeyStrategy, unsupported: null };
-  }
-  return { strategy: 'THREAD', unsupported: typeof raw === 'string' ? raw : null };
+  const known = toSessionKeyStrategy(raw);
+  if (known !== null) return { strategy: known, unsupported: null };
+  return { strategy: SessionKeyStrategyENUM.THREAD, unsupported: typeof raw === 'string' ? raw : null };
 }
 
 export function shouldDropSlackEvent(payload: Record<string, unknown>, botUserId: string | undefined): boolean {
@@ -87,7 +83,7 @@ export function shouldDropSlackEvent(payload: Record<string, unknown>, botUserId
  * (that would need a channel literally named `channel`/`user` AND a message ts
  * equal to a channel id).
  */
-export function deriveSlackChatSession(payload: Record<string, unknown>, strategy: SlackSessionKeyStrategy = 'THREAD'): DerivedChatSession {
+export function deriveSlackChatSession(payload: Record<string, unknown>, strategy: SlackSessionKeyStrategy = SessionKeyStrategyENUM.THREAD): DerivedChatSession {
   const team = typeof payload['team_id'] === 'string' ? payload['team_id'] : '';
   const event = (payload['event'] ?? {}) as Record<string, unknown>;
   const channel = typeof event['channel'] === 'string' ? event['channel'] : undefined;
@@ -105,13 +101,13 @@ export function deriveSlackChatSession(payload: Record<string, unknown>, strateg
 
   let sessionId: string;
   switch (strategy) {
-    case 'CHANNEL':
+    case SessionKeyStrategyENUM.CHANNEL:
       sessionId = `slack:${team}:channel:${channel ?? 'unknown'}`;
       break;
-    case 'USER':
+    case SessionKeyStrategyENUM.USER:
       sessionId = `slack:${team}:user:${user ?? 'unknown'}`;
       break;
-    case 'THREAD':
+    case SessionKeyStrategyENUM.THREAD:
     default:
       sessionId = isDirectMessage ? `slack:${team}:im:${user ?? 'unknown'}` : `slack:${team}:${channel ?? 'unknown'}:${threadRoot}`;
       break;

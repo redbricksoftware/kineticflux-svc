@@ -1,3 +1,4 @@
+import { SessionKeyStrategyENUM } from '@kineticflux/shared-dto/enums/conversation.enum';
 import { deriveSlackChatSession, normalizeSessionKeyStrategy, shouldDropSlackEvent } from './slack-chat-session.js';
 
 describe('deriveSlackChatSession', () => {
@@ -33,47 +34,47 @@ describe('deriveSlackChatSession — sessionKeyStrategy', () => {
   describe('THREAD (default, unchanged grammar)', () => {
     it('produces the SAME key with an explicit THREAD as with no argument at all', () => {
       // Back-compat pin: existing sessions were keyed by the no-argument call.
-      expect(deriveSlackChatSession(threadA, 'THREAD').sessionId).toBe(deriveSlackChatSession(threadA).sessionId);
+      expect(deriveSlackChatSession(threadA, SessionKeyStrategyENUM.THREAD).sessionId).toBe(deriveSlackChatSession(threadA).sessionId);
     });
     it('separates two threads in one channel', () => {
-      expect(deriveSlackChatSession(threadA, 'THREAD').sessionId).toBe('slack:T:C1:1.1');
-      expect(deriveSlackChatSession(threadB, 'THREAD').sessionId).toBe('slack:T:C1:2.2');
+      expect(deriveSlackChatSession(threadA, SessionKeyStrategyENUM.THREAD).sessionId).toBe('slack:T:C1:1.1');
+      expect(deriveSlackChatSession(threadB, SessionKeyStrategyENUM.THREAD).sessionId).toBe('slack:T:C1:2.2');
     });
     it('keeps the IM special case', () => {
-      const r = deriveSlackChatSession({ team_id: 'T', event: { type: 'message', channel_type: 'im', channel: 'D1', user: 'U9', ts: '1.1', text: 'hi' } }, 'THREAD');
+      const r = deriveSlackChatSession({ team_id: 'T', event: { type: 'message', channel_type: 'im', channel: 'D1', user: 'U9', ts: '1.1', text: 'hi' } }, SessionKeyStrategyENUM.THREAD);
       expect(r.sessionId).toBe('slack:T:im:U9');
     });
   });
 
   describe('CHANNEL', () => {
     it('collapses every thread in a channel onto one session', () => {
-      expect(deriveSlackChatSession(threadA, 'CHANNEL').sessionId).toBe('slack:T:channel:C1');
-      expect(deriveSlackChatSession(threadB, 'CHANNEL').sessionId).toBe('slack:T:channel:C1');
+      expect(deriveSlackChatSession(threadA, SessionKeyStrategyENUM.CHANNEL).sessionId).toBe('slack:T:channel:C1');
+      expect(deriveSlackChatSession(threadB, SessionKeyStrategyENUM.CHANNEL).sessionId).toBe('slack:T:channel:C1');
     });
     it('separates different channels', () => {
-      expect(deriveSlackChatSession(otherChannel, 'CHANNEL').sessionId).toBe('slack:T:channel:C2');
+      expect(deriveSlackChatSession(otherChannel, SessionKeyStrategyENUM.CHANNEL).sessionId).toBe('slack:T:channel:C2');
     });
     it('is not the THREAD key (the strategy actually changes the key)', () => {
-      expect(deriveSlackChatSession(threadA, 'CHANNEL').sessionId).not.toBe(deriveSlackChatSession(threadA, 'THREAD').sessionId);
+      expect(deriveSlackChatSession(threadA, SessionKeyStrategyENUM.CHANNEL).sessionId).not.toBe(deriveSlackChatSession(threadA, SessionKeyStrategyENUM.THREAD).sessionId);
     });
     it('falls back to "unknown" when the event carries no channel', () => {
-      expect(deriveSlackChatSession({ team_id: 'T', event: { type: 'message', user: 'U1', ts: '1.1', text: 'a' } }, 'CHANNEL').sessionId).toBe('slack:T:channel:unknown');
+      expect(deriveSlackChatSession({ team_id: 'T', event: { type: 'message', user: 'U1', ts: '1.1', text: 'a' } }, SessionKeyStrategyENUM.CHANNEL).sessionId).toBe('slack:T:channel:unknown');
     });
   });
 
   describe('USER', () => {
     it('follows one user across channels and threads', () => {
-      expect(deriveSlackChatSession(threadA, 'USER').sessionId).toBe('slack:T:user:U1');
-      expect(deriveSlackChatSession(otherChannel, 'USER').sessionId).toBe('slack:T:user:U1');
+      expect(deriveSlackChatSession(threadA, SessionKeyStrategyENUM.USER).sessionId).toBe('slack:T:user:U1');
+      expect(deriveSlackChatSession(otherChannel, SessionKeyStrategyENUM.USER).sessionId).toBe('slack:T:user:U1');
     });
     it('separates different users in the same channel', () => {
-      expect(deriveSlackChatSession(threadB, 'USER').sessionId).toBe('slack:T:user:U2');
+      expect(deriveSlackChatSession(threadB, SessionKeyStrategyENUM.USER).sessionId).toBe('slack:T:user:U2');
     });
     it('is not the THREAD key (the strategy actually changes the key)', () => {
-      expect(deriveSlackChatSession(threadA, 'USER').sessionId).not.toBe(deriveSlackChatSession(threadA, 'THREAD').sessionId);
+      expect(deriveSlackChatSession(threadA, SessionKeyStrategyENUM.USER).sessionId).not.toBe(deriveSlackChatSession(threadA, SessionKeyStrategyENUM.THREAD).sessionId);
     });
     it('falls back to "unknown" when the event carries no user', () => {
-      expect(deriveSlackChatSession({ team_id: 'T', event: { type: 'message', channel: 'C1', ts: '1.1', text: 'a' } }, 'USER').sessionId).toBe('slack:T:user:unknown');
+      expect(deriveSlackChatSession({ team_id: 'T', event: { type: 'message', channel: 'C1', ts: '1.1', text: 'a' } }, SessionKeyStrategyENUM.USER).sessionId).toBe('slack:T:user:unknown');
     });
   });
 
@@ -81,7 +82,9 @@ describe('deriveSlackChatSession — sessionKeyStrategy', () => {
     // channelRef is WHERE the bot replies; sessionKeyStrategy scopes conversation
     // MEMORY. Varying the reply address with the memory scope would move replies
     // out of the thread they answer, so channelRef stays byte-identical.
-    for (const strategy of ['THREAD', 'CHANNEL', 'USER'] as const) {
+    // Iterating the enum rather than a literal list means a strategy added later
+    // is covered by this invariant automatically.
+    for (const strategy of Object.values(SessionKeyStrategyENUM)) {
       it(`${strategy}: keeps the triggering thread as the reply address`, () => {
         const r = deriveSlackChatSession({ team_id: 'T', event: { type: 'message', channel: 'C1', user: 'U1', ts: '2.2', thread_ts: '1.0', text: 'x' } }, strategy);
         expect(r.channelRef).toEqual({ channel: 'C1', threadTs: '1.0' });

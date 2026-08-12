@@ -778,10 +778,13 @@ describe('SlackEventsTriggerController', () => {
     });
 
     it('CUSTOM cannot be evaluated at ingress: logs an ERROR naming it and falls back to THREAD', async () => {
-      // The runner advertises CUSTOM as "supplied by the flow author via a
-      // preceding component" — a trigger HAS no preceding component, and no
-      // config field carries a key. A silent THREAD fallback would leave the
-      // operator believing a setting was honoured, so it fails loudly.
+      // CUSTOM meant "supplied by the flow author via a preceding component" —
+      // a trigger HAS no preceding component, and no config field carries a key.
+      // It has since been removed from the vocabulary in every repo (runner
+      // slack_chat_trigger v2, shared-dto v0.0.301), and all three write paths
+      // now reject or drop it, so only a legacy or hand-written row can still
+      // hold it. A silent THREAD fallback would leave the operator believing a
+      // setting was honoured, so it still fails loudly.
       const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
       const { sessionId } = await deliverAndReadSession('CUSTOM');
@@ -808,6 +811,80 @@ describe('SlackEventsTriggerController', () => {
 
       expect(logError).not.toHaveBeenCalled();
       logError.mockRestore();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Which branch a row takes — 2026-08-12-slackchatprov-1-1
+  // -------------------------------------------------------------------------
+  //
+  // `componentId` is written by TriggerSyncService from the vertex's own
+  // manifest and is whitelisted away from every client-facing DTO, so it is the
+  // only field here a request cannot influence. The presence of
+  // `sessionKeyStrategy` stays a fallback for rows that predate trigger tagging.
+
+  describe('chat-vs-event branch selection', () => {
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T_TEAM1',
+      event_id: 'Ev_BRANCH_001',
+      authorizations: [{ user_id: 'U_BOT' }],
+      event: { type: 'app_mention', user: 'U_HUMAN', channel: 'C_CHAN1', ts: '1717000000.123456', text: 'Hello bot!', channel_type: 'channel' },
+    });
+
+    /** A chat run is the one carrying a sessionId + a ChatInbound-shaped seed. */
+    async function deliverAndClassify(config: Record<string, unknown>): Promise<'chat' | 'event'> {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config }));
+      const ts = freshTimestamp();
+      await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
+      const arg = runs.enqueue.mock.calls[0][0] as EnqueueRunInput & Record<string, unknown>;
+      const seeded = JSON.parse((arg.inputs as Record<string, { data: string }>)[VERTEX_ID].data) as Record<string, unknown>;
+      return arg['sessionId'] !== undefined && seeded['channelKind'] !== undefined ? 'chat' : 'event';
+    }
+
+    beforeEach(() => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-branch' });
+      ds.query.mockResolvedValue([{ eventId: 'Ev_BRANCH_001' }]);
+    });
+
+    // THE provisioning regression this change exists to close: a chat trigger
+    // saved without an explicit strategy stores no `sessionKeyStrategy` at all
+    // (absent means the schema default, THREAD). Under the old presence sniff
+    // that row read as an EVENT trigger and its component was handed a payload
+    // it cannot parse.
+    it('routes a provisioned chat row with NO sessionKeyStrategy to the chat branch', async () => {
+      expect(await deliverAndClassify({ componentId: 'slack.slack_chat_trigger', eventTypes: ['app_mention', 'message'] })).toBe('chat');
+      const arg = runs.enqueue.mock.calls[0][0] as EnqueueRunInput & Record<string, unknown>;
+      // …and defaults to THREAD, exactly as the runner's config schema declares.
+      expect(arg['sessionId']).toBe('slack:T_TEAM1:C_CHAN1:1717000000.123456');
+    });
+
+    it('routes a provisioned chat row WITH an explicit strategy to the chat branch', async () => {
+      expect(await deliverAndClassify({ componentId: 'slack.slack_chat_trigger', sessionKeyStrategy: 'CHANNEL', eventTypes: ['app_mention'] })).toBe('chat');
+      const arg = runs.enqueue.mock.calls[0][0] as EnqueueRunInput & Record<string, unknown>;
+      expect(arg['sessionId']).toBe('slack:T_TEAM1:channel:C_CHAN1');
+    });
+
+    it('routes a provisioned events row to the event branch', async () => {
+      expect(await deliverAndClassify({ componentId: 'slack.slack_events_trigger', eventTypes: ['app_mention'] })).toBe('event');
+    });
+
+    // `sessionKeyStrategy` is a whitelisted DTO field, so a client holding
+    // TRIGGER_EDIT can PATCH it onto any of their webhook triggers. On a tagged
+    // row that must change nothing: componentId decides.
+    it('a client-PATCHed sessionKeyStrategy does NOT reroute a tagged events row into the chat branch', async () => {
+      expect(await deliverAndClassify({ componentId: 'slack.slack_events_trigger', sessionKeyStrategy: 'USER', eventTypes: ['app_mention'] })).toBe('event');
+    });
+
+    // Back-compat: rows written before trigger tagging carry no componentId and
+    // are the only reason the presence sniff survives at all.
+    it('still routes a LEGACY untagged row with sessionKeyStrategy to the chat branch', async () => {
+      expect(await deliverAndClassify({ sessionKeyStrategy: 'THREAD', eventTypes: ['app_mention'] })).toBe('chat');
+    });
+
+    it('still routes a LEGACY untagged row without sessionKeyStrategy to the event branch', async () => {
+      expect(await deliverAndClassify({ eventTypes: ['app_mention'] })).toBe('event');
     });
   });
 
