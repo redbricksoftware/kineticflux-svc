@@ -368,6 +368,17 @@ describe('deriveBillingEventKey (SVC-BUG-111)', () => {
     expect(deriveBillingEventKey(makeDto())).not.toBe(deriveBillingEventKey(makeDto({ type: NotificationTypeENUM.CREDIT_CUTOFF })));
   });
 
+  it('PREFERS the DECLARED BillingEventDTO.eventId — the cross-repo half that has now landed (roulette 1-8)', () => {
+    const eventId = '018f1a2b-3c4d-7e5f-8b9c-0d1e2f3a4b5c';
+    expect(deriveBillingEventKey(makeDto({ eventId }))).toBe(`id:${eventId}`);
+    // Same id, different content -> still ONE event: the declared field is
+    // authoritative, which is what makes token-svc retries exact rather than
+    // content-hash-approximate.
+    expect(deriveBillingEventKey(makeDto({ eventId, body: 'reworded' }))).toBe(`id:${eventId}`);
+    // ...and it outranks the legacy `data` bag when a caller supplies both.
+    expect(deriveBillingEventKey(makeDto({ eventId, data: { eventId: 'legacy-bag-id' } }))).toBe(`id:${eventId}`);
+  });
+
   it('PREFERS a producer-supplied event id over the content hash (the cross-repo half lands here)', () => {
     const withId = makeDto({ data: { eventId: 'credit-alert-7f3a' } });
     expect(deriveBillingEventKey(withId)).toBe('id:credit-alert-7f3a');

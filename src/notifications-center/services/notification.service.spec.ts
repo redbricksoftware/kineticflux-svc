@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { IsNull, Repository } from 'typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
@@ -11,10 +11,21 @@ import { FakeFanoutHub } from '../../../test-support/fakeFanoutBus.js';
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ORG_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const USER_A = '11111111-1111-1111-1111-111111111111';
+const NOTIF_1 = '018f1a2b-3c4d-7e5f-8b9c-0d1e2f3a4b5c';
+const NOTIF_2 = '018f1a2b-3c4d-7e5f-8b9c-0d1e2f3a4b5d';
+
+/** The cursor is opaque on the wire; tests read it back through the same base64url envelope the service writes. */
+function readCursor(cursor: string): { createdAt: string; notificationId: string } {
+  return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { createdAt: string; notificationId: string };
+}
+
+function makeCursor(payload: { createdAt: unknown; notificationId: unknown }): string {
+  return Buffer.from(JSON.stringify(payload)).toString('base64url');
+}
 
 function makeNotification(overrides: Partial<Notification> = {}): Notification {
   return {
-    notificationId: 'notif-1',
+    notificationId: NOTIF_1,
     organizationId: ORG_A,
     userId: USER_A,
     type: NotificationTypeENUM.CREDIT_THRESHOLD,
@@ -36,12 +47,13 @@ type WriteRepoMock = {
   findOne: jest.Mock;
 };
 type QueryBuilderMock = {
+  addSelect: jest.Mock;
   where: jest.Mock;
   andWhere: jest.Mock;
   orderBy: jest.Mock;
   addOrderBy: jest.Mock;
   take: jest.Mock;
-  getMany: jest.Mock;
+  getRawAndEntities: jest.Mock;
 };
 type ReadRepoMock = {
   createQueryBuilder: jest.Mock;
@@ -60,13 +72,15 @@ function build() {
     findOne: jest.fn().mockResolvedValue(null),
   };
   const qb: QueryBuilderMock = {
+    addSelect: jest.fn(),
     where: jest.fn(),
     andWhere: jest.fn(),
     orderBy: jest.fn(),
     addOrderBy: jest.fn(),
     take: jest.fn(),
-    getMany: jest.fn().mockResolvedValue([]),
+    getRawAndEntities: jest.fn().mockResolvedValue({ entities: [], raw: [] }),
   };
+  qb.addSelect.mockReturnValue(qb);
   qb.where.mockReturnValue(qb);
   qb.andWhere.mockReturnValue(qb);
   qb.orderBy.mockReturnValue(qb);
@@ -99,7 +113,22 @@ function build() {
     hub.bus(),
     mailer,
   );
-  return { svc, writeRepo, readRepo, qb, events, hub, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer };
+
+  /**
+   * Stages one page of list rows. `exactCreatedAt` is the MICROSECOND-precision
+   * string Postgres renders for each row's `createdAt` (roulette 1-5) — the JS
+   * `Date` on the entity cannot carry those digits, which is the whole reason
+   * the cursor is built from the raw column rather than from `row.createdAt`.
+   * Defaults to the entity's own ms-precision value when a test does not care.
+   */
+  const page = (rows: Notification[], exactCreatedAt: string[] = []): void => {
+    qb.getRawAndEntities.mockResolvedValueOnce({
+      entities: rows,
+      raw: rows.map((row, i) => ({ cursorCreatedAt: exactCreatedAt[i] ?? row.createdAt.toISOString() })),
+    });
+  };
+
+  return { svc, writeRepo, readRepo, qb, page, events, hub, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer };
 }
 
 describe('NotificationService.create', () => {
@@ -147,9 +176,8 @@ describe('NotificationService.create', () => {
 
 describe('NotificationService.listForUser', () => {
   it('returns { items, nextCursor } scoped to (orgId, userId)', async () => {
-    const { svc, readRepo, qb } = build();
-    const row = makeNotification({ notificationId: 'n1', organizationId: ORG_A, userId: USER_A });
-    qb.getMany.mockResolvedValueOnce([row]);
+    const { svc, readRepo, qb, page } = build();
+    page([makeNotification({ notificationId: NOTIF_1, organizationId: ORG_A, userId: USER_A })]);
 
     const result = await svc.listForUser(ORG_A, USER_A, {});
 
@@ -157,26 +185,25 @@ describe('NotificationService.listForUser', () => {
     expect(qb.where).toHaveBeenCalledWith('n.organizationId = :organizationId', { organizationId: ORG_A });
     expect(qb.andWhere).toHaveBeenCalledWith('n.userId = :userId', { userId: USER_A });
     expect(result.items).toHaveLength(1);
-    expect(result.items[0].notificationId).toBe('n1');
+    expect(result.items[0].notificationId).toBe(NOTIF_1);
     expect(result.nextCursor).toBeNull();
   });
 
   it('excludes rows scoped to a different org (org isolation is enforced by the WHERE clause)', async () => {
-    const { svc, qb } = build();
+    const { svc, qb, page } = build();
     // The mocked query builder can't itself filter — this asserts the service
     // wires the (orgId, userId) constraint into the query for EVERY call
     // regardless of which org is requested; real cross-org exclusion is
     // proven against a live DB in test/notifications.e2e-spec.ts.
-    qb.getMany.mockResolvedValueOnce([]);
+    page([]);
     const result = await svc.listForUser(ORG_B, USER_A, {});
     expect(qb.where).toHaveBeenCalledWith('n.organizationId = :organizationId', { organizationId: ORG_B });
     expect(result.items).toHaveLength(0);
   });
 
   it('sets nextCursor when more rows exist than the page limit', async () => {
-    const { svc, qb } = build();
-    const rows = Array.from({ length: 3 }, (_, i) => makeNotification({ notificationId: `n${i}`, createdAt: new Date(Date.now() - i * 1000) }));
-    qb.getMany.mockResolvedValueOnce(rows);
+    const { svc, qb, page } = build();
+    page(Array.from({ length: 3 }, (_, i) => makeNotification({ notificationId: `018f1a2b-3c4d-7e5f-8b9c-0d1e2f3a4b0${i}`, createdAt: new Date(Date.now() - i * 1000) })));
 
     const result = await svc.listForUser(ORG_A, USER_A, { limit: 2 });
 
@@ -188,6 +215,69 @@ describe('NotificationService.listForUser', () => {
   it('decoding an invalid cursor throws BadRequestException', async () => {
     const { svc } = build();
     await expect(svc.listForUser(ORG_A, USER_A, { cursor: 'not-base64-json!!' })).rejects.toThrow();
+  });
+
+  // ─── roulette 1-1: a well-formed ENVELOPE is not a well-formed cursor ──────
+  describe('cursor payload validation (roulette 1-1)', () => {
+    it('a cursor whose createdAt is not a date 400s instead of reaching the driver as an Invalid Date', async () => {
+      const { svc, qb } = build();
+      const cursor = makeCursor({ createdAt: 'garbage', notificationId: NOTIF_1 });
+
+      // The pre-fix path passed the typeof-string check, built `new Date('garbage')`
+      // and handed that Invalid Date to Postgres as a query parameter — a 500.
+      await expect(svc.listForUser(ORG_A, USER_A, { cursor })).rejects.toThrow(BadRequestException);
+      // Nothing reached the database: the keyset predicate was never even added.
+      expect(qb.getRawAndEntities).not.toHaveBeenCalled();
+    });
+
+    it('a cursor whose notificationId is not a uuid 400s (it is compared against a uuid column)', async () => {
+      const { svc, qb } = build();
+      const cursor = makeCursor({ createdAt: '2026-07-09T12:00:00.000Z', notificationId: 'not-a-uuid' });
+
+      await expect(svc.listForUser(ORG_A, USER_A, { cursor })).rejects.toThrow(BadRequestException);
+      expect(qb.getRawAndEntities).not.toHaveBeenCalled();
+    });
+
+    it('a cursor this service itself issued still round-trips (negative control for the two rejections above)', async () => {
+      const { svc, qb, page } = build();
+      page(Array.from({ length: 2 }, (_, i) => makeNotification({ notificationId: i === 0 ? NOTIF_1 : NOTIF_2 })));
+      const issued = (await svc.listForUser(ORG_A, USER_A, { limit: 1 })).nextCursor;
+      expect(issued).not.toBeNull();
+
+      page([]);
+      await expect(svc.listForUser(ORG_A, USER_A, { cursor: issued as string })).resolves.toEqual({ items: [], nextCursor: null });
+      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('n.createdAt'), expect.objectContaining({ cId: NOTIF_1 }));
+    });
+  });
+
+  // ─── roulette 1-5: the cursor must carry the row's EXACT timestamp ─────────
+  describe('cursor precision (roulette 1-5)', () => {
+    it('encodes the microsecond-precision createdAt Postgres returns, not the millisecond-truncated JS Date', async () => {
+      const { svc, qb, page } = build();
+      // Postgres stamps `now()` with microseconds; the pg driver truncates to ms
+      // when it hydrates the JS Date, so a cursor built from `row.createdAt`
+      // points at an instant EARLIER than the row it came from — and every
+      // same-millisecond neighbour in between is skipped on the next page.
+      page(
+        [makeNotification({ notificationId: NOTIF_1 }), makeNotification({ notificationId: NOTIF_2 })],
+        ['2026-07-09T12:00:00.123456Z', '2026-07-09T12:00:00.123001Z'],
+      );
+
+      const result = await svc.listForUser(ORG_A, USER_A, { limit: 1 });
+
+      expect(qb.addSelect).toHaveBeenCalledWith(expect.stringContaining('createdAt'), 'cursorCreatedAt');
+      expect(readCursor(result.nextCursor as string)).toEqual({ createdAt: '2026-07-09T12:00:00.123456Z', notificationId: NOTIF_1 });
+    });
+
+    it('falls back to the entity timestamp when the raw column is unexpectedly absent', async () => {
+      const { svc, qb } = build();
+      const rows = [makeNotification({ notificationId: NOTIF_1, createdAt: new Date('2026-07-09T12:00:00.123Z') }), makeNotification({ notificationId: NOTIF_2 })];
+      qb.getRawAndEntities.mockResolvedValueOnce({ entities: rows, raw: [{}, {}] });
+
+      const result = await svc.listForUser(ORG_A, USER_A, { limit: 1 });
+
+      expect(readCursor(result.nextCursor as string).createdAt).toBe('2026-07-09T12:00:00.123Z');
+    });
   });
 });
 
@@ -214,6 +304,19 @@ describe('NotificationService.markRead', () => {
     expect(writeRepo.update).toHaveBeenCalledTimes(1);
     expect(result.readAt).not.toBeNull();
     expect(events.sendMessage).toHaveBeenCalledWith('notification.read', expect.objectContaining({ notificationId: row.notificationId }));
+  });
+
+  // ─── roulette 1-6: the WRITE carries the tenant predicate, not just the read ─
+  it('scopes the UPDATE itself by org+user, not by primary key alone', async () => {
+    const { svc, writeRepo } = build();
+    writeRepo.findOne.mockResolvedValueOnce(makeNotification({ readAt: null }));
+
+    await svc.markRead(ORG_A, USER_A, NOTIF_1);
+
+    // A PK-only criteria object is TOCTOU-safe only because the findOne above
+    // happened to be scoped; the write must defend itself (and it is what lets
+    // `notifications` sit in the dev org-filter guard's TENANT_SCOPED_TABLES).
+    expect(writeRepo.update).toHaveBeenCalledWith({ notificationId: NOTIF_1, organizationId: ORG_A, userId: USER_A }, { readAt: expect.any(Date) });
   });
 
   it('throws NotFoundException when the row is not found for this org+user (never 403 — no existence leak)', async () => {

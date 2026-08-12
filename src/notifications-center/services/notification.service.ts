@@ -25,9 +25,29 @@ const DEFAULT_LIST_LIMIT = 50;
 const MAX_LIST_LIMIT = 200;
 
 interface NotificationCursorPayload {
-  createdAt: string; // ISO
+  /** ISO-8601 UTC, microsecond precision when Postgres supplied it (see `CURSOR_CREATED_AT_SQL`). */
+  createdAt: string;
   notificationId: string;
 }
+
+const CURSOR_UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The keyset sort value, rendered by Postgres at FULL precision.
+ *
+ * `notifications.createdAt` is a `timestamptz` stamped server-side by `now()`,
+ * which resolves to microseconds; the pg driver truncates that to milliseconds
+ * when it hydrates the JS `Date` on the entity. A cursor built from the entity
+ * therefore points at an instant strictly EARLIER than the row it came from, and
+ * every same-millisecond neighbour in between is skipped on the next page —
+ * realistic here because `emitBillingEvent` writes a whole fan-out inside one
+ * transaction. Selecting the value as text keeps the boundary exact while the
+ * predicate and ORDER BY stay on the bare column, so the
+ * `(organizationId, createdAt)` index still serves the query (comparing against
+ * `date_trunc('milliseconds', …)` would have cost that).
+ */
+const CURSOR_CREATED_AT_SQL = `to_char("n"."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const CURSOR_CREATED_AT_ALIAS = 'cursorCreatedAt';
 
 /**
  * Opaque pagination cursor for `listForUser`. Unlike token-svc's
@@ -47,6 +67,17 @@ function decodeCursor(cursor: string): NotificationCursorPayload {
     const payload = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Partial<NotificationCursorPayload>;
     if (typeof payload.createdAt !== 'string' || typeof payload.notificationId !== 'string') {
       throw new Error('malformed notification cursor');
+    }
+    // A well-formed ENVELOPE is not a well-formed cursor: both fields are handed
+    // to Postgres as query parameters, so each is checked against the shape its
+    // column accepts. Without this, `{"createdAt":"garbage"}` survived the
+    // typeof check and reached the driver as an Invalid Date — a 500, which is
+    // exactly what the paragraph above promises never happens.
+    if (Number.isNaN(Date.parse(payload.createdAt))) {
+      throw new Error('notification cursor createdAt is not a timestamp');
+    }
+    if (!CURSOR_UUID_RX.test(payload.notificationId)) {
+      throw new Error('notification cursor notificationId is not a uuid');
     }
     return payload as NotificationCursorPayload;
   } catch {
@@ -93,12 +124,13 @@ function canonicalJson(value: unknown): string {
 /**
  * The identity of one logical billing event, used as the dedupe key.
  *
- * PREFERRED: a producer-supplied id. `BillingEventDTO` does not declare one yet
- * (that half of SVC-BUG-111 is cross-repo — shared-dto DTO field + token-svc
- * stamping it), so it is read out of the free-form `data` bag, which survives the
- * global ValidationPipe's whitelist as-is. When token-svc starts stamping
- * `data.eventId` (or a declared `eventId` on the DTO), dedupe becomes exact and
- * the content hash below stops being used — no schema change required here.
+ * PREFERRED: the producer-supplied `BillingEventDTO.eventId` — the cross-repo
+ * half of SVC-BUG-111, now landed (declared `@IsOptional() @IsUUID()` in
+ * shared-dto and stamped by token-svc on send). When it is present the dedupe
+ * key is exact and the content hash below is never reached. The two `data` bag
+ * lookups remain for legacy/ad-hoc callers that predate the declared field;
+ * that bag is free-form and survives the global ValidationPipe's whitelist
+ * as-is, so it stays a valid way to supply an id.
  *
  * FALLBACK: a hash of everything that makes the event what it is. A token-svc
  * retry re-sends a byte-identical body (only the HMAC nonce in the header is
@@ -112,7 +144,7 @@ function canonicalJson(value: unknown): string {
  * added between attempts correctly gets a first delivery.
  */
 export function deriveBillingEventKey(dto: BillingEventDTO): string {
-  const producerId = (dto as { eventId?: unknown }).eventId ?? dto.data?.['eventId'] ?? dto.data?.['billingEventId'];
+  const producerId: unknown = dto.eventId ?? dto.data?.['eventId'] ?? dto.data?.['billingEventId'];
   if (typeof producerId === 'string' && producerId.length > 0) return `id:${producerId}`;
 
   const hash = createHash('sha256')
@@ -155,6 +187,18 @@ function clampLimit(limit?: number): number {
 
 function toIsoString(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+/**
+ * The exact sort value for a page's last row: the raw Postgres rendering when
+ * the query supplied it, else the entity's own (millisecond) timestamp. The
+ * fallback keeps a page navigable if the raw column is ever missing rather than
+ * emitting a cursor with no timestamp at all — it just restores the old
+ * same-millisecond skip risk for that one boundary.
+ */
+function cursorCreatedAt(rawRow: Partial<Record<typeof CURSOR_CREATED_AT_ALIAS, string>> | undefined, row: Notification): string {
+  const exact = rawRow?.[CURSOR_CREATED_AT_ALIAS];
+  return typeof exact === 'string' && exact.length > 0 ? exact : toIsoString(row.createdAt);
 }
 
 export function toNotificationDTO(row: Notification): NotificationDTO {
@@ -236,22 +280,29 @@ export class NotificationService {
    */
   async listForUser(organizationId: string, userId: string, opts: { cursor?: string; limit?: number } = {}): Promise<NotificationListDTO> {
     const take = clampLimit(opts.limit);
-    const qb = this.notificationsReadRepo.createQueryBuilder('n').where('n.organizationId = :organizationId', { organizationId }).andWhere('n.userId = :userId', { userId });
+    const qb = this.notificationsReadRepo.createQueryBuilder('n').addSelect(CURSOR_CREATED_AT_SQL, CURSOR_CREATED_AT_ALIAS).where('n.organizationId = :organizationId', { organizationId }).andWhere('n.userId = :userId', { userId });
 
     if (opts.cursor) {
       const decoded = decodeCursor(opts.cursor);
-      qb.andWhere('(n.createdAt, n.notificationId) < (:cAt, :cId)', { cAt: new Date(decoded.createdAt), cId: decoded.notificationId });
+      // The casts are explicit rather than left to parameter-type inference: the
+      // boundary is a text-encoded timestamp (microseconds included) and a text
+      // uuid, and this is the one comparison in the module whose correctness the
+      // driver cannot check for us.
+      qb.andWhere('(n.createdAt, n.notificationId) < (CAST(:cAt AS timestamptz), CAST(:cId AS uuid))', { cAt: decoded.createdAt, cId: decoded.notificationId });
     }
 
     qb.orderBy('n.createdAt', 'DESC')
       .addOrderBy('n.notificationId', 'DESC')
       .take(take + 1);
 
-    const rows = await qb.getMany();
+    // `raw[i]` is the row `entities[i]` was built from — the query has no joins,
+    // so the two arrays are one-to-one and in the same order.
+    const { entities: rows, raw } = await qb.getRawAndEntities<Partial<Record<typeof CURSOR_CREATED_AT_ALIAS, string>>>();
     const hasMore = rows.length > take;
     const items = hasMore ? rows.slice(0, take) : rows;
-    const last = items[items.length - 1];
-    const nextCursor = hasMore && last ? encodeCursor({ createdAt: toIsoString(last.createdAt), notificationId: last.notificationId }) : null;
+    const lastIndex = items.length - 1;
+    const last = items[lastIndex];
+    const nextCursor = hasMore && last ? encodeCursor({ createdAt: cursorCreatedAt(raw[lastIndex], last), notificationId: last.notificationId }) : null;
 
     return { items: items.map(toNotificationDTO), nextCursor };
   }
@@ -270,7 +321,11 @@ export class NotificationService {
 
     if (!row.readAt) {
       const readAt = new Date();
-      await this.notificationsRepo.update({ notificationId }, { readAt });
+      // Org+user in the criteria, not just in the findOne above: the write
+      // defends itself rather than inheriting the read's scoping (the
+      // PK-lookup anti-pattern the dev org-filter guard exists to catch, and
+      // the reason `notifications` can now sit in TENANT_SCOPED_TABLES).
+      await this.notificationsRepo.update({ notificationId, organizationId, userId }, { readAt });
       row.readAt = readAt;
       await this.events.sendMessage('notification.read', { notificationId, organizationId, userId });
     }
