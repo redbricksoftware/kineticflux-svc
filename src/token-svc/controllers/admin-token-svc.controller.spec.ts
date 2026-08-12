@@ -593,6 +593,13 @@ describe('AdminTokenSvcController — catalog routes', () => {
     let baseUrl: string;
     /** The Readable the mocked client hands the controller for the next request. */
     let upstream: Readable;
+    /**
+     * Runs once the handler has attached its listeners and started the pipe.
+     * A test must NOT fail the stream on a timer: under a loaded parallel run
+     * the timer can fire before the request even reaches the handler, and an
+     * 'error' with no listener yet is an unhandled throw.
+     */
+    let afterPipe: (() => void) | undefined;
 
     beforeAll(async () => {
       server = http.createServer((_req, res) => {
@@ -607,13 +614,19 @@ describe('AdminTokenSvcController — catalog routes', () => {
           data: upstream,
           headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="export.csv"' },
         } as unknown as AxiosResponse<Readable>);
-        void controller.exportCsv(ORG, EXPORT_ID, expressish);
+        void controller.exportCsv(ORG, EXPORT_ID, expressish).then(() => afterPipe?.());
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     });
 
+    beforeEach(() => {
+      afterPipe = undefined;
+    });
+
     afterAll(async () => {
+      // Aborted requests leave half-open sockets that would hold close() open.
+      server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     });
 
@@ -632,7 +645,7 @@ describe('AdminTokenSvcController — catalog routes', () => {
 
     it('retracts the CSV headers before the 502 when the upstream errors before anything is flushed', async () => {
       upstream = new Readable({ read() {} });
-      setTimeout(() => upstream.destroy(new Error('upstream blew up')), 10);
+      afterPipe = () => upstream.destroy(new Error('upstream blew up'));
 
       const { res, body } = await get();
 
