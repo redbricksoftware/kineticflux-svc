@@ -886,6 +886,12 @@ describe('SlackEventsTriggerController', () => {
     it('still routes a LEGACY untagged row without sessionKeyStrategy to the event branch', async () => {
       expect(await deliverAndClassify({ eventTypes: ['app_mention'] })).toBe('event');
     });
+
+    // A hand-written jsonb row is the population the fallback serves, and it can
+    // carry an explicit null where a provisioned row simply omits the key.
+    it('treats an explicitly-null componentId as untagged, not as a non-chat tag', async () => {
+      expect(await deliverAndClassify({ componentId: null, sessionKeyStrategy: 'USER', eventTypes: ['app_mention'] })).toBe('chat');
+    });
   });
 
   // -------------------------------------------------------------------------

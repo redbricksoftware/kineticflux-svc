@@ -399,7 +399,9 @@ export class SlackEventsTriggerController {
     const cfgUnknown = trigger.config;
     const rawSessionKeyStrategy = cfgUnknown['sessionKeyStrategy'];
     const componentId = cfgUnknown['componentId'];
-    const isChat = componentId === SLACK_CHAT_TRIGGER_COMPONENT_ID || (componentId === undefined && typeof rawSessionKeyStrategy === 'string');
+    // `== null` rather than `=== undefined`: the fallback exists for legacy and
+    // hand-written rows, and a hand-written jsonb can carry an explicit null.
+    const isChat = componentId === SLACK_CHAT_TRIGGER_COMPONENT_ID || (componentId == null && typeof rawSessionKeyStrategy === 'string');
 
     if (isChat) {
       // Bot user id from the Slack envelope authorizations[].user_id — needed
