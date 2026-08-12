@@ -615,11 +615,20 @@ export class SlackEventsTriggerController {
     // older than the takeover window — the predicate is the arbiter, so a
     // second retry racing this one finds `processedAt` already bumped and does
     // not also win it.
-    const takenOver = (await this.ds.query('UPDATE slack_processed_events SET "processedAt" = now() WHERE "triggerId" = $1 AND "eventId" = $2 AND "enqueuedAt" IS NULL AND "processedAt" < now() - $3::interval RETURNING "eventId"', [
-      triggerId,
-      eventId,
-      CLAIM_TAKEOVER_AFTER,
-    ])) as unknown as Array<unknown>;
+    //
+    // WRAPPED IN A CTE FOR ITS RESULT SHAPE, not for readability. TypeORM's
+    // `query()` returns plain rows for a SELECT or an INSERT … RETURNING, but
+    // `[rows, rowCount]` for a bare UPDATE … RETURNING — a TWO-element array
+    // even when the UPDATE matched nothing. Read with `.length`, that reports
+    // "taken over" on every lost claim, which re-enqueues every retry and turns
+    // this guard into the duplicate-run bug it exists to prevent. Making the
+    // outer command a SELECT restores the plain-rows shape. Verified against
+    // real Postgres and pinned by `slackEventClaim.int-spec.ts`; the unit
+    // spec's stand-in models the semantics, so it cannot see this.
+    const takenOver = (await this.ds.query(
+      'WITH taken AS (UPDATE slack_processed_events SET "processedAt" = now() WHERE "triggerId" = $1 AND "eventId" = $2 AND "enqueuedAt" IS NULL AND "processedAt" < now() - $3::interval RETURNING "eventId") SELECT "eventId" FROM taken',
+      [triggerId, eventId, CLAIM_TAKEOVER_AFTER],
+    )) as unknown as Array<unknown>;
     if (takenOver.length > 0) {
       this.logger.warn(`Slack trigger ${triggerId}: took over an unconfirmed dedup claim for event ${eventId} older than ${CLAIM_TAKEOVER_AFTER} — the previous delivery never confirmed an enqueue`);
       return 'CLAIMED';

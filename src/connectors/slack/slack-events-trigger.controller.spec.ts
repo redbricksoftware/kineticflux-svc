@@ -584,7 +584,8 @@ describe('SlackEventsTriggerController', () => {
         const statement = sql.trim().slice(0, 6).toUpperCase();
         if (statement === 'INSERT') return Promise.resolve(ds.query.mock.calls.filter(([s]) => String(s).startsWith('INSERT')).length === 1 ? [claimed] : []);
         if (statement === 'SELECT') return Promise.resolve([{ enqueuedAt: new Date() }]);
-        return Promise.resolve([]); // both UPDATE shapes: confirm, and a takeover that does not fire
+        if (statement.startsWith('WITH')) return Promise.resolve([]); // takeover does not fire: the claim is young
+        return Promise.resolve([[], 1]); // the confirm UPDATE, in TypeORM's real [rows, rowCount] shape
       });
 
       const ts = freshTimestamp();
@@ -969,18 +970,24 @@ describe('SlackEventsTriggerController', () => {
           rows.set(key, { processedAt: Date.now(), enqueuedAt: null });
           return Promise.resolve([{ eventId: params[1] }]);
         }
-        if (statement.startsWith('UPDATE')) {
+        // The takeover is a `WITH taken AS (UPDATE …) SELECT` — its outer
+        // command is a SELECT, which is why this fake can return plain rows for
+        // it. A bare UPDATE … RETURNING would come back as [rows, rowCount]
+        // from TypeORM; see the CTE note in claimSlackEvent.
+        if (statement.startsWith('WITH')) {
           if (!row) return Promise.resolve([]);
-          if (sql.includes('SET "enqueuedAt"')) {
-            row.enqueuedAt = Date.now();
-            return Promise.resolve([]);
-          }
           // Takeover: only an unconfirmed claim older than the window.
           if (row.enqueuedAt === null && Date.now() - row.processedAt >= TAKEOVER_MS) {
             row.processedAt = Date.now();
             return Promise.resolve([{ eventId: params[1] }]);
           }
           return Promise.resolve([]);
+        }
+        if (statement.startsWith('UPDATE')) {
+          if (row && sql.includes('SET "enqueuedAt"')) row.enqueuedAt = Date.now();
+          // TypeORM's real shape for a bare UPDATE, so a future reader cannot
+          // mistake `.length` for a row count here either.
+          return Promise.resolve([[], row ? 1 : 0]);
         }
         if (statement.startsWith('DELETE')) {
           rows.delete(key);
