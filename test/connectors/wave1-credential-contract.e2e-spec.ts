@@ -996,4 +996,105 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
       expect(body.errors?.some((e) => e.property === 'port')).toBe(true);
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // 2026-08-12-numfieldremov-1-1 — the credsJsonPatch field-removal contract
+  //
+  // Unit coverage for the contract lives in connectorInstance.service.spec.ts;
+  // what only a composed request can show is that the sentinels survive the
+  // wire. `null` in particular has to pass the global ValidationPipe
+  // (whitelist + forbidNonWhitelisted + transform) and `@IsNotEmptyObject` on
+  // credsJsonPatch before the service ever sees it — a pipe that dropped null
+  // values would turn the patch into `{}` and 400 for an unrelated reason.
+  // Asserting the SERVICE's error rows (property + `required` constraint) is
+  // what tells those two 400s apart.
+  //
+  // redis-streams is the vendor with both number-typed fields: `db` optional,
+  // `port` required.
+  // ---------------------------------------------------------------------------
+  describe('credsJsonPatch removal contract over the wire (redis-streams)', () => {
+    // Declaration-order block: every case below patches the instance the first
+    // case creates.
+    let instanceId: string;
+
+    it('creates the instance with an optional numeric db set', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'redis-streams');
+
+      const res = await request(httpServer(app))
+        .post(`/organizations/${fixture.org.organizationId}/connectors`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({
+          connectorId,
+          name: 'E2E numfieldremov Redis Streams',
+          credsJson: { host: 'redis.example.com', port: 6379, db: 7 },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
+        });
+
+      expect(res.status).toBe(201);
+      instanceId = jsonBody<{ connectorInstanceId: string }>(res).connectorInstanceId;
+
+      const inst = await ds.getRepository(ConnectorInstance).findOneOrFail({ where: { connectorInstanceId: instanceId, organizationId: fixture.org.organizationId } });
+      expect(inst.metadata).toMatchObject({ db: 7 });
+    });
+
+    it("PATCH db: '' clears the optional number field — the key is GONE from metadata", async () => {
+      const res = await request(httpServer(app))
+        .patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ credsJsonPatch: { db: '' } });
+
+      expect(res.status).toBe(200);
+      const inst = await ds.getRepository(ConnectorInstance).findOneOrFail({ where: { connectorInstanceId: instanceId, organizationId: fixture.org.organizationId } });
+      // Not `db: ''` — a stored empty string would make the resolver's
+      // parseInt yield NaN and throw on every run that uses this instance.
+      expect(Object.prototype.hasOwnProperty.call(inst.metadata ?? {}, 'db')).toBe(false);
+      expect(inst.metadata).toMatchObject({ host: 'redis.example.com', port: 6379 });
+    });
+
+    it('PATCH db: null is accepted as the same removal (proves null survives the ValidationPipe)', async () => {
+      // Re-set the field first so the removal has something to remove.
+      await request(httpServer(app))
+        .patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ credsJsonPatch: { db: 3 } })
+        .expect(200);
+
+      const res = await request(httpServer(app))
+        .patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ credsJsonPatch: { db: null } });
+
+      expect(res.status).toBe(200);
+      const inst = await ds.getRepository(ConnectorInstance).findOneOrFail({ where: { connectorInstanceId: instanceId, organizationId: fixture.org.organizationId } });
+      expect(Object.prototype.hasOwnProperty.call(inst.metadata ?? {}, 'db')).toBe(false);
+    });
+
+    it("PATCH port: '' 400s naming the field — a required number cannot be cleared", async () => {
+      const res = await request(httpServer(app))
+        .patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ credsJsonPatch: { port: '' } });
+
+      expect(res.status).toBe(400);
+      const body = jsonBody<{ message: string; errors?: Array<{ property: string; constraints?: Record<string, string> }> }>(res);
+      expect(body.message).toBe('Invalid credsJsonPatch');
+      // The `required` constraint can only come from the service's removal
+      // gate — this is what distinguishes it from a ValidationPipe rejection.
+      expect(body.errors?.find((e) => e.property === 'port')?.constraints).toHaveProperty('required');
+
+      const inst = await ds.getRepository(ConnectorInstance).findOneOrFail({ where: { connectorInstanceId: instanceId, organizationId: fixture.org.organizationId } });
+      expect(inst.metadata).toMatchObject({ port: 6379 });
+    });
+
+    it("PATCH port: '22' still 400s as a type error — the sentinel widening is not a string coercion", async () => {
+      const res = await request(httpServer(app))
+        .patch(`/organizations/${fixture.org.organizationId}/connectors/${instanceId}`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ credsJsonPatch: { port: '22' } });
+
+      expect(res.status).toBe(400);
+      const body = jsonBody<{ errors?: Array<{ property: string; constraints?: Record<string, string> }> }>(res);
+      expect(body.errors?.find((e) => e.property === 'port')?.constraints).toHaveProperty('type');
+    });
+  });
 });
