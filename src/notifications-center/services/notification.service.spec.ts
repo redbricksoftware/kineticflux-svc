@@ -258,10 +258,7 @@ describe('NotificationService.listForUser', () => {
       // when it hydrates the JS Date, so a cursor built from `row.createdAt`
       // points at an instant EARLIER than the row it came from — and every
       // same-millisecond neighbour in between is skipped on the next page.
-      page(
-        [makeNotification({ notificationId: NOTIF_1 }), makeNotification({ notificationId: NOTIF_2 })],
-        ['2026-07-09T12:00:00.123456Z', '2026-07-09T12:00:00.123001Z'],
-      );
+      page([makeNotification({ notificationId: NOTIF_1 }), makeNotification({ notificationId: NOTIF_2 })], ['2026-07-09T12:00:00.123456Z', '2026-07-09T12:00:00.123001Z']);
 
       const result = await svc.listForUser(ORG_A, USER_A, { limit: 1 });
 
@@ -316,7 +313,8 @@ describe('NotificationService.markRead', () => {
     // A PK-only criteria object is TOCTOU-safe only because the findOne above
     // happened to be scoped; the write must defend itself (and it is what lets
     // `notifications` sit in the dev org-filter guard's TENANT_SCOPED_TABLES).
-    expect(writeRepo.update).toHaveBeenCalledWith({ notificationId: NOTIF_1, organizationId: ORG_A, userId: USER_A }, { readAt: expect.any(Date) });
+    const anyDate: unknown = expect.any(Date);
+    expect(writeRepo.update).toHaveBeenCalledWith({ notificationId: NOTIF_1, organizationId: ORG_A, userId: USER_A }, { readAt: anyDate });
   });
 
   it('throws NotFoundException when the row is not found for this org+user (never 403 — no existence leak)', async () => {

@@ -125,7 +125,9 @@ describe('BillingEventDeliveriesPruneScheduler (roulette 1-4)', () => {
       await scheduler.run();
 
       expect(lock.release).toHaveBeenCalledTimes(1);
-      expect(lock.acquire.mock.calls[0][0]).toBe(lock.release.mock.calls[0][0]);
+      // Same key on both sides — releasing a different key would leave this
+      // job's lock held until its TTL lapsed.
+      expect((lock.acquire.mock.calls[0] as [string, number])[0]).toBe((lock.release.mock.calls[0] as [string])[0]);
     });
   });
 });
