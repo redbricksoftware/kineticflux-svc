@@ -187,10 +187,16 @@ export class McpServerToolsetService {
     };
 
     // PERSISTED names claim before any freshly-derived slug does, so a new flow
-    // can never take a name another pairing already owns. Overrides go first:
-    // setting one deletes that pairing's reservation, so seeing both at once is
-    // a read-replica lag window, not a real conflict. Each loop walks
-    // flowId-sorted so the outcome is identical on every pod.
+    // can never take a name another pairing already owns. Overrides go first,
+    // and a pairing carrying one normally ALSO holds the matching reservation
+    // row (McpServerManagementService.assignFlow writes both in one
+    // transaction so `uq_mstn_server_toolname` arbitrates override and
+    // auto-assigned claims alike) — `claim`'s already-pinned short-circuit
+    // collapses the two into one name, so seeing both is the ordinary state,
+    // not a conflict. They disagree only across a read-replica lag window or
+    // for a pairing overridden before that transaction shipped; the override
+    // wins either way. Each loop walks flowId-sorted so the outcome is
+    // identical on every pod.
     const byFlowId = <T extends { flowId: string }>(rows: readonly T[]): T[] => [...rows].sort((a, b) => a.flowId.localeCompare(b.flowId));
     for (const row of byFlowId(assignments)) if (row.toolName) claim(row.flowId, row.toolName);
     for (const row of byFlowId(reservations)) claim(row.flowId, row.toolName);
@@ -209,7 +215,11 @@ export class McpServerToolsetService {
    * Freeze newly-assigned names. `ON CONFLICT DO NOTHING` covers both unique
    * indexes, so a peer pod that raced us to the same pairing (or to the same
    * name) simply wins — its row is equally valid and the loser converges on
-   * the next resolve.
+   * the next resolve. The winner may equally be an admin's override claim
+   * (`McpServerManagementService.assignFlow` registers those here too), which
+   * SHOULD beat a speculative auto-assignment: skipping the row leaves the
+   * flow re-deriving a suffixed name, whereas landing it would have handed
+   * the admin's chosen name to the wrong flow.
    *
    * Best-effort by design: this runs on a read path (`tools/list` /
    * `tools/call`) and a write failure must not fail the call. The names

@@ -139,6 +139,16 @@ function makeArrayRepo<T>(store: T[], idKey: keyof T) {
       else store.push(withId);
       return Promise.resolve(withId);
     }),
+    // `INSERT … ON CONFLICT (conflictPaths) DO UPDATE` — assignFlow claims the
+    // override's name in mcp_server_tool_names through this path, re-pointing
+    // whatever that pairing held before.
+    upsert: jest.fn((row: Partial<T>, opts: { conflictPaths: string[] }) => {
+      const incoming = row as Record<string, unknown>;
+      const idx = store.findIndex((r) => opts.conflictPaths.every((p) => (r as Record<string, unknown>)[p] === incoming[p]));
+      if (idx >= 0) store[idx] = { ...store[idx], ...row };
+      else store.push({ ...row, [idKey]: `generated-${store.length + 1}` } as T);
+      return Promise.resolve({ identifiers: [], generatedMaps: [], raw: [] });
+    }),
     delete: jest.fn((where: Record<string, unknown>) => {
       const before = store.length;
       const remaining = store.filter((r) => !matchesWhere(r, where));
@@ -159,6 +169,16 @@ function makeArrayRepo<T>(store: T[], idKey: keyof T) {
 function makeAssignmentRepo(store: Map<string, McpServerFlow>) {
   const key = (mcpServerId: string, flowId: string) => `${mcpServerId}|${flowId}`;
   return {
+    /**
+     * `assignFlow`/`removeFlow` write `mcp_server_flows` and
+     * `mcp_server_tool_names` through ONE EntityManager transaction (both
+     * repos are on the default writer connection). Wired in `beforeEach` to
+     * hand the callback an EntityManager whose `getRepository` returns these
+     * same fakes — the mocked transaction proves the CALL SHAPE only;
+     * `mcpServerManagement.toolNameClaim.int-spec.ts` proves the constraint
+     * arbitration and the rollback against a real Postgres.
+     */
+    manager: { transaction: jest.fn() },
     find: jest.fn(({ where }: { where: Record<string, unknown> }) => Promise.resolve([...store.values()].filter((r) => matchesWhere(r, where)))),
     findOne: jest.fn(({ where }: { where: Record<string, unknown> }) => Promise.resolve([...store.values()].find((r) => matchesWhere(r, where)) ?? null)),
     upsert: jest.fn((row: Partial<McpServerFlow>, _opts: { conflictPaths: string[] }) => {
@@ -253,6 +273,9 @@ describe('McpServerManagementService', () => {
     clientReadRepo = makeArrayRepo(clientStore, 'clientId');
     clientWriteRepo = makeArrayRepo(clientStore, 'clientId');
     toolNameRepo = makeArrayRepo(toolNameStore, 'mcpServerToolNameId');
+
+    const txManager = { getRepository: jest.fn((entity: unknown) => (entity === McpServerFlow ? assignmentRepo : toolNameRepo)) };
+    assignmentRepo.manager.transaction.mockImplementation((run: (em: typeof txManager) => Promise<unknown>) => run(txManager));
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -675,14 +698,85 @@ describe('McpServerManagementService', () => {
       await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_TOOL_NAME_CONFLICT' }) as Record<string, unknown> });
     });
 
-    it("setting an explicit override drops that pairing's auto-assigned reservation", async () => {
+    it("setting an explicit override RE-POINTS that pairing's auto-assigned reservation to the override name", async () => {
+      // Was a plain delete. The row is now the override's registry entry, so
+      // uq_mstn_server_toolname can arbitrate override-vs-reservation claims
+      // (mcpserverman-1-2); the pairing must end up holding exactly one name.
       flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
       versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
       toolNameStore.push({ mcpServerToolNameId: 'r-1', mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'auto_name' } as McpServerToolName);
 
       await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'chosen_name' }, USER);
 
+      expect(toolNameRepo.upsert).toHaveBeenCalledWith({ mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'chosen_name' }, { conflictPaths: ['mcpServerId', 'flowId'] });
+      expect(toolNameRepo.delete).not.toHaveBeenCalled();
+      expect(toolNameStore).toEqual([expect.objectContaining({ mcpServerToolNameId: 'r-1', flowId: 'flow-1', toolName: 'chosen_name' })]);
+    });
+
+    // ---- cross-table tool-name claim (mcpserverman-1-2) --------------------
+    // uq_msf_server_toolname arbitrates override-vs-override only. The other
+    // claimant for a name is McpServerToolsetService.persistReservations,
+    // writing into a DIFFERENT table from a concurrent tools/list — nothing
+    // spanned the two, so both could commit and assignToolNames (overrides
+    // first) then silently suffixed the reservation holder to `<name>_2`.
+
+    it('registers the override in mcp_server_tool_names in the SAME transaction as the assignment row', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+
+      await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' }, USER);
+
+      expect(assignmentRepo.manager.transaction).toHaveBeenCalledTimes(1);
+      expect(assignmentRepo.upsert).toHaveBeenCalledTimes(1);
+      expect(toolNameRepo.upsert).toHaveBeenCalledWith({ mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'get_worker' }, { conflictPaths: ['mcpServerId', 'flowId'] });
+    });
+
+    it('409s (not a silent rename) when a concurrent tools/list reserves the same name for ANOTHER flow between the pre-check and the write', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      // The pre-check at line ~591 saw nothing; persistReservations landed
+      // flow-2's claim first, so OUR reservation insert trips uq_mstn_server_toolname.
+      toolNameRepo.upsert.mockRejectedValueOnce(uniqueViolation('uq_mstn_server_toolname'));
+
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(ConflictException);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_TOOL_NAME_CONFLICT' }) as Record<string, unknown> });
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('does not touch mcp_server_tool_names for an assignment with no override', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+
+      await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE }, USER);
+
+      expect(toolNameRepo.upsert).not.toHaveBeenCalled();
+      expect(toolNameRepo.delete).not.toHaveBeenCalled();
+    });
+
+    it("clearing an override releases that pairing's registry row, so the flow draws a fresh derived name again", async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      assignStore.set('server-1|flow-1', makeAssignment({ flowId: 'flow-1', toolName: 'chosen_name' }));
+      toolNameStore.push({ mcpServerToolNameId: 'r-1', mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'chosen_name' } as McpServerToolName);
+
+      await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE }, USER);
+
       expect(toolNameRepo.delete).toHaveBeenCalledWith({ mcpServerId: 'server-1', flowId: 'flow-1' });
+      expect(toolNameStore).toEqual([]);
+    });
+
+    it('re-submitting a no-override assignment leaves an AUTO-assigned reservation standing (negative control — only an override release drops a row)', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      assignStore.set('server-1|flow-1', makeAssignment({ flowId: 'flow-1', toolName: null }));
+      toolNameStore.push({ mcpServerToolNameId: 'r-1', mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'auto_name' } as McpServerToolName);
+
+      await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE }, USER);
+
+      expect(toolNameRepo.delete).not.toHaveBeenCalled();
+      expect(toolNameStore).toHaveLength(1);
     });
 
     it('INCLUDE on a published-but-non-callable flow -> 422 NOT_CALLABLE', async () => {
@@ -849,6 +943,28 @@ describe('McpServerManagementService', () => {
 
     it('404s when no assignment exists for that flow', async () => {
       await expect(service.removeFlow(ORG, 'server-1', 'flow-missing', USER)).rejects.toBeInstanceOf(NotFoundException);
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    // ---- override registry release (mcpserverman-1-2) ----------------------
+
+    it('releases the registry row of an assignment that carried an override', async () => {
+      assignStore.set('server-1|flow-1', makeAssignment({ flowId: 'flow-1', toolName: 'chosen_name' }));
+      toolNameStore.push({ mcpServerToolNameId: 'r-1', mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'chosen_name' } as McpServerToolName);
+
+      await service.removeFlow(ORG, 'server-1', 'flow-1', USER);
+
+      expect(toolNameStore).toEqual([]);
+    });
+
+    it('leaves an AUTO-assigned reservation standing when the removed assignment had no override — an ALL_EXCEPT flow keeps its advertised name after a carve-out is lifted', async () => {
+      assignStore.set('server-1|flow-1', makeAssignment({ flowId: 'flow-1', kind: McpServerFlowKindENUM.EXCLUDE, toolName: null }));
+      toolNameStore.push({ mcpServerToolNameId: 'r-1', mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'auto_name' } as McpServerToolName);
+
+      await service.removeFlow(ORG, 'server-1', 'flow-1', USER);
+
+      expect(toolNameStore).toHaveLength(1);
+      expect(toolNameRepo.delete).not.toHaveBeenCalled();
     });
   });
 

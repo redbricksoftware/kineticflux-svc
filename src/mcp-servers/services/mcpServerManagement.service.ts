@@ -601,6 +601,10 @@ export class McpServerManagementService {
       enabled: dto.enabled ?? true,
     };
 
+    // Only needed on the clear-an-override path (see the transaction below);
+    // the override path never reads it, so this costs nothing there.
+    const clearingOverride = assignment.toolName === null && (await this.assignWrite.findOne({ where: { mcpServerId, flowId } }))?.toolName != null;
+
     // ATOMIC upsert on the (mcpServerId, flowId) unique index — mirrors
     // OAuthAuthorizationService.upsertConsentGrant's INSERT … ON CONFLICT DO
     // UPDATE pattern (not read-then-write), so two concurrent PUTs for the
@@ -615,36 +619,60 @@ export class McpServerManagementService {
     // WHERE toolName IS NOT NULL escapes the DO UPDATE and raises 23505
     // instead: two concurrent assigns of DIFFERENT flows claiming the SAME
     // toolName both pass the pre-checks above (neither row is persisted yet)
-    // and the loser hits the index. Translate that to the same 409 the
-    // persisted-row pre-check returns. Only reachable with an override name —
-    // with `toolName: null` the partial index does not apply, so a 23505 there
-    // is some other constraint and must surface unchanged.
+    // and the loser hits the index.
+    //
+    // The SECOND write closes the other half of that race, which no single
+    // table can (mcpserverman-1-2). `uq_msf_server_toolname` arbitrates
+    // override-vs-override only; the competing claimant for a name is just as
+    // often `McpServerToolsetService.persistReservations`, writing an
+    // auto-assigned reservation into `mcp_server_tool_names` from a
+    // concurrent tools/list. Nothing spanned the two tables, so an override
+    // for flow A and a reservation of the SAME name for flow B could both
+    // commit — and `assignToolNames`, which claims overrides first, would
+    // then silently suffix flow B to `<name>_2`, the exact client-facing
+    // rename reservations exist to prevent. Claiming the override's name in
+    // `mcp_server_tool_names` too, in the SAME transaction, makes
+    // `uq_mstn_server_toolname` the one arbiter of BOTH kinds of claim: the
+    // loser (either side) takes a 23505 instead of a silent rename.
+    //
+    // Either index can therefore raise the 23505 caught below, and both mean
+    // the same thing to the caller — the name is spoken for. Only reachable
+    // with an override name: with `toolName: null` neither index applies, so
+    // a 23505 there is some other constraint and must surface unchanged.
+    //
+    // A reservation held by THIS pairing is re-pointed to the override rather
+    // than deleted, so the pairing never holds two names at once
+    // (`uq_mstn_server_flow` would reject that anyway) and never sits
+    // unregistered. Clearing the override drops the row so the flow draws a
+    // fresh derived name — an explicit admin act on THAT flow, not the
+    // cross-flow reshuffle reservations exist to prevent, and the same
+    // observable outcome as the delete this replaces.
     try {
-      await this.assignWrite.upsert(
-        {
-          mcpServerId,
-          flowId,
-          kind: assignment.kind,
-          toolName: assignment.toolName,
-          toolDescription: assignment.toolDescription,
-          enabled: assignment.enabled,
-        },
-        { conflictPaths: ['mcpServerId', 'flowId'] },
-      );
+      await this.assignWrite.manager.transaction(async (em) => {
+        await em.getRepository(McpServerFlow).upsert(
+          {
+            mcpServerId,
+            flowId,
+            kind: assignment.kind,
+            toolName: assignment.toolName,
+            toolDescription: assignment.toolDescription,
+            enabled: assignment.enabled,
+          },
+          { conflictPaths: ['mcpServerId', 'flowId'] },
+        );
+
+        if (assignment.toolName !== null) {
+          await em.getRepository(McpServerToolName).upsert({ mcpServerId, flowId, toolName: assignment.toolName }, { conflictPaths: ['mcpServerId', 'flowId'] });
+        } else if (clearingOverride) {
+          await em.getRepository(McpServerToolName).delete({ mcpServerId, flowId });
+        }
+      });
     } catch (err) {
       if (assignment.toolName !== null && isUniqueViolation(err)) {
         throw new ConflictException({ code: 'MCP_TOOL_NAME_CONFLICT', message: `toolName '${assignment.toolName}' is already used by another flow on this server.` });
       }
       throw err;
     }
-
-    // An explicit override supersedes any auto-assigned reservation for this
-    // pairing: the override IS the stable name now, and leaving the old
-    // reservation behind would hold its name hostage forever (reservations are
-    // honoured even while their flow is ineligible, by design). Dropping the
-    // override later lets the flow draw a fresh name — an explicit admin act
-    // on THAT flow, not the cross-flow reshuffle reservations exist to prevent.
-    if (assignment.toolName !== null) await this.toolNameWrite.delete({ mcpServerId, flowId });
 
     this.events.emit(MCP_SERVER_EVENTS.FLOW_ASSIGNED, {
       organizationId,
@@ -658,12 +686,32 @@ export class McpServerManagementService {
     return assignment;
   }
 
-  /** `DELETE /:id/flows/:flowId`. */
+  /**
+   * `DELETE /:id/flows/:flowId`.
+   *
+   * Releases the pairing's `mcp_server_tool_names` row ONLY when the removed
+   * assignment carried an explicit override, because that row is the
+   * override's registry entry (see `assignFlow`). A pairing with no override
+   * holds an AUTO-assigned reservation instead, and that one deliberately
+   * outlives the assignment — an ALL_EXCEPT flow keeps its advertised name
+   * after an EXCLUDE carve-out is lifted, and a re-added SELECTED flow comes
+   * back under the name clients already saved.
+   *
+   * The `affected` check stays the authority on "did this assignment exist"
+   * (the pre-read only answers "did it carry an override"), so a lost
+   * concurrent double-remove still 404s rather than emitting a second
+   * `flow.removed`.
+   */
   async removeFlow(organizationId: string, mcpServerId: string, flowId: string, actorUserId: string): Promise<void> {
     await this.getOrgScopedOrThrow(organizationId, mcpServerId);
 
-    const result = await this.assignWrite.delete({ mcpServerId, flowId });
-    if (!result.affected) throw new NotFoundException(`No flow assignment found for flow ${flowId} on this MCP server`);
+    const hadOverride = (await this.assignWrite.findOne({ where: { mcpServerId, flowId } }))?.toolName != null;
+
+    await this.assignWrite.manager.transaction(async (em) => {
+      const result = await em.getRepository(McpServerFlow).delete({ mcpServerId, flowId });
+      if (!result.affected) throw new NotFoundException(`No flow assignment found for flow ${flowId} on this MCP server`);
+      if (hadOverride) await em.getRepository(McpServerToolName).delete({ mcpServerId, flowId });
+    });
 
     this.events.emit(MCP_SERVER_EVENTS.FLOW_REMOVED, { organizationId, mcpServerId, flowId, actorUserId });
   }
