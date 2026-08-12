@@ -13,7 +13,7 @@ import { verifyGitHubWebhook } from './github-webhook-verifier.js';
 import { GITHUB_DELIVERY_DEDUP_KEY_PREFIX, GITHUB_DELIVERY_DEDUP_TTL_SECONDS } from './github-webhook.constants.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
-import { matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
+import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
 
 interface GitHubTriggerConfig {
   componentId?: string;
@@ -130,9 +130,9 @@ function buildEventType(githubEvent: string, payload: unknown): string {
  * RunsEnqueueService and returns 204. A trigger with NO `config.eventType`
  * accepts every event type (see the accept-all note on the filter below).
  * On signature mismatch: 401.
- * On unknown triggerId, a row that is not a GitHub trigger, or a trigger with
- * no signingSecretRef: 401 (all uniform with signature failure — no
- * enumeration). A signingSecretRef that FAILS to resolve is still 500: that is
+ * On unknown triggerId, a row that is not a GitHub trigger, a row awaiting a
+ * vendor-minted signing secret, or a trigger with no signingSecretRef: 401
+ * (all uniform with signature failure — no enumeration). A signingSecretRef that FAILS to resolve is still 500: that is
  * a Vault/transport fault, reachable identically for any triggerId, so it says
  * nothing about this trigger.
  * On valid signature but eventType mismatch: 204 with no enqueue (accepted
@@ -212,6 +212,34 @@ export class GitHubWebhookTriggerController {
     // "wrong trigger kind" from "bad signature".
     const cfg = trigger.config as GitHubTriggerConfig;
     if (cfg?.['componentId'] !== GITHUB_TRIGGER_COMPONENT_ID) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // HIGH-1 fail-closed gate (secslackgate-1-1, in-class with the Slack
+    // ingress) — the explicit counterpart of the generic ingress's
+    // `awaitsVendorSecret` branch, which this controller bypasses by owning its
+    // own verification.
+    //
+    // DORMANT TODAY, AND DELIBERATELY SO. GitHub declares no `secretProvenance`
+    // in `CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES`, so every row this route sees
+    // is platform-minted and the predicate is false for all of them. It is here
+    // because the invariant belongs to the ROUTE, not to today's classification:
+    // the moment a vendor is reclassified VENDOR_MINTED (as both Slack triggers
+    // were), its existing rows keep a platform-minted `signingSecretRefId` that
+    // provably cannot verify, and the only thing rejecting them would be the
+    // arithmetic accident that random bytes do not reproduce the vendor's HMAC.
+    // Pinned by a negative-control test asserting the live platform-minted path
+    // still passes.
+    //
+    // Placed AHEAD of the ref check and the Vault read so the state is decided
+    // by provenance, not by whether a stale ref happens to resolve. The wire
+    // response is the same uniform 401 as every other reject on this route; the
+    // ERROR log is the operator-facing half.
+    if (awaitsVendorSecret(trigger.config)) {
+      this.logger.error(`GitHub trigger ${triggerId} awaits a vendor-minted signing secret; no signature can be verified until it is supplied — rejecting as 401`, {
+        triggerId,
+        org_id: trigger.organizationId,
+      });
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 

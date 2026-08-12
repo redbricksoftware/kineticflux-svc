@@ -436,6 +436,88 @@ describe('GitHubWebhookTriggerController', () => {
   });
 
   // -------------------------------------------------------------------------
+  // HIGH-1 fail-closed gate — secslackgate-1-1, in-class with the Slack ingress
+  // -------------------------------------------------------------------------
+
+  describe('awaiting a vendor-minted signing secret', () => {
+    /**
+     * Drives ONE delivery signed correctly under the secret `resolve` returns.
+     *
+     * Signature validity is what makes these non-vacuous: without it the HMAC
+     * would reject the delivery anyway and the assertions would pass with no
+     * gate present at all.
+     */
+    async function deliverCorrectlySignedAndCatch(): Promise<unknown> {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      const body = pushPayload();
+      try {
+        await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeGitHubSignature(body), 'push');
+        return null;
+      } catch (err) {
+        return err;
+      }
+    }
+
+    function awaitingRow(configOverrides: Record<string, unknown> = {}): Trigger {
+      return makeTriggerRow({
+        config: {
+          componentId: 'github.github_webhook_trigger',
+          eventTypes: ['push'],
+          secretProvenance: 'VENDOR_MINTED',
+          ...configOverrides,
+        },
+      });
+    }
+
+    it('rejects a VENDOR_MINTED row whose secret was never supplied, and says so in the log', async () => {
+      const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      triggersRead.findOne.mockResolvedValue(awaitingRow());
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(secrets.resolve).not.toHaveBeenCalled();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('awaits a vendor-minted signing secret'), expect.anything());
+      logError.mockRestore();
+    });
+
+    it('answers INDISTINGUISHABLY from an unknown trigger', async () => {
+      triggersRead.findOne.mockResolvedValue(awaitingRow());
+      const awaiting = (await deliverCorrectlySignedAndCatch()) as UnauthorizedException;
+
+      triggersRead.findOne.mockResolvedValue(null);
+      const unknown = (await deliverCorrectlySignedAndCatch()) as UnauthorizedException;
+
+      expect(awaiting.getStatus()).toBe(unknown.getStatus());
+      expect(awaiting.getResponse()).toEqual(unknown.getResponse());
+    });
+
+    it('leaves the platform-minted rows this vendor actually provisions alone (negative control)', async () => {
+      // GitHub declares no `secretProvenance` in CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES,
+      // so every row it provisions today is platform-minted and the gate is
+      // inert. This test is what proves the gate did not break the live path.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-1' });
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeNull();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets a VENDOR_MINTED row through once the secret IS supplied (negative control)', async () => {
+      triggersRead.findOne.mockResolvedValue(awaitingRow({ signingSecretSupplied: true }));
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-1' });
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeNull();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // lastTriggeredAt stamp — roulette 1-5
   // -------------------------------------------------------------------------
 

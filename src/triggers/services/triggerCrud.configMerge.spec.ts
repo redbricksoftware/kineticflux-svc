@@ -200,6 +200,66 @@ describe('TriggerCrudService — stored-config merge does not wipe unsent fields
     });
   });
 
+  describe('non-WEBHOOK kinds', () => {
+    /**
+     * A POLLING connector trigger as `TriggerSyncService` provisions it.
+     *
+     * `vendor` + `componentName` are the pair `TriggerPollSchedulerService`
+     * reads on every tick to find the poll function; `componentName` is NOT a
+     * declared `WebhookTriggerConfigDTO` property, so the class-field mechanism
+     * never materialised it as undefined and it always survived. `vendor` IS
+     * declared, so a partial PATCH wiped exactly half of the pair and the
+     * scheduler then skipped the trigger with "missing vendor or
+     * componentName" on every fire — silently, forever.
+     */
+    function pollingRow(): Trigger {
+      return {
+        ...slackRow(),
+        kind: TriggerKindENUM.POLLING,
+        config: {
+          vendor: 'hubspot',
+          componentName: 'hubspot_poll_contacts',
+          intervalSeconds: 300,
+          eventTypes: ['contact.created'],
+        },
+      };
+    }
+
+    it('preserves a POLLING row’s vendor when the PATCH never mentions it', async () => {
+      // The merge is kind-agnostic — `update()` skips only SCHEDULE — so the
+      // wipe reached POLLING and STREAMING rows too. Those rows are the ones
+      // where the loss has no healer: MED-4's reconcile runs off the webhook
+      // override table, which knows nothing about a poll config.
+      triggers.findOne.mockResolvedValue(pollingRow());
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, asPatchDto({ config: { eventTypes: ['contact.updated'] } }), ACTOR_ID);
+
+      const cfg = persistedConfig();
+      expect(cfg.vendor).toBe('hubspot');
+      expect(cfg.componentName).toBe('hubspot_poll_contacts');
+      expect(cfg.intervalSeconds).toBe(300);
+      expect(cfg.eventTypes).toEqual(['contact.updated']);
+    });
+
+    it('preserves a STREAMING row’s vendor the same way', async () => {
+      // `TriggerStreamRuntimeService.startSession` reads the same pair and
+      // bails identically, so the two kinds share one failure mode.
+      triggers.findOne.mockResolvedValue({
+        ...pollingRow(),
+        kind: TriggerKindENUM.STREAMING,
+        config: { vendor: 'slack', componentName: 'slack_socket_stream', maxBodyBytes: 8_388_608 } as unknown as Record<string, unknown>,
+      });
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, asPatchDto({ config: { captureBody: true } }), ACTOR_ID);
+
+      const cfg = persistedConfig();
+      expect(cfg.vendor).toBe('slack');
+      expect(cfg.componentName).toBe('slack_socket_stream');
+      expect(cfg.maxBodyBytes).toBe(8_388_608);
+      expect(cfg.captureBody).toBe(true);
+    });
+  });
+
   describe('create()', () => {
     it('keeps the platform defaults for fields a partial config did not set', async () => {
       // Same merge, same bug, one method earlier: `{...DEFAULT, ...dto.config}`

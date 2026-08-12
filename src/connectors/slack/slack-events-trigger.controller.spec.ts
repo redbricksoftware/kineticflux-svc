@@ -313,6 +313,117 @@ describe('SlackEventsTriggerController', () => {
   });
 
   // -------------------------------------------------------------------------
+  // HIGH-1 fail-closed gate — secslackgate-1-1
+  // -------------------------------------------------------------------------
+
+  describe('awaiting a vendor-minted signing secret', () => {
+    /**
+     * A row in the state the gate exists for: classified VENDOR_MINTED, but no
+     * operator has pasted Slack's Signing Secret yet.
+     */
+    function awaitingRow(configOverrides: Record<string, unknown> = {}, rowOverrides: Partial<Trigger> = {}): Trigger {
+      return makeTriggerRow({
+        config: {
+          eventTypes: ['message', 'app_mention'],
+          secretProvenance: 'VENDOR_MINTED',
+          ...configOverrides,
+        },
+        ...rowOverrides,
+      });
+    }
+
+    /**
+     * Drives ONE delivery signed correctly under whatever `secrets.resolve`
+     * returns, and reports what the handler threw.
+     *
+     * The signature validity is what makes these assertions non-vacuous. The
+     * pre-gate code rejected an awaiting row only because a random platform-
+     * minted secret cannot match Slack's HMAC — an accident, not a rule. Sign
+     * the request under the secret the resolve WOULD hand back and that
+     * accident disappears: the delivery verifies and enqueues unless an
+     * explicit gate stops it first.
+     */
+    async function deliverCorrectlySignedAndCatch(): Promise<unknown> {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      const ts = freshTimestamp();
+      const body = messageEventBody();
+      const sig = makeSlackSignature(ts, body);
+      try {
+        await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), sig, ts);
+        return null;
+      } catch (err) {
+        return err;
+      }
+    }
+
+    it('rejects a VENDOR_MINTED row whose secret was never supplied, and says so in the log', async () => {
+      const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      triggersRead.findOne.mockResolvedValue(awaitingRow({}, { signingSecretRefId: null }));
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      // The whole point of the explicit gate: operators get the same diagnostic
+      // the generic ingress records, not a bare 401 they must guess at.
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('awaits a vendor-minted signing secret'), expect.anything());
+      logError.mockRestore();
+    });
+
+    it('gates a STALE platform-minted ref BEFORE the Vault read', async () => {
+      // The reclassification case. The row still carries the platform-minted
+      // `signingSecretRefId` it was provisioned with, so the pre-gate code
+      // reached resolve() and leaned on the HMAC to fail. Here resolve() would
+      // hand back a secret this request IS signed under, so only an explicit
+      // gate ahead of resolution can reject it.
+      triggersRead.findOne.mockResolvedValue(awaitingRow({ signingSecretSupplied: false }));
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(secrets.resolve).not.toHaveBeenCalled();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('answers INDISTINGUISHABLY from an unknown trigger', async () => {
+      // The gate must not become an enumeration oracle of its own: an operator
+      // gets the log, an unauthenticated caller gets a byte-identical 401.
+      triggersRead.findOne.mockResolvedValue(awaitingRow());
+      const awaiting = (await deliverCorrectlySignedAndCatch()) as UnauthorizedException;
+
+      triggersRead.findOne.mockResolvedValue(null);
+      const unknown = (await deliverCorrectlySignedAndCatch()) as UnauthorizedException;
+
+      expect(awaiting.getStatus()).toBe(unknown.getStatus());
+      expect(awaiting.getResponse()).toEqual(unknown.getResponse());
+    });
+
+    it('lets a VENDOR_MINTED row through once the secret IS supplied (negative control)', async () => {
+      triggersRead.findOne.mockResolvedValue(awaitingRow({ signingSecretSupplied: true }));
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-1' });
+      ds.query.mockResolvedValue([]);
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeNull();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a platform-minted row alone (negative control)', async () => {
+      // No `secretProvenance` at all — the shape every non-Slack vendor and
+      // every generic webhook trigger carries. The gate must be inert for it.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-1' });
+      ds.query.mockResolvedValue([]);
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeNull();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Secret resolution — roulette 1-3 (uniform 401) and 1-7 (untested guards)
   // -------------------------------------------------------------------------
 

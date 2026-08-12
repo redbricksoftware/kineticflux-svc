@@ -11,6 +11,7 @@ import { Public } from '../../auth/decorators/public.decorator.js';
 import { timingSafeEqual, createHmac } from 'node:crypto';
 import { deriveSlackChatSession, normalizeSessionKeyStrategy, shouldDropSlackEvent } from './slack-chat-session.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
+import { awaitsVendorSecret } from '../../triggers/services/connectorWebhookTriggers.js';
 
 // ---------------------------------------------------------------------------
 // Signature verification — Slack Events API scheme
@@ -211,6 +212,9 @@ function normalizeSlackPayload(raw: unknown): {
  * matches the trigger config).
  * On signature mismatch or stale timestamp: 401.
  * On unknown triggerId: 401 (uniform — no enumeration).
+ * On a VENDOR_MINTED trigger whose operator has not yet supplied the vendor's
+ * signing secret: 401, uniform with every other pre-verification reject, with
+ * an ERROR log naming the state. See the gate in `ingress`.
  * On a trigger with no signingSecretRef: 401, uniform with every other
  * pre-verification reject. Nothing about it is observable to the caller: a
  * misconfigured trigger and a nonexistent one answer identically, so the 401s
@@ -294,6 +298,35 @@ export class SlackEventsTriggerController {
     // possibly empty). A generic KF webhook trigger does not carry this field.
     const cfg = trigger.config as SlackTriggerConfig;
     if (!Array.isArray(cfg?.['eventTypes'])) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // HIGH-1 fail-closed gate (secslackgate-1-1) — the explicit counterpart of
+    // the generic ingress's `awaitsVendorSecret` branch, which this controller
+    // bypasses entirely by owning its own verification.
+    //
+    // Both Slack triggers are VENDOR_MINTED: Slack generates the Signing
+    // Secret and the operator pastes it in via `setSigningSecret`. Until that
+    // happens the row cannot verify anything, and a row reclassified by the
+    // provenance change still carries the platform-minted `signingSecretRefId`
+    // it was provisioned with. Without this gate such a row was rejected only
+    // because 32 random bytes cannot reproduce Slack's HMAC — true, but an
+    // accident of cryptography rather than a rule, and it left the operator
+    // staring at a bare 401 with no way to tell "wrong secret" from "no secret
+    // has ever been supplied".
+    //
+    // Placed AHEAD of the ref check and the Vault read so the state is decided
+    // by provenance, not by whether a stale ref happens to resolve.
+    //
+    // The wire response is the SAME uniform 401 as every other reject on this
+    // route — an unauthenticated caller must not be able to difference it into
+    // an enumeration oracle. The ERROR log is the operator-facing half, and it
+    // carries the generic ingress's wording verbatim so one search finds both.
+    if (awaitsVendorSecret(trigger.config)) {
+      this.logger.error(`Slack trigger ${triggerId} awaits a vendor-minted signing secret; no signature can be verified until it is supplied — rejecting as 401`, {
+        triggerId,
+        org_id: trigger.organizationId,
+      });
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
