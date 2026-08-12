@@ -4,6 +4,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { TriggerCrudService, type CreateForVertexResult } from './triggerCrud.service.js';
 import { TriggerSyncService } from './triggerSync.service.js';
 import { CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS } from './triggerSync.service.js';
+import { SecretProvenanceENUM, isVendorMintedConfig } from './connectorWebhookTriggers.js';
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const FLOW_ID = '33333333-3333-3333-3333-333333333333';
@@ -68,13 +69,20 @@ describe('TriggerSyncService', () => {
     savedRows = [];
 
     // crud.createForVertex inserts a row and returns signing+polling plaintexts.
+    //
+    // The fake honours HIGH-1: for a VENDOR_MINTED config the real method mints
+    // NOTHING and leaves `signingSecretRefId` null, because a secret we generate
+    // can never equal one the vendor generates. A fake that always handed back a
+    // signing secret would let a provisioning test assert a reveal that the real
+    // code does not produce.
     crud = {
       createForVertex: jest.fn((_em, _org, _flow, vertexId, _actor, config) => {
-        const signingSecret = newPlaintext();
+        const resolved = (config ?? DEFAULT_WEBHOOK_TRIGGER_CONFIG) as unknown as Record<string, unknown>;
+        const signingSecret = isVendorMintedConfig(resolved) ? null : newPlaintext();
         const pollingSecret = newPlaintext();
         const row = makeRow({
           vertexId,
-          config: (config ?? DEFAULT_WEBHOOK_TRIGGER_CONFIG) as unknown as Record<string, unknown>,
+          config: resolved,
         });
         existingRows.push(row);
         return Promise.resolve({
@@ -638,13 +646,21 @@ describe('TriggerSyncService', () => {
   // ─── Slack trigger provisioning (behaviour pin for the manifest-driven refactor)
 
   describe('slack_events_trigger connector webhook provisioning', () => {
-    it('provisions with the default HMAC scheme — no override entry needed', async () => {
+    // The signature TRIO is the platform default — Slack's v0 scheme is
+    // implemented by SlackEventsTriggerController itself, which never reads
+    // `signatureStrategy`. Slack's override entry exists only to declare
+    // `secretProvenance: VENDOR_MINTED`, because the Signing Secret is minted
+    // by Slack (regenerate-only, no API accepts one) and svc must therefore
+    // mint nothing rather than a hex string that can never verify.
+    it('provisions with the default HMAC trio and mints NO signing secret (vendor-minted)', async () => {
       const graph = graphWith([{ id: 'sl1', componentId: 'slack.slack_events_trigger' }]);
       const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       expect(res).toHaveLength(1);
       expect(res[0].vertexId).toBe('sl1');
-      expect(res[0].signingSecret).toMatch(/^[0-9a-f]{64}$/);
+      expect(res[0].signingSecret).toBeUndefined();
+      // The platform-owned polling credential is unaffected — never sent to Slack.
+      expect(res[0].pollingSecret).toMatch(/^[0-9a-f]{64}$/);
       expect(crud.createForVertex).toHaveBeenCalledWith(
         em,
         ORG_A,
@@ -655,6 +671,7 @@ describe('TriggerSyncService', () => {
           signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
           signatureHeader: 'X-Kf-Signature',
           timestampHeader: 'X-Kf-Timestamp',
+          secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
           componentId: 'slack.slack_events_trigger',
         }),
       );
@@ -698,9 +715,43 @@ describe('TriggerSyncService', () => {
         timestampHeader: 'X-Kf-Timestamp',
         vendor: 'slack',
         eventTypes: ['message'],
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
         componentId: 'slack.slack_events_trigger',
       });
       expect(Object.keys(config)).not.toContain('eventType');
+      expect(Object.keys(config)).not.toContain('sessionKeyStrategy');
+    });
+
+    // ── Chat trigger (2026-08-12-slackchatprov-1-1) ─────────────────────────
+    // Nothing below needs a per-vendor arm anywhere in this service: the chat
+    // trigger provisions purely because its manifest now carries
+    // `webhookSignature: true`.
+
+    it('provisions the chat trigger from its manifest alone, with no per-vendor code', async () => {
+      const graph = graphWith([{ id: 'ch1', componentId: 'slack.slack_chat_trigger' }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+      const config = crud.createForVertex.mock.calls[0][5] as unknown as Record<string, unknown>;
+      expect(config).toEqual({
+        ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+        signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+        signatureHeader: 'X-Kf-Signature',
+        timestampHeader: 'X-Kf-Timestamp',
+        vendor: 'slack',
+        eventTypes: [],
+        secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+        componentId: 'slack.slack_chat_trigger',
+      });
+      // Absent means THREAD — the runner schema's own default. Storing a value
+      // the author never chose is what this path must NOT do.
+      expect(Object.keys(config)).not.toContain('sessionKeyStrategy');
+    });
+
+    it('carries a canvas-authored sessionKeyStrategy into the provisioning config', async () => {
+      const graph = graphWith([{ id: 'ch1', componentId: 'slack.slack_chat_trigger', extraData: { sessionKeyStrategy: 'CHANNEL' } }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+
+      expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'ch1', ACTOR_ID, expect.objectContaining({ sessionKeyStrategy: 'CHANNEL' }));
     });
 
     it('is idempotent and soft-deletes on vertex removal', async () => {

@@ -43,9 +43,14 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       const spec = CONNECTOR_WEBHOOK_TRIGGER_INDEX.get('slack.slack_chat_trigger');
       expect(spec).toBeDefined();
       expect(spec!.vendor).toBe('slack');
-      // Same Slack v0 HMAC scheme as slack_events_trigger, verified by the same
-      // controller — so it takes the platform default, with no override entry.
-      expect(spec!.signature).toEqual(DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE);
+      // Verified by the same controller as slack_events_trigger, which
+      // implements Slack's v0 scheme itself — so the signature trio is the
+      // platform default, and the entry exists only to declare provenance.
+      expect(spec!.signature).toEqual({ ...DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE, secretProvenance: SecretProvenanceENUM.VENDOR_MINTED });
+    });
+
+    it('classifies BOTH Slack triggers identically — one vendor secret, one controller', () => {
+      expect(CONNECTOR_WEBHOOK_TRIGGER_INDEX.get('slack.slack_chat_trigger')!.signature).toEqual(CONNECTOR_WEBHOOK_TRIGGER_INDEX.get('slack.slack_events_trigger')!.signature);
     });
 
     it('excludes the generic webhook trigger (it uses the requireSignature toggle path)', () => {
@@ -237,6 +242,12 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       'monday.monday_webhook_trigger',
       'notion.notion_webhook_trigger',
       'shopify.shopify_events_trigger',
+      // Both Slack triggers carry an entry ONLY to declare secretProvenance —
+      // their signature fields restate the platform default because
+      // SlackEventsTriggerController implements Slack's v0 scheme itself and
+      // never reads signatureStrategy.
+      'slack.slack_chat_trigger',
+      'slack.slack_events_trigger',
       'stripe.stripe_events_trigger',
       'typeform.typeform_webhook_trigger',
       'whatsapp.whatsapp_messages_trigger',
@@ -250,17 +261,19 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     it('never restates the platform default — an override exists only to differ from it', () => {
       // Differ in AT LEAST ONE field: a vendor may reuse the default STRATEGY
       // with its own header (notion reuses HMAC_SHA256 under
-      // X-Notion-Signature) — what an override may never be is byte-identical
-      // to the default trio, which would make it dead weight.
+      // X-Notion-Signature) — what an override may never be is dead weight,
+      // i.e. identical to the default in EVERY field it could declare.
+      //
+      // The trio is not the whole entry. Both Slack triggers restate it
+      // verbatim — their controller implements Slack's v0 scheme itself and
+      // never reads `signatureStrategy` — and earn their place purely by
+      // declaring `secretProvenance`, which the trio comparison cannot see.
+      // Asserting on the trio ALONE would have rejected a legitimate entry.
+      // Compares the WHOLE spec, so an entry declaring only `secretProvenance`
+      // or only `replayWindowSeconds` on top of the default trio still counts
+      // as differing.
       for (const [id, spec] of CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES) {
-        expect({
-          id,
-          trio: {
-            signatureStrategy: spec.signatureStrategy,
-            signatureHeader: spec.signatureHeader,
-            timestampHeader: spec.timestampHeader,
-          },
-        }).not.toEqual({ id, trio: { ...DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE } });
+        expect({ id, spec }).not.toEqual({ id, spec: { ...DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE } });
       }
     });
 
@@ -345,6 +358,11 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       'monday.monday_webhook_trigger',
       'notion.notion_webhook_trigger',
       'shopify.shopify_events_trigger',
+      // Slack generates the Signing Secret on App → Basic Information → App
+      // Credentials; it is regenerate-only, with no API or field that accepts a
+      // caller-supplied value. Both Slack triggers verify with that one secret.
+      'slack.slack_chat_trigger',
+      'slack.slack_events_trigger',
       'stripe.stripe_events_trigger',
       // Meta generates the App Secret on App Settings → Basic and the
       // app-subscription call takes no secret parameter.

@@ -79,6 +79,23 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   // is the exact gap the monday/zoom exclusions below are waiting on — this
   // trigger does not have it, so offering it through Assist is honest.
   'whatsapp.whatsapp_messages_trigger': TriggerKindENUM.WEBHOOK,
+
+  // ── Slack chat (2026-08-12-slackchatprov-1-1) ────────────────────────────
+  // Added WITH the runner pin that first flags it `webhookSignature: true`,
+  // per T6's rule that "add the catalog entry later" is the silent failure
+  // mode. Included rather than excluded because it has no delivery gap: it is
+  // verified by the same controller and the same Slack v0 signature as
+  // `slack.slack_events_trigger`, answers Slack's url_verification handshake
+  // through that controller, and is VENDOR_MINTED — the operator pastes
+  // Slack's own Signing Secret through `PUT …/triggers/:triggerId/signing-secret`,
+  // the identical shipped shape stripe/shopify/whatsapp already have here.
+  //
+  // It is a distinct entry rather than a substitute for the events trigger:
+  // this one seeds a ChatInbound payload (text/sender/sessionId/channelRef) and
+  // scopes conversation memory, which is what a reply-in-thread bot needs; the
+  // events trigger emits the raw Slack event and is right for notification-style
+  // flows. Both are offered so Assist can pick per intent.
+  'slack.slack_chat_trigger': TriggerKindENUM.WEBHOOK,
 };
 
 // ── EXCLUDED FROM CATALOG (documented, tested — see trigger-catalog.spec.ts) ──

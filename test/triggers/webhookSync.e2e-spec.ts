@@ -268,28 +268,54 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       return ds.getRepository(Trigger).findOneOrFail({ where: { organizationId: org.org.organizationId, flowId: org.flow.flowId, vertexId } });
     }
 
-    it('provisions a Trigger row AND a signing secret from a chat vertex', async () => {
+    it('provisions a Trigger row from a chat vertex, fail-closed awaiting Slack’s own secret', async () => {
       const vertexId = `chat-${Date.now()}-1`;
 
       const saved = await saveGraph(makeChatGraph(vertexId));
 
       // Gap 1: without the manifest's webhookSignature flag the vertex was not
-      // in CONNECTOR_WEBHOOK_TRIGGER_INDEX, so neither of these existed.
-      expect(saved.triggerSecrets?.[vertexId]?.signingSecret).toMatch(/^[0-9a-f]{64}$/);
-
+      // in CONNECTOR_WEBHOOK_TRIGGER_INDEX, so no Trigger row existed at all.
       const row = await readTrigger(vertexId);
       const config = row.config as Record<string, unknown>;
       expect(row.enabled).toBe(true);
-      // The secret is stored by reference; the plaintext above was the one-time reveal.
-      expect(row.signingSecretRefId).toEqual(expect.any(String));
       expect(config['componentId']).toBe('slack.slack_chat_trigger');
       expect(config['vendor']).toBe('slack');
-      // Slack v0 HMAC, same as slack_events_trigger — the platform default, no
-      // override entry needed.
       expect(config['signatureStrategy']).toBe('HMAC_SHA256');
+
+      // VENDOR_MINTED: Slack generates the Signing Secret and accepts none, so
+      // svc mints NOTHING (a random hex could never match, and every delivery
+      // would 401 behind an indistinguishable SIGNATURE_INVALID). The row is
+      // provisioned in the explicit "awaiting vendor secret" state instead.
+      expect(config['secretProvenance']).toBe('VENDOR_MINTED');
+      expect(row.signingSecretRefId).toBeNull();
+      expect(saved.triggerSecrets?.[vertexId]?.signingSecret).toBeUndefined();
+      // The platform-owned polling credential is unaffected — it is never sent
+      // to the vendor — so the reveal envelope still carries it.
+      expect(saved.triggerSecrets?.[vertexId]?.pollingSecret).toMatch(/^[0-9a-f]{64}$/);
+
       // Absent, not defaulted: the author chose nothing, and both the runner
       // schema and the ingress read absent as THREAD.
       expect(config).not.toHaveProperty('sessionKeyStrategy');
+    });
+
+    it('accepts Slack’s own Signing Secret through the vendor intake path', async () => {
+      const vertexId = `chat-${Date.now()}-6`;
+      await saveGraph(makeChatGraph(vertexId));
+      const { triggerId } = await readTrigger(vertexId);
+
+      // The other half of "provisionable end-to-end": under the platform-minted
+      // default this PUT was refused with `trigger_secret_is_platform_minted`,
+      // leaving no way to install the only secret Slack actually signs with.
+      await request(httpServer(app))
+        .put(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}/signing-secret`)
+        .set('Authorization', `Bearer ${userEdit.accessToken}`)
+        // Shaped like a real Slack Signing Secret: 32 lowercase hex chars.
+        .send({ signingSecret: '0123456789abcdef0123456789abcdef' })
+        .expect(204);
+
+      const row = await readTrigger(vertexId);
+      expect(row.signingSecretRefId).toEqual(expect.any(String));
+      expect(row.config as Record<string, unknown>).toMatchObject({ signingSecretSupplied: true });
     });
 
     it('carries a canvas-authored sessionKeyStrategy into the stored config', async () => {
