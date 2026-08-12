@@ -10,7 +10,7 @@ import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
-import { matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
+import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
 
 /**
  * SECURITY (svc-15-F4): Validate the Zendesk timestamp BEFORE any DB or Vault
@@ -122,8 +122,9 @@ function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
  * RunsEnqueueService and returns 204. A trigger with NO `config.eventType`
  * accepts every event type (see the accept-all note on the filter below).
  * On signature mismatch or expired timestamp: 401.
- * On unknown triggerId, or a row that is not a Zendesk trigger: 401 (uniform
- * with signature failure — no enumeration).
+ * On unknown triggerId, a row that is not a Zendesk trigger, or a row awaiting
+ * a vendor-minted signing secret: 401 (uniform with signature failure — no
+ * enumeration).
  * On valid signature but eventType mismatch: 204 with no enqueue (accepted
  * delivery, no work to do — Zendesk expects 2xx to stop retrying).
  */
@@ -199,7 +200,42 @@ export class ZendeskEventsTriggerController {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
+    // HIGH-1 fail-closed gate (secslackgate-1-1, in-class with the Slack and
+    // GitHub ingresses) — the explicit counterpart of the generic ingress's
+    // `awaitsVendorSecret` branch, which this controller bypasses by owning its
+    // own verification.
+    //
+    // DORMANT TODAY, AND DELIBERATELY SO. Zendesk declares no
+    // `secretProvenance` in `CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES`, so every
+    // row this route sees is platform-minted and the predicate is false for all
+    // of them. It is here because the invariant belongs to the ROUTE, not to
+    // today's classification: the moment a vendor is reclassified VENDOR_MINTED
+    // (as both Slack triggers were), its existing rows keep a platform-minted
+    // `signingSecretRefId` that provably cannot verify, and the only thing
+    // rejecting them would be the arithmetic accident that random bytes do not
+    // reproduce the vendor's HMAC. Pinned by a negative-control test asserting
+    // the live platform-minted path still passes.
+    //
+    // Placed AHEAD of the ref check and the Vault read so the state is decided
+    // by provenance, not by whether a stale ref happens to resolve.
+    if (awaitsVendorSecret(trigger.config)) {
+      this.logger.error(`Zendesk trigger ${triggerId} awaits a vendor-minted signing secret; no signature can be verified until it is supplied — rejecting as 401`, {
+        triggerId,
+        org_id: trigger.organizationId,
+      });
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
     // Resolve signing secret.
+    //
+    // NOTE (reported, deliberately NOT changed here): this branch still answers
+    // 500 where the Slack and GitHub ingresses now answer a uniform 401. It is
+    // thrown BEFORE signature verification, so "500 vs 401" tells an
+    // unauthenticated caller that a triggerId exists — the same enumeration
+    // oracle roulette 1-3 closed on the other two controllers, whose in-class
+    // sweep missed this third one. Left alone because changing it is a change
+    // to this route's error contract (and its tests) that belongs to that
+    // finding's class, not to the fail-closed gate above.
     if (!trigger.signingSecretRefId) {
       this.logger.error(`Zendesk trigger ${triggerId} has no signingSecretRefId — cannot verify`);
       throw new InternalServerErrorException({ error: 'internal_error' });

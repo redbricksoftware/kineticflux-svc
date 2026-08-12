@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { GoneException, HttpStatus, UnauthorizedException } from '@nestjs/common';
+import { GoneException, HttpStatus, Logger, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
@@ -427,6 +427,92 @@ describe('ZendeskEventsTriggerController', () => {
       expect(runs.enqueue).not.toHaveBeenCalled();
 
       jest.useRealTimers();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // HIGH-1 fail-closed gate — secslackgate-1-1, in-class with Slack + GitHub
+  // -------------------------------------------------------------------------
+
+  describe('awaiting a vendor-minted signing secret', () => {
+    /**
+     * Drives ONE delivery signed correctly under the secret `resolve` returns.
+     *
+     * Signature validity is what makes these non-vacuous: without it the HMAC
+     * rejects the delivery anyway and the assertions pass with no gate present.
+     */
+    async function deliverCorrectlySignedAndCatch(): Promise<unknown> {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(NOW_ISO));
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      const body = ticketCreatedBody();
+      try {
+        await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(NOW_ISO, body), NOW_ISO);
+        return null;
+      } catch (err) {
+        return err;
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+
+    function awaitingRow(configOverrides: Record<string, unknown> = {}): Trigger {
+      return makeTriggerRow({
+        config: {
+          componentId: 'zendesk.zendesk_events_trigger',
+          eventTypes: ['ticket.created'],
+          secretProvenance: 'VENDOR_MINTED',
+          ...configOverrides,
+        },
+      });
+    }
+
+    it('rejects a VENDOR_MINTED row whose secret was never supplied, and says so in the log', async () => {
+      const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      triggersRead.findOne.mockResolvedValue(awaitingRow());
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeInstanceOf(UnauthorizedException);
+      expect(secrets.resolve).not.toHaveBeenCalled();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('awaits a vendor-minted signing secret'), expect.anything());
+      logError.mockRestore();
+    });
+
+    it('answers INDISTINGUISHABLY from an unknown trigger', async () => {
+      triggersRead.findOne.mockResolvedValue(awaitingRow());
+      const awaiting = (await deliverCorrectlySignedAndCatch()) as UnauthorizedException;
+
+      triggersRead.findOne.mockResolvedValue(null);
+      const unknown = (await deliverCorrectlySignedAndCatch()) as UnauthorizedException;
+
+      expect(awaiting.getStatus()).toBe(unknown.getStatus());
+      expect(awaiting.getResponse()).toEqual(unknown.getResponse());
+    });
+
+    it('leaves the platform-minted rows this vendor actually provisions alone (negative control)', async () => {
+      // Zendesk declares no `secretProvenance` in
+      // CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES, so the gate is inert for every
+      // row it provisions today. This is what proves it did not break the live
+      // path.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-1', status: 'QUEUED', enqueuedAt: new Date() });
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeNull();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets a VENDOR_MINTED row through once the secret IS supplied (negative control)', async () => {
+      triggersRead.findOne.mockResolvedValue(awaitingRow({ signingSecretSupplied: true }));
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-1', status: 'QUEUED', enqueuedAt: new Date() });
+
+      const err = await deliverCorrectlySignedAndCatch();
+
+      expect(err).toBeNull();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
     });
   });
 
