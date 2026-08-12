@@ -11,6 +11,30 @@ import type { AgentContext } from '../services/agentAuth.service.js';
 import { AgentDispatcherService } from '../services/agentDispatcher.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
+/**
+ * Idle-stream keepalive, written every {@link KEEPALIVE_INTERVAL_MS}. TWO frames
+ * in one chunk:
+ *
+ *  - `: ping` — an SSE COMMENT. Byte-level liveness for proxies/LBs that only
+ *    watch for traffic. It can NEVER reach a client listener: the on-prem
+ *    agent's `eventsource@4` builds its parser with no `onComment` handler, so
+ *    comment lines are parsed and dropped on the floor.
+ *  - `event: ping` — a NAMED event, which IS dispatched. This is the frame the
+ *    agent's `SseClient` liveness watchdog needs: without it an idle-but-healthy
+ *    agent sees no successful event for `maxDisconnectWindowMs` (5 min) and
+ *    restart-loops forever. The `data:` line is mandatory — `eventsource-parser`
+ *    only dispatches when it saw at least one data field, so `event: ping\n\n`
+ *    alone would be exactly as deaf as the comment.
+ *
+ * Backward-compatible with agents that predate the `ping` listener: EventSource
+ * dispatches an unknown named event to a listener type nobody registered, which
+ * is a no-op (and `onmessage` is only invoked for the `message` type).
+ * (roulette 2026-08-12-sseclient-1-1)
+ */
+const KEEPALIVE_FRAME = ': ping\n\nevent: ping\ndata: {}\n\n';
+
+const KEEPALIVE_INTERVAL_MS = 30_000;
+
 @Controller('agent')
 @ApiTags('agent-runtime')
 @ApiBearerAuth()
@@ -68,10 +92,11 @@ export class AgentStreamController {
     const registered = await this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.organizationId, agentCtx.runsMaxConcurrent, res);
     if (!registered) return; // res already ended by dispatcher
 
-    // 30s keepalive ping
+    // 30s keepalive ping — see KEEPALIVE_FRAME for why it carries a NAMED event
+    // and not just an SSE comment.
     const pingTimer = setInterval(() => {
       try {
-        res.write(': ping\n\n');
+        res.write(KEEPALIVE_FRAME);
         // ADR B3: piggyback the cluster-wide slot refresh on the keepalive so a
         // live agent stream never ages out of the accounting ZSET. Same tick,
         // no extra timer; touchConnection is fire-and-forget internally.
@@ -79,7 +104,7 @@ export class AgentStreamController {
       } catch {
         clearInterval(pingTimer);
       }
-    }, 30_000);
+    }, KEEPALIVE_INTERVAL_MS);
 
     // Cleanup on disconnect. The 'close' handler must return void, so the
     // best-effort DB write is fired-and-forgotten with its own catch.

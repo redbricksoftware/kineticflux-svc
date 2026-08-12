@@ -146,6 +146,43 @@ describe('AgentStreamController', () => {
     expect(agents.update).toHaveBeenCalledWith({ agentId: 'agent-1', organizationId: 'org-1' }, expect.objectContaining({ lastConnectedFromIp: '203.0.113.5' }));
   });
 
+  // Named keepalive ping (roulette 2026-08-12-sseclient-1-1) ----------------
+
+  it('writes a NAMED ping event on the keepalive tick, not only an SSE comment', async () => {
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+    res.write.mockClear();
+
+    jest.advanceTimersByTime(30_000);
+
+    const written = res.write.mock.calls.map((c) => String(c[0])).join('');
+    // A comment frame (`: ping`) is provably DISCARDED by the on-prem agent's
+    // eventsource@4 client (it builds its parser with no `onComment` handler),
+    // so the keepalive MUST carry a named event or an idle-but-healthy agent
+    // restart-loops every maxDisconnectWindowMs.
+    expect(written).toContain('event: ping\n');
+    // eventsource-parser only dispatches when `dataLines > 0` — a named event
+    // with no `data:` line is silently dropped, which would be just as deaf as
+    // the comment. Pin the data line too.
+    expect(written).toMatch(/event: ping\ndata: .+\n\n/);
+    expect(dispatcher.touchConnection).toHaveBeenCalledWith('agent-1');
+  });
+
+  it('keeps emitting the keepalive on every subsequent tick', async () => {
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+    res.write.mockClear();
+
+    jest.advanceTimersByTime(90_000);
+
+    const pings = res.write.mock.calls.map((c) => String(c[0])).filter((frame) => frame.includes('event: ping\n'));
+    expect(pings).toHaveLength(3);
+  });
+
   it('clears the ping timer and unregisters on req close, independent of the metadata write outcome', async () => {
     agents.update.mockRejectedValueOnce(new Error('boom'));
     const res = fakeResponse();
