@@ -133,13 +133,23 @@ export const DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE: ConnectorWebhookSignatureSpec 
 };
 
 /**
- * Per-componentId signature overrides. **Add an entry here ONLY when the vendor
- * signs its webhooks in a way the default HMAC scheme cannot express** — i.e.
- * when you are also adding a new `SignatureStrategyENUM` member and a matching
- * `SignatureStrategy` class under `src/triggers/strategies/`.
+ * Per-componentId signature overrides. An entry belongs here for exactly two
+ * reasons, and nothing else about a new trigger (its id, its vendor tag, its
+ * event filters) needs an edit anywhere in svc — those are derived from the
+ * manifest:
  *
- * Everything else about a new trigger (its id, its vendor tag, its event
- * filters) is derived from the manifest and needs no edit anywhere in svc.
+ *  1. **The vendor signs in a way the default HMAC scheme cannot express** —
+ *     i.e. you are also adding a `SignatureStrategyENUM` member and a matching
+ *     `SignatureStrategy` class under `src/triggers/strategies/`. This is the
+ *     original and most common reason.
+ *  2. **The vendor MINTS the signing secret** ({@link SecretProvenanceENUM}),
+ *     which changes the provisioning path whether or not the signature scheme
+ *     differs. Both Slack triggers are here for this reason alone: their
+ *     controller implements Slack's v0 scheme itself and never reads
+ *     `signatureStrategy`, so they restate the default trio verbatim and the
+ *     entry exists purely to declare `VENDOR_MINTED`.
+ *
+ * An entry that does neither is dead weight, and a unit test rejects it.
  */
 export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, ConnectorWebhookSignatureSpec> = new Map<string, ConnectorWebhookSignatureSpec>([
   [
@@ -248,6 +258,24 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
     },
   ],
+  [
+    'shopify.shopify_events_trigger',
+    {
+      // `X-Shopify-Hmac-Sha256: <base64 hmacSha256(rawBody)>` — BASE64, which
+      // is why the existing HMAC_SHA256 strategy (hex, `sha256=` prefixed)
+      // cannot serve it.
+      signatureStrategy: SignatureStrategyENUM.SHOPIFY_HMAC,
+      signatureHeader: 'X-Shopify-Hmac-Sha256',
+      // Keyed by the APP's client secret ("API secret key"), issued by Shopify
+      // when the app is created. There is no per-webhook secret and no way to
+      // set it — every Shopify webhook for an app is signed with that value.
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+      // Shopify signs no timestamp, so replay protection is structurally
+      // unavailable on this vendor; the ingress-level (triggerId, bodyHash)
+      // dedup and the trigger's `webhookId` output are the mitigation.
+      timestampHeader: null,
+    },
+  ],
   // ── Slack (both triggers) ────────────────────────────────────────────────
   // These two are here ONLY to declare `secretProvenance`. Their signature
   // fields restate the platform default because both are verified by
@@ -291,24 +319,6 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       signatureHeader: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE.signatureHeader,
       timestampHeader: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE.timestampHeader,
       secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
-    },
-  ],
-  [
-    'shopify.shopify_events_trigger',
-    {
-      // `X-Shopify-Hmac-Sha256: <base64 hmacSha256(rawBody)>` — BASE64, which
-      // is why the existing HMAC_SHA256 strategy (hex, `sha256=` prefixed)
-      // cannot serve it.
-      signatureStrategy: SignatureStrategyENUM.SHOPIFY_HMAC,
-      signatureHeader: 'X-Shopify-Hmac-Sha256',
-      // Keyed by the APP's client secret ("API secret key"), issued by Shopify
-      // when the app is created. There is no per-webhook secret and no way to
-      // set it — every Shopify webhook for an app is signed with that value.
-      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
-      // Shopify signs no timestamp, so replay protection is structurally
-      // unavailable on this vendor; the ingress-level (triggerId, bodyHash)
-      // dedup and the trigger's `webhookId` output are the mitigation.
-      timestampHeader: null,
     },
   ],
   [
