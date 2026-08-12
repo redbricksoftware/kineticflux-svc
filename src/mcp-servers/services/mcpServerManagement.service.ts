@@ -109,6 +109,28 @@ function appendSuffixSafely(base: string, suffix: string): string {
 }
 
 /**
+ * Rejects a slug that does not satisfy `MCP_SERVER_SLUG_REGEX`.
+ *
+ * Both write paths already re-check `RESERVED_SLUGS` in-service so a DIRECT
+ * caller (a test, a future internal caller) gets the same answer as the HTTP
+ * validation pipe. Shape conformance is part of that same guarantee: an
+ * invalid slug IS the canonical MCP server URL (`canonicalServerUrl`), and
+ * `parseCanonicalServerUrl` is strict by design, so a persisted uppercase /
+ * underscored / overlong slug produces a row whose URL never round-trips.
+ * The regex carries the length bound itself (`^[a-z][a-z0-9-]{1,63}$` — 2-64
+ * chars), so there is no separate length check to duplicate.
+ *
+ * The offending value is deliberately NOT echoed back: a direct caller is
+ * under no DTO `@MaxLength`, so the input can be arbitrarily long. The
+ * message matches `CreateMcpServerDTO`'s decorator message verbatim.
+ */
+function assertSlugShape(slug: string): void {
+  if (!MCP_SERVER_SLUG_REGEX.test(slug)) {
+    throw new BadRequestException('slug must match ^[a-z][a-z0-9-]{1,63}$');
+  }
+}
+
+/**
  * Narrow a thrown value to a Postgres unique-violation (SQLSTATE 23505) as
  * TypeORM surfaces it — same shape `organization.service.ts`'s
  * `rethrowSlugConflict` checks. Both write paths below pre-check for a
@@ -119,6 +141,23 @@ function appendSuffixSafely(base: string, suffix: string): string {
  */
 function isUniqueViolation(err: unknown): boolean {
   return err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505';
+}
+
+/**
+ * Cheap list-view approximation of `resolveToolset(server).length` — see the
+ * `list()` doc comment for why this deliberately does NOT verify
+ * published/callable status per candidate flow.
+ *
+ * Pure: both inputs are already-batched reads (`assignments` are THIS
+ * server's rows, `orgFlowCount` the one org-wide total), so a page of any
+ * size costs the same two queries.
+ */
+function approximateToolCount(server: McpServer, assignments: readonly McpServerFlow[], orgFlowCount: number): number {
+  if (server.mode === McpServerModeENUM.SELECTED) {
+    return assignments.filter((a) => a.kind === McpServerFlowKindENUM.INCLUDE && a.enabled).length;
+  }
+  const excludeCount = assignments.filter((a) => a.kind === McpServerFlowKindENUM.EXCLUDE).length;
+  return Math.max(0, orgFlowCount - excludeCount);
 }
 
 /**
@@ -177,6 +216,11 @@ export class McpServerManagementService {
     @InjectRepository(McpServerToolName, 'read') private readonly toolNameRead: Repository<McpServerToolName>,
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly versionRead: Repository<FlowVersion>,
+    // WRITER, not replica: `delete()` enumerates bound clients through this
+    // one (see its doc) so a just-minted client cannot slip through the audit
+    // loop. Every other client read here is an ordinary list/lookup and stays
+    // on the replica.
+    @InjectRepository(OAuthClient) private readonly oauthClientWrite: Repository<OAuthClient>,
     @InjectRepository(OAuthClient, 'read') private readonly oauthClientRead: Repository<OAuthClient>,
     private readonly toolset: McpServerToolsetService,
     private readonly oauthClientService: OAuthClientService,
@@ -191,14 +235,36 @@ export class McpServerManagementService {
    * does a batched-but-still-real flow+version load per server; running it
    * once per row here would turn a single list request into an O(N) fan-out
    * of sub-queries for orgs with many virtual servers. The approximation
-   * (see `estimateToolCount`) skips the published/callable filter, so it can
-   * overcount a server that includes a flow which has since been unpublished
-   * or made non-callable. `GET /:id` (findDetail) always uses the real
-   * `resolveToolset` — a single-row call pays that cost gladly for accuracy.
+   * (see `approximateToolCount`) skips the published/callable filter, so it
+   * can overcount a server that includes a flow which has since been
+   * unpublished or made non-callable. `GET /:id` (findDetail) always uses the
+   * real `resolveToolset` — a single-row call pays that cost gladly for
+   * accuracy.
+   *
+   * The approximation is itself batched: ONE `In(serverIds)` assignments read
+   * for the whole page, and — because every row on the page belongs to the
+   * SAME organization — at most ONE org flow count, taken only if some row is
+   * in ALL_EXCEPT mode. A per-row `find` + `count` under an unbounded
+   * `Promise.all` was still the O(N) fan-out this comment set out to avoid,
+   * just one query cheaper per row.
    */
   async list(organizationId: string): Promise<McpServerResponseDTO[]> {
     const servers = await this.serverRead.find({ where: { organizationId }, order: { createdAt: 'DESC' } });
-    return Promise.all(servers.map(async (server) => this.toResponseDTO(server, await this.estimateToolCount(server))));
+    if (servers.length === 0) return [];
+
+    const assignments = await this.assignRead.find({ where: { mcpServerId: In(servers.map((s) => s.mcpServerId)) } });
+    const assignmentsByServer = new Map<string, McpServerFlow[]>();
+    for (const assignment of assignments) {
+      const bucket = assignmentsByServer.get(assignment.mcpServerId);
+      if (bucket) bucket.push(assignment);
+      else assignmentsByServer.set(assignment.mcpServerId, [assignment]);
+    }
+
+    // Only ALL_EXCEPT rows subtract from the org total, so a page of purely
+    // SELECTED servers never pays for the count at all.
+    const orgFlowCount = servers.some((s) => s.mode !== McpServerModeENUM.SELECTED) ? await this.flowRead.count({ where: { organizationId } }) : 0;
+
+    return servers.map((server) => this.toResponseDTO(server, approximateToolCount(server, assignmentsByServer.get(server.mcpServerId) ?? [], orgFlowCount)));
   }
 
   async findDetail(organizationId: string, mcpServerId: string): Promise<McpServerDetailDTO> {
@@ -229,9 +295,12 @@ export class McpServerManagementService {
 
     let slug: string;
     if (dto.slug) {
-      // Reserved-check is also enforced by CreateMcpServerDTO's @IsNotReservedSlug
-      // at the HTTP validation-pipe layer; re-checked here so direct service
-      // callers (tests, future internal callers) get the same guarantee.
+      // Shape + reserved checks are also enforced by CreateMcpServerDTO's
+      // @Matches(MCP_SERVER_SLUG_REGEX) / @IsNotReservedSlug at the HTTP
+      // validation-pipe layer; re-checked here so direct service callers
+      // (tests, future internal callers) get the same guarantee. See
+      // `assertSlugShape` for why BOTH belong here, not just the reserved one.
+      assertSlugShape(dto.slug);
       if (RESERVED_SLUGS.includes(dto.slug)) {
         throw new BadRequestException(`slug '${dto.slug}' is reserved`);
       }
@@ -289,6 +358,14 @@ export class McpServerManagementService {
    * resource URL bound into every OAuth 2.1 access token audience for this
    * server, per `canonicalServerUrl`) — rejected with 400 unless the caller
    * passes `confirmBreakingSlugChange: true`.
+   *
+   * `changedFields` records only fields whose SUBMITTED value differs from the
+   * stored one, and drives whether this is a mutation at all: every field on
+   * `UpdateMcpServerDTO` is `@IsOptional()` and no controller rejects an empty
+   * body, so a PATCH that changes nothing is an ordinary request. It must not
+   * reach `save` (which would bump `updatedAt`) or the event bus (which would
+   * carry `changedFields: []` into every audit consumer) — "emit an event on
+   * every mutation" does not make a no-op a mutation.
    */
   async update(organizationId: string, mcpServerId: string, dto: UpdateMcpServerDTO, actorUserId: string): Promise<McpServerResponseDTO> {
     const server = await this.getOrgScopedOrThrow(organizationId, mcpServerId, this.serverWrite);
@@ -302,6 +379,7 @@ export class McpServerManagementService {
           message: 'Changing the slug changes the canonical MCP server URL and breaks existing client connections. Pass confirmBreakingSlugChange: true to proceed.',
         });
       }
+      assertSlugShape(dto.slug);
       if (RESERVED_SLUGS.includes(dto.slug)) {
         throw new BadRequestException(`slug '${dto.slug}' is reserved`);
       }
@@ -314,28 +392,56 @@ export class McpServerManagementService {
     }
 
     if (dto.name !== undefined) {
+      // Blankness is rejected on every submission, changed or not — a caller
+      // that sends whitespace gets told so rather than a silent 200.
       if (StringUtil.isUndefinedOrBlank(dto.name)) throw new BadRequestException('name must not be blank');
-      server.name = dto.name;
-      changedFields.push('name');
+      if (dto.name !== server.name) {
+        server.name = dto.name;
+        changedFields.push('name');
+      }
     }
-    if (dto.description !== undefined) {
+    if (dto.description !== undefined && dto.description !== server.description) {
       server.description = dto.description;
       changedFields.push('description');
     }
-    if (dto.mode !== undefined) {
+    if (dto.mode !== undefined && dto.mode !== server.mode) {
       server.mode = dto.mode;
       changedFields.push('mode');
     }
-    if (dto.syncTimeoutMs !== undefined) {
+    if (dto.syncTimeoutMs !== undefined && dto.syncTimeoutMs !== server.syncTimeoutMs) {
       server.syncTimeoutMs = dto.syncTimeoutMs;
       changedFields.push('syncTimeoutMs');
     }
-    if (dto.isEnabled !== undefined) {
+    if (dto.isEnabled !== undefined && dto.isEnabled !== server.isEnabled) {
       server.isEnabled = dto.isEnabled;
       changedFields.push('isEnabled');
     }
 
-    const saved = await this.serverWrite.save(server);
+    if (changedFields.length === 0) {
+      const unchangedTools = await this.toolset.resolveToolset(server);
+      return this.toResponseDTO(server, unchangedTools.length);
+    }
+
+    // The slug pre-check above reads the REPLICA, so it is doubly lag-prone,
+    // and it is a check-then-write either way: a concurrent create/update can
+    // claim the same (organizationId, slug) in the window and only
+    // `uq_mcp_servers_org_slug` catches that. Translate to the SAME 409 body
+    // the pre-check returns, exactly as `create` does — without this the loser
+    // 500s (`GlobalExceptionFilter` has no 23505 arm).
+    //
+    // Gated on the slug having actually changed, mirroring `assignFlow`'s
+    // `toolName !== null` gate: an UPDATE that leaves the slug alone cannot
+    // trip that index, so a 23505 there belongs to some other constraint and
+    // must surface unchanged rather than be relabelled a slug conflict.
+    let saved: McpServer;
+    try {
+      saved = await this.serverWrite.save(server);
+    } catch (err) {
+      if (changedFields.includes('slug') && isUniqueViolation(err)) {
+        throw new ConflictException({ code: 'MCP_SERVER_SLUG_CONFLICT', message: `slug '${server.slug}' is already in use in this organization` });
+      }
+      throw err;
+    }
 
     this.events.emit(MCP_SERVER_EVENTS.UPDATED, {
       organizationId,
@@ -383,11 +489,18 @@ export class McpServerManagementService {
    * failure is logged and swallowed rather than aborting the delete,
    * because the eventual state (client gone) is identical either way once
    * the cascade fires.
+   *
+   * The enumeration below runs on the WRITER for that same reason. Since the
+   * audit breadcrumb is the entire point, a client minted moments ago —
+   * committed to the writer, not yet on the replica — must not be invisible
+   * here: it would vanish with the cascade with no `CLIENT_DISABLED` trail
+   * and no place in `disabledClientCount`. A delete is already a write-path
+   * operation, so there is no replica-offload argument to trade against.
    */
   async delete(organizationId: string, mcpServerId: string, actorUserId: string): Promise<void> {
     const server = await this.getOrgScopedOrThrow(organizationId, mcpServerId, this.serverWrite);
 
-    const boundClients = await this.oauthClientRead.find({ where: { organizationId, mcpServerId } });
+    const boundClients = await this.oauthClientWrite.find({ where: { organizationId, mcpServerId } });
     for (const client of boundClients) {
       try {
         await this.oauthClientService.disableClient(client.clientId);
@@ -704,21 +817,6 @@ export class McpServerManagementService {
   private async orgSlugSet(organizationId: string): Promise<Set<string>> {
     const rows = await this.serverRead.find({ where: { organizationId }, select: { slug: true } });
     return new Set(rows.map((r) => r.slug));
-  }
-
-  /**
-   * Cheap list-view approximation of `resolveToolset(server).length` — see
-   * the `list()` doc comment for why this deliberately does NOT verify
-   * published/callable status per candidate flow.
-   */
-  private async estimateToolCount(server: McpServer): Promise<number> {
-    const assignments = await this.assignRead.find({ where: { mcpServerId: server.mcpServerId } });
-    if (server.mode === McpServerModeENUM.SELECTED) {
-      return assignments.filter((a) => a.kind === McpServerFlowKindENUM.INCLUDE && a.enabled).length;
-    }
-    const excludeCount = assignments.filter((a) => a.kind === McpServerFlowKindENUM.EXCLUDE).length;
-    const totalFlows = await this.flowRead.count({ where: { organizationId: server.organizationId } });
-    return Math.max(0, totalFlows - excludeCount);
   }
 
   private toResponseDTO(server: McpServer, toolCount: number): McpServerResponseDTO {

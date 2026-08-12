@@ -212,6 +212,14 @@ describe('McpServerManagementService', () => {
   let serverRepo: ReturnType<typeof makeArrayRepo<McpServer>>;
   let assignmentRepo: ReturnType<typeof makeAssignmentRepo>;
   let toolNameRepo: ReturnType<typeof makeArrayRepo<McpServerToolName>>;
+  let flowRepo: ReturnType<typeof makeArrayRepo<Flow>>;
+  // Two SEPARATE fakes over ONE backing array: replicas eventually agree, so
+  // the shared store is the honest default — but `delete()` must be provably
+  // driven by the WRITER (mcpserverman-1-5), and that is only observable when
+  // the two repos are distinct mocks whose calls can be told apart (and whose
+  // read side can be made to lag for one call).
+  let clientReadRepo: ReturnType<typeof makeArrayRepo<OAuthClient>>;
+  let clientWriteRepo: ReturnType<typeof makeArrayRepo<OAuthClient>>;
 
   let toolset: { resolveToolset: jest.Mock };
   let oauthClientService: { disableClient: jest.Mock; mintConfidentialClient: jest.Mock };
@@ -240,9 +248,10 @@ describe('McpServerManagementService', () => {
     // write repo, list()/findDetail() via the read repo).
     serverRepo = makeArrayRepo(serverStore, 'mcpServerId');
     assignmentRepo = makeAssignmentRepo(assignStore);
-    const flowRepo = makeArrayRepo(flowStore, 'flowId');
+    flowRepo = makeArrayRepo(flowStore, 'flowId');
     const versionRepo = makeArrayRepo(versionStore, 'flowVersionId');
-    const clientRepo = makeArrayRepo(clientStore, 'clientId');
+    clientReadRepo = makeArrayRepo(clientStore, 'clientId');
+    clientWriteRepo = makeArrayRepo(clientStore, 'clientId');
     toolNameRepo = makeArrayRepo(toolNameStore, 'mcpServerToolNameId');
 
     const moduleRef = await Test.createTestingModule({
@@ -256,7 +265,8 @@ describe('McpServerManagementService', () => {
         { provide: getRepositoryToken(McpServerToolName, 'read'), useValue: toolNameRepo },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepo },
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: versionRepo },
-        { provide: getRepositoryToken(OAuthClient, 'read'), useValue: clientRepo },
+        { provide: getRepositoryToken(OAuthClient), useValue: clientWriteRepo },
+        { provide: getRepositoryToken(OAuthClient, 'read'), useValue: clientReadRepo },
         { provide: McpServerToolsetService, useValue: toolset },
         { provide: OAuthClientService, useValue: oauthClientService },
         { provide: KFEventEmitterV2, useValue: events },
@@ -381,6 +391,30 @@ describe('McpServerManagementService', () => {
       await expect(service.create(ORG, { name: 'Dup', slug: 'hr-tools' }, USER)).rejects.toBeInstanceOf(ConflictException);
     });
 
+    // ---- direct-caller slug shape parity (mcpserverman-1-3) ----------------
+    // The service re-checks RESERVED_SLUGS so a direct caller gets the same
+    // guarantee as the DTO pipe; MCP_SERVER_SLUG_REGEX now gets the same
+    // treatment, because a slug that violates it is not round-trippable
+    // through parseCanonicalServerUrl.
+
+    it.each([
+      ['an uppercase character', 'Bad-Slug'],
+      ['an underscore', 'bad_slug'],
+      ['a leading digit', '1bad'],
+      ['a single character (regex floor is 2)', 'a'],
+      ['65 characters (regex ceiling is 64)', `a${'b'.repeat(64)}`],
+    ])('rejects an explicitly-supplied slug with %s — a direct service caller bypasses the DTO pipe', async (_label, slug) => {
+      await expect(service.create(ORG, { name: 'x', slug }, USER)).rejects.toBeInstanceOf(BadRequestException);
+      expect(serverRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('accepts a boundary-length 64-char slug (negative control — the regex check must not over-reject)', async () => {
+      const slug = `a${'b'.repeat(63)}`;
+      expect(slug).toHaveLength(64);
+      const result = await service.create(ORG, { name: 'x', slug }, USER);
+      expect(result.slug).toBe(slug);
+    });
+
     it('does not reject the same slug when it belongs to a DIFFERENT org', async () => {
       const result = await service.create(OTHER_ORG, { name: 'Dup', slug: 'hr-tools' }, USER);
       expect(result.slug).toBe('hr-tools');
@@ -462,6 +496,79 @@ describe('McpServerManagementService', () => {
     it('404s org-scoped — a server that exists in a different org is not found', async () => {
       await expect(service.update(OTHER_ORG, 'server-1', { name: 'x' }, USER)).rejects.toBeInstanceOf(NotFoundException);
     });
+
+    // ---- direct-caller slug shape parity (mcpserverman-1-3) ----------------
+
+    it('rejects a confirmed slug change whose value violates MCP_SERVER_SLUG_REGEX', async () => {
+      await expect(service.update(ORG, 'server-1', { slug: 'Bad_Slug', confirmBreakingSlugChange: true }, USER)).rejects.toBeInstanceOf(BadRequestException);
+      expect(serverRepo.save).not.toHaveBeenCalled();
+      expect(serverStore[0].slug).toBe('hr-tools');
+    });
+
+    // ---- check-then-update slug race (mcpserverman-1-1) --------------------
+    // create() has translated this since MCP-MINORS f; update()'s slug path
+    // pre-checks against the READ REPLICA and then saved bare, so the loser of
+    // a concurrent claim surfaced as a 500 (GlobalExceptionFilter has no
+    // 23505 arm).
+
+    it('409s (not 500s) when a concurrent write wins the (organizationId, slug) unique index between the pre-check and the save', async () => {
+      serverRepo.save.mockRejectedValueOnce(uniqueViolation('uq_mcp_servers_org_slug'));
+
+      const call = service.update(ORG, 'server-1', { slug: 'new-slug', confirmBreakingSlugChange: true }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(ConflictException);
+      // Same error body the pre-check returns, so a client sees one shape either way.
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_SERVER_SLUG_CONFLICT' }) as Record<string, unknown> });
+    });
+
+    it('does not emit mcp_server.updated when the save loses the slug race', async () => {
+      serverRepo.save.mockRejectedValueOnce(uniqueViolation('uq_mcp_servers_org_slug'));
+      await expect(service.update(ORG, 'server-1', { slug: 'new-slug', confirmBreakingSlugChange: true }, USER)).rejects.toBeInstanceOf(ConflictException);
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('rethrows a non-unique-violation DB error untouched (never masks an unrelated failure as a 409)', async () => {
+      serverRepo.save.mockRejectedValueOnce(new Error('connection terminated'));
+      await expect(service.update(ORG, 'server-1', { slug: 'new-slug', confirmBreakingSlugChange: true }, USER)).rejects.toThrow('connection terminated');
+    });
+
+    it('rethrows a unique violation on an update that leaves the slug alone — uq_mcp_servers_org_slug cannot fire there, so calling it a slug conflict would be a lie', async () => {
+      serverRepo.save.mockRejectedValueOnce(uniqueViolation('some_other_index'));
+      await expect(service.update(ORG, 'server-1', { name: 'Renamed' }, USER)).rejects.toBeInstanceOf(QueryFailedError);
+    });
+
+    // ---- no-op PATCH (mcpserverman-1-6) ------------------------------------
+
+    it('an empty PATCH body neither saves nor emits, and returns the row as it stands', async () => {
+      const result = await service.update(ORG, 'server-1', {}, USER);
+
+      expect(serverRepo.save).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ mcpServerId: 'server-1', name: 'HR Tools', slug: 'hr-tools' });
+    });
+
+    it('a PATCH that re-submits every field with its CURRENT value is a no-op — no save, no mcp_server.updated with changedFields: []', async () => {
+      const current = serverStore[0];
+
+      await service.update(ORG, 'server-1', { name: current.name, description: current.description, mode: current.mode, syncTimeoutMs: current.syncTimeoutMs, isEnabled: current.isEnabled }, USER);
+
+      expect(serverRepo.save).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('a PATCH carrying ONE genuinely-changed field still saves and emits, with only that field listed', async () => {
+      const current = serverStore[0];
+
+      await service.update(ORG, 'server-1', { name: 'Renamed', mode: current.mode, isEnabled: current.isEnabled }, USER);
+
+      expect(serverRepo.save).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith(MCP_SERVER_EVENTS.UPDATED, expect.objectContaining({ changedFields: ['name'] }));
+    });
+
+    it('still rejects a blank name even though every other field is unchanged', async () => {
+      await expect(service.update(ORG, 'server-1', { name: '   ' }, USER)).rejects.toBeInstanceOf(BadRequestException);
+      expect(serverRepo.save).not.toHaveBeenCalled();
+    });
   });
 
   // ---- delete -------------------------------------------------------------
@@ -498,6 +605,32 @@ describe('McpServerManagementService', () => {
       expect(oauthClientService.disableClient).not.toHaveBeenCalled();
       expect(serverStore.find((s) => s.mcpServerId === 'server-1')).toBeDefined();
       expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    // ---- writer-sourced client enumeration (mcpserverman-1-5) --------------
+    // The disable loop's ONLY surviving purpose is the CLIENT_DISABLED audit
+    // breadcrumb (the FK cascade removes the rows either way), so a client
+    // that is committed but not yet replicated must not be skipped.
+
+    it('enumerates bound clients through the WRITER, never the read replica', async () => {
+      clientStore.push(makeClient({ clientId: 'client-a' }));
+
+      await service.delete(ORG, 'server-1', USER);
+
+      expect(clientWriteRepo.find).toHaveBeenCalledWith({ where: { organizationId: ORG, mcpServerId: 'server-1' } });
+      expect(clientReadRepo.find).not.toHaveBeenCalled();
+    });
+
+    it('still audits a just-minted client the read replica has not caught up on yet', async () => {
+      clientStore.push(makeClient({ clientId: 'client-replicated' }), makeClient({ clientId: 'client-just-minted' }));
+      // The replica lags by exactly the fresh row — the failure mode the
+      // finding describes.
+      clientReadRepo.find.mockResolvedValueOnce([clientStore[0]]);
+
+      await service.delete(ORG, 'server-1', USER);
+
+      expect(oauthClientService.disableClient).toHaveBeenCalledWith('client-just-minted');
+      expect(events.emit).toHaveBeenCalledWith(MCP_SERVER_EVENTS.DELETED, expect.objectContaining({ disabledClientCount: 2 }));
     });
   });
 
@@ -805,6 +938,71 @@ describe('McpServerManagementService', () => {
       assignStore.set('server-1|flow-1', makeAssignment({ flowId: 'flow-1', kind: McpServerFlowKindENUM.EXCLUDE }));
       const [row] = await service.list(ORG);
       expect(row.toolCount).toBe(2);
+    });
+
+    // ---- batched fan-out (mcpserverman-1-4) --------------------------------
+    // The per-row approximation used to issue one assignments query per server
+    // plus one flow count per ALL_EXCEPT server, all under an unbounded
+    // Promise.all. The counts below are the real check: batching that groups
+    // assignments to the wrong server, or reuses one server's rows for
+    // another, changes them.
+
+    /** Three servers with deliberately different membership so a mis-grouped batch cannot produce the same answer. */
+    function seedThreeServers(): void {
+      serverStore.length = 0;
+      serverStore.push(
+        makeServer({ mcpServerId: 'server-sel', slug: 'sel', mode: McpServerModeENUM.SELECTED }),
+        makeServer({ mcpServerId: 'server-all', slug: 'all', mode: McpServerModeENUM.ALL_EXCEPT }),
+        makeServer({ mcpServerId: 'server-empty', slug: 'empty', mode: McpServerModeENUM.SELECTED }),
+      );
+      flowStore.push(makeFlow({ flowId: 'flow-1' }), makeFlow({ flowId: 'flow-2' }), makeFlow({ flowId: 'flow-3' }), makeFlow({ flowId: 'flow-4' }));
+      // server-sel: two enabled INCLUDEs + one disabled INCLUDE -> 2
+      assignStore.set('server-sel|flow-1', makeAssignment({ mcpServerId: 'server-sel', flowId: 'flow-1', kind: McpServerFlowKindENUM.INCLUDE, enabled: true }));
+      assignStore.set('server-sel|flow-2', makeAssignment({ mcpServerId: 'server-sel', flowId: 'flow-2', kind: McpServerFlowKindENUM.INCLUDE, enabled: true }));
+      assignStore.set('server-sel|flow-3', makeAssignment({ mcpServerId: 'server-sel', flowId: 'flow-3', kind: McpServerFlowKindENUM.INCLUDE, enabled: false }));
+      // server-all: one EXCLUDE against 4 org flows -> 3
+      assignStore.set('server-all|flow-1', makeAssignment({ mcpServerId: 'server-all', flowId: 'flow-1', kind: McpServerFlowKindENUM.EXCLUDE }));
+      // server-empty: no rows at all -> 0
+    }
+
+    it("loads every row's assignments in ONE query and the org flow total ONCE, whatever the page size", async () => {
+      seedThreeServers();
+
+      const rows = await service.list(ORG);
+
+      expect(assignmentRepo.find).toHaveBeenCalledTimes(1);
+      const where = assignmentRepo.find.mock.calls[0][0].where as unknown as { mcpServerId: { value: string[] } };
+      expect([...where.mcpServerId.value].sort()).toEqual(['server-all', 'server-empty', 'server-sel']);
+      expect(flowRepo.count).toHaveBeenCalledTimes(1);
+      expect(flowRepo.count).toHaveBeenCalledWith({ where: { organizationId: ORG } });
+      expect(rows).toHaveLength(3);
+    });
+
+    it("attributes each server's assignments to the right row (batching must not bleed across servers)", async () => {
+      seedThreeServers();
+
+      const byId = new Map((await service.list(ORG)).map((r) => [r.mcpServerId, r.toolCount]));
+
+      expect(byId.get('server-sel')).toBe(2);
+      expect(byId.get('server-all')).toBe(3);
+      expect(byId.get('server-empty')).toBe(0);
+    });
+
+    it('does not count org flows at all when no row is in ALL_EXCEPT mode', async () => {
+      serverStore.push(makeServer({ mcpServerId: 'server-2', slug: 'two', mode: McpServerModeENUM.SELECTED }));
+      flowStore.push(makeFlow({ flowId: 'flow-1' }));
+
+      await service.list(ORG);
+
+      expect(flowRepo.count).not.toHaveBeenCalled();
+    });
+
+    it('issues no child queries at all for an org with no servers', async () => {
+      serverStore.length = 0;
+
+      expect(await service.list(ORG)).toEqual([]);
+      expect(assignmentRepo.find).not.toHaveBeenCalled();
+      expect(flowRepo.count).not.toHaveBeenCalled();
     });
   });
 

@@ -50,10 +50,12 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
  *
  * Task 9 (`McpServerManagementService`/`Controller`) needs a WRITER repo for
  * `McpServer` (the skeleton only registered it on 'read') alongside the
- * existing `McpServerFlow` writer, plus a READ-only `OAuthClient` repo — used
- * only to enumerate clients bound to a server before `delete()` disables them
- * via `OauthModule`'s exported `OAuthClientService` (never to write
- * `OAuthClient` directly; that stays inside `OauthModule`).
+ * existing `McpServerFlow` writer, plus `OAuthClient` repos — used only to
+ * READ the clients bound to a server (the pre-`delete()` disable enumeration
+ * runs on the WRITER so a just-minted client still gets its audit
+ * breadcrumb; list/ownership lookups stay on the replica). `OAuthClient` is
+ * never WRITTEN here — mint/disable stay inside `OauthModule`'s exported
+ * `OAuthClientService`.
  *
  * Task 10 (`McpServerClientsController`, mounted at
  * `/organizations/:orgId/mcp-servers/:id/clients`) reuses that same
@@ -64,7 +66,7 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
  */
 @Module({
   imports: [
-    TypeOrmModule.forFeature([McpServerFlow, McpServer, McpServerToolName]),
+    TypeOrmModule.forFeature([McpServerFlow, McpServer, McpServerToolName, OAuthClient]),
     TypeOrmModule.forFeature([McpServerFlow, McpServer, McpServerToolName, FlowRun, Flow, FlowVersion, OAuthClient], 'read'),
     AuthModule,
     OrganizationModule,
