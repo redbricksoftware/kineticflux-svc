@@ -57,12 +57,14 @@ function assertIsoDate(value: string, paramName: string): void {
 
 /**
  * Admin proxy routes — gated by PLATFORM_ADMIN. Routes added by Plan 3 batch A.
- * Class-level guards: AccessTokenGuard validates the JWT cookie; PermissionsRESTGuard
- * enforces @RequirePermissions on each handler.
+ * Class-level guards: AccessTokenGuard validates the Bearer access token (the
+ * passport 'jwt' strategy reads the Authorization header — only REFRESH tokens
+ * live in a cookie); PermissionsRESTGuard enforces @RequirePermissions on each
+ * handler.
  */
 @ApiTags('Token-svc — Admin')
 @ApiBearerAuth()
-@ApiUnauthorizedResponse({ description: 'Missing or invalid JWT cookie.' })
+@ApiUnauthorizedResponse({ description: 'Missing or invalid Bearer access token.' })
 @ApiForbiddenResponse({ description: 'Authenticated user lacks PLATFORM_ADMIN.' })
 @Controller('admin/token-svc')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
@@ -368,14 +370,19 @@ export class AdminTokenSvcController {
     // sockets are not leaked when the token-svc stream errors mid-transfer or
     // the client disconnects.
     //
-    // — upstream 'error': destroy both streams; if headers haven't been flushed
-    //   yet we'd send a 502, but by this point Content-Type is already set so we
-    //   can only terminate the response cleanly.
+    // — upstream 'error': destroy both streams. While nothing has been flushed
+    //   (`!headersSent`) the CSV headers set above are still RETRACTABLE — they
+    //   are buffered on the response, not on the wire — so retract them before
+    //   the 502; otherwise the browser saves the words "upstream error" as
+    //   <exportId>.csv. Once headers ARE on the wire, the only honest signal
+    //   left is an abrupt destroy (a truncated body).
     // — res 'close': client disconnected — destroy the upstream Readable so its
     //   socket is released immediately rather than draining into /dev/null.
     upstream.data.on('error', (err: Error) => {
       this.logger.warn(`exportCsv upstream stream error exportId=${exportId}: ${err.message}`);
       if (!res.headersSent) {
+        res.removeHeader('Content-Disposition');
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.status(502).end('upstream error');
       } else {
         res.destroy();
@@ -393,15 +400,28 @@ export class AdminTokenSvcController {
 
   // ─── Task 17b: credit pricing — peg / tier-rate authoring / publish / margin readout / reconciliation ───
 
+  /**
+   * The peg and the two tier-rate routes below are the most financially
+   * consequential writes in this controller — they change what every tenant is
+   * charged — so each emits a `token_svc.*` audit event like its sibling
+   * mutations. The acting admin is threaded from the verified JWT (never a
+   * caller-supplied field), but NO `actorRole` is asserted: unlike the
+   * PLATFORM_ADMIN-gated routes above, these are gated on
+   * FLUX_PRICING_CONFIGURE, which a non-platform pricing role can also hold.
+   * MutationAuditConsumer records 'UNKNOWN' for a real actor whose role the
+   * emitter did not claim, which is the honest value here.
+   */
   @Post('credit/peg')
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
   @ApiOperation({ summary: 'Set a new effective-dated credit peg (append-only — never updates an existing row)' })
   @ApiCreatedResponse({ type: CreditPegRowDTO })
-  async setCreditPeg(@Body() body: Record<string, unknown>): Promise<CreditPegRowDTO> {
+  async setCreditPeg(@Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<CreditPegRowDTO> {
     // Thin passthrough: token-svc's SetPegDTO validates the body shape — this proxy
     // does not duplicate that validation.
-    return this.client.adminPost<CreditPegRowDTO>('/v1/admin/credit/peg', body);
+    const row = await this.client.adminPost<CreditPegRowDTO>('/v1/admin/credit/peg', body);
+    this.events.emit('token_svc.credit_peg.set', { pegId: row?.id ?? null, creditValueMicroCents: row?.creditValueMicroCents ?? null, effectiveFrom: row?.effectiveFrom ?? null, actorUserId: user.sub });
+    return row;
   }
 
   @Get('credit/peg')
@@ -417,8 +437,10 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
   @ApiOperation({ summary: 'Create a DRAFT tier rate card' })
   @ApiCreatedResponse({ type: TierCreditRateDTO })
-  async createTierRate(@Body() body: Record<string, unknown>): Promise<TierCreditRateDTO> {
-    return this.client.adminPost<TierCreditRateDTO>('/v1/admin/credit/tier-rates', body);
+  async createTierRate(@Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<TierCreditRateDTO> {
+    const row = await this.client.adminPost<TierCreditRateDTO>('/v1/admin/credit/tier-rates', body);
+    this.events.emit('token_svc.tier_rate.created', { rateId: row?.id ?? null, tierKey: row?.tierKey ?? null, version: row?.version ?? null, actorUserId: user.sub });
+    return row;
   }
 
   @Post('credit/tier-rates/:id/publish')
@@ -427,8 +449,20 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Publish a DRAFT tier rate card — snapshots the blended margin + model price id (immutable thereafter)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiCreatedResponse({ type: PublishTierRateResponseDTO })
-  async publishTierRate(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>): Promise<PublishTierRateResponseDTO> {
-    return this.client.adminPost<PublishTierRateResponseDTO>(`/v1/admin/credit/tier-rates/${id}/publish`, body);
+  async publishTierRate(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<PublishTierRateResponseDTO> {
+    const response = await this.client.adminPost<PublishTierRateResponseDTO>(`/v1/admin/credit/tier-rates/${id}/publish`, body);
+    // Publish is the irreversible step (the rate card and its blended margin are
+    // immutable thereafter), so the snapshot goes in the audit payload. Read the
+    // nested fields defensively: the write has already committed upstream, and a
+    // shape surprise must not turn a successful publish into a 500.
+    this.events.emit('token_svc.tier_rate.published', {
+      rateId: id,
+      tierKey: response?.rate?.tierKey ?? null,
+      version: response?.rate?.version ?? null,
+      blendedMarginBps: response?.rate?.computedBlendedMarginBps ?? response?.marginReadout?.blendedMarginBps ?? null,
+      actorUserId: user.sub,
+    });
+    return response;
   }
 
   @Get('credit/tier-rates/:id/margin-readout')

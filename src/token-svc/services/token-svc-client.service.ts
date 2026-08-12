@@ -17,7 +17,7 @@ import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import https from 'node:https';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import type { CreditPegCurrentDTO, PostAdminUsageWithHoldsDTO } from '../dto/index.js';
 import type { FlowComputeEventDTO, PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/flowCompute.dto';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
@@ -105,6 +105,46 @@ export interface CreditConsumeResponse {
 export interface CreditReleaseResponse {
   released: boolean;
   status: 'released' | 'noop';
+}
+
+/**
+ * Upstream error bodies are small JSON `{ code, message }` documents. Read at
+ * most this much of one — the cap bounds the READ itself, not a buffer that has
+ * already been filled, because a broken or hostile upstream can stream an error
+ * body without ever ending it.
+ */
+const ERROR_BODY_MAX_BYTES = 8 * 1024;
+
+/**
+ * …and never wait longer than this for one. The axios request timeout is
+ * already spent by the time response headers land, so a stalled error body
+ * would otherwise hang the caller indefinitely.
+ */
+const ERROR_BODY_DRAIN_MS = 2_000;
+
+/**
+ * A Readable arrives as `response.data` on the `responseType: 'stream'` route.
+ * Duck-typed as well as `instanceof`-checked so a stream handed back by a mock
+ * adapter is caught too — the point is that no stream-shaped value ever reaches
+ * the detail spread in `fromUpstream`.
+ */
+function isNodeReadable(value: unknown): value is Readable {
+  if (value instanceof Readable) return true;
+  if (value === null || typeof value !== 'object') return false;
+  const candidate = value as Partial<Readable>;
+  return typeof candidate.pipe === 'function' && typeof candidate.destroy === 'function' && typeof candidate.on === 'function';
+}
+
+/**
+ * Only a plain object may be spread into an HttpException detail. A stream, a
+ * Buffer, an array, or a scalar collapses to "no body", so the message falls
+ * back to the synthesized `token-svc <status> on <path>` form instead of
+ * producing a detail nobody can serialize (a live IncomingMessage) or a
+ * char-indexed object (a string).
+ */
+function plainBody(data: unknown): { code?: string; message?: string } {
+  if (data === null || typeof data !== 'object' || Array.isArray(data) || Buffer.isBuffer(data) || isNodeReadable(data)) return {};
+  return data;
 }
 
 @Injectable()
@@ -332,8 +372,69 @@ export class TokenSvcClientService implements OnModuleDestroy {
         validateStatus: (status) => status >= 200 && status < 300,
       });
     } catch (err) {
-      throw this.toHttp(err, path);
+      throw await this.toHttpFromStream(err, path);
     }
+  }
+
+  /**
+   * Stream-aware {@link toHttp}. This route asks for `responseType: 'stream'`
+   * with a 2xx-only validateStatus, so EVERY non-2xx reply (an unknown
+   * exportId 404s straight from the admin UI) lands here with a live Readable
+   * as `err.response.data`. That stream must be turned into a plain body before
+   * it reaches `fromUpstream`: a real `http.IncomingMessage`'s own properties
+   * are circular (socket → _httpMessage → res → socket), so spreading it into
+   * the exception detail made GlobalExceptionFilter's `JSON.stringify` throw
+   * and its cycle-blind `redact()` walk recurse without bound — and leaving the
+   * body unread pinned the keep-alive socket.
+   */
+  private async toHttpFromStream(err: unknown, path: string): Promise<HttpException> {
+    if (err instanceof AxiosError && err.response && isNodeReadable(err.response.data)) {
+      const body = await this.readErrorBody(err.response.data);
+      return this.fromUpstream({ status: err.response.status, data: body }, path);
+    }
+    return this.toHttp(err, path);
+  }
+
+  /**
+   * Bounded read of a streamed error body, followed by an unconditional
+   * destroy so the upstream socket is released on every path. Returns a plain
+   * object: the parsed JSON document when the body is one, a truncated text
+   * snippet otherwise, `{}` when nothing readable arrived.
+   */
+  private async readErrorBody(stream: Readable): Promise<Record<string, unknown>> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const deadline = setTimeout(() => stream.destroy(new Error('token-svc error-body drain timeout')), ERROR_BODY_DRAIN_MS);
+    deadline.unref();
+    try {
+      for await (const chunk of stream) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+        const room = ERROR_BODY_MAX_BYTES - size;
+        if (buf.length >= room) {
+          // Abort DURING the read: take what fits and stop pulling, rather than
+          // buffering an unbounded body and trimming it afterwards.
+          chunks.push(buf.subarray(0, room));
+          break;
+        }
+        chunks.push(buf);
+        size += buf.length;
+      }
+    } catch {
+      // Destroyed mid-read (cap, deadline, or socket error) — keep what arrived.
+    } finally {
+      clearTimeout(deadline);
+      stream.destroy();
+    }
+
+    const text = Buffer.concat(chunks).toString('utf8').trim();
+    if (!text) return {};
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      // Not JSON (an HTML gateway page, a bare string) — fall through.
+    }
+    return { message: text.slice(0, 512) };
   }
 
   private adminHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -358,8 +459,14 @@ export class TokenSvcClientService implements OnModuleDestroy {
     }
   }
 
-  private fromUpstream(res: AxiosResponse, path: string): HttpException {
-    const body = (res.data ?? {}) as { code?: string; message?: string };
+  /**
+   * Takes only what it reads — `status` + `data` — so the stream path can hand
+   * it a synthesized body (see `toHttpFromStream`) instead of a raw
+   * AxiosResponse. `plainBody` is the second line of defence: nothing
+   * unspreadable can reach the detail even if a future caller passes one.
+   */
+  private fromUpstream(res: { status: number; data?: unknown }, path: string): HttpException {
+    const body = plainBody(res.data);
     const message = body.message ?? `token-svc ${res.status} on ${path}`;
 
     if (res.status >= 500) {

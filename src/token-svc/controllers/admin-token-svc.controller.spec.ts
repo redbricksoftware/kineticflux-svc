@@ -11,6 +11,11 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
+import http from 'node:http';
+import { Readable } from 'node:stream';
+import type { AddressInfo } from 'node:net';
+import type { AxiosResponse } from 'axios';
+import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -32,6 +37,9 @@ describe('AdminTokenSvcController — catalog routes', () => {
   let controller: AdminTokenSvcController;
   let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut' | 'adminDelete' | 'adminPatch' | 'adminStream'>>;
   const eventsMock = { emit: jest.fn() };
+  // The pricing routes gate on FLUX_PRICING_CONFIGURE, so their acting user is
+  // not necessarily a PLATFORM_ADMIN — see the emit payloads' missing actorRole.
+  const PRICING_ADMIN: RequestUser = { sub: 'cccccccc-cccc-cccc-cccc-cccccccccccc', username: 'pricing-ops', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
 
   beforeEach(async () => {
     clientMock = {
@@ -194,10 +202,31 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const row = { id: 'peg-1', creditValueMicroCents: '990000', effectiveFrom: '2026-07-01T00:00:00.000Z', createdBy: 'ops', createdAt: '2026-07-06T00:00:00.000Z' };
       clientMock.adminPost.mockResolvedValueOnce(row);
 
-      const result = await controller.setCreditPeg(body);
+      const result = await controller.setCreditPeg(body, PRICING_ADMIN);
 
       expect(result).toBe(row);
       expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/credit/peg', body);
+    });
+
+    it('emits token_svc.credit_peg.set naming the acting admin (this write repriced every tenant)', async () => {
+      const row = { id: 'peg-1', creditValueMicroCents: '990000', effectiveFrom: '2026-07-01T00:00:00.000Z', createdBy: 'ops', createdAt: '2026-07-06T00:00:00.000Z' };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      await controller.setCreditPeg({ creditValueMicroCents: '990000' }, PRICING_ADMIN);
+
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_peg.set', {
+        pegId: 'peg-1',
+        creditValueMicroCents: '990000',
+        effectiveFrom: '2026-07-01T00:00:00.000Z',
+        actorUserId: PRICING_ADMIN.sub,
+      });
+    });
+
+    it('does not emit when the upstream write fails', async () => {
+      clientMock.adminPost.mockRejectedValueOnce(new Error('token-svc down'));
+
+      await expect(controller.setCreditPeg({ creditValueMicroCents: '1' }, PRICING_ADMIN)).rejects.toThrow('token-svc down');
+      expect(eventsMock.emit).not.toHaveBeenCalled();
     });
 
     it('is decorated with FLUX_PRICING_CONFIGURE permission', () => {
@@ -308,10 +337,23 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const body = { tierKey: TierKeyENUM.FOCUS, version: '1.0', provider: 'anthropic', modelSlug: 'claude-sonnet-4-6', inPerCredit: 1000, outPerCredit: 200, cacheReadPerCredit: 4000, cacheWritePerCredit: 800 };
       clientMock.adminPost.mockResolvedValueOnce(draftRate);
 
-      const result = await controller.createTierRate(body);
+      const result = await controller.createTierRate(body, PRICING_ADMIN);
 
       expect(result).toBe(draftRate);
       expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/credit/tier-rates', body);
+    });
+
+    it('emits token_svc.tier_rate.created with the rate identity and the acting admin', async () => {
+      clientMock.adminPost.mockResolvedValueOnce(draftRate);
+
+      await controller.createTierRate({ tierKey: TierKeyENUM.FOCUS }, PRICING_ADMIN);
+
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.tier_rate.created', {
+        rateId: 'rate-1',
+        tierKey: TierKeyENUM.FOCUS,
+        version: '1.0',
+        actorUserId: PRICING_ADMIN.sub,
+      });
     });
 
     it('is decorated with FLUX_PRICING_CONFIGURE permission', () => {
@@ -325,43 +367,72 @@ describe('AdminTokenSvcController — catalog routes', () => {
   // ─── Task 17b: POST admin/token-svc/credit/tier-rates/:id/publish ──────────
 
   describe('POST credit/tier-rates/:id/publish', () => {
+    const response: PublishTierRateResponseDTO = {
+      rate: {
+        id: 'rate-1',
+        tierKey: TierKeyENUM.FOCUS,
+        version: '1.0',
+        status: 'PUBLISHED',
+        provider: 'anthropic',
+        modelSlug: 'claude-sonnet-4-6',
+        inPerCredit: 1000,
+        outPerCredit: 200,
+        cacheReadPerCredit: 4000,
+        cacheWritePerCredit: 800,
+        marginTargetBps: 3000,
+        marginFloorBps: 1500,
+        computedBlendedMarginBps: 3200,
+        modelPriceIdAtPublish: 'price-1',
+        notifyTenants: false,
+        rateChangeNote: null,
+        publishedAt: '2026-07-06T00:00:00.000Z',
+        publishedBy: 'ops@kineticflux.com',
+        createdAt: '2026-07-05T00:00:00.000Z',
+      },
+      marginReadout: {
+        costPerCreditMicroCents: { input: 100, output: 500, cacheRead: 10, cacheWrite: 200 },
+        perTypeMarginBps: { input: 3000, output: 3200, cacheRead: 2900, cacheWrite: 3100 },
+        blendedMarginBps: 3200,
+        hasPrice: true,
+      },
+    };
+
     it('forwards the body untouched and returns { rate, marginReadout }', async () => {
       const body = { publishedBy: 'ops@kineticflux.com' };
-      const response: PublishTierRateResponseDTO = {
-        rate: {
-          id: 'rate-1',
-          tierKey: TierKeyENUM.FOCUS,
-          version: '1.0',
-          status: 'PUBLISHED',
-          provider: 'anthropic',
-          modelSlug: 'claude-sonnet-4-6',
-          inPerCredit: 1000,
-          outPerCredit: 200,
-          cacheReadPerCredit: 4000,
-          cacheWritePerCredit: 800,
-          marginTargetBps: 3000,
-          marginFloorBps: 1500,
-          computedBlendedMarginBps: 3200,
-          modelPriceIdAtPublish: 'price-1',
-          notifyTenants: false,
-          rateChangeNote: null,
-          publishedAt: '2026-07-06T00:00:00.000Z',
-          publishedBy: 'ops@kineticflux.com',
-          createdAt: '2026-07-05T00:00:00.000Z',
-        },
-        marginReadout: {
-          costPerCreditMicroCents: { input: 100, output: 500, cacheRead: 10, cacheWrite: 200 },
-          perTypeMarginBps: { input: 3000, output: 3200, cacheRead: 2900, cacheWrite: 3100 },
-          blendedMarginBps: 3200,
-          hasPrice: true,
-        },
-      };
       clientMock.adminPost.mockResolvedValueOnce(response);
 
-      const result = await controller.publishTierRate('rate-1', body);
+      const result = await controller.publishTierRate('rate-1', body, PRICING_ADMIN);
 
       expect(result).toBe(response);
       expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/credit/tier-rates/rate-1/publish', body);
+    });
+
+    it('emits token_svc.tier_rate.published with the snapshotted blended margin and the acting admin', async () => {
+      clientMock.adminPost.mockResolvedValueOnce(response);
+
+      await controller.publishTierRate('rate-1', { publishedBy: 'ops@kineticflux.com' }, PRICING_ADMIN);
+
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.tier_rate.published', {
+        rateId: 'rate-1',
+        tierKey: TierKeyENUM.FOCUS,
+        version: '1.0',
+        blendedMarginBps: 3200,
+        actorUserId: PRICING_ADMIN.sub,
+      });
+    });
+
+    it('still emits (with null rate fields) when token-svc answers an unexpected shape — a committed publish must not 500 here', async () => {
+      clientMock.adminPost.mockResolvedValueOnce({});
+
+      await expect(controller.publishTierRate('rate-9', {}, PRICING_ADMIN)).resolves.toEqual({});
+
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.tier_rate.published', {
+        rateId: 'rate-9',
+        tierKey: null,
+        version: null,
+        blendedMarginBps: null,
+        actorUserId: PRICING_ADMIN.sub,
+      });
     });
 
     it('is decorated with FLUX_PRICING_CONFIGURE permission', () => {
@@ -507,6 +578,123 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.setEnterpriseTerms);
       expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  // ─── CSV stream pass-through: svc-34-F1 teardown branches ──────────────────
+  // Driven through a REAL node:http server so `res` is a genuine ServerResponse
+  // over a real socket: header buffering, `headersSent`, and the client's view
+  // of the response are the actual runtime ones, not a double's approximation.
+  // Only the token-svc client is mocked (it is the upstream we are simulating).
+  describe('GET orgs/:id/exports/:exportId.csv — upstream error + client disconnect', () => {
+    const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const EXPORT_ID = '33333333-3333-3333-3333-333333333333';
+    let server: http.Server;
+    let baseUrl: string;
+    /** The Readable the mocked client hands the controller for the next request. */
+    let upstream: Readable;
+
+    beforeAll(async () => {
+      server = http.createServer((_req, res) => {
+        // Express adds `status()`; everything else the handler touches is stock
+        // ServerResponse.
+        const expressish = res as unknown as Response;
+        (expressish as unknown as { status: (code: number) => Response }).status = (code: number) => {
+          res.statusCode = code;
+          return expressish;
+        };
+        clientMock.adminStream.mockResolvedValueOnce({
+          data: upstream,
+          headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="export.csv"' },
+        } as unknown as AxiosResponse<Readable>);
+        void controller.exportCsv(ORG, EXPORT_ID, expressish);
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterAll(async () => {
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    });
+
+    function get(): Promise<{ res: http.IncomingMessage; body: string }> {
+      return new Promise((resolve, reject) => {
+        const req = http.get(`${baseUrl}/export`, (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (c: string) => (body += c));
+          res.on('end', () => resolve({ res, body }));
+          res.on('error', () => resolve({ res, body }));
+        });
+        req.on('error', reject);
+      });
+    }
+
+    it('retracts the CSV headers before the 502 when the upstream errors before anything is flushed', async () => {
+      upstream = new Readable({ read() {} });
+      setTimeout(() => upstream.destroy(new Error('upstream blew up')), 10);
+
+      const { res, body } = await get();
+
+      expect(res.statusCode).toBe(502);
+      // Without the retraction the browser saves this "upstream error" text as
+      // <exportId>.csv — a download that looks like a real export.
+      expect(res.headers['content-disposition']).toBeUndefined();
+      expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
+      expect(body).toBe('upstream error');
+      expect(upstream.destroyed).toBe(true);
+    });
+
+    it('destroys the response (no 502 rewrite) when the upstream errors after headers are on the wire', async () => {
+      upstream = new Readable({ read() {} });
+      upstream.push('id,cost\n');
+      // Error only once the first chunk has actually reached the client, so
+      // headersSent is genuinely true by then.
+      const done = new Promise<{ res: http.IncomingMessage; body: string }>((resolve, reject) => {
+        const req = http.get(`${baseUrl}/export`, (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (c: string) => {
+            body += c;
+            upstream.destroy(new Error('upstream blew up mid-transfer'));
+          });
+          res.on('close', () => resolve({ res, body }));
+          res.on('error', () => resolve({ res, body }));
+        });
+        req.on('error', reject);
+      });
+
+      const { res, body } = await done;
+
+      // Headers were already committed as a CSV download — the honest signal is
+      // a truncated body, not a 502 with a rewritten content-type.
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toBe('text/csv; charset=utf-8');
+      expect(res.headers['content-disposition']).toBe('attachment; filename="export.csv"');
+      expect(body).toBe('id,cost\n');
+      expect(res.complete).toBe(false);
+    });
+
+    it('destroys the upstream Readable when the client disconnects mid-download', async () => {
+      upstream = new Readable({ read() {} });
+      upstream.push('id,cost\n');
+
+      await new Promise<void>((resolve, reject) => {
+        const watchdog = setTimeout(() => reject(new Error('client never received data')), 5000);
+        const settle = () => {
+          clearTimeout(watchdog);
+          resolve();
+        };
+        const req = http.get(`${baseUrl}/export`, (res) => {
+          res.on('data', () => req.destroy());
+          res.on('close', settle);
+        });
+        req.on('error', settle);
+      });
+      // The 'close' handler fires on the next tick after the socket tears down.
+      await new Promise((r) => setTimeout(r, 50));
+
+      expect(upstream.destroyed).toBe(true);
     });
   });
 

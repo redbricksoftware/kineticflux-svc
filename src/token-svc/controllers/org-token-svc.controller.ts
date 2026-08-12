@@ -190,11 +190,15 @@ export class OrgTokenSvcController {
     res.setHeader('Content-Disposition', disposition);
 
     // Same discipline as AdminTokenSvcController.exportCsv(): destroy both streams on
-    // upstream error (502 if headers not yet sent), and destroy the upstream Readable
-    // on client disconnect so its socket is released rather than draining to /dev/null.
+    // upstream error (502 if headers not yet sent — retracting the CSV headers first,
+    // which are still buffered while nothing has been flushed, so the browser does not
+    // save the error text as a .csv), and destroy the upstream Readable on client
+    // disconnect so its socket is released rather than draining to /dev/null.
     upstream.data.on('error', (err: Error) => {
       this.log.warn(`usageCsv upstream stream error orgId=${orgId}: ${err.message}`);
       if (!res.headersSent) {
+        res.removeHeader('Content-Disposition');
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.status(502).end('upstream error');
       } else {
         res.destroy();

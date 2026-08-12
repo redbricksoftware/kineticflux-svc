@@ -43,6 +43,7 @@ function mockRes() {
   const res = new EventEmitter() as EventEmitter & {
     headersSent: boolean;
     setHeader: jest.Mock;
+    removeHeader: jest.Mock;
     status: jest.Mock;
     end: jest.Mock;
     destroy: jest.Mock;
@@ -50,6 +51,7 @@ function mockRes() {
   };
   res.headersSent = false;
   res.setHeader = jest.fn();
+  res.removeHeader = jest.fn();
   res.status = jest.fn().mockReturnValue(res);
   res.end = jest.fn();
   res.destroy = jest.fn();
@@ -389,7 +391,7 @@ describe('OrgTokenSvcController', () => {
       expect(res.setHeader).toHaveBeenCalledWith('Content-Disposition', `attachment; filename="usage-${ORG}-${FROM}-${TO}.csv"`);
     });
 
-    it('on upstream stream error before headers are sent: 502s the response and destroys the upstream stream', async () => {
+    it('on upstream stream error before headers are sent: retracts the CSV headers, 502s the response, and destroys the upstream stream', async () => {
       const csv = new Readable({ read: () => undefined });
       const destroySpy = jest.spyOn(csv, 'destroy');
       clientMock.adminStream.mockResolvedValueOnce({ data: csv, headers: {} } as unknown as AxiosResponse<Readable>);
@@ -401,6 +403,11 @@ describe('OrgTokenSvcController', () => {
 
       expect(res.status).toHaveBeenCalledWith(502);
       expect(res.end).toHaveBeenCalledWith('upstream error');
+      // Nothing has been flushed yet, so the CSV headers set before the pipe are
+      // still retractable — otherwise the browser downloads the error text as a
+      // .csv file (same defect as AdminTokenSvcController.exportCsv).
+      expect(res.removeHeader).toHaveBeenCalledWith('Content-Disposition');
+      expect(res.setHeader).toHaveBeenLastCalledWith('Content-Type', 'text/plain; charset=utf-8');
       expect(destroySpy).toHaveBeenCalled();
     });
 

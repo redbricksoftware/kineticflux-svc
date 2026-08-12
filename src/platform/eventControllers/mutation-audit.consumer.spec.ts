@@ -553,6 +553,64 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  // ─── token_svc.* pricing writes (roulette 2026-08-11-admintokensv-1-2) ──────
+
+  describe('token_svc.credit_peg.set', () => {
+    it('writes a global (NULL-org) row keyed by pegId, with the threaded actor', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcCreditPegSet({ pegId: 'peg-1', creditValueMicroCents: '990000', effectiveFrom: '2026-09-01T00:00:00.000Z', actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.credit_peg.set');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      // The route gates on FLUX_PRICING_CONFIGURE, not PLATFORM_ADMIN, so the
+      // emitter claims no role and actor() records UNKNOWN rather than inventing one.
+      expect(row.actorRole).toBe('UNKNOWN');
+      expect(row.targetOrgId).toBeNull();
+      expect(row.targetResourceType).toBe('credit_peg');
+      expect(row.targetResourceId).toBe('peg-1');
+      expect(row.metadata).toMatchObject({ creditValueMicroCents: '990000', effectiveFrom: '2026-09-01T00:00:00.000Z' });
+    });
+
+    it('swallows DB errors without throwing', async () => {
+      const { consumer, auditWrite } = build();
+      auditWrite.save.mockRejectedValueOnce(new Error('db down'));
+      await expect(consumer.onTokenSvcCreditPegSet({ pegId: 'peg-1', actorUserId: ACTOR_ID })).resolves.toBeUndefined();
+    });
+  });
+
+  describe('token_svc.tier_rate.created', () => {
+    it('writes a global row keyed by rateId with tierKey + version in metadata', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcTierRateCreated({ rateId: 'rate-1', tierKey: 'FOCUS', version: '1.0', actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.tier_rate.created');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.targetOrgId).toBeNull();
+      expect(row.targetResourceType).toBe('tier_credit_rate');
+      expect(row.targetResourceId).toBe('rate-1');
+      expect(row.metadata).toMatchObject({ tierKey: 'FOCUS', version: '1.0' });
+    });
+  });
+
+  describe('token_svc.tier_rate.published', () => {
+    it('captures the snapshotted blended margin — the publish is irreversible', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcTierRatePublished({ rateId: 'rate-1', tierKey: 'FOCUS', version: '1.0', blendedMarginBps: 3200, actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.tier_rate.published');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.targetResourceId).toBe('rate-1');
+      expect(row.metadata).toMatchObject({ tierKey: 'FOCUS', version: '1.0', blendedMarginBps: 3200 });
+    });
+
+    it('falls back to the SYSTEM actor when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcTierRatePublished({ rateId: 'rate-2' });
+      const row = saved(auditWrite);
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+    });
+  });
+
   // ─── componentaimetadata.* ──────────────────────────────────────────────────
 
   describe('componentaimetadata.upserted', () => {

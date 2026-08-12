@@ -96,6 +96,9 @@ const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
  *  - token_svc.billing_plan/credit_policy/enterprise_terms.updated +
  *    promo_code.minted (SYSTEM actor — actor threading for the whole token-svc
  *    admin-proxy family is SVC-SEC-141's broader scope).
+ *  - token_svc.credit_peg.set + tier_rate.created/published (the pricing writes
+ *    that set what every tenant is charged) — actor threaded, role left to
+ *    actor()'s 'UNKNOWN' because these routes gate on FLUX_PRICING_CONFIGURE.
  *
  * QUAL-149 correction: earlier revisions of this comment claimed artifact.* and
  * run.completed/failed/cost_rolled_up/vertex.usage_recorded were "consumed here"
@@ -896,6 +899,58 @@ export class MutationAuditConsumer {
       targetResourceType: 'credit_grant',
       targetResourceId: asStringOrNull(p['grantId']),
       metadata: { amountCredits: p['amountCredits'] ?? null },
+    });
+  }
+
+  /**
+   * Flux credit PRICING mutations (roulette 2026-08-11-admintokensv-1-2) — the
+   * peg and the tier rate cards decide what every tenant is charged, so they are
+   * durably audited like the grant above. They are platform-global (no orgId),
+   * hence targetOrgId NULL. Both carry a real `actorUserId` from the verified
+   * JWT but deliberately NO actorRole: the routes are gated on
+   * FLUX_PRICING_CONFIGURE rather than PLATFORM_ADMIN, so actor() resolves
+   * 'UNKNOWN' — a real actor whose role the emitter did not claim — instead of
+   * asserting a role the request never proved.
+   */
+  @OnEvent('token_svc.credit_peg.set')
+  async onTokenSvcCreditPegSet(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.credit_peg.set',
+      targetOrgId: null,
+      targetResourceType: 'credit_peg',
+      targetResourceId: asStringOrNull(p['pegId']),
+      metadata: { creditValueMicroCents: p['creditValueMicroCents'] ?? null, effectiveFrom: p['effectiveFrom'] ?? null },
+    });
+  }
+
+  @OnEvent('token_svc.tier_rate.created')
+  async onTokenSvcTierRateCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.tier_rate.created',
+      targetOrgId: null,
+      targetResourceType: 'tier_credit_rate',
+      targetResourceId: asStringOrNull(p['rateId']),
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
+    });
+  }
+
+  @OnEvent('token_svc.tier_rate.published')
+  async onTokenSvcTierRatePublished(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.tier_rate.published',
+      targetOrgId: null,
+      targetResourceType: 'tier_credit_rate',
+      targetResourceId: asStringOrNull(p['rateId']),
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, blendedMarginBps: p['blendedMarginBps'] ?? null },
     });
   }
 
