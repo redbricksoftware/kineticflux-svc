@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
@@ -298,10 +299,33 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       expect(config).not.toHaveProperty('sessionKeyStrategy');
     });
 
-    it('accepts Slack’s own Signing Secret through the vendor intake path', async () => {
+    /** Slack's own scheme: `v0=` + hex HMAC-SHA256 over `v0:{ts}:{rawBody}`. */
+    function slackSignature(secret: string, tsEpochSec: string, body: string): string {
+      return `v0=${createHmac('sha256', secret).update(`v0:${tsEpochSec}:${body}`, 'utf8').digest('hex')}`;
+    }
+
+    /**
+     * `url_verification` is the ideal probe for "does this trigger verify with
+     * the secret we supplied": the controller answers it 200 + `{ challenge }`
+     * AFTER the signature check and BEFORE any run machinery, so the assertion
+     * turns on the signature alone and not on publish state or enqueue.
+     */
+    function deliverHandshake(triggerId: string, secret: string, challenge: string): request.Test {
+      const body = JSON.stringify({ type: 'url_verification', challenge });
+      const ts = String(Math.floor(Date.now() / 1000));
+      return request(httpServer(app)).post(`/triggers/slack/events/${triggerId}`).set('Content-Type', 'application/json').set('X-Slack-Request-Timestamp', ts).set('X-Slack-Signature', slackSignature(secret, ts, body)).send(body);
+    }
+
+    it('accepts Slack’s own Signing Secret through the vendor intake path, and then verifies with it', async () => {
       const vertexId = `chat-${Date.now()}-6`;
       await saveGraph(makeChatGraph(vertexId));
       const { triggerId } = await readTrigger(vertexId);
+      // A real Slack Signing Secret's shape: 32 lowercase hex chars.
+      const slackSecret = '0123456789abcdef0123456789abcdef';
+
+      // Fail-closed BEFORE intake: no secret is stored, so a correctly-formed
+      // delivery is rejected rather than accepted on a secret we invented.
+      await deliverHandshake(triggerId, slackSecret, 'before-intake').expect(401);
 
       // The other half of "provisionable end-to-end": under the platform-minted
       // default this PUT was refused with `trigger_secret_is_platform_minted`,
@@ -309,13 +333,43 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       await request(httpServer(app))
         .put(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}/signing-secret`)
         .set('Authorization', `Bearer ${userEdit.accessToken}`)
-        // Shaped like a real Slack Signing Secret: 32 lowercase hex chars.
-        .send({ signingSecret: '0123456789abcdef0123456789abcdef' })
+        .send({ signingSecret: slackSecret })
         .expect(204);
 
       const row = await readTrigger(vertexId);
       expect(row.signingSecretRefId).toEqual(expect.any(String));
       expect(row.config as Record<string, unknown>).toMatchObject({ signingSecretSupplied: true });
+
+      // The point of the whole change: a delivery signed with the OPERATOR'S
+      // secret now verifies.
+      const ok = await deliverHandshake(triggerId, slackSecret, 'after-intake').expect(200);
+      expect(jsonBody<{ challenge: string }>(ok).challenge).toBe('after-intake');
+
+      // Negative control — without it the 200 above would also pass if the
+      // controller had stopped checking signatures at all.
+      await deliverHandshake(triggerId, 'ffffffffffffffffffffffffffffffff', 'wrong-key').expect(401);
+    });
+
+    it('refuses to rotate a vendor-minted Slack trigger — re-minting would break it', async () => {
+      const vertexId = `chat-${Date.now()}-7`;
+      await saveGraph(makeChatGraph(vertexId));
+      const { triggerId } = await readTrigger(vertexId);
+
+      // Rotation mints 32 random bytes Slack has never seen. For a platform-
+      // minted trigger that is the supported way to get a fresh secret; here it
+      // would replace the operator's working secret with a useless one, so both
+      // rotate entry points must refuse. The operator's path is: rotate on
+      // Slack's side, then re-supply via the intake route above.
+      // Both entry points funnel through TriggerCrudService.update, but assert
+      // each so a future direct-rotate path cannot skip the guard silently.
+      const byId = await request(httpServer(app)).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ rotateSecret: true }).expect(400);
+      expect(JSON.stringify(byId.body)).toContain('cannot_rotate_vendor_minted_secret');
+
+      const byVertex = await request(httpServer(app)).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/${vertexId}/rotate`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(400);
+      expect(JSON.stringify(byVertex.body)).toContain('cannot_rotate_vendor_minted_secret');
+
+      // Still no minted secret on the row.
+      expect((await readTrigger(vertexId)).signingSecretRefId).toBeNull();
     });
 
     it('carries a canvas-authored sessionKeyStrategy into the stored config', async () => {
