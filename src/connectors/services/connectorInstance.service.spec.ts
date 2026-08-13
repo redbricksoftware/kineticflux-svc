@@ -11,7 +11,6 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { GoogleOauthService } from './googleOauth.service.js';
-import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
 import { SfmcTokenService } from './sfmcToken.service.js';
@@ -112,9 +111,16 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
 // tests that don't care about SRV are unaffected.
 // Tests that verify the SRV SSRF guard must override with mockResolvedValueOnce.
 const mockResolveSrv = jest.fn().mockResolvedValue([]);
+// `lookup` is exported for LINKING only: shared-dto's real assertPublicUrl.ts is
+// pulled into the graph through a specifier the '@kineticflux/shared-dto/network'
+// mock above does not cover, and its `import { lookup }` fails to link if the mock
+// omits it. Nothing calls it — the SSRF surface under test goes through the mocked
+// facade — so a bare jest.fn() is enough and a call would be a red flag.
+const mockDnsLookup = jest.fn();
 jestEsm.unstable_mockModule('node:dns/promises', () => ({
   resolveSrv: mockResolveSrv,
-  default: { resolveSrv: mockResolveSrv },
+  lookup: mockDnsLookup,
+  default: { resolveSrv: mockResolveSrv, lookup: mockDnsLookup },
 }));
 
 // CONNSAVE-SSRF D3: CredentialSsrfGuardService only enforces in a DEPLOYED env.
@@ -129,6 +135,12 @@ jestEsm.unstable_mockModule('../../shared/config/isDeployedEnv.js', () => ({
 
 const { ConnectorInstanceService } = await import('./connectorInstance.service.js');
 const { CredentialSsrfGuardService, parseHostPort, parseMongoConnectionHosts } = await import('./credentialSsrfGuard.service.js');
+// CONNREG-1-1: ConnectorRegistryService now imports CredentialSsrfGuardService (and
+// through it isDeployedEnv). A STATIC import here would load that chain before the
+// unstable_mockModule calls above register, binding the guard to the REAL isDeployedEnv
+// — under NODE_ENV=test every SSRF enforcement test would then go vacuous. Import it
+// dynamically, after the mocks, like the other SUT modules.
+const { ConnectorRegistryService } = await import('./connectorRegistry.service.js');
 const { CredentialValidationService } = await import('./credentialValidation.service.js');
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';

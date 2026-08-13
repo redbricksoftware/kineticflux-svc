@@ -462,6 +462,25 @@ export interface ConnectorRegistration {
  *
  * The runner ships build-time-stable manifests, so no caching layer is needed
  * beyond Node's module cache.
+ *
+ * WHY THE ~190 ROWS ARE STILL HAND-WRITTEN (CONNREG-1-6). Every field of a row
+ * is derivable from what the runner already publishes, and the runner generates
+ * its own side (`scripts/generate-credentials-entry.ts`, gated by
+ * `npm run check:credentials`):
+ *   - the Map KEY is `schema.vendor` (the completeness spec already pins key ===
+ *     schema.vendor), so a generator importing `@kineticflux/runner/credentials`
+ *     can read it off the schema object instead of guessing a slug from an
+ *     export name;
+ *   - `testAdapter` is present iff `schema.testable`, also already pinned;
+ *   - `lazyProbe` vs `adapt` follows purely from whether the runner emitted a
+ *     `credentials/probes/<vendor>` module (its HEAVY_PROBE_VENDORS set).
+ * Two things would stay hand-written OVERLAYS: `SSRF_GATED_VENDORS` below, and
+ * any vendor needing a bespoke adapter. Deferred rather than rejected: the
+ * generator's payoff is line count and merge-conflict frequency, not
+ * correctness — the two CI invariants (testable<->testAdapter, and the gate-table
+ * alignment added with CONNREG-1-2) already make the omissions that matter fail
+ * the build — and switching over lands a ~1000-line mechanical diff through a
+ * security-sensitive file, which wants its own review pass, not a ride-along.
  */
 @Injectable()
 export class ConnectorRegistryService {

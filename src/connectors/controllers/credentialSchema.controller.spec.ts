@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { CredentialSchemaController } from './credentialSchema.controller.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
+import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 
 describe('CredentialSchemaController', () => {
   let ctl: CredentialSchemaController;
@@ -8,7 +9,9 @@ describe('CredentialSchemaController', () => {
   beforeEach(async () => {
     const m = await Test.createTestingModule({
       controllers: [CredentialSchemaController],
-      providers: [ConnectorRegistryService],
+      // CredentialSsrfGuardService is a ConnectorRegistryService dependency
+      // (CONNREG-1-1) — schema reads never reach it, but Nest still resolves it.
+      providers: [ConnectorRegistryService, CredentialSsrfGuardService],
     }).compile();
     ctl = m.get(CredentialSchemaController);
   });
