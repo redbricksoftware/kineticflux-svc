@@ -4386,6 +4386,11 @@ describe('CONNSAVE-SSRF: save-time SSRF guard removed', () => {
 // a fail-loud-at-test-time invariant. Adding a new connector with a URL/host field
 // WITHOUT also dispatching it will fail this test.
 //
+// Sibling invariant: connectorRegistry.service.spec.ts pins the OTHER SSRF layer —
+// the adapter-level `SSRF_GATED_VENDORS` table — to the vendor schemas (field key
+// and optionality) and to the registered adapters, both directions (CONNREG-1-2).
+// This one is about the dispatcher's switch; that one is about the gate wrappers.
+//
 // CONNSAVE-SSRF: the invariant is about the DISPATCHER's switch coverage, not about
 // where the dispatcher is called from — so it is unaffected by the save-time call
 // sites being removed. The dispatcher now runs at egress (resolveCredentialsEnvelope)
