@@ -46,7 +46,7 @@ const OAUTH_REVOKE_TIMEOUT_MS = 5_000;
  * Telegram token itself is never revoked. Every arm must match the vendor that
  * owns the endpoint being called.
  */
-const REVOCATION_ARMS: ReadonlyArray<{ vendor: string; authType: ConnectorAuthTypeENUM }> = [
+export const REVOCATION_ARMS: ReadonlyArray<{ vendor: string; authType: ConnectorAuthTypeENUM }> = [
   { vendor: 'google', authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2 },
   { vendor: 'slack', authType: ConnectorAuthTypeENUM.BOT_TOKEN },
   { vendor: 'airtable', authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2 },
@@ -62,13 +62,17 @@ const REVOCATION_ARMS: ReadonlyArray<{ vendor: string; authType: ConnectorAuthTy
 const REVOCABLE_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(REVOCATION_ARMS.map((a) => a.authType));
 
 /**
- * Name the service gives the SecretRef it creates to back an instance's
- * credential envelope. Refs matching this shape are owned by the instance (so a
- * rename carries them and a delete retires them); any other name means the ref
- * was supplied by the caller and is potentially shared, so it is left alone.
+ * Reserved SecretRef name prefix for refs this service mints to back an
+ * instance's credential envelope. Refs under this prefix are ours to manage —
+ * a rename carries them, a delete retires them. Any other name means the ref
+ * came from the caller via dto.secretRefId: it is a secret the user created in
+ * the secrets UI, may be referenced by things we cannot see, and is never ours
+ * to rename or destroy.
  */
+const INSTANCE_SECRET_REF_PREFIX = 'connector-instance:';
+
 function instanceSecretRefName(instanceName: string): string {
-  return `connector-instance:${instanceName}`;
+  return `${INSTANCE_SECRET_REF_PREFIX}${instanceName}`;
 }
 
 /** `connector_instances` (organizationId, name) uniqueness — InitialSchema. */
@@ -325,6 +329,22 @@ export class ConnectorInstanceService {
     const ref = await this.secretRefService.findActiveInOrg(organizationId, secretRefId);
     if (!ref) {
       throw new NotFoundException(`SecretRef ${secretRefId} not found in this organization`);
+    }
+  }
+
+  /**
+   * True iff this service minted the ref (reserved-name prefix), and so may
+   * rename, deactivate or destroy it. False for a caller-supplied ref, and
+   * false when the ref cannot be read — unknown ownership is treated as "not
+   * ours", because the operations this gates are irreversible.
+   */
+  private async isServiceOwnedSecretRef(organizationId: string, secretRefId: string): Promise<boolean> {
+    try {
+      const ref = await this.secretRefService.findActiveInOrg(organizationId, secretRefId);
+      return ref?.name.startsWith(INSTANCE_SECRET_REF_PREFIX) ?? false;
+    } catch (err) {
+      this.logger.warn(`ConnectorInstanceService: could not determine ownership of SecretRef ${secretRefId} — treating it as caller-owned and leaving it untouched. Error: ${(err as Error).message}`, { organizationId, secretRefId });
+      return false;
     }
   }
 
@@ -699,15 +719,27 @@ export class ConnectorInstanceService {
     // mode (vault unreachable) cancels the txn cleanly because we never reach
     // the em.save call. The compensating vault delete on insert failure stays
     // wired up inside createPhase1.
+    // Is the ref being rotated out one WE minted, or the user's own secret
+    // linked in via dto.secretRefId? Everything below that retires the old ref
+    // — the in-txn markInactive and the post-commit softDelete — applies only to
+    // ours. Retiring a user's secret because they re-saved a connector's
+    // credentials would deactivate it in the secrets UI, and softDelete's hard
+    // branch (see delete()) would purge it from Vault irreversibly.
+    //
+    // Skipping markInactive for a user-owned ref is also correct on its own
+    // terms: that call exists to free the (orgId, name) slot for the new
+    // `connector-instance:<name>` row, and a user-named ref never occupied it.
+    const oldSecretRefIsOurs = oldSecretRefId === null ? false : await this.isServiceOwnedSecretRef(organizationId, oldSecretRefId);
+
     let saved: ConnectorInstance;
     if (pendingRotation) {
       const rotationVaultJson = pendingRotation.vaultJson;
       try {
         saved = await this.dataSource.transaction(async (em) => {
-          // 1. Flip the old SecretRef inactive inside the txn (idempotent if
-          //    oldSecretRefId is null — we skip the call entirely). This frees
+          // 1. Flip the old SecretRef inactive inside the txn (skipped when
+          //    there is none, or when it is the user's own secret). This frees
           //    up the (orgId, name) slot under the partial unique index.
-          if (oldSecretRefId !== null) {
+          if (oldSecretRefId !== null && oldSecretRefIsOurs) {
             await this.secretRefService.markInactive(em, organizationId, oldSecretRefId, actorUserId);
           }
 
@@ -754,7 +786,7 @@ export class ConnectorInstanceService {
       // Failure here is logged and swallowed — the new ref is already live;
       // the old vault entry becomes an orphan for background cleanup, not a
       // blocker.
-      if (oldSecretRefId !== null && oldSecretRefId !== saved.secretRefId) {
+      if (oldSecretRefId !== null && oldSecretRefIsOurs && oldSecretRefId !== saved.secretRefId) {
         try {
           await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
         } catch (err) {
@@ -767,7 +799,7 @@ export class ConnectorInstanceService {
       // old ref existed, soft-delete it after the save as today.
       saved = await this.instanceWrite.save(instance);
 
-      const noneModeRotation = dto.credsJson !== undefined && oldSecretRefId !== null && oldSecretRefId !== saved.secretRefId;
+      const noneModeRotation = dto.credsJson !== undefined && oldSecretRefId !== null && oldSecretRefIsOurs && oldSecretRefId !== saved.secretRefId;
       if (noneModeRotation) {
         try {
           await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
@@ -934,19 +966,36 @@ export class ConnectorInstanceService {
     // makes re-creating an instance under the same name fail with a misleading
     // "A secret with that name already exists" 409.
     //
+    // ONLY refs this service minted (see INSTANCE_SECRET_REF_PREFIX). Do NOT
+    // lean on softDelete being "binding-aware" to protect a user's secret: its
+    // retain branch counts FlowSecretBinding rows, and the sole writer of those
+    // is flow.service.ts (flow → secret VARIABLE bindings). A connector instance
+    // pointing at a ref creates no binding row, so a user-created secret linked
+    // via dto.secretRefId — the path credentialValidation REQUIRES for
+    // BEARER/BASIC_AUTH/NONE — would count 0 bindings and take softDelete's HARD
+    // branch: row removal plus kvDeleteMetadata, the deliberately irreversible
+    // all-versions Vault purge. Ownership has to be decided here, before the call.
+    //
+    // Matched on the PREFIX rather than this instance's current name so a ref
+    // stranded under an older instance name (renames did not carry the ref until
+    // recently) is still retired.
+    //
     // AFTER the remove, never before: connector_instances.secretRefId is a
     // ManyToOne with onDelete RESTRICT, so hard-deleting the ref while the
     // instance row still points at it would violate the FK.
     //
-    // softDelete is binding-aware — a ref still bound elsewhere (user-shared)
-    // takes its retain branch and is only flipped inactive, never destroyed.
-    // Best-effort: the row is already gone, so a Vault/audit failure here must
-    // not fail the user's delete. It is logged for background cleanup.
-    if (retiredSecretRefId !== null) {
+    // Best-effort throughout: the instance row is already gone, so neither the
+    // ownership lookup nor the retirement may fail the user's delete. An
+    // unreadable ref means unknown ownership, which means leave it alone.
+    if (retiredSecretRefId !== null && (await this.isServiceOwnedSecretRef(organizationId, retiredSecretRefId))) {
       try {
         await this.secretRefService.softDelete(organizationId, retiredSecretRefId, actorUserId);
       } catch (err) {
-        this.logger.warn(`ConnectorInstanceService.delete: retiring SecretRef ${retiredSecretRefId} failed — credential may remain live in Vault and its name reserved. Error: ${(err as Error).message}`, { connectorInstanceId, organizationId, secretRefId: retiredSecretRefId });
+        this.logger.warn(`ConnectorInstanceService.delete: retiring SecretRef ${retiredSecretRefId} failed — credential may remain live in Vault and its name reserved. Error: ${(err as Error).message}`, {
+          connectorInstanceId,
+          organizationId,
+          secretRefId: retiredSecretRefId,
+        });
       }
     }
 
@@ -991,7 +1040,9 @@ export class ConnectorInstanceService {
       // shape of the telegram/slack hazard. Staying silent here is how the next
       // such vendor would go unnoticed, so say so — but still skip the call.
       if (REVOCABLE_AUTH_TYPES.has(effectiveAuthType)) {
-        this.logger.warn(`OAuth revocation skipped for ConnectorInstance ${instance.connectorInstanceId}: vendor '${connector.vendor}' has no revocation arm for authType=${effectiveAuthType}. Its credential is NOT revoked at the provider; add a vendor arm if this vendor supports revocation.`);
+        this.logger.warn(
+          `OAuth revocation skipped for ConnectorInstance ${instance.connectorInstanceId}: vendor '${connector.vendor}' has no revocation arm for authType=${effectiveAuthType}. Its credential is NOT revoked at the provider; add a vendor arm if this vendor supports revocation.`,
+        );
       }
       return;
     }

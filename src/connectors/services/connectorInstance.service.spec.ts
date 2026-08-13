@@ -134,7 +134,11 @@ jestEsm.unstable_mockModule('../../shared/config/isDeployedEnv.js', () => ({
   isDeployedEnv: () => true,
 }));
 
-const { ConnectorInstanceService } = await import('./connectorInstance.service.js');
+const { ConnectorInstanceService, REVOCATION_ARMS } = await import('./connectorInstance.service.js');
+// Seed catalog for the revocation coverage invariant at the bottom of this file.
+// Dynamic like the rest: a static import would pull this module's graph in
+// before the unstable_mockModule calls above register.
+const { KNOWN_CONNECTORS } = await import('./connectorSeed.service.js');
 const { CredentialSsrfGuardService, parseHostPort, parseMongoConnectionHosts } = await import('./credentialSsrfGuard.service.js');
 // CONNREG-1-1: ConnectorRegistryService now imports CredentialSsrfGuardService (and
 // through it isDeployedEnv). A STATIC import here would load that chain before the
@@ -304,7 +308,10 @@ function buildSecretRefRow(overrides: Partial<SecretRef> = {}): SecretRef {
   return {
     secretRefId: NEW_SECRET_REF_ID,
     organizationId: ORG_A,
-    name: 'connector-secret',
+    // Service-minted name by default: the common case is an instance whose ref
+    // create() produced, which update()/delete() may then retire. Tests covering
+    // a caller-supplied (user-owned) ref override this with a plain name.
+    name: 'connector-instance:Production ADP',
     kind: SecretKindENUM.GENERIC,
     vaultPath: `orgs/${ORG_A}/${NEW_SECRET_REF_ID}`,
     isActive: true,
@@ -452,26 +459,25 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // SecretRef.update through to the existing mock surfaces so test assertions
   // that inspect instanceWrite.save.mock.calls continue to work.
   // SecretAccessLog.save is a no-op (the rotation tests don't inspect audit).
-  const dataSource = {
-    transaction: jest.fn().mockImplementation((cb: (em: EntityManager) => Promise<unknown>) => {
-      const em = {
-        save: jest.fn().mockImplementation((entityClass: unknown, entity: unknown) => {
-          // Two-arg em.save(Class, entity) form. ConnectorInstance entries
-          // route to the existing instanceWrite.save mock so test assertions
-          // that check the saved row keep working.
-          // shared-dto ConnectorInstance class identity is what we match on.
-          // SecretRef and SecretAccessLog inserts are resolved straight away
-          // because secretRefService is fully mocked at the service boundary.
-          if (entityClass === ConnectorInstance) {
-            return instanceWrite.save(entity) as Promise<unknown>;
-          }
-          return Promise.resolve(entity);
-        }),
-        update: jest.fn().mockResolvedValue({ affected: 1 }),
-      } as unknown as EntityManager;
-      return cb(em);
-    }),
-  } as unknown as DataSource;
+  const transactionMock = jest.fn().mockImplementation((cb: (em: EntityManager) => Promise<unknown>) => {
+    const em = {
+      save: jest.fn().mockImplementation((entityClass: unknown, entity: unknown) => {
+        // Two-arg em.save(Class, entity) form. ConnectorInstance entries
+        // route to the existing instanceWrite.save mock so test assertions
+        // that check the saved row keep working.
+        // shared-dto ConnectorInstance class identity is what we match on.
+        // SecretRef and SecretAccessLog inserts are resolved straight away
+        // because secretRefService is fully mocked at the service boundary.
+        if (entityClass === ConnectorInstance) {
+          return instanceWrite.save(entity) as Promise<unknown>;
+        }
+        return Promise.resolve(entity);
+      }),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    } as unknown as EntityManager;
+    return cb(em);
+  });
+  const dataSource = { transaction: transactionMock } as unknown as DataSource;
 
   // The token-minting services are only exercised by their respective authType
   // dispatch arms. Tests that don't hit Marketo/PayPal/SFMC/Paylocity/Cvent/Coupa
@@ -490,7 +496,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken);
 
   const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource);
-  return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, ssrfGuard, credentialValidation };
+  return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };
 }
 
 describe('ConnectorInstanceService', () => {
@@ -3736,7 +3742,7 @@ describe('ConnectorInstanceService', () => {
       const [url, init] = (fetchMock.mock.calls[0] ?? []) as [string, RequestInit];
       expect(url).toContain('https://oauth2.googleapis.com/revoke');
       // CONNECTORINS-1-11: the token rides in the form body, not the URL.
-      expect(String(init.body)).toContain(encodeURIComponent('google-refresh-token'));
+      expect(init.body as string).toContain(encodeURIComponent('google-refresh-token'));
 
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
     });
@@ -3951,7 +3957,7 @@ describe('ConnectorInstanceService', () => {
       expect(url).toBe('https://oauth2.googleapis.com/revoke');
       expect(url).not.toContain('google-refresh-token');
       expect(url).not.toContain('token=');
-      expect(String(init.body)).toBe(`token=${encodeURIComponent('google-refresh-token')}`);
+      expect(init.body as string).toBe(`token=${encodeURIComponent('google-refresh-token')}`);
       expect((init.headers as Record<string, string>)?.['Content-Type']).toBe('application/x-www-form-urlencoded');
     });
   });
@@ -3965,8 +3971,14 @@ describe('ConnectorInstanceService', () => {
   // re-creating an instance with the same name 409s on the SECRET name.
   // ───────────────────────────────────────────────────────────────────────────
   describe('delete — SecretRef retirement (CONNECTORINS-1-2)', () => {
+    /** A ref this service minted to back the instance — the one delete owns. */
+    function ownedRef() {
+      return buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'connector-instance:Production ADP' });
+    }
+
     it('soft-deletes the backing SecretRef so the Vault credential stops being resolvable', async () => {
       const { svc, secretRefService } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(ownedRef());
 
       await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
 
@@ -3976,6 +3988,7 @@ describe('ConnectorInstanceService', () => {
     it('retires the ref AFTER removing the instance row (FK connector_instances.secretRefId is ON DELETE RESTRICT)', async () => {
       const order: string[] = [];
       const { svc, secretRefService, instanceWrite } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(ownedRef());
       instanceWrite.remove.mockImplementation(() => {
         order.push('remove');
         return Promise.resolve(undefined);
@@ -3999,25 +4012,112 @@ describe('ConnectorInstanceService', () => {
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
     });
 
-    it('a SecretRef shared with other bindings is NOT killed — softDelete reports hardDeleted=false and the delete still succeeds', async () => {
+    // A USER-OWNED ref — one the caller created in the secrets UI and linked via
+    // dto.secretRefId (the path credentialValidation REQUIRES for BEARER /
+    // BASIC_AUTH / NONE, and one the Assist create_connector_instance tool takes)
+    // — must never be destroyed by an instance delete. It is not ours.
+    //
+    // SecretRefService.softDelete is NOT a sufficient guard here despite being
+    // "binding-aware": its retain branch counts FlowSecretBinding rows, whose
+    // only writer is flow.service.ts (flow → secret VARIABLE bindings). A
+    // connector instance pointing at a ref creates no binding row, so a
+    // user-owned ref referenced only by this instance counts 0 and takes the
+    // HARD branch — m.remove(SecretRef) plus kvDeleteMetadata, the deliberately
+    // irreversible all-versions Vault purge. Ownership must be decided HERE.
+    it('never retires a user-owned ref — softDelete is not reached at all', async () => {
       const { svc, secretRefService, instanceWrite } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
-      // Binding-aware retain branch: the row flips inactive, Vault is untouched.
-      (secretRefService.softDelete as jest.Mock).mockResolvedValueOnce({ hardDeleted: false });
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
 
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
 
-      expect(secretRefService.softDelete).toHaveBeenCalledTimes(1);
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it('retires a ref stranded under an OLD instance name (pre-rename-fix orphan)', async () => {
+      // Instances renamed before the rename fix shipped still point at a ref
+      // named for the old instance. It is service-owned and must still be
+      // retired, so ownership is decided on the reserved-name PREFIX.
+      const { svc, secretRefService } = build([buildInstance({ name: 'Current Name', secretRefId: SECRET_REF_ID })]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'connector-instance:Some Older Name' }));
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      expect(secretRefService.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, ACTOR);
+    });
+
+    it('does not retire when the ref cannot be read back (ownership unknown — fail safe)', async () => {
+      const { svc, secretRefService, instanceWrite } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValueOnce(null);
+
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
+
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it('an ownership lookup failure does not fail the delete, and retires nothing', async () => {
+      const { svc, secretRefService, instanceWrite } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockRejectedValueOnce(new Error('replica down'));
+
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
+
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
     });
 
     it('a softDelete failure is swallowed — the instance delete still completes and emits', async () => {
       const { svc, secretRefService, instanceWrite, events } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(ownedRef());
       (secretRefService.softDelete as jest.Mock).mockRejectedValueOnce(new Error('vault unreachable'));
 
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
 
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
       expect(events.emit).toHaveBeenCalledWith('connector_instance.deleted', expect.objectContaining({ connectorInstanceId: INSTANCE_ID }));
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Same ownership hazard on the ROTATION path, found while fixing 1-2.
+  //
+  // An instance can be created against a user's own secret (dto.secretRefId),
+  // then have credsJson PATCHed onto it — which rotates to a freshly-minted
+  // service ref and retires the old one. Retiring here meant markInactive
+  // (the user's secret vanishes from the secrets UI) followed by softDelete,
+  // whose hard branch purges it from Vault irreversibly. Neither may touch a
+  // ref we did not mint.
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('update — rotation never retires a caller-supplied SecretRef', () => {
+    function s3InstanceOnUserRef(): ConnectorInstance {
+      return {
+        ...buildInstance({ connectorId: S3_CONNECTOR_ID, secretRefId: SECRET_REF_ID }),
+        metadata: { region: 'us-east-1', bucket: 'my-data', accessKeyId: 'AKIA' + 'X'.repeat(16) },
+      };
+    }
+
+    const fullCreds = { accessKeyId: 'AKIA' + 'Y'.repeat(16), secretAccessKey: 'y'.repeat(40), region: 'us-east-1', bucket: 'my-data' };
+
+    it('does not deactivate or destroy a user-owned ref when rotating away from it', async () => {
+      const { svc, secretRefService } = build([s3InstanceOnUserRef()], [buildS3Connector()]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJson: fullCreds }, ACTOR);
+
+      expect(secretRefService.markInactive).not.toHaveBeenCalled();
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
+      // The rotation itself still happens — the instance moves to a ref of ours.
+      expect(secretRefService.create).toHaveBeenCalled();
+    });
+
+    it('still retires a service-owned ref when rotating away from it', async () => {
+      const { svc, secretRefService } = build([s3InstanceOnUserRef()], [buildS3Connector()]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'connector-instance:Production ADP' }));
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJson: fullCreds }, ACTOR);
+
+      expect(secretRefService.markInactive).toHaveBeenCalled();
+      expect(secretRefService.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, ACTOR);
     });
   });
 
@@ -4077,12 +4177,12 @@ describe('ConnectorInstanceService', () => {
     }
 
     it('writes the SecretRef and the instance row inside ONE transaction', async () => {
-      const { svc, instanceWrite, secretRefService, dataSource } = build([], [buildS3Connector()]);
+      const { svc, instanceWrite, secretRefService, transactionMock } = build([], [buildS3Connector()]);
       instanceWrite.findOne.mockResolvedValue(null);
 
       await svc.create(ORG_A, s3Dto(), ACTOR);
 
-      expect((dataSource.transaction as jest.Mock)).toHaveBeenCalledTimes(1);
+      expect(transactionMock).toHaveBeenCalledTimes(1);
       // The SecretRef insert is threaded through the txn's EntityManager, so a
       // later instance-save failure rolls the ref row back with it.
       const em = callArg<unknown>(secretRefService.create, 4);
@@ -4127,7 +4227,7 @@ describe('ConnectorInstanceService', () => {
         authType,
         metadata: { authType: 'NONE' },
         secretRefId: null,
-      } as ConnectorInstance;
+      };
     }
 
     it('rejects a PATCH that changes authType without a full credsJson', async () => {
@@ -4289,7 +4389,7 @@ describe('ConnectorInstanceService', () => {
         authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
         metadata,
         secretRefId: null,
-      } as ConnectorInstance;
+      };
     }
 
     it('a nested object whose keys arrive in a different order is still a no-op', async () => {
@@ -5139,5 +5239,65 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
     }
 
     expect([...seen].sort()).toEqual([...GOOGLE_BLOB_DISPATCHED_VENDORS].sort());
+  });
+});
+
+// ─── CONNECTORINS-1-1: OAuth revocation coverage invariant ───────────────────
+// Revocation dispatch is keyed on (vendor, authType). A hardcoded vendor slug
+// can drift from the seed catalog in two directions, and BOTH are silent:
+//
+//   - A new vendor seeded with a revocable authType inherits nothing but is
+//     also revoked by nobody — or, under the pre-fix authType-only dispatch,
+//     had its live token POSTed to ANOTHER vendor's endpoint. That is exactly
+//     how telegram's bot token ended up addressed to slack.com.
+//   - A seed vendor-slug rename ('slack' → 'slack-app') makes an arm match
+//     nothing, so deletes stop revoking and no test notices.
+//
+// These two invariants read the real catalog rather than a fixture, so either
+// drift fails here instead of in production.
+describe('OAuth revocation coverage invariant (CONNECTORINS-1-1)', () => {
+  const REVOCABLE = new Set(REVOCATION_ARMS.map((a) => a.authType));
+
+  /**
+   * Seeded vendors that carry a revocable authType but have NO provider-side
+   * revocation endpoint we can call. Each entry is a deliberate "nothing to
+   * call", not an oversight — adding a vendor here is a claim that must hold.
+   */
+  const NO_REVOCATION_ENDPOINT_VENDORS = new Map<string, string>([
+    // The Telegram Bot API has no token-revoke method: a bot token is revoked
+    // by its owner talking to @BotFather (/revoke), not by an API call bearing
+    // the token. There is nothing for svc to POST.
+    ['telegram', 'Bot API has no revoke endpoint — revocation is @BotFather /revoke, owner-driven'],
+  ]);
+
+  it('every seeded vendor carrying a revocable authType owns an arm or is allow-listed', () => {
+    const gaps: string[] = [];
+
+    for (const seed of KNOWN_CONNECTORS) {
+      const authTypes = new Set<ConnectorAuthTypeENUM>([seed.authType, ...seed.allowedAuthTypes]);
+      for (const authType of authTypes) {
+        if (!REVOCABLE.has(authType)) continue;
+        const hasArm = REVOCATION_ARMS.some((a) => a.vendor === seed.vendor && a.authType === authType);
+        if (hasArm || NO_REVOCATION_ENDPOINT_VENDORS.has(seed.vendor)) continue;
+        gaps.push(`  ${seed.vendor} (authType: ${authType})`);
+      }
+    }
+
+    if (gaps.length > 0) {
+      throw new Error(
+        `OAuth revocation coverage gap: the following seeded vendors carry an authType that some OTHER` +
+          ` vendor revokes, but own no revocation arm and are not allow-listed:\n${gaps.join('\n')}\n\n` +
+          `Deleting one of their instances leaves a live credential at the provider. Fix: add a` +
+          ` { vendor, authType } row to REVOCATION_ARMS with the vendor's OWN revoke endpoint, OR add the` +
+          ` vendor to NO_REVOCATION_ENDPOINT_VENDORS with the reason it has none.` +
+          ` NEVER widen an existing arm to match on authType alone — that is the cross-vendor token-egress bug.`,
+      );
+    }
+  });
+
+  it('every arm names a vendor the seed catalog actually registers with that authType', () => {
+    const orphans = REVOCATION_ARMS.filter((arm) => !KNOWN_CONNECTORS.some((seed) => seed.vendor === arm.vendor && (seed.authType === arm.authType || seed.allowedAuthTypes.includes(arm.authType))));
+
+    expect(orphans).toEqual([]);
   });
 });

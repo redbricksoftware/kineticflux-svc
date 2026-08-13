@@ -6,7 +6,14 @@ import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } fro
 
 type SeedConnector = Omit<Connector, 'connectorId' | 'standardFields'>;
 
-const KNOWN_CONNECTORS: SeedConnector[] = [
+/**
+ * Exported so coverage invariants can enumerate the catalog. The one in
+ * connectorInstance.service.spec.ts uses it to prove that every seeded vendor
+ * carrying a revocable authType either owns a revocation arm or is explicitly
+ * allow-listed as having no provider revoke endpoint — the check that would
+ * have caught telegram inheriting Slack's arm.
+ */
+export const KNOWN_CONNECTORS: SeedConnector[] = [
   {
     vendor: 'adp',
     displayName: 'ADP',
