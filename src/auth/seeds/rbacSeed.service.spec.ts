@@ -1,78 +1,135 @@
-import { Permission, Role, RolePermission } from '@kineticflux/shared-dto';
+import { Permission, Role, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RbacSeedService } from './rbacSeed.service.js';
 import { PLATFORM_EXCLUDED_PERMISSIONS } from '../services/platformExcludedPermissions.js';
+import { CROSS_ORG_MARKER_RX } from '../../assist/guards/missing-org-filter.guard.js';
 
-function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> & { rows: T[] } {
-  const rows = [...initialRows];
+// ─── What this file is, and is NOT, the arbiter of ───────────────────────────
+// This suite exists to pin the GRANT MATRIX — a pure data property of
+// rbacSeed.service.ts that needs no database to be true. The fakes below are the
+// thinnest table that lets the seeder run: rows, a unique key, and an upsert
+// that overwrites on conflict.
+//
+// They are NOT the arbiter of what `INSERT … ON CONFLICT` means. Conflict-target
+// inference, which columns the DO UPDATE set actually touches, whether a
+// soft-deleted row still occupies its unique index, and what two boots racing on
+// the same statement do are all decided by Postgres — and are proven against a
+// real one in rbacSeed.service.int-spec.ts. If you find yourself teaching the
+// fake a new SQL subtlety to make a test pass, that test belongs in the int-spec.
 
-  const materializeRow = (dto: Partial<T>): Record<string, unknown> => {
-    const out = { ...dto } as Record<string, unknown>;
-    if (!out.roleId && (dto as Record<string, unknown>).roleENUM !== undefined) out.roleId = `role-${rows.length}`;
-    if (!out.permissionId && (dto as Record<string, unknown>).permissionENUM !== undefined) out.permissionId = `perm-${rows.length}`;
-    if (!out.rolePermissionId && (dto as Record<string, unknown>).role !== undefined) out.rolePermissionId = `rp-${rows.length}`;
-    // Backfill scalar FKs the seeder reads.
-    if ((out.role as Role | undefined)?.roleId) out.roleId = (out.role as Role).roleId;
-    if ((out.permission as Permission | undefined)?.permissionId) out.permissionId = (out.permission as Permission).permissionId;
-    return out;
+interface FakeRow {
+  [column: string]: unknown;
+  standardFields: { deletedDate: Date | null };
+}
+
+interface FakeTable<T extends object> {
+  repo: Repository<T>;
+  rows: FakeRow[];
+}
+
+/**
+ * An in-memory table exposing the slice of Repository the seeder uses: find
+ * (with `where` + `withDeleted`), upsert (insert-or-overwrite on whatever the
+ * caller passes as `conflictPaths`) and softDelete (by id).
+ */
+function buildTable<T extends object>(idColumn: string, idPrefix: string): FakeTable<T> {
+  const rows: FakeRow[] = [];
+
+  // The seeder writes `standardFields.deletedDate` as a raw-SQL thunk
+  // (`() => 'NULL'`); flatten it back to the value Postgres would store.
+  const normalize = (value: Record<string, unknown>): { columns: Record<string, unknown>; deletedDate: Date | null } => {
+    const { standardFields, ...columns } = value as { standardFields?: { deletedDate?: unknown } } & Record<string, unknown>;
+    const raw = standardFields?.deletedDate;
+    const deletedDate = typeof raw === 'function' ? null : ((raw as Date | null | undefined) ?? null);
+    return { columns, deletedDate };
   };
 
-  return {
-    rows,
-    findOne: jest.fn((opts: { where: Partial<T> }) => {
-      const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
-        Object.entries(where).every(([k, v]) => {
-          const rv = row[k];
-          if (v !== null && typeof v === 'object') {
-            // Nested relation filter, e.g. { role: { roleId: ... } }.
-            return rv !== null && typeof rv === 'object' && matches(rv as Record<string, unknown>, v as Record<string, unknown>);
-          }
-          return rv === v;
-        });
-      return Promise.resolve(rows.find((r) => matches(r as Record<string, unknown>, opts.where as Record<string, unknown>)) ?? null);
+  const repo = {
+    find: jest.fn((opts?: { where?: Record<string, unknown>; withDeleted?: boolean }) => {
+      const where = opts?.where ?? {};
+      const matched = rows.filter((row) => Object.entries(where).every(([k, v]) => row[k] === v)).filter((row) => opts?.withDeleted === true || row.standardFields.deletedDate === null);
+      // Clone so a caller mutating a result cannot reach back into the table.
+      return Promise.resolve(matched.map((row) => ({ ...row, standardFields: { ...row.standardFields } })));
     }),
-    find: jest.fn(() => Promise.resolve([...rows])),
-    create: jest.fn((dto: Partial<T>) => ({ ...dto }) as T),
-    save: jest.fn((dto: T) => {
-      const out = materializeRow(dto);
-      rows.push(out as T);
-      return Promise.resolve(out as T);
-    }),
-    // Simulate INSERT ... ON CONFLICT (conflictPaths) DO NOTHING
-    upsert: jest.fn((dto: T, opts: { conflictPaths: string[] }) => {
-      const out = materializeRow(dto);
-      const isDuplicate = rows.some((existing) => {
-        const r = existing as Record<string, unknown>;
-        return opts.conflictPaths.every((col) => r[col] !== undefined && r[col] === out[col]);
-      });
-      if (!isDuplicate) {
-        rows.push(out as T);
+    upsert: jest.fn((values: Record<string, unknown> | Record<string, unknown>[], opts: { conflictPaths: string[] }) => {
+      for (const value of Array.isArray(values) ? values : [values]) {
+        const { columns, deletedDate } = normalize(value);
+        const existing = rows.find((row) => opts.conflictPaths.every((col) => row[col] === columns[col]));
+        if (existing) {
+          Object.assign(existing, columns);
+          existing.standardFields.deletedDate = deletedDate;
+        } else {
+          rows.push({ [idColumn]: `${idPrefix}-${rows.length}`, ...columns, standardFields: { deletedDate } });
+        }
       }
       return Promise.resolve({ identifiers: [], generatedMaps: [], raw: [] });
     }),
-  } as unknown as Repository<T> & { rows: T[] };
+    softDelete: jest.fn((ids: string[]) => {
+      for (const row of rows) {
+        if (ids.includes(row[idColumn] as string)) row.standardFields.deletedDate = new Date();
+      }
+      return Promise.resolve({ affected: ids.length, raw: [], generatedMaps: [] });
+    }),
+  } as unknown as Repository<T>;
+
+  return { repo, rows };
 }
 
-/** Helper: run the seeder and return the seeded RolePermission rows. */
+interface RbacFakes {
+  roles: FakeTable<Role>;
+  permissions: FakeTable<Permission>;
+  grants: FakeTable<RolePermission>;
+  membershipRepo: Repository<RoleMembership>;
+  /** The membership lookup, exposed directly so assertions never unbind it. */
+  membershipFind: jest.Mock;
+  userRepo: Repository<User>;
+  increment: jest.Mock;
+  sut: RbacSeedService;
+}
+
+function buildRbacFakes(): RbacFakes {
+  const roles = buildTable<Role>('roleId', 'role');
+  const permissions = buildTable<Permission>('permissionId', 'perm');
+  const grants = buildTable<RolePermission>('rolePermissionId', 'rp');
+  const membershipFind = jest.fn((): Promise<RoleMembership[]> => Promise.resolve([]));
+  const membershipRepo = { find: membershipFind } as unknown as Repository<RoleMembership>;
+  const increment = jest.fn(() => Promise.resolve({ affected: 0, raw: [], generatedMaps: [] }));
+  const userRepo = { increment } as unknown as Repository<User>;
+  const sut = new RbacSeedService(roles.repo, permissions.repo, grants.repo, membershipRepo, userRepo);
+  return { roles, permissions, grants, membershipRepo, membershipFind, userRepo, increment, sut };
+}
+
+/** One seeded grant, resolved back to the enums the matrix is written in. */
+interface ResolvedGrant {
+  roleENUM: RoleENUM | null;
+  permissionENUM: PermissionENUM | null;
+  revoked: boolean;
+}
+
+function resolveGrants(fakes: RbacFakes): ResolvedGrant[] {
+  const roleById = new Map(fakes.roles.rows.map((r) => [r.roleId as string, r.roleENUM as RoleENUM]));
+  const permById = new Map(fakes.permissions.rows.map((p) => [p.permissionId as string, p.permissionENUM as PermissionENUM]));
+  return fakes.grants.rows.map((rp) => ({
+    roleENUM: roleById.get(rp.roleId as string) ?? null,
+    permissionENUM: permById.get(rp.permissionId as string) ?? null,
+    revoked: rp.standardFields.deletedDate !== null,
+  }));
+}
+
+/** Helper: run the seeder and return the seeded grants, resolved to enums. */
 async function seedAndGetGrants(): Promise<{
-  rpRows: RolePermission[];
-  roleRows: Role[];
+  rpRows: ResolvedGrant[];
+  roleRows: FakeRow[];
 }> {
-  const roleRepo = buildRepoMock<Role>();
-  const permRepo = buildRepoMock<Permission>();
-  const rpRepo = buildRepoMock<RolePermission>();
-  const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
-  await sut.onApplicationBootstrap();
-  return {
-    rpRows: rpRepo.rows,
-    roleRows: roleRepo.rows,
-  };
+  const fakes = buildRbacFakes();
+  await fakes.sut.onApplicationBootstrap();
+  return { rpRows: resolveGrants(fakes), roleRows: fakes.roles.rows };
 }
 
-/** Returns true when the grant matrix includes perm for role. */
-function hasGrant(rpRows: RolePermission[], roleEnum: RoleENUM, permEnum: PermissionENUM): boolean {
-  return rpRows.some((rp) => rp.role?.roleENUM === roleEnum && rp.permission?.permissionENUM === permEnum);
+/** Returns true when the seeder left an effective (non-revoked) grant in place. */
+function hasGrant(rpRows: ResolvedGrant[], roleEnum: RoleENUM, permEnum: PermissionENUM): boolean {
+  return rpRows.some((rp) => rp.roleENUM === roleEnum && rp.permissionENUM === permEnum && !rp.revoked);
 }
 
 // v1 simplification: only PLATFORM_ADMIN holds the 5 template/category write permissions.
@@ -321,33 +378,27 @@ describe('MCP Server grants (Program D, Task 3)', () => {
 
 describe('RbacSeedService', () => {
   it('seeds the expected permission, role, and grant counts', async () => {
-    const roleRepo = buildRepoMock<Role>();
-    const permRepo = buildRepoMock<Permission>();
-    const rpRepo = buildRepoMock<RolePermission>();
-    const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
+    const fakes = buildRbacFakes();
 
-    await sut.onApplicationBootstrap();
+    await fakes.sut.onApplicationBootstrap();
 
-    expect(permRepo.rows.length).toBe(Object.keys(PermissionENUM).length);
-    expect(roleRepo.rows.length).toBe(Object.keys(RoleENUM).length);
-    expect(rpRepo.rows.length).toBeGreaterThan(0);
+    expect(fakes.permissions.rows.length).toBe(Object.keys(PermissionENUM).length);
+    expect(fakes.roles.rows.length).toBe(Object.keys(RoleENUM).length);
+    expect(fakes.grants.rows.length).toBeGreaterThan(0);
   });
 
   it('is idempotent — second run does not insert duplicates', async () => {
-    const roleRepo = buildRepoMock<Role>();
-    const permRepo = buildRepoMock<Permission>();
-    const rpRepo = buildRepoMock<RolePermission>();
-    const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
+    const fakes = buildRbacFakes();
 
-    await sut.onApplicationBootstrap();
-    const permsAfterFirst = permRepo.rows.length;
-    const rolesAfterFirst = roleRepo.rows.length;
-    const rpsAfterFirst = rpRepo.rows.length;
+    await fakes.sut.onApplicationBootstrap();
+    const permsAfterFirst = fakes.permissions.rows.length;
+    const rolesAfterFirst = fakes.roles.rows.length;
+    const rpsAfterFirst = fakes.grants.rows.length;
 
-    await sut.onApplicationBootstrap();
-    expect(permRepo.rows.length).toBe(permsAfterFirst);
-    expect(roleRepo.rows.length).toBe(rolesAfterFirst);
-    expect(rpRepo.rows.length).toBe(rpsAfterFirst);
+    await fakes.sut.onApplicationBootstrap();
+    expect(fakes.permissions.rows.length).toBe(permsAfterFirst);
+    expect(fakes.roles.rows.length).toBe(rolesAfterFirst);
+    expect(fakes.grants.rows.length).toBe(rpsAfterFirst);
   });
 
   // HIGH-1 regression: duplicate grants must not accumulate across multiple seeds.
@@ -355,21 +406,145 @@ describe('RbacSeedService', () => {
   // already has rows) would insert a second role_permission row for each grant,
   // causing softRemove of one row to leave the second duplicate effective.
   it('HIGH-1: uses upsert — no duplicate (roleId, permissionId) rows after repeated seeds', async () => {
-    const roleRepo = buildRepoMock<Role>();
-    const permRepo = buildRepoMock<Permission>();
-    const rpRepo = buildRepoMock<RolePermission>();
-    const sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
+    const fakes = buildRbacFakes();
 
-    await sut.onApplicationBootstrap();
-    await sut.onApplicationBootstrap();
+    await fakes.sut.onApplicationBootstrap();
+    await fakes.sut.onApplicationBootstrap();
 
-    // All grant rows must be unique by (roleId, permissionId)
-    const rows = rpRepo.rows as unknown as Array<Record<string, unknown>>;
     const seen = new Set<string>();
-    for (const row of rows) {
+    for (const row of fakes.grants.rows) {
       const key = `${String(row['roleId'])}:${String(row['permissionId'])}`;
       expect(seen.has(key)).toBe(false); // duplicate would fail here
       seen.add(key);
     }
+  });
+
+  // 1-4: ASSIST_PLATFORM_CONFIGURE / ASSIST_ORG_CONFIGURE shipped with their own
+  // enum name as their display name. `name` is the string the permissions UI
+  // renders verbatim, so this asserts over every seeded row rather than just the
+  // two that were wrong — the next definition added is covered too.
+  it('every permission definition carries human copy, not a bare enum literal (1-4)', async () => {
+    const enumNames = new Set<string>(Object.values(PermissionENUM));
+    const fakes = buildRbacFakes();
+
+    await fakes.sut.onApplicationBootstrap();
+
+    const rawNamed = fakes.permissions.rows.filter((row) => enumNames.has(row.name as string)).map((row) => row.permissionENUM);
+    expect(rawNamed).toEqual([]);
+  });
+});
+
+// ─── svc-08-F3 warn-and-skip branch (1-6) ────────────────────────────────────
+// A permission the matrix requires but PERMISSION_DEFS never seeded cannot be
+// granted. The branch warns rather than failing the boot — but it also has to
+// hold back the revoke pass for that role, because "not in the required set" no
+// longer means "no longer granted" once the required set is itself incomplete.
+describe('seedGrants — a required permission with no seeded Permission row', () => {
+  /**
+   * Hide `missing` from the permission LOOKUP seedGrants does, leaving the table
+   * itself intact — the state a DB is in when PERMISSION_DEFS lost an entry the
+   * matrix still references. seedPermissions upserts rather than reads, so only
+   * the grant pass sees the gap.
+   */
+  function hidePermission(fakes: RbacFakes, missing: PermissionENUM): void {
+    const rows = fakes.permissions.rows;
+    (fakes.permissions.repo.find as unknown as jest.Mock).mockImplementation(() => Promise.resolve(rows.filter((p) => p.permissionENUM !== missing).map((r) => ({ ...r, standardFields: { ...r.standardFields } }))));
+  }
+
+  it('warns naming the permission and the role, and seeds every other grant', async () => {
+    const fakes = buildRbacFakes();
+    hidePermission(fakes, PermissionENUM.FLOW_READ);
+    const warn = jest.spyOn(fakes.sut['logger'], 'warn').mockImplementation(() => undefined);
+    jest.spyOn(fakes.sut['logger'], 'log').mockImplementation(() => undefined);
+
+    await fakes.sut.onApplicationBootstrap();
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('PermissionENUM.FLOW_READ'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(RoleENUM.VIEWER));
+    const grants = resolveGrants(fakes);
+    expect(hasGrant(grants, RoleENUM.VIEWER, PermissionENUM.FLOW_READ)).toBe(false);
+    expect(hasGrant(grants, RoleENUM.VIEWER, PermissionENUM.ORGANIZATION_READ)).toBe(true);
+  });
+
+  it('holds back the revoke pass for the affected role rather than revoking on an incomplete picture', async () => {
+    // Seed cleanly first so VIEWER holds its full matrix set...
+    const fakes = buildRbacFakes();
+    jest.spyOn(fakes.sut['logger'], 'log').mockImplementation(() => undefined);
+    await fakes.sut.onApplicationBootstrap();
+    const before = resolveGrants(fakes).filter((g) => g.roleENUM === RoleENUM.VIEWER && !g.revoked);
+    expect(before.length).toBeGreaterThan(1);
+
+    // ...then make one of its permissions unresolvable and boot again.
+    hidePermission(fakes, PermissionENUM.FLOW_READ);
+    const warn = jest.spyOn(fakes.sut['logger'], 'warn').mockImplementation(() => undefined);
+
+    await fakes.sut.onApplicationBootstrap();
+
+    // Nothing revoked: FLOW_READ is still effective even though this boot could
+    // not resolve it, and the rest of VIEWER's grants are untouched.
+    const after = resolveGrants(fakes).filter((g) => g.roleENUM === RoleENUM.VIEWER && !g.revoked);
+    expect(after.length).toBe(before.length);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('skipping the revoke pass'));
+    expect(fakes.increment).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Reconciliation, at the unit level (1-2) ─────────────────────────────────
+// The DB-level semantics (ON CONFLICT, soft-deleted rows occupying the unique
+// index, concurrent boots) live in rbacSeed.service.int-spec.ts. What is checked
+// here is the DECISION: which rows the seeder chooses to revoke, and that a
+// revoke is accompanied by a token invalidation.
+describe('seedGrants — revoking a grant the matrix no longer contains', () => {
+  it('soft-deletes the stale grant and bumps tokenVersion for the role members', async () => {
+    const fakes = buildRbacFakes();
+    jest.spyOn(fakes.sut['logger'], 'warn').mockImplementation(() => undefined);
+    jest.spyOn(fakes.sut['logger'], 'log').mockImplementation(() => undefined);
+    await fakes.sut.onApplicationBootstrap();
+
+    const viewerId = fakes.roles.rows.find((r) => r.roleENUM === RoleENUM.VIEWER)?.roleId as string;
+    const secretManageId = fakes.permissions.rows.find((p) => p.permissionENUM === PermissionENUM.SECRET_MANAGE)?.permissionId as string;
+    await fakes.grants.repo.upsert({ roleId: viewerId, permissionId: secretManageId }, { conflictPaths: ['roleId', 'permissionId'] });
+    fakes.membershipFind.mockResolvedValue([{ userId: 'user-1' }, { userId: 'user-1' }, { userId: 'user-2' }] as RoleMembership[]);
+
+    await fakes.sut.onApplicationBootstrap();
+
+    expect(hasGrant(resolveGrants(fakes), RoleENUM.VIEWER, PermissionENUM.SECRET_MANAGE)).toBe(false);
+    expect(fakes.increment).toHaveBeenCalledTimes(1);
+    const [criteria, column, by] = fakes.increment.mock.calls[0] as [{ userId: { value: string[] } }, string, number];
+    expect(column).toBe('tokenVersion');
+    expect(by).toBe(1);
+    // De-duplicated: a user holding the role in two orgs is bumped once.
+    expect(criteria.userId.value).toEqual(['user-1', 'user-2']);
+  });
+
+  it('does not touch tokens when the boot revoked nothing', async () => {
+    const fakes = buildRbacFakes();
+    jest.spyOn(fakes.sut['logger'], 'log').mockImplementation(() => undefined);
+
+    await fakes.sut.onApplicationBootstrap();
+    await fakes.sut.onApplicationBootstrap();
+
+    expect(fakes.increment).not.toHaveBeenCalled();
+    expect(fakes.membershipFind).not.toHaveBeenCalled();
+  });
+
+  it('reads role members with the @cross-org marker — the query spans every org by design', async () => {
+    const fakes = buildRbacFakes();
+    jest.spyOn(fakes.sut['logger'], 'warn').mockImplementation(() => undefined);
+    jest.spyOn(fakes.sut['logger'], 'log').mockImplementation(() => undefined);
+    await fakes.sut.onApplicationBootstrap();
+
+    const viewerId = fakes.roles.rows.find((r) => r.roleENUM === RoleENUM.VIEWER)?.roleId as string;
+    const secretManageId = fakes.permissions.rows.find((p) => p.permissionENUM === PermissionENUM.SECRET_MANAGE)?.permissionId as string;
+    await fakes.grants.repo.upsert({ roleId: viewerId, permissionId: secretManageId }, { conflictPaths: ['roleId', 'permissionId'] });
+
+    await fakes.sut.onApplicationBootstrap();
+
+    // Pinned against the guard's OWN exported contract rather than a copied
+    // string: a drifting literal fails silently, and the cost of that drift is a
+    // query that throws in every non-prod environment.
+    const [findOptions] = fakes.membershipFind.mock.calls[0] as [{ comment?: string }];
+    expect(findOptions.comment).toBeDefined();
+    expect(CROSS_ORG_MARKER_RX.test(findOptions.comment ?? '')).toBe(true);
   });
 });

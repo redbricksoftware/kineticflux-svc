@@ -1,10 +1,25 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Permission, Role, RolePermission } from '@kineticflux/shared-dto';
+import { Permission, Role, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
-import type { QueryDeepPartialEntity } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { PLATFORM_EXCLUDED_PERMISSIONS } from '../services/platformExcludedPermissions.js';
+
+/**
+ * Raw-SQL `NULL` for the soft-delete column, used as an upsert value.
+ *
+ * Every seed upsert carries it so that a row which was soft-deleted out from
+ * under the seeder is REVIVED in place instead of (a) crashing the boot on the
+ * unique index, because `findOne`/`find` hide soft-deleted rows while the index
+ * still counts them, or (b) sitting there invisible to runtime reads while the
+ * matrix insists the grant exists.
+ *
+ * It has to be the `() => string` arm of `QueryDeepPartialEntity` rather than a
+ * literal `null`: `deletedDate` is typed `Date | undefined`, so a bare `null`
+ * only type-checks behind a cast — and a cast here would be hiding exactly the
+ * kind of mismatch that a cast should never hide.
+ */
+const CLEAR_SOFT_DELETE = (): string => 'NULL';
 
 const ROLE_DEFS: Array<{
   roleENUM: RoleENUM;
@@ -145,12 +160,12 @@ const PERMISSION_DEFS: Array<{
   },
   {
     permissionENUM: PermissionENUM.ASSIST_PLATFORM_CONFIGURE,
-    name: 'ASSIST_PLATFORM_CONFIGURE',
+    name: 'Configure Platform Assist',
     description: 'Configure platform-wide Assist provider/model/key',
   },
   {
     permissionENUM: PermissionENUM.ASSIST_ORG_CONFIGURE,
-    name: 'ASSIST_ORG_CONFIGURE',
+    name: 'Configure Organization Assist',
     description: "Configure own org's Assist mode and ORG_KEY config",
   },
   {
@@ -428,6 +443,39 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
 };
 
+/**
+ * Boot-time bootstrapper for the RBAC catalog. It is the SOURCE OF TRUTH for the
+ * built-in roles, the permission catalog, and which permissions each built-in
+ * role holds — RolesAndPermissionService refuses to modify a role whose
+ * `roleENUM` is non-null, so nothing else may write these rows.
+ *
+ * Source of truth is a two-way claim, which is why every pass below RECONCILES
+ * rather than only inserting:
+ *
+ *   - Every write is an `INSERT … ON CONFLICT` on the enum (or on the
+ *     `(roleId, permissionId)` pair). Replicas boot concurrently, and the
+ *     previous find-then-save let the loser of that race either crash-loop the
+ *     boot on the unique index or, for roles — which had no unique index at all
+ *     until AddRolesRoleEnumUniqueIndex1780590000000 — quietly create a second
+ *     Role row for the same enum, at which point `findOne({ roleENUM })`
+ *     resolves to an arbitrary one of them.
+ *   - Conflicts UPDATE rather than DO NOTHING, so name/description drift is
+ *     repaired on the next boot and, crucially, a soft-deleted row is REVIVED
+ *     (see CLEAR_SOFT_DELETE). A soft-deleted row is invisible to `find()` but
+ *     still occupies the unique index, so "insert if absent" could neither see
+ *     it nor replace it.
+ *   - Grants the matrix no longer contains are REVOKED (soft-deleted). Additive
+ *     seeding meant removing a permission from GRANT_MATRIX had no effect on any
+ *     database that had already been seeded: the code said revoked, the
+ *     deployment stayed granted.
+ *
+ * Because access tokens bake in their permission list at mint time
+ * (accessToken.strategy.ts), a revoke that only touched role_permissions would
+ * still be honoured for the remaining lifetime of every outstanding token. Any
+ * boot that actually revokes something therefore bumps `tokenVersion` for the
+ * affected roles' active members, the same discipline SVC-SEC-001 established
+ * for the admin-driven path in RolesAndPermissionService.setRolePermissions.
+ */
 @Injectable()
 export class RbacSeedService implements OnApplicationBootstrap {
   private readonly logger = new Logger(RbacSeedService.name);
@@ -438,9 +486,15 @@ export class RbacSeedService implements OnApplicationBootstrap {
     private readonly permissionRepo: Repository<Permission>,
     @InjectRepository(RolePermission)
     private readonly rolePermissionRepo: Repository<RolePermission>,
+    @InjectRepository(RoleMembership)
+    private readonly roleMembershipRepo: Repository<RoleMembership>,
+    @InjectRepository(User) private readonly userRepo: Repository<User>,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
+    // Order is load-bearing: seedGrants resolves permissions and roles by enum,
+    // and relies on the two passes above having already revived any built-in row
+    // that was sitting soft-deleted.
     await this.seedPermissions();
     await this.seedRoles();
     await this.seedGrants();
@@ -448,59 +502,127 @@ export class RbacSeedService implements OnApplicationBootstrap {
   }
 
   private async seedPermissions(): Promise<void> {
-    for (const def of PERMISSION_DEFS) {
-      const existing = await this.permissionRepo.findOne({
-        where: { permissionENUM: def.permissionENUM },
-      });
-      if (!existing) {
-        await this.permissionRepo.save(this.permissionRepo.create(def));
-      }
-    }
+    await this.permissionRepo.upsert(
+      PERMISSION_DEFS.map((def) => ({ ...def, standardFields: { deletedDate: CLEAR_SOFT_DELETE } })),
+      {
+        conflictPaths: ['permissionENUM'],
+        // Conflicting rows are rewritten only when a column actually differs, so
+        // a steady-state boot leaves updatedDate alone across the whole catalog.
+        skipUpdateIfNoValuesChanged: true,
+      },
+    );
   }
 
   private async seedRoles(): Promise<void> {
-    for (const def of ROLE_DEFS) {
-      const existing = await this.roleRepo.findOne({
-        where: { roleENUM: def.roleENUM },
-      });
-      if (!existing) {
-        await this.roleRepo.save(this.roleRepo.create(def));
-      }
-    }
+    await this.roleRepo.upsert(
+      ROLE_DEFS.map((def) => ({ ...def, standardFields: { deletedDate: CLEAR_SOFT_DELETE } })),
+      { conflictPaths: ['roleENUM'], skipUpdateIfNoValuesChanged: true },
+    );
   }
 
   private async seedGrants(): Promise<void> {
     const allRoles = await this.roleRepo.find();
-    const allPermissions = await this.permissionRepo.find();
+    // withDeleted: `permissions."permissionENUM"` is uniquely indexed, so this
+    // can surface at most one row per enum and cannot make the lookup ambiguous.
+    // It matters for the revoke pass — an existing grant row may point at a
+    // permission that was soft-deleted out from under it, and naming that
+    // permission in the log is the difference between an actionable warning and
+    // a bare uuid. Nothing the matrix requires can be in that state, because
+    // seedPermissions has already revived every PERMISSION_DEFS row.
+    const allPermissions = await this.permissionRepo.find({ withDeleted: true });
     const permByEnum = new Map(allPermissions.map((p) => [p.permissionENUM, p]));
+    const permEnumById = new Map(allPermissions.map((p) => [p.permissionId, p.permissionENUM]));
+
+    const rolesWithRevocations: string[] = [];
 
     for (const role of allRoles) {
-      if (role.roleENUM === null) continue; // skip future custom roles
+      if (role.roleENUM === null) continue; // custom roles are owned by RolesAndPermissionService
       const required = GRANT_MATRIX[role.roleENUM];
       if (!required) continue;
 
+      const requiredPermissionIds = new Set<string>();
+      let unresolvedPermission = false;
       for (const permEnum of required) {
         const perm = permByEnum.get(permEnum);
         if (!perm) {
           // svc-08-F3: warn instead of silently skipping so a missing PERMISSION_DEFS
           // entry is visible at startup rather than only caught by the count assertion.
           this.logger.warn(`seedGrants: PermissionENUM.${permEnum} required by role ${role.roleENUM} has no seeded Permission row — grant skipped. Add it to PERMISSION_DEFS to fix.`);
+          unresolvedPermission = true;
           continue;
         }
+        requiredPermissionIds.add(perm.permissionId);
+      }
 
-        // Upsert on (roleId, permissionId) — matches the DB unique constraint
-        // UQ_role_permissions_role_permission. DO NOTHING on conflict means
-        // duplicate seeds are safe even if the findOne-guard is bypassed under
-        // concurrent boot or test reruns.
-        // The populated Relation<T> objects don't structurally satisfy
-        // QueryDeepPartialEntity<RolePermission> (the Relation<T> brand differs from the
-        // bare entity type), but at runtime TypeORM serializes each relation to its FK
-        // column — exactly what conflictPaths:['roleId','permissionId'] targets.
-        await this.rolePermissionRepo.upsert({ role, permission: perm } as unknown as QueryDeepPartialEntity<RolePermission>, {
-          conflictPaths: ['roleId', 'permissionId'],
-          skipUpdateIfNoValuesChanged: true,
-        });
+      // Read BEFORE the upsert so the two sets below describe the pre-existing
+      // state: rows the upsert is about to revive, and rows it will not touch
+      // and that therefore no longer belong to this role.
+      const existing = await this.rolePermissionRepo.find({ where: { roleId: role.roleId }, withDeleted: true });
+
+      for (const row of existing) {
+        if (row.standardFields.deletedDate != null && requiredPermissionIds.has(row.permissionId)) {
+          this.logger.log(`seedGrants: restoring soft-deleted grant ${role.roleENUM} -> ${permEnumById.get(row.permissionId) ?? row.permissionId} (GRANT_MATRIX still requires it).`);
+        }
+      }
+
+      if (requiredPermissionIds.size > 0) {
+        // Scalar FK payload: `roleId`/`permissionId` are real persisted columns
+        // on RolePermission (declared expressly so this upsert's conflictPaths
+        // can resolve), so the desired row is expressible without casting a
+        // relation-object graph through `unknown`.
+        await this.rolePermissionRepo.upsert(
+          [...requiredPermissionIds].map((permissionId) => ({
+            roleId: role.roleId,
+            permissionId,
+            standardFields: { deletedDate: CLEAR_SOFT_DELETE },
+          })),
+          { conflictPaths: ['roleId', 'permissionId'], skipUpdateIfNoValuesChanged: true },
+        );
+      }
+
+      if (unresolvedPermission) {
+        // Fail SAFE: the desired grant set is incomplete, so "not in the desired
+        // set" no longer implies "should be revoked". Skip the revoke pass for
+        // this role rather than risk revoking a grant whose permission row just
+        // happens to be missing.
+        this.logger.warn(`seedGrants: skipping the revoke pass for role ${role.roleENUM} — at least one required permission has no seeded Permission row, so stale grants cannot be identified safely.`);
+        continue;
+      }
+
+      const stale = existing.filter((row) => row.standardFields.deletedDate == null && !requiredPermissionIds.has(row.permissionId));
+      if (stale.length > 0) {
+        for (const row of stale) {
+          this.logger.warn(`seedGrants: revoking grant ${role.roleENUM} -> ${permEnumById.get(row.permissionId) ?? row.permissionId} — GRANT_MATRIX no longer contains it.`);
+        }
+        await this.rolePermissionRepo.softDelete(stale.map((row) => row.rolePermissionId));
+        rolesWithRevocations.push(role.roleId);
       }
     }
+
+    await this.invalidateTokensForRevokedRoles(rolesWithRevocations);
+  }
+
+  /**
+   * Bump `tokenVersion` for every active member of a role that just lost a
+   * permission, so the permission snapshot baked into their outstanding access
+   * tokens is rejected on their next request instead of remaining authoritative
+   * until it expires. Users are not signed out — the refresh token survives, so
+   * the visible effect is one extra `/auth/refresh_token` round-trip.
+   */
+  private async invalidateTokensForRevokedRoles(roleIds: string[]): Promise<void> {
+    if (roleIds.length === 0) return;
+
+    const memberships = await this.roleMembershipRepo.find({
+      where: { roleId: In(roleIds), isActive: true },
+      select: { userId: true },
+      // A built-in role's members span every organization (and, for the platform
+      // roles, the NULL-org rows) — enumerating them is the whole point.
+      comment: '@cross-org: RBAC seed revocation — built-in role members span every org',
+    });
+    const userIds = [...new Set(memberships.map((m) => m.userId))];
+    if (userIds.length === 0) return;
+
+    await this.userRepo.increment({ userId: In(userIds) }, 'tokenVersion', 1);
+    this.logger.warn(`seedGrants: revoked grants on ${roleIds.length} built-in role(s); invalidated outstanding access tokens for ${userIds.length} active member(s).`);
   }
 }
