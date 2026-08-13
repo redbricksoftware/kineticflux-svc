@@ -6,7 +6,6 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
-import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import { CRED_TEST_DEFAULT_LIMIT, CRED_TEST_DEFAULT_TTL_MS, CRED_TEST_THROTTLER_NAME, PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard.js';
 
 // Per-(user, vendor) throttle for the credential-test probe. Caps the
@@ -34,10 +33,7 @@ const CREDENTIAL_TEST_THROTTLE = { [CRED_TEST_THROTTLER_NAME]: { ttl: CRED_TEST_
 export class CredentialTestController {
   private readonly logger = new Logger(CredentialTestController.name);
 
-  constructor(
-    private readonly registry: ConnectorRegistryService,
-    private readonly ssrfGuard: CredentialSsrfGuardService,
-  ) {}
+  constructor(private readonly registry: ConnectorRegistryService) {}
 
   @Post(':vendor/credential-test')
   @HttpCode(HttpStatus.OK)
@@ -80,22 +76,25 @@ export class CredentialTestController {
     // an attacker embed newlines/control chars to forge log lines in
     // line-oriented sinks. The value is data, not narrative (svc-11-F3).
     this.logger.debug('credential-test', { orgId, vendor });
-    // SSRF guard BEFORE dispatching to the adapter. The runner test adapter
-    // opens a socket / HTTP request to the URL/host fields in `body.fields`, so
-    // without this an attacker with CONNECTOR_MANAGE could use credential-test
-    // as a blind SSRF probe against internal hosts (the create/save path guards
-    // these same fields; the test path must too). Routes through the SAME single
-    // schema-driven dispatcher as the persistence paths — no per-vendor ladder —
-    // and no-ops for vendors with no URL/host field. (Task 1.1 PATTERN-SSRF)
-    await this.ssrfGuard.enforceCredentialFieldsSsrfGuard(vendor, body.fields);
-    // `validateAndRun` shape-validates FIRST so the adapter can assume a
-    // well-formed payload — a malformed body 400s here without ever burning a
-    // vendor token endpoint call. The shape gate throws BadRequestException
-    // (Nest serialises to 400) for unknown keys, missing required fields, or
-    // wrong primitive types. `async` is required so the synchronous throw
-    // becomes a rejected promise (Nest's exception filter handles both forms,
-    // but the controller-spec direct-call needs the Promise shape for
-    // `.rejects` assertions).
+    // `validateAndRun` owns every gate on this path: it shape-validates FIRST so
+    // the adapter can assume a well-formed payload (a malformed body 400s
+    // without ever burning a vendor token-endpoint call), then runs the
+    // schema-driven SSRF guard so a private/loopback/link-local/metadata target
+    // 400s and never reaches the adapter — no blind-SSRF probe.
+    //
+    // CONNREG-1-1: this controller used to call
+    // `CredentialSsrfGuardService.enforceCredentialFieldsSsrfGuard` itself, and
+    // was the ONLY caller that did — the Assist `test_credentials` tool called
+    // `validateAndRun` directly and skipped the guard entirely. The dispatch now
+    // lives inside `validateAndRun`, so the invariant holds for every caller by
+    // construction; the call here was removed rather than kept as a redundant
+    // no-op because the guard resolves DNS (a second dispatch is a second
+    // round-trip) and because two copies leave a reader guessing which one is
+    // load-bearing.
+    //
+    // `async` is required so a synchronous throw becomes a rejected promise
+    // (Nest's exception filter handles both forms, but the controller-spec
+    // direct-call needs the Promise shape for `.rejects` assertions).
     return this.registry.validateAndRun(vendor, body.fields);
   }
 }

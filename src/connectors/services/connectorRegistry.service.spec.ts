@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { BadRequestException } from '@nestjs/common';
 import { jest as jestEsm } from '@jest/globals';
 import type { ConnectorRegistryService as ConnectorRegistryServiceType } from './connectorRegistry.service.js';
 import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
@@ -53,6 +54,22 @@ const googleTestCredentials = jest.fn();
 const elasticsearchTestCredentials = jest.fn();
 const woocommerceTestCredentials = jest.fn();
 const databricksTestCredentials = jest.fn();
+// CONNREG-1-2: the remaining SSRF-gated vendors. Every vendor in
+// SSRF_GATED_VENDORS is mocked so the gate table can be exercised end-to-end
+// (both directions) without any probe reaching a real network.
+const oktaTestCredentials = jest.fn();
+const zuoraTestCredentials = jest.fn();
+const gitlabTestCredentials = jest.fn();
+const canvasTestCredentials = jest.fn();
+const magentoTestCredentials = jest.fn();
+const connectwiseTestCredentials = jest.fn();
+const qdrantTestCredentials = jest.fn();
+const weaviateTestCredentials = jest.fn();
+const splunkTestCredentials = jest.fn();
+const shopwareTestCredentials = jest.fn();
+const sugarcrmTestCredentials = jest.fn();
+const redisStreamsTestCredentials = jest.fn();
+const rabbitmqTestCredentials = jest.fn();
 
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials', () => {
   const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/credentials')>('@kineticflux/runner/credentials');
@@ -68,6 +85,17 @@ jestEsm.unstable_mockModule('@kineticflux/runner/credentials', () => {
     elasticsearchTestCredentials,
     woocommerceTestCredentials,
     databricksTestCredentials,
+    oktaTestCredentials,
+    zuoraTestCredentials,
+    gitlabTestCredentials,
+    canvasTestCredentials,
+    magentoTestCredentials,
+    connectwiseTestCredentials,
+    qdrantTestCredentials,
+    weaviateTestCredentials,
+    splunkTestCredentials,
+    shopwareTestCredentials,
+    sugarcrmTestCredentials,
   };
 });
 
@@ -78,21 +106,40 @@ jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/hubspot', ()
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/azure-blob', () => ({ azureBlobTestCredentials }));
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/salesforce', () => ({ salesforceTestCredentials }));
 jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/slack', () => ({ slackTestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/redis-streams', () => ({ redisStreamsTestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/rabbitmq', () => ({ rabbitmqTestCredentials }));
+
+// CONNREG-1-3: the adapter-level gates are now gated on isDeployedEnv() like
+// every sibling check in CredentialSsrfGuardService (CONNSAVE-SSRF D3). This
+// suite runs under NODE_ENV=test, where the REAL predicate returns false and
+// every enforcement test would go vacuous — so it is mocked to `true`
+// (deployed) by default and each test states its own environment explicitly.
+const isDeployedEnvMock = jestEsm.fn<() => boolean>().mockReturnValue(true);
+jestEsm.unstable_mockModule('../../shared/config/isDeployedEnv.js', () => ({
+  isDeployedEnv: isDeployedEnvMock,
+}));
 
 // generic_http has no test adapter (testable: false) — no mock needed.
 
 // SUT must be imported AFTER all jestEsm.unstable_mockModule calls.
-const { ConnectorRegistryService } = await import('./connectorRegistry.service.js');
+const { ConnectorRegistryService, SSRF_GATED_VENDORS, ssrfGateOf } = await import('./connectorRegistry.service.js');
+const { CredentialSsrfGuardService } = await import('./credentialSsrfGuard.service.js');
 
 describe('ConnectorRegistryService', () => {
   let svc: ConnectorRegistryServiceType;
+  let guard: InstanceType<typeof CredentialSsrfGuardService>;
 
   beforeEach(async () => {
     jest.clearAllMocks();
     // Reset assertPublicUrlAsync to the default "public host, resolves ok" state.
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const m = await Test.createTestingModule({ providers: [ConnectorRegistryService] }).compile();
+    isDeployedEnvMock.mockReturnValue(true);
+    // Real CredentialSsrfGuardService, not a stub: `validateAndRun` dispatches
+    // it (CONNREG-1-1) and the point of these tests is that the REAL guard runs
+    // on the chokepoint. Its DNS primitive is mocked above, so nothing resolves.
+    const m = await Test.createTestingModule({ providers: [ConnectorRegistryService, CredentialSsrfGuardService] }).compile();
     svc = m.get<ConnectorRegistryServiceType>(ConnectorRegistryService);
+    guard = m.get(CredentialSsrfGuardService);
   });
 
   // ─── completeness — alignment invariants enforced in CI ─────────────────────
@@ -495,82 +542,14 @@ describe('ConnectorRegistryService', () => {
       expect(result.reason).toMatch(/Unable to reach Ollama/);
     });
 
-    describe('ollama SSRF gate (DNS-resolving, every env — sec G6)', () => {
-      it('blocks a private host BEFORE calling the runner adapter (assertPublicUrlAsync rejects)', async () => {
-        assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
-        const result = await svc.validateAndRun('ollama', { baseUrl: 'http://localhost:11434' });
-        expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
-        expect(result.reason).toMatch(/not reachable from this host/);
-        expect(ollamaTestCredentials).not.toHaveBeenCalled();
-      });
-
-      it('allows a public host (assertPublicUrlAsync resolves) and delegates to runner adapter', async () => {
-        ollamaTestCredentials.mockResolvedValue({ ok: true });
-        const result = await svc.validateAndRun('ollama', { baseUrl: 'https://ollama.example.com' });
-        expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://ollama.example.com', 'baseUrl');
-        expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
-        expect(ollamaTestCredentials).toHaveBeenCalledTimes(1);
-      });
-    });
-
-    // ─── G7: SSRF gates for URL-bearing connectors ──────────────────────────────
-    describe('G7 SSRF gate — elasticsearch (baseUrl)', () => {
-      const VALID_ES = { baseUrl: 'https://es.example.com:9200', username: 'elastic', password: 'pw' };
-      it('blocks a private baseUrl before calling the runner adapter', async () => {
-        assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
-        const result = await svc.validateAndRun('elasticsearch', VALID_ES);
-        expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
-        expect(result.reason).toMatch(/not reachable from this host/);
-        expect(elasticsearchTestCredentials).not.toHaveBeenCalled();
-      });
-
-      it('allows a public baseUrl and delegates to runner adapter', async () => {
-        elasticsearchTestCredentials.mockResolvedValue({ ok: true });
-        const result = await svc.validateAndRun('elasticsearch', VALID_ES);
-        expect(assertPublicUrlAsync).toHaveBeenCalledWith(VALID_ES.baseUrl, 'baseUrl');
-        expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
-        expect(elasticsearchTestCredentials).toHaveBeenCalledTimes(1);
-      });
-    });
-
-    describe('G7 SSRF gate — woocommerce (storeUrl)', () => {
-      const VALID_WC = { storeUrl: 'https://myshop.example.com', consumerKey: 'ck_abc', consumerSecret: 'cs_xyz' };
-      it('blocks a private storeUrl before calling the runner adapter', async () => {
-        assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
-        const result = await svc.validateAndRun('woocommerce', VALID_WC);
-        expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
-        expect(result.reason).toMatch(/not reachable from this host/);
-        expect(woocommerceTestCredentials).not.toHaveBeenCalled();
-      });
-
-      it('allows a public storeUrl and delegates to runner adapter', async () => {
-        woocommerceTestCredentials.mockResolvedValue({ ok: true });
-        const result = await svc.validateAndRun('woocommerce', VALID_WC);
-        expect(assertPublicUrlAsync).toHaveBeenCalledWith(VALID_WC.storeUrl, 'storeUrl');
-        expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
-        expect(woocommerceTestCredentials).toHaveBeenCalledTimes(1);
-      });
-    });
-
-    describe('G7 SSRF gate — databricks (host)', () => {
-      const VALID_DB = { host: 'adb-1234.5.azuredatabricks.net', token: 'dapi_abc', httpPath: '/sql/1.0/warehouses/abc' };
-      it('blocks a private host before calling the runner adapter', async () => {
-        assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
-        const result = await svc.validateAndRun('databricks', VALID_DB);
-        expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
-        expect(result.reason).toMatch(/not reachable from this host/);
-        expect(databricksTestCredentials).not.toHaveBeenCalled();
-      });
-
-      it('allows a public host and delegates to runner adapter', async () => {
-        databricksTestCredentials.mockResolvedValue({ ok: true });
-        const result = await svc.validateAndRun('databricks', VALID_DB);
-        // assertPublicUrlAsync is called with https://<host> for bare-hostname fields
-        expect(assertPublicUrlAsync).toHaveBeenCalledWith(`https://${VALID_DB.host}`, 'host');
-        expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
-        expect(databricksTestCredentials).toHaveBeenCalledTimes(1);
-      });
-    });
+    // CONNREG-1-1: the four vendor-level gate describes that used to live here
+    // (ollama / elasticsearch / woocommerce / databricks) asserted a FAILED
+    // RESULT from the adapter wrapper. `validateAndRun` now dispatches
+    // CredentialSsrfGuardService FIRST, so a blocked target is a thrown 400 at
+    // the chokepoint and never reaches the wrapper. Both layers are covered
+    // below: the chokepoint in 'validateAndRun — SSRF chokepoint', and the
+    // adapter-level gate — for all 18 gated vendors, not just these four — in
+    // 'SSRF gate table'.
 
     it('routes slack to slackTestCredentials and returns VERIFIED on ok', async () => {
       slackTestCredentials.mockResolvedValue({ ok: true });
@@ -732,6 +711,287 @@ describe('ConnectorRegistryService', () => {
         }),
       ).rejects.toThrow(/invalid credential shape/i);
       expect(adpTestCredentials).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── CONNREG-1-1 — validateAndRun is the SSRF chokepoint ───────────────────
+  //
+  // The finding: the method's doc claimed it fused the gates for "every caller
+  // (HTTP controller + assist tool)", but the SSRF dispatch stayed caller-side
+  // and ONLY credentialTest.controller.ts ran it. src/assist/tools/mutation/
+  // test-credentials.tool.ts called validateAndRun directly, so any vendor whose
+  // only svc-side gate is CredentialSsrfGuardService's switch was dialable
+  // ungated from svc's internet-facing process via Assist.
+
+  describe('validateAndRun — SSRF chokepoint (CONNREG-1-1)', () => {
+    const VALID_SALESFORCE_PRIVATE = { myDomainUrl: 'https://169.254.169.254/', consumerKey: 'k', consumerSecret: 's' };
+
+    it('dispatches the schema-driven SSRF guard on every call', async () => {
+      adpTestCredentials.mockResolvedValue({ ok: true });
+      const guardSpy = jest.spyOn(guard, 'enforceCredentialFieldsSsrfGuard');
+      await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      expect(guardSpy).toHaveBeenCalledWith('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+    });
+
+    // salesforce is the load-bearing case: it has NO adapter-level gate (no
+    // withSsrfGate wrapper), so the guard dispatch is the ONLY svc-side gate on
+    // its myDomainUrl. Pre-fix this returned VERIFIED through the Assist path.
+    it('rejects a blocked host for a vendor whose only svc-side gate is the guard, and never dials', async () => {
+      assertPublicUrlAsync.mockRejectedValue(new Error('myDomainUrl: host not allowed'));
+      salesforceTestCredentials.mockResolvedValue({ ok: true });
+      await expect(svc.validateAndRun('salesforce', VALID_SALESFORCE_PRIVATE)).rejects.toBeInstanceOf(BadRequestException);
+      expect(salesforceTestCredentials).not.toHaveBeenCalled();
+    });
+
+    it('the Assist test_credentials tool path is gated too (it calls validateAndRun directly)', async () => {
+      assertPublicUrlAsync.mockRejectedValue(new Error('myDomainUrl: host not allowed'));
+      salesforceTestCredentials.mockResolvedValue({ ok: true });
+      const { testCredentialsTool } = await import('../../assist/tools/mutation/test-credentials.tool.js');
+      const ctx = {
+        organizationId: 'org-1',
+        services: {
+          connectorRegistry: svc,
+          secretRefs: { resolveByVariableName: jest.fn() },
+        },
+      } as unknown as Parameters<typeof testCredentialsTool.handler>[1];
+
+      const result = await testCredentialsTool.handler({ vendor: 'salesforce', fields: VALID_SALESFORCE_PRIVATE }, ctx);
+
+      // The tool converts the guard's BadRequestException into its INVALID_FIELDS
+      // error result — the point is that the probe is never reached.
+      expect(result).toMatchObject({ error: true, code: 'INVALID_FIELDS' });
+      expect(salesforceTestCredentials).not.toHaveBeenCalled();
+    });
+
+    it('runs the shape gate BEFORE the guard, so a malformed payload issues no DNS query', async () => {
+      const guardSpy = jest.spyOn(guard, 'enforceCredentialFieldsSsrfGuard');
+      await expect(svc.validateAndRun('elasticsearch', { baseUrl: 'https://es.example.com', bogusKey: 'x' })).rejects.toThrow(/invalid credential shape/i);
+      expect(guardSpy).not.toHaveBeenCalled();
+      expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── CONNREG-1-2 — the adapter-level gate table ────────────────────────────
+
+  describe('SSRF gate table (CONNREG-1-2)', () => {
+    /**
+     * The runner probe each gated adapter delegates to once the gate passes.
+     * Every gated vendor MUST appear here or the pass-through loop below would
+     * dial a real network — which the first test asserts.
+     */
+    const INNER_PROBE_MOCK: Record<string, jest.Mock> = {
+      sftp: sftpTestCredentials,
+      ollama: ollamaTestCredentials,
+      'redis-streams': redisStreamsTestCredentials,
+      rabbitmq: rabbitmqTestCredentials,
+      databricks: databricksTestCredentials,
+      okta: oktaTestCredentials,
+      zuora: zuoraTestCredentials,
+      gitlab: gitlabTestCredentials,
+      woocommerce: woocommerceTestCredentials,
+      canvas: canvasTestCredentials,
+      magento: magentoTestCredentials,
+      connectwise: connectwiseTestCredentials,
+      elasticsearch: elasticsearchTestCredentials,
+      qdrant: qdrantTestCredentials,
+      weaviate: weaviateTestCredentials,
+      splunk: splunkTestCredentials,
+      shopware: shopwareTestCredentials,
+      sugarcrm: sugarcrmTestCredentials,
+    };
+
+    /** The registered (already gate-wrapped) adapter for a vendor. */
+    function adapterFor(vendor: string) {
+      const reg = [...svc.entries()].find(([v]) => v === vendor)?.[1];
+      if (!reg?.testAdapter) throw new Error(`no test adapter registered for ${vendor}`);
+      return reg.testAdapter;
+    }
+
+    /** A public-looking value of the right shape for the field's kind. */
+    function publicValue(kind: 'url' | 'host'): string {
+      return kind === 'url' ? 'https://tenant.example.com:9200' : 'tenant.example.com';
+    }
+
+    const GATED = [...SSRF_GATED_VENDORS.entries()];
+
+    it('every gated vendor has a probe mock in this spec (no test may reach a real network)', () => {
+      expect(Object.keys(INNER_PROBE_MOCK).sort()).toEqual([...SSRF_GATED_VENDORS.keys()].sort());
+    });
+
+    // Bidirectional structural alignment: the table and the registry cannot
+    // drift apart. A wrapper added without a table entry cannot even be
+    // constructed (withSsrfGate throws), and a table entry whose vendor lost its
+    // wrapper fails here.
+    it('every table entry maps to a gated registered adapter, and no gated adapter is missing from the table', () => {
+      for (const [vendor, spec] of GATED) {
+        expect(ssrfGateOf(adapterFor(vendor))).toEqual(spec);
+      }
+      const gatedInRegistry = [...svc.entries()].filter(([, reg]) => ssrfGateOf(reg.testAdapter) !== undefined).map(([v]) => v);
+      expect(gatedInRegistry.sort()).toEqual([...SSRF_GATED_VENDORS.keys()].sort());
+    });
+
+    // CI alignment spec: the gated field key must exist on the vendor's schema,
+    // and `optional` must agree with the schema's `required` flag. This is what
+    // turns a renamed schema field from a silently-skipped gate into a red build.
+    it('every declared gate field exists on the vendor schema with matching optionality', () => {
+      const drift: string[] = [];
+      for (const [vendor, spec] of GATED) {
+        const field = svc.getSchema(vendor).fields.find((f) => f.key === spec.field);
+        if (!field) {
+          drift.push(`${vendor}: SSRF_GATED_VENDORS declares field '${spec.field}', which the vendor schema does not declare`);
+          continue;
+        }
+        const schemaOptional = !field.required || field.requiredWhen !== undefined;
+        if (schemaOptional !== (spec.optional ?? false)) {
+          drift.push(`${vendor}.${spec.field}: schema says ${schemaOptional ? 'optional' : 'required'}, table says ${spec.optional ? 'optional' : 'required'}`);
+        }
+      }
+      expect(drift).toEqual([]);
+    });
+
+    it.each(GATED)('blocks %s at the adapter when the target fails the gate', async (vendor, spec) => {
+      assertPublicUrlAsync.mockRejectedValue(new Error(`${spec.field}: host not allowed`));
+      const result = await adapterFor(vendor)({ [spec.field]: publicValue(spec.kind) });
+      expect(result).toEqual({ ok: false, reason: `${spec.field} is not reachable from this host` });
+      expect(INNER_PROBE_MOCK[vendor]).not.toHaveBeenCalled();
+    });
+
+    it.each(GATED)('delegates %s to its probe once the target passes the gate', async (vendor, spec) => {
+      INNER_PROBE_MOCK[vendor].mockResolvedValue({ ok: true });
+      const raw = publicValue(spec.kind);
+      const fields = { [spec.field]: raw };
+      const result = await adapterFor(vendor)(fields);
+      expect(assertPublicUrlAsync).toHaveBeenCalledWith(spec.kind === 'host' ? `https://${raw}` : raw, spec.field);
+      expect(INNER_PROBE_MOCK[vendor]).toHaveBeenCalledWith(fields);
+      expect(result).toEqual({ ok: true });
+    });
+
+    // The drift scenario itself: the vendor schema renamed baseUrl -> url, so the
+    // payload carries the NEW key and the gate reads the OLD one. Pre-fix the
+    // gate was skipped and the probe dialled the private target ungated; now the
+    // adapter fails closed and never dials.
+    it('fails CLOSED when the declared field is absent (simulated schema key rename)', async () => {
+      const result = await adapterFor('elasticsearch')({ url: 'https://169.254.169.254:9200', username: 'elastic' });
+      expect(result).toEqual({ ok: false, reason: expect.stringContaining('baseUrl is missing from the submitted credentials') });
+      expect(elasticsearchTestCredentials).not.toHaveBeenCalled();
+      expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+    });
+
+    it('fails CLOSED when the declared field is present but not a string', async () => {
+      const result = await adapterFor('databricks')({ host: 12345 });
+      expect(result).toMatchObject({ ok: false });
+      expect(databricksTestCredentials).not.toHaveBeenCalled();
+    });
+
+    // gitlab is the one genuinely-optional gate field: absent means gitlab.com.
+    it('delegates ungated when a vendor-optional gate field is absent (gitlab baseUrl)', async () => {
+      gitlabTestCredentials.mockResolvedValue({ ok: true });
+      const result = await adapterFor('gitlab')({ token: 'glpat-x' });
+      expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+      expect(gitlabTestCredentials).toHaveBeenCalledWith({ token: 'glpat-x' });
+      expect(result).toEqual({ ok: true });
+    });
+  });
+
+  // ─── CONNREG-1-3 — dev/test carve-out, unified with the sibling guard ──────
+
+  describe('SSRF gate environment policy (CONNREG-1-3)', () => {
+    it('relaxes in a non-deployed env so a local Ollama can be "Test connection"-ed in dev', async () => {
+      isDeployedEnvMock.mockReturnValue(false);
+      // assertPublicUrlAsync REJECTS throughout — a delegated probe call can only
+      // mean the gate returned early, never that a DNS check passed.
+      assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: host not allowed'));
+      ollamaTestCredentials.mockResolvedValue({ ok: true });
+
+      const result = await svc.validateAndRun('ollama', { baseUrl: 'http://localhost:11434' });
+
+      expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+      expect(ollamaTestCredentials).toHaveBeenCalledTimes(1);
+      expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+    });
+
+    it('still enforces in a deployed env (localhost Ollama is rejected at the chokepoint)', async () => {
+      assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: host not allowed'));
+      await expect(svc.validateAndRun('ollama', { baseUrl: 'http://localhost:11434' })).rejects.toBeInstanceOf(BadRequestException);
+      expect(ollamaTestCredentials).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── CONNREG-1-4 — malformed URL vs blocked host ──────────────────────────
+
+  describe('SSRF gate failure reasons (CONNREG-1-4)', () => {
+    it('reports a typo’d URL as invalid rather than blaming the network', async () => {
+      // shared-dto’s PRE-DNS parse failure, verbatim — the message shape
+      // isMalformedUrlError matches (pinned by credentialSsrfGuard.realResolver.spec).
+      assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: not a valid URL'));
+      const result = await [...svc.entries()].find(([v]) => v === 'elasticsearch')![1].testAdapter!({ baseUrl: 'htp://typo' });
+      expect(result).toEqual({ ok: false, reason: 'baseUrl is not a valid URL' });
+    });
+
+    it('reports a blocked host as unreachable', async () => {
+      assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: host not allowed'));
+      const result = await [...svc.entries()].find(([v]) => v === 'elasticsearch')![1].testAdapter!({ baseUrl: 'https://10.0.0.1:9200' });
+      expect(result).toEqual({ ok: false, reason: 'baseUrl is not reachable from this host' });
+    });
+
+    // connectwise.siteUrl is a BARE hostname (runner builds https://${siteUrl}/...).
+    // Gating it as kind:'url' ran assertPublicUrlAsync on an unparseable string, so
+    // with the 1-4 split every legitimate connectwise test would now say "not a
+    // valid URL" — the mis-kind became visible instead of hiding behind one
+    // message. This test pins the corrected kind.
+    it('wraps a bare-host gate field before validating (connectwise siteUrl)', async () => {
+      connectwiseTestCredentials.mockResolvedValue({ ok: true });
+      const result = await [...svc.entries()].find(([v]) => v === 'connectwise')![1].testAdapter!({ siteUrl: 'api-na.myconnectwise.net' });
+      expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://api-na.myconnectwise.net', 'siteUrl');
+      expect(result).toEqual({ ok: true });
+    });
+  });
+
+  // ─── CONNREG-1-5 — adapter contract failures never become a 500 ───────────
+
+  describe('adapter failures (CONNREG-1-5)', () => {
+    const ADAPTER_FAILURE_RE = /problem with the connector itself/i;
+
+    it('maps a rejected lazyProbe dynamic import to FAILED (missing dist probe / stale runner pin)', async () => {
+      // The registered stripe adapter is a lazyProbe; make its module resolution
+      // fail the way a stale runner pin does.
+      stripeTestCredentials.mockImplementation(() => {
+        throw new Error("Cannot find module '@kineticflux/runner/credentials/probes/stripe'");
+      });
+      const result = await svc.validateAndRun('stripe', { apiKey: 'sk_test_x' });
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toMatch(ADAPTER_FAILURE_RE);
+    });
+
+    it('maps an adapter that rejects to FAILED rather than propagating a 500', async () => {
+      adpTestCredentials.mockRejectedValue(new Error('boom'));
+      const result = await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toMatch(ADAPTER_FAILURE_RE);
+    });
+
+    it('never leaks the adapter’s own error text into the reason (it reaches the model + the auth modal)', async () => {
+      adpTestCredentials.mockRejectedValue(new Error('invalid token sk-live-SUPERSECRET'));
+      const result = await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      expect(result.reason).not.toMatch(/SUPERSECRET/);
+    });
+
+    it('maps a contract-violating return value to FAILED', async () => {
+      adpTestCredentials.mockResolvedValue(undefined);
+      const result = await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toMatch(ADAPTER_FAILURE_RE);
+    });
+
+    it('maps ok:false with no reason to FAILED (half-formed TestResult)', async () => {
+      adpTestCredentials.mockResolvedValue({ ok: false });
+      const result = await svc.validateAndRun('adp', { clientId: 'cid', clientSecret: 'csec', certificatePem: 'x', privateKeyPem: 'y' });
+      expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+      expect(result.reason).toMatch(ADAPTER_FAILURE_RE);
+    });
+
+    it('still throws MethodNotAllowed for a non-testable vendor (not swallowed into FAILED)', async () => {
+      await expect(svc.validateAndRun('generic_http', { authType: 'NONE' })).rejects.toThrow(/no test adapter/i);
     });
   });
 });

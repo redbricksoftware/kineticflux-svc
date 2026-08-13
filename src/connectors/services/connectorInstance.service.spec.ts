@@ -413,9 +413,16 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     }),
   } as unknown as GoogleOauthService & { isConfigured: jest.Mock; exchangeUserSuppliedRefresh: jest.Mock };
 
-  // Real ConnectorRegistryService — it has no injected deps and the in-process
-  // registry is what we want under test (adp / s3 / sftp schemas + adapters).
-  const connectorRegistry = new ConnectorRegistryService();
+  // Real CredentialSsrfGuardService — it has no injected deps, so a real
+  // instance (rather than a mock) is used directly. Shared with the registry
+  // below: in DI both receive the same singleton, and `validateAndRun` now
+  // dispatches the guard itself (CONNREG-1-1), so a spy on this instance sees
+  // the registry's dispatch too.
+  const ssrfGuard = new CredentialSsrfGuardService();
+
+  // Real ConnectorRegistryService — the in-process registry is what we want
+  // under test (adp / s3 / sftp schemas + adapters).
+  const connectorRegistry = new ConnectorRegistryService(ssrfGuard);
 
   // DataSource mock — the rotation path in ConnectorInstanceService.update
   // wraps markInactive(old) + secretRefService.create(new) + instance save in
@@ -455,10 +462,6 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   const paylocityToken = {} as unknown as PaylocityTokenService;
   const cventToken = {} as unknown as CventTokenService;
   const coupaToken = {} as unknown as CoupaTokenService;
-
-  // Real CredentialSsrfGuardService — it has no injected deps, so a real
-  // instance (rather than a mock) is used directly.
-  const ssrfGuard = new CredentialSsrfGuardService();
 
   // Real CredentialValidationService — wired with the same real ssrfGuard +
   // connectorRegistry and the same token-service stubs so credential-shape
@@ -4507,7 +4510,7 @@ const SSRF_COMPENSATING_CONTROL_VENDORS = new Map<string, string>([
 
 describe('SSRF coverage invariant — every URL/host-field vendor must be dispatched or allow-listed', () => {
   it('has no unguarded URL/host vendors (fails if a new connector adds a URL/host field without a dispatcher case)', () => {
-    const registry = new ConnectorRegistryService();
+    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
 
     const unguarded: Array<{ vendor: string; field: string; fieldType: string }> = [];
 
@@ -4559,7 +4562,7 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
   const GOOGLE_BLOB_DISPATCHED_VENDORS = new Set(['bigquery', 'gcs', 'pubsub', 'vertex-ai']);
 
   it('every vendor with a service-account blob field is dispatched to the shape guard', () => {
-    const registry = new ConnectorRegistryService();
+    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
 
     const gaps: string[] = [];
 
@@ -4586,7 +4589,7 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
   // Negative control on the invariant's own premise: if these four ever stopped
   // registering a serviceAccountJson field, the loop above would pass vacuously.
   it('actually sees a serviceAccountJson field on each of the four Google vendors', () => {
-    const registry = new ConnectorRegistryService();
+    const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
     const seen = new Set<string>();
 
     for (const [vendor, registration] of registry.entries()) {

@@ -5,6 +5,7 @@ import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } fro
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import { ConnectorCatalogService } from './connectorCatalog.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
+import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 
 const CONNECTOR_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const CONNECTOR_ID_2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -54,10 +55,11 @@ function build(rows: Connector[] = [buildConnector()]) {
     createQueryBuilder: jest.fn().mockReturnValue(qb),
   } as unknown as ConnectorReadRepo & { findOne: jest.Mock; find: jest.Mock; createQueryBuilder: jest.Mock };
 
-  // Real registry (no constructor deps) so "registered vendor -> true,
-  // unregistered -> false" tests exercise the genuine registration set
-  // instead of a stub that could drift from it.
-  const registry = new ConnectorRegistryService();
+  // Real registry so "registered vendor -> true, unregistered -> false" tests
+  // exercise the genuine registration set instead of a stub that could drift
+  // from it. The injected SSRF guard is only reached from validateAndRun, which
+  // the catalog service never calls.
+  const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
   const svc = new ConnectorCatalogService(readRepo as unknown as Repository<Connector>, registry);
   return { svc, readRepo, qb, registry };
 }

@@ -933,6 +933,14 @@ export class ConnectorInstanceService {
     // opens a socket / HTTP request to the merged creds' host/URL — so a caller could
     // probe internal hosts via a crafted credsJsonPatch. Apply the same DNS-resolving
     // host/URL guard the create path runs, BEFORE dispatching to the adapter.
+    //
+    // CONNREG-1-1: `validateAndRun` now dispatches this same guard itself, so
+    // this call is idempotent with that one — it is kept deliberately, not by
+    // oversight. It runs BEFORE the shape gate, which is what makes a merged
+    // payload that is both SSRF-blocked and shape-incomplete report the blocked
+    // host (the precedence the testInstance specs pin) rather than a field
+    // error. The registry's dispatch is the backstop for callers that do not
+    // pre-guard; this one owns the precedence on the merged-payload path.
     await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendor, mergedCredsJson);
 
     // validateAndRun shape-validates then dispatches to the runner adapter.

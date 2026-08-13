@@ -284,10 +284,12 @@ function build(
   const vaultWriteFn = jest.fn().mockResolvedValue(undefined);
   const vault = { read: vaultReadFn, write: vaultWriteFn } as unknown as VaultClient;
 
-  // Real ConnectorRegistryService — it has no injected deps, the in-process
-  // schema map is build-time-stable, and Fix 1 requires it for the
-  // schema-driven location resolution inside `requireFieldFromMerged`.
-  const registry = new ConnectorRegistryService();
+  // Real ConnectorRegistryService — the in-process schema map is
+  // build-time-stable and Fix 1 requires it for the schema-driven location
+  // resolution inside `requireFieldFromMerged`. Its one dep is the SSRF guard
+  // (CONNREG-1-1: validateAndRun dispatches it); these tests never call
+  // validateAndRun, so a real guard instance is inert here.
+  const registry = new ConnectorRegistryService(new CredentialSsrfGuardService());
 
   // The token-minting services (Marketo, PayPal, SFMC, Paylocity, Cvent, Coupa, Domo)
   // and flowRunRead are only exercised by their respective authType dispatch

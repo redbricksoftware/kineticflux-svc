@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { CredentialTestResponseDTO, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import {
@@ -351,6 +351,8 @@ import {
   zuoraTestCredentials,
 } from '@kineticflux/runner/credentials';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
+import { CredentialSsrfGuardService, isMalformedUrlError } from './credentialSsrfGuard.service.js';
 import { matchesRequiredWhen } from '../utils/credsRemoval.util.js';
 
 /**
@@ -373,7 +375,27 @@ type TestAdapterResult = { ok: true } | { ok: false; reason: string };
  * The registry's uniform test-adapter contract: takes the validated form fields
  * (heterogeneous, hence `Record<string, unknown>`) and returns a `TestResult`.
  */
-type TestAdapter = (fields: Record<string, unknown>) => Promise<TestAdapterResult>;
+export type TestAdapter = (fields: Record<string, unknown>) => Promise<TestAdapterResult>;
+
+/**
+ * Runtime shape check for an adapter's return value. Adapters are third-party-ish
+ * code (runner probes reached through a dynamic import), so `run()` verifies the
+ * contract instead of trusting the type — a probe that resolves `undefined` or a
+ * `{ ok: false }` with no reason would otherwise produce a malformed
+ * CredentialTestResponseDTO (CONNREG-1-5).
+ */
+function isTestAdapterResult(value: unknown): value is TestAdapterResult {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as { ok?: unknown; reason?: unknown };
+  if (candidate.ok === true) return true;
+  return candidate.ok === false && typeof candidate.reason === 'string';
+}
+
+/**
+ * The reason surfaced when the ADAPTER (not the vendor) is what failed. Kept
+ * detail-free on purpose — see `run()`.
+ */
+const ADAPTER_FAILURE_REASON = 'The connector test could not be completed. This is a problem with the connector itself, not with the credentials — please retry, and report it if it persists.';
 
 /**
  * Adapt a vendor-specific test function — whose parameter is a NARROW per-vendor
@@ -390,8 +412,8 @@ type TestAdapter = (fields: Record<string, unknown>) => Promise<TestAdapterResul
  * at runtime because `validateFieldsShape` always runs and validates the payload
  * against the vendor schema BEFORE any adapter is invoked (see `validateAndRun`).
  *
- * Adapters that already accept `Record<string, unknown>` (e.g. github, mcp, the
- * SSRF-gate wrappers) are assigned directly without `adapt()`.
+ * Adapters that already accept `Record<string, unknown>` are assigned directly
+ * without `adapt()`; SSRF-gated vendors wrap theirs in `withSsrfGate(...)`.
  */
 function adapt<F extends object>(fn: (fields: F) => Promise<TestAdapterResult>): TestAdapter {
   return (fields: Record<string, unknown>) => fn(fields as F);
@@ -408,10 +430,10 @@ function adapt<F extends object>(fn: (fields: F) => Promise<TestAdapterResult>):
  * boot path, in the internet-facing tier, next to the JWT secrets and the DB
  * writer. Node's module cache makes repeat tests free.
  *
- * The returned adapter is a drop-in for `adapt(...)`, INCLUDING inside the
- * `<vendor>TestWithSsrfGate` wrappers: those await their `assertUrlField` /
- * `assertHostField` gate and only then call this, so the gate still runs before
- * the SDK is even loaded.
+ * The returned adapter is a drop-in for `adapt(...)`, INCLUDING as the inner
+ * adapter of `withSsrfGate(...)`: the gate awaits its `assertUrlField` /
+ * `assertHostField` check and only then calls this, so a blocked host never
+ * loads the SDK at all.
  */
 function lazyProbe<M, F extends object>(
   load: () => Promise<M>,
@@ -443,10 +465,23 @@ export interface ConnectorRegistration {
  */
 @Injectable()
 export class ConnectorRegistryService {
+  private readonly logger = new Logger(ConnectorRegistryService.name);
+
+  /**
+   * `CredentialSsrfGuardService` is injected — not optional — because
+   * `validateAndRun` is the credential-test CHOKEPOINT and the guard is one of
+   * the three gates it owns (CONNREG-1-1). A caller that could construct this
+   * service without the guard could construct an ungated chokepoint, which is
+   * the exact hazard the fold was made to remove. Both services are providers of
+   * `ConnectorsModule`, and the guard imports nothing from this file, so there is
+   * no module cycle.
+   */
+  constructor(private readonly ssrfGuard: CredentialSsrfGuardService) {}
+
   private readonly registry: ReadonlyMap<string, ConnectorRegistration> = new Map([
     ['adp', { schema: adpCredentialSchema, testAdapter: adapt(adpTestCredentials) }],
     ['s3', { schema: s3CredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/s3'), (m) => m.s3TestCredentials) }],
-    ['sftp', { schema: sftpCredentialSchema, testAdapter: sftpTestWithSsrfGate }],
+    ['sftp', { schema: sftpCredentialSchema, testAdapter: withSsrfGate('sftp', lazyProbe(() => import('@kineticflux/runner/credentials/probes/sftp'), (m) => m.sftpTestCredentials)) }],
     ['stripe', { schema: stripeCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/stripe'), (m) => m.stripeTestCredentials) }],
     ['hubspot', { schema: hubspotCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/hubspot'), (m) => m.hubspotTestCredentials) }],
     ['pipedrive', { schema: pipedriveCredentialSchema, testAdapter: adapt(pipedriveTestCredentials) }],
@@ -455,7 +490,7 @@ export class ConnectorRegistryService {
     ['salesforce', { schema: salesforceCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/salesforce'), (m) => m.salesforceTestCredentials) }],
     ['anthropic', { schema: anthropicCredentialSchema, testAdapter: adapt(anthropicTestCredentials) }],
     ['openai', { schema: openaiCredentialSchema, testAdapter: adapt(openaiTestCredentials) }],
-    ['ollama', { schema: ollamaCredentialSchema, testAdapter: ollamaTestWithSsrfGate }],
+    ['ollama', { schema: ollamaCredentialSchema, testAdapter: withSsrfGate('ollama', adapt(ollamaTestCredentials)) }],
     ['cohere', { schema: cohereCredentialSchema, testAdapter: adapt(cohereTestCredentials) }],
     ['deepgram', { schema: deepgramCredentialSchema, testAdapter: adapt(deepgramTestCredentials) }],
     ['elevenlabs', { schema: elevenlabsCredentialSchema, testAdapter: adapt(elevenlabsTestCredentials) }],
@@ -476,7 +511,7 @@ export class ConnectorRegistryService {
     ['github', { schema: githubCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/github'), (m) => m.githubTestCredentials) }],
     ['m365', { schema: m365CredentialSchema, testAdapter: adapt(m365TestCredentials) }],
     ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/snowflake'), (m) => m.snowflakeTestCredentials) }],
-    ['databricks', { schema: databricksCredentialSchema, testAdapter: databricksTestWithSsrfGate }],
+    ['databricks', { schema: databricksCredentialSchema, testAdapter: withSsrfGate('databricks', adapt(databricksTestCredentials)) }],
     ['sqs', { schema: sqsCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/sqs'), (m) => m.sqsTestCredentials) }],
     ['kafka', { schema: kafkaCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/kafka'), (m) => m.kafkaTestCredentials) }],
     ['pubsub', { schema: pubsubCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/pubsub'), (m) => m.pubsubTestCredentials) }],
@@ -487,8 +522,8 @@ export class ConnectorRegistryService {
     ['shopify', { schema: shopifyCredentialSchema, testAdapter: adapt(shopifyTestCredentials) }],
     ['jira', { schema: jiraCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/jira'), (m) => m.jiraTestCredentials) }],
     ['linear', { schema: linearCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/linear'), (m) => m.linearTestCredentials) }],
-    ['redis-streams', { schema: redisStreamsCredentialSchema, testAdapter: redisStreamsTestWithSsrfGate }],
-    ['rabbitmq', { schema: rabbitmqCredentialSchema, testAdapter: rabbitmqTestWithSsrfGate }],
+    ['redis-streams', { schema: redisStreamsCredentialSchema, testAdapter: withSsrfGate('redis-streams', lazyProbe(() => import('@kineticflux/runner/credentials/probes/redis-streams'), (m) => m.redisStreamsTestCredentials)) }],
+    ['rabbitmq', { schema: rabbitmqCredentialSchema, testAdapter: withSsrfGate('rabbitmq', lazyProbe(() => import('@kineticflux/runner/credentials/probes/rabbitmq'), (m) => m.rabbitmqTestCredentials)) }],
     ['mistral', { schema: mistralCredentialSchema, testAdapter: adapt(mistralTestCredentials) }],
     ['perplexity', { schema: perplexityCredentialSchema, testAdapter: adapt(perplexityTestCredentials) }],
     ['groq', { schema: groqCredentialSchema, testAdapter: adapt(groqTestCredentials) }],
@@ -498,8 +533,8 @@ export class ConnectorRegistryService {
     ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-bedrock'), (m) => m.awsBedrockTestCredentials) }],
     ['vertex-ai', { schema: vertexAiCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/vertex-ai'), (m) => m.vertexAiTestCredentials) }],
     ['pinecone', { schema: pineconeCredentialSchema, testAdapter: adapt(pineconeTestCredentials) }],
-    ['qdrant', { schema: qdrantCredentialSchema, testAdapter: qdrantTestWithSsrfGate }],
-    ['weaviate', { schema: weaviateCredentialSchema, testAdapter: weaviateTestWithSsrfGate }],
+    ['qdrant', { schema: qdrantCredentialSchema, testAdapter: withSsrfGate('qdrant', adapt(qdrantTestCredentials)) }],
+    ['weaviate', { schema: weaviateCredentialSchema, testAdapter: withSsrfGate('weaviate', adapt(weaviateTestCredentials)) }],
     ['mailchimp', { schema: mailchimpCredentialSchema, testAdapter: adapt(mailchimpTestCredentials) }],
     ['klaviyo', { schema: klaviyoCredentialSchema, testAdapter: adapt(klaviyoTestCredentials) }],
     ['mailgun', { schema: mailgunCredentialSchema, testAdapter: adapt(mailgunTestCredentials) }],
@@ -507,7 +542,7 @@ export class ConnectorRegistryService {
     ['bamboohr', { schema: bamboohrCredentialSchema, testAdapter: adapt(bamboohrTestCredentials) }],
     ['activecampaign', { schema: activecampaignCredentialSchema, testAdapter: adapt(activecampaignTestCredentials) }],
     ['datadog', { schema: datadogCredentialSchema, testAdapter: adapt(datadogTestCredentials) }],
-    ['okta', { schema: oktaCredentialSchema, testAdapter: oktaTestWithSsrfGate }],
+    ['okta', { schema: oktaCredentialSchema, testAdapter: withSsrfGate('okta', adapt(oktaTestCredentials)) }],
     ['mongodb', { schema: mongodbCredentialSchema, testAdapter: adapt(mongodbTestCredentials) }],
     ['dropbox', { schema: dropboxCredentialSchema, testAdapter: adapt(dropboxTestCredentials) }],
     ['asana', { schema: asanaCredentialSchema, testAdapter: adapt(asanaTestCredentials) }],
@@ -521,7 +556,7 @@ export class ConnectorRegistryService {
     ['smartsheet', { schema: smartsheetCredentialSchema, testAdapter: adapt(smartsheetTestCredentials) }],
     ['iterable', { schema: iterableCredentialSchema, testAdapter: adapt(iterableTestCredentials) }],
     ['salesloft', { schema: salesloftCredentialSchema, testAdapter: adapt(salesloftTestCredentials) }],
-    ['zuora', { schema: zuoraCredentialSchema, testAdapter: zuoraTestWithSsrfGate }],
+    ['zuora', { schema: zuoraCredentialSchema, testAdapter: withSsrfGate('zuora', adapt(zuoraTestCredentials)) }],
     ['zoho-desk', { schema: zohoDeskCredentialSchema, testAdapter: adapt(zohoDeskTestCredentials) }],
     ['chargebee', { schema: chargebeeCredentialSchema, testAdapter: adapt(chargebeeTestCredentials) }],
     ['facebook', { schema: facebookCredentialSchema, testAdapter: adapt(facebookTestCredentials) }],
@@ -543,9 +578,9 @@ export class ConnectorRegistryService {
     ['newrelic', { schema: newrelicCredentialSchema, testAdapter: adapt(newrelicTestCredentials) }],
     ['greenhouse', { schema: greenhouseCredentialSchema, testAdapter: adapt(greenhouseTestCredentials) }],
     ['bitbucket', { schema: bitbucketCredentialSchema, testAdapter: adapt(bitbucketTestCredentials) }],
-    ['gitlab', { schema: gitlabCredentialSchema, testAdapter: gitlabTestWithSsrfGate }],
+    ['gitlab', { schema: gitlabCredentialSchema, testAdapter: withSsrfGate('gitlab', adapt(gitlabTestCredentials)) }],
     ['zoho-crm', { schema: zohoCrmCredentialSchema, testAdapter: adapt(zohoCrmTestCredentials) }],
-    ['woocommerce', { schema: woocommerceCredentialSchema, testAdapter: woocommerceTestWithSsrfGate }],
+    ['woocommerce', { schema: woocommerceCredentialSchema, testAdapter: withSsrfGate('woocommerce', adapt(woocommerceTestCredentials)) }],
     ['outreach', { schema: outreachCredentialSchema, testAdapter: adapt(outreachTestCredentials) }],
     ['pandadoc', { schema: pandadocCredentialSchema, testAdapter: adapt(pandadocTestCredentials) }],
     ['recurly', { schema: recurlyCredentialSchema, testAdapter: adapt(recurlyTestCredentials) }],
@@ -579,15 +614,15 @@ export class ConnectorRegistryService {
     ['shipstation', { schema: shipstationCredentialSchema, testAdapter: adapt(shipstationTestCredentials) }],
     ['maxio', { schema: maxioCredentialSchema, testAdapter: adapt(maxioTestCredentials) }],
     ['docparser', { schema: docparserCredentialSchema, testAdapter: adapt(docparserTestCredentials) }],
-    ['canvas', { schema: canvasCredentialSchema, testAdapter: canvasTestWithSsrfGate }],
-    ['magento', { schema: magentoCredentialSchema, testAdapter: magentoTestWithSsrfGate }],
+    ['canvas', { schema: canvasCredentialSchema, testAdapter: withSsrfGate('canvas', adapt(canvasTestCredentials)) }],
+    ['magento', { schema: magentoCredentialSchema, testAdapter: withSsrfGate('magento', adapt(magentoTestCredentials)) }],
     ['ironclad', { schema: ironcladCredentialSchema, testAdapter: adapt(ironcladTestCredentials) }],
     ['treasuredata', { schema: treasuredataCredentialSchema, testAdapter: adapt(treasuredataTestCredentials) }],
     ['zoho-books', { schema: zohoBooksCredentialSchema, testAdapter: adapt(zohoBooksTestCredentials) }],
-    ['connectwise', { schema: connectwiseCredentialSchema, testAdapter: connectwiseTestWithSsrfGate }],
-    ['elasticsearch', { schema: elasticsearchCredentialSchema, testAdapter: elasticsearchTestWithSsrfGate }],
-    ['splunk', { schema: splunkCredentialSchema, testAdapter: splunkTestWithSsrfGate }],
-    ['shopware', { schema: shopwareCredentialSchema, testAdapter: shopwareTestWithSsrfGate }],
+    ['connectwise', { schema: connectwiseCredentialSchema, testAdapter: withSsrfGate('connectwise', adapt(connectwiseTestCredentials)) }],
+    ['elasticsearch', { schema: elasticsearchCredentialSchema, testAdapter: withSsrfGate('elasticsearch', adapt(elasticsearchTestCredentials)) }],
+    ['splunk', { schema: splunkCredentialSchema, testAdapter: withSsrfGate('splunk', adapt(splunkTestCredentials)) }],
+    ['shopware', { schema: shopwareCredentialSchema, testAdapter: withSsrfGate('shopware', adapt(shopwareTestCredentials)) }],
     ['monday', { schema: mondayCredentialSchema, testAdapter: adapt(mondayTestCredentials) }],
     ['youtube', { schema: youtubeCredentialSchema, testAdapter: adapt(youtubeTestCredentials) }],
     ['webflow', { schema: webflowCredentialSchema, testAdapter: adapt(webflowTestCredentials) }],
@@ -627,7 +662,7 @@ export class ConnectorRegistryService {
     ['coupa', { schema: coupaCredentialSchema, testAdapter: adapt(coupaTestCredentials) }],
     ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/azure-cosmos-db'), (m) => m.azureCosmosTestCredentials) }],
     ['domo', { schema: domoCredentialSchema, testAdapter: adapt(domoTestCredentials) }],
-    ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate }],
+    ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: withSsrfGate('sugarcrm', adapt(sugarcrmTestCredentials)) }],
     ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: adapt(zoominfoTestCredentials) }],
     ['anaplan', { schema: anaplanCredentialSchema, testAdapter: adapt(anaplanTestCredentials) }],
     ['ldap', { schema: ldapCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/ldap'), (m) => m.ldapTestCredentials) }],
@@ -675,20 +710,48 @@ export class ConnectorRegistryService {
   }
 
   /**
-   * Public credential-test entrypoint — runs the shape gate, then dispatches
-   * to the runner adapter. Combining the two halves into one call eliminates
-   * the previous validate-then-run dance at every caller (HTTP controller +
-   * assist tool) and guarantees the order is never inverted.
+   * Public credential-test entrypoint — runs the shape gate, then the
+   * schema-driven SSRF guard, then dispatches to the runner adapter. Combining
+   * the gates into one call eliminates the validate-then-guard-then-run dance at
+   * every caller (HTTP controller + assist tool) and guarantees the order is
+   * never inverted.
+   *
+   * CONNREG-1-1: the SSRF dispatch used to be the CALLER's job, and only
+   * `credentialTest.controller.ts` did it — `src/assist/tools/mutation/
+   * test-credentials.tool.ts` called straight through, so any vendor whose only
+   * svc-side gate is `CredentialSsrfGuardService`'s switch (i.e. every vendor
+   * without a `withSsrfGate` adapter below) was dialable ungated from svc's
+   * internet-facing process via Assist. Folding the dispatch in here makes the
+   * "one chokepoint" claim structurally true instead of a convention: there is
+   * no way to reach an adapter without passing the guard. The controller's own
+   * call was REMOVED rather than left as a redundant no-op — the guard resolves
+   * DNS, so a second identical dispatch is a second DNS round-trip per test and
+   * leaves a reader unable to tell which layer is load-bearing.
+   *
+   * `ConnectorInstanceService.testInstance` keeps its own explicit dispatch on
+   * purpose: it guards the vault-MERGED credsJson before the shape gate runs, so
+   * a merged payload that is both SSRF-blocked and shape-invalid still reports
+   * the blocked host (the precedence its specs pin). This call is idempotent
+   * with that one.
+   *
+   * Order — shape gate FIRST: it is local and allocation-cheap, whereas the
+   * guard issues DNS queries, so a malformed payload is rejected without any
+   * network I/O. It also means the guard only ever reads keys that are declared
+   * in the vendor's schema and carry the schema's primitive kind. Both gates
+   * precede every adapter dispatch, which is the property that matters.
    *
    * Throws:
    *   - `NotFoundException` for an unregistered vendor (distinguished from
    *     "vendor known but request invalid"),
-   *   - `BadRequestException` when the shape gate rejects the payload,
+   *   - `BadRequestException` when the shape gate rejects the payload OR the
+   *     SSRF guard rejects a URL/host field (deployed envs only — see
+   *     `isDeployedEnv`),
    *   - `MethodNotAllowedException` when the vendor has `testable === false`
    *     OR no test adapter registered.
    */
   async validateAndRun(vendor: string, fields: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
     this.validateFieldsShape(vendor, fields);
+    await this.ssrfGuard.enforceCredentialFieldsSsrfGuard(vendor, fields);
     return this.run(vendor, fields);
   }
 
@@ -703,12 +766,39 @@ export class ConnectorRegistryService {
    *
    * Private — external callers must go through `validateAndRun()` so the
    * shape gate is never skipped accidentally.
+   *
+   * CONNREG-1-5: adapters DOCUMENT a never-throw contract, but nothing enforced
+   * it. Two real failure modes broke through as an unhandled 500 from the HTTP
+   * controller (which has no catch) and a generic `tool_error` in Assist:
+   *   - a rejected `lazyProbe` dynamic import — a missing `dist` probe file or a
+   *     stale runner pin, which this project has actually hit; and
+   *   - a probe that throws or returns something that is not a `TestResult`.
+   * Both are now mapped to a FAILED response with a generic reason, so the
+   * endpoint's error surface stays intentional. The reason deliberately carries
+   * no detail: it is rendered in the canvas auth modal and forwarded to the
+   * Assist model, and an adapter's raw failure text is exactly the string most
+   * likely to echo a submitted credential. The detail goes to the log, as an
+   * Error object so KFLogger caps the stack and scrubs Axios diagnostics (same
+   * rationale as `exception.filter.ts`).
    */
   private async run(vendor: string, fields: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
     const adapter = this.getTestAdapter(vendor);
     const start = Date.now();
-    const result = await adapter(fields);
+    let result: unknown;
+    try {
+      result = await adapter(fields);
+    } catch (err) {
+      // `vendor` is a REGISTERED slug by this point (getTestAdapter throws for
+      // anything else), so interpolating it cannot forge a log line the way a
+      // raw path param could.
+      this.logger.error(`credential-test adapter threw for vendor "${vendor}"`, err instanceof Error ? err : new Error(`non-Error thrown: ${typeof err}`));
+      return { status: CredentialTestStatusENUM.FAILED, durationMs: Date.now() - start, reason: ADAPTER_FAILURE_REASON };
+    }
     const durationMs = Date.now() - start;
+    if (!isTestAdapterResult(result)) {
+      this.logger.error(`credential-test adapter for vendor "${vendor}" returned a value that is not a TestResult`);
+      return { status: CredentialTestStatusENUM.FAILED, durationMs, reason: ADAPTER_FAILURE_REASON };
+    }
     if (result.ok) {
       return { status: CredentialTestStatusENUM.VERIFIED, durationMs };
     }
@@ -818,29 +908,127 @@ export class ConnectorRegistryService {
   }
 }
 
+// ─── SSRF gates for self-hosted / URL-bearing connectors (G6/G7) ─────────────
+//
+// A second, adapter-level SSRF gate for the vendors whose credentials carry a
+// user-supplied URL or hostname. It is deliberately REDUNDANT with
+// `CredentialSsrfGuardService`'s schema-driven dispatch, which `validateAndRun`
+// now always runs (CONNREG-1-1) and which covers a superset of these vendors:
+// two independently-maintained lists mean removing a case from the guard's
+// switch does not silently un-gate a vendor here, and vice versa. What makes
+// the redundancy worth its cost is that this half is machine-checked — see the
+// alignment invariants in `connectorRegistry.service.spec.ts`.
+//
+// CONNREG-1-2: this used to be 18 near-identical hand-written
+// `<vendor>TestWithSsrfGate` functions, each guarding with
+// `if (typeof field === 'string' && field)` — so a schema that renamed its URL
+// field (baseUrl -> url) made the wrapper read `undefined`, SKIP the gate, and
+// dial the new field ungated, with no failing signal anywhere. The gate is now
+// a table (the field key and its kind are DATA) consumed by one factory, and it
+// fails CLOSED: a declared-required field that is absent or non-string is a
+// test failure, not a skipped gate. The table is pinned to the vendor schemas
+// by a CI alignment spec, so the drift fails at build time too.
+
 /**
- * Shared helper: wrap `assertPublicUrlAsync` for URL-bearing fields in test
- * adapters. Returns `null` when the URL passes the SSRF gate, or
- * `{ ok: false, reason }` when it does not — so the adapter result shape stays
- * consistent with the rest of the registry.
+ * How the gated field's value must be read.
+ *   - `url`  — the field holds a full URL (`https://es.example.com:9200`).
+ *   - `host` — the field holds a BARE hostname (`adb-1234.5.azuredatabricks.net`),
+ *              which is wrapped as `https://<host>` before validation. Getting
+ *              this wrong is not cosmetic: `assertPublicUrlAsync` cannot parse a
+ *              bare host, so a `host` field validated as a `url` fails EVERY
+ *              test with "not a valid URL" (which is how connectwise's `siteUrl`
+ *              was mis-gated until CONNREG-1-2 turned the kind into data).
+ */
+export type SsrfGateKind = 'url' | 'host';
+
+export interface SsrfGateSpec {
+  /** Credential-schema field key holding the egress target. */
+  readonly field: string;
+  readonly kind: SsrfGateKind;
+  /**
+   * True when the vendor's schema declares the field NOT required — an absent
+   * value is legitimate (gitlab defaults to gitlab.com) and delegates ungated
+   * because there is no target to guard. Asserted against the schema by the
+   * alignment spec, so it cannot be used to opt a required field out of the
+   * fail-closed branch.
+   */
+  readonly optional?: boolean;
+}
+
+/**
+ * The (vendor -> gated field) table. Every entry must name a field the vendor's
+ * credential schema actually declares, with `optional` matching that field's
+ * `required` flag — both directions are enforced by the alignment spec, which
+ * also asserts that no vendor is gated without an entry here (and no entry
+ * exists without a gated adapter).
  *
- * C3 doc/behaviour fix: this helper NEVER throws. The `try/catch` is
- * deliberately broad — it catches BOTH an SSRF-gate violation AND an
- * invalid-URL-format parse error from `assertPublicUrlAsync`, mapping either to
- * the same fail-closed `{ ok: false, reason }`. (The prior JSDoc claimed it
- * "throws on invalid URL format"; it does not, and callers rely on the
- * never-throw contract — e.g. `<vendor>TestWithSsrfGate` returns `block`
- * directly without a try/catch.)
+ * The field keys mirror `CredentialSsrfGuardService`'s switch cases; where the
+ * two ever disagree, that switch is the one the save/egress paths use.
+ */
+export const SSRF_GATED_VENDORS: ReadonlyMap<string, SsrfGateSpec> = new Map<string, SsrfGateSpec>([
+  ['sftp', { field: 'host', kind: 'host' }],
+  ['ollama', { field: 'baseUrl', kind: 'url' }],
+  ['redis-streams', { field: 'host', kind: 'host' }],
+  ['rabbitmq', { field: 'host', kind: 'host' }],
+  ['databricks', { field: 'host', kind: 'host' }],
+  ['okta', { field: 'domain', kind: 'host' }],
+  ['zuora', { field: 'baseUrl', kind: 'url' }],
+  // gitlab: baseUrl is optional — absent means gitlab.com, which needs no gate.
+  ['gitlab', { field: 'baseUrl', kind: 'url', optional: true }],
+  ['woocommerce', { field: 'storeUrl', kind: 'url' }],
+  ['canvas', { field: 'domain', kind: 'host' }],
+  ['magento', { field: 'domain', kind: 'host' }],
+  // connectwise: siteUrl is a BARE hostname despite the name — runner builds
+  // `https://${siteUrl}/v4_6_release/apis/3.0` and guards it with
+  // assertPublicHost (runner/src/connectors/connectwise/_shared.ts). The
+  // hand-written wrapper this table replaced ran it through the URL gate, so
+  // every legitimate connectwise "Test connection" was rejected as unreachable.
+  ['connectwise', { field: 'siteUrl', kind: 'host' }],
+  ['elasticsearch', { field: 'baseUrl', kind: 'url' }],
+  ['qdrant', { field: 'baseUrl', kind: 'url' }],
+  ['weaviate', { field: 'baseUrl', kind: 'url' }],
+  ['splunk', { field: 'baseUrl', kind: 'url' }],
+  ['shopware', { field: 'baseUrl', kind: 'url' }],
+  ['sugarcrm', { field: 'instanceUrl', kind: 'url' }],
+]);
+
+/**
+ * Gate spec of a registered adapter, or undefined when it carries no gate.
+ * Backed by a WeakMap rather than a property on the function so the tag cannot
+ * be spoofed by an adapter and does not widen `TestAdapter` for every caller.
+ * Read by the alignment spec to prove the table and the registry agree.
+ */
+const GATED_ADAPTERS = new WeakMap<TestAdapter, SsrfGateSpec>();
+
+export function ssrfGateOf(adapter: TestAdapter | undefined): SsrfGateSpec | undefined {
+  return adapter ? GATED_ADAPTERS.get(adapter) : undefined;
+}
+
+/**
+ * Shared helper: run `assertPublicUrlAsync` over a URL-bearing field. Returns
+ * `null` when the URL passes the SSRF gate, or `{ ok: false, reason }` when it
+ * does not — so the adapter result shape stays consistent with the rest of the
+ * registry.
  *
- * Uses DNS-resolving `assertPublicUrlAsync` from `@kineticflux/shared-dto/network`
- * — every environment, no NODE_ENV gate (replaces the legacy prod-only
- * `isBlockedSsrfHostname`). Fix ref: sec G6.
+ * NEVER throws. The `try/catch` is deliberately broad: it catches BOTH an
+ * SSRF-gate violation AND an invalid-URL parse error, and CONNREG-1-4 splits
+ * them into two messages instead of telling a user with a typo'd URL that their
+ * network is at fault. The split is safe for the same reason it is in
+ * `CredentialSsrfGuardService` (whose `isMalformedUrlError` this reuses rather
+ * than re-deriving): a parse failure is decided entirely by the string the
+ * caller supplied, so the answer carries nothing they did not already know,
+ * while every DNS-LEVEL outcome — blocked address, nonexistent host, resolver
+ * timeout — stays collapsed into one message so the gate cannot enumerate
+ * internal DNS.
  */
 async function assertUrlField(rawUrl: string, field: string): Promise<{ ok: false; reason: string } | null> {
   try {
     await assertPublicUrlAsync(rawUrl, field);
     return null;
-  } catch {
+  } catch (err) {
+    if (isMalformedUrlError(err, field)) {
+      return { ok: false, reason: `${field} is not a valid URL` };
+    }
     return { ok: false, reason: `${field} is not reachable from this host` };
   }
 }
@@ -855,182 +1043,45 @@ async function assertHostField(host: string, field: string): Promise<{ ok: false
 }
 
 /**
- * SSRF-gated wrapper around `ollamaTestCredentials`. Uses DNS-resolving
- * `assertPublicUrlAsync` (every env, no NODE_ENV gate). Replaces the legacy
- * prod-only `isBlockedSsrfHostname` gate (sec G6).
+ * Wrap a vendor's test adapter in its declared SSRF gate.
+ *
+ * CONNREG-1-3 — environment policy. The gate enforces in DEPLOYED envs only,
+ * via the same `isDeployedEnv()` predicate `CredentialSsrfGuardService` uses on
+ * every host check (CONNSAVE-SSRF D3, and the ASSIST-OLLAMA-LOCAL carve-out for
+ * the assist-config probe). These wrappers used to run in every environment
+ * ("every environment, no NODE_ENV gate", sec G6), which meant the two layers
+ * guarding the same request encoded OPPOSITE policies: a localhost Ollama /
+ * Elasticsearch / RabbitMQ SAVED fine in local dev and then failed "Test
+ * connection" with "not reachable from this host" — the exact usability bug
+ * ASSIST-OLLAMA-LOCAL fixed elsewhere. Deployed-env posture is unchanged; the
+ * relaxation is inert in production and staging, and unset/unrecognized
+ * NODE_ENV counts as deployed (SVC-SEC-009 fail-safe allowlist).
  */
-async function ollamaTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const baseUrl = fields.baseUrl;
-  if (typeof baseUrl === 'string' && baseUrl) {
-    const block = await assertUrlField(baseUrl, 'baseUrl');
-    if (block) return block;
+function withSsrfGate(vendor: string, inner: TestAdapter): TestAdapter {
+  const spec = SSRF_GATED_VENDORS.get(vendor);
+  if (!spec) {
+    // Module-load failure, not a silent pass-through: an un-tabled gate would be
+    // a gate nothing checks.
+    throw new Error(`withSsrfGate("${vendor}"): no entry in SSRF_GATED_VENDORS. Add one (field + kind), or drop the wrapper.`);
   }
-  return adapt(ollamaTestCredentials)(fields);
-}
+  const gated: TestAdapter = async (fields: Record<string, unknown>) => {
+    if (!isDeployedEnv()) return inner(fields);
 
-/**
- * SSRF-gated wrapper around `redisStreamsTestCredentials`. Uses DNS-resolving
- * `assertPublicUrlAsync` (every env). Sec G6.
- */
-async function redisStreamsTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const host = fields.host;
-  if (typeof host === 'string' && host) {
-    const block = await assertHostField(host, 'host');
+    const raw = fields[spec.field];
+    if (typeof raw !== 'string' || raw === '') {
+      // Fail CLOSED. For a required field this branch is unreachable through
+      // `validateAndRun` (the shape gate rejects the payload first), so reaching
+      // it means the schema and this table have drifted apart — exactly the case
+      // the old `if (typeof field === 'string' && field)` guard turned into a
+      // silently skipped gate.
+      if (spec.optional && (raw === undefined || raw === null || raw === '')) return inner(fields);
+      return { ok: false, reason: `${spec.field} is missing from the submitted credentials, so its target could not be verified` };
+    }
+
+    const block = spec.kind === 'host' ? await assertHostField(raw, spec.field) : await assertUrlField(raw, spec.field);
     if (block) return block;
-  }
-  return lazyProbe(() => import('@kineticflux/runner/credentials/probes/redis-streams'), (m) => m.redisStreamsTestCredentials)(fields);
-}
-
-/**
- * SSRF-gated wrapper around `rabbitmqTestCredentials`. Uses DNS-resolving
- * `assertPublicUrlAsync` (every env). Sec G6.
- */
-async function rabbitmqTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const host = fields.host;
-  if (typeof host === 'string' && host) {
-    const block = await assertHostField(host, 'host');
-    if (block) return block;
-  }
-  return lazyProbe(() => import('@kineticflux/runner/credentials/probes/rabbitmq'), (m) => m.rabbitmqTestCredentials)(fields);
-}
-
-// ─── G7: SSRF gates for self-hosted / URL-bearing connectors ─────────────────
-// Each wrapper guards the user-supplied URL or hostname field before delegating
-// to the runner's test adapter. Uses DNS-resolving assertPublicUrlAsync (every
-// env). Sec G7.
-
-async function sftpTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const host = fields.host;
-  if (typeof host === 'string' && host) {
-    const block = await assertHostField(host, 'host');
-    if (block) return block;
-  }
-  return lazyProbe(() => import('@kineticflux/runner/credentials/probes/sftp'), (m) => m.sftpTestCredentials)(fields);
-}
-
-async function databricksTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const host = fields.host;
-  if (typeof host === 'string' && host) {
-    const block = await assertHostField(host, 'host');
-    if (block) return block;
-  }
-  return adapt(databricksTestCredentials)(fields);
-}
-
-async function oktaTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const domain = fields.domain;
-  if (typeof domain === 'string' && domain) {
-    const block = await assertHostField(domain, 'domain');
-    if (block) return block;
-  }
-  return adapt(oktaTestCredentials)(fields);
-}
-
-async function zuoraTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const baseUrl = fields.baseUrl;
-  if (typeof baseUrl === 'string' && baseUrl) {
-    const block = await assertUrlField(baseUrl, 'baseUrl');
-    if (block) return block;
-  }
-  return adapt(zuoraTestCredentials)(fields);
-}
-
-async function gitlabTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const baseUrl = fields.baseUrl;
-  // baseUrl is optional for GitLab (defaults to gitlab.com when absent)
-  if (typeof baseUrl === 'string' && baseUrl) {
-    const block = await assertUrlField(baseUrl, 'baseUrl');
-    if (block) return block;
-  }
-  return adapt(gitlabTestCredentials)(fields);
-}
-
-async function woocommerceTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const storeUrl = fields.storeUrl;
-  if (typeof storeUrl === 'string' && storeUrl) {
-    const block = await assertUrlField(storeUrl, 'storeUrl');
-    if (block) return block;
-  }
-  return adapt(woocommerceTestCredentials)(fields);
-}
-
-async function canvasTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const domain = fields.domain;
-  if (typeof domain === 'string' && domain) {
-    const block = await assertHostField(domain, 'domain');
-    if (block) return block;
-  }
-  return adapt(canvasTestCredentials)(fields);
-}
-
-async function magentoTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const domain = fields.domain;
-  if (typeof domain === 'string' && domain) {
-    const block = await assertHostField(domain, 'domain');
-    if (block) return block;
-  }
-  return adapt(magentoTestCredentials)(fields);
-}
-
-async function connectwiseTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const siteUrl = fields.siteUrl;
-  if (typeof siteUrl === 'string' && siteUrl) {
-    const block = await assertUrlField(siteUrl, 'siteUrl');
-    if (block) return block;
-  }
-  return adapt(connectwiseTestCredentials)(fields);
-}
-
-async function elasticsearchTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const baseUrl = fields.baseUrl;
-  if (typeof baseUrl === 'string' && baseUrl) {
-    const block = await assertUrlField(baseUrl, 'baseUrl');
-    if (block) return block;
-  }
-  return adapt(elasticsearchTestCredentials)(fields);
-}
-
-async function qdrantTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const baseUrl = fields.baseUrl;
-  if (typeof baseUrl === 'string' && baseUrl) {
-    const block = await assertUrlField(baseUrl, 'baseUrl');
-    if (block) return block;
-  }
-  return adapt(qdrantTestCredentials)(fields);
-}
-
-async function weaviateTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const baseUrl = fields.baseUrl;
-  if (typeof baseUrl === 'string' && baseUrl) {
-    const block = await assertUrlField(baseUrl, 'baseUrl');
-    if (block) return block;
-  }
-  return adapt(weaviateTestCredentials)(fields);
-}
-
-async function splunkTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const baseUrl = fields.baseUrl;
-  if (typeof baseUrl === 'string' && baseUrl) {
-    const block = await assertUrlField(baseUrl, 'baseUrl');
-    if (block) return block;
-  }
-  return adapt(splunkTestCredentials)(fields);
-}
-
-async function shopwareTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const baseUrl = fields.baseUrl;
-  if (typeof baseUrl === 'string' && baseUrl) {
-    const block = await assertUrlField(baseUrl, 'baseUrl');
-    if (block) return block;
-  }
-  return adapt(shopwareTestCredentials)(fields);
-}
-
-async function sugarcrmTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const instanceUrl = fields.instanceUrl;
-  if (typeof instanceUrl === 'string' && instanceUrl) {
-    const block = await assertUrlField(instanceUrl, 'instanceUrl');
-    if (block) return block;
-  }
-  return adapt(sugarcrmTestCredentials)(fields);
+    return inner(fields);
+  };
+  GATED_ADAPTERS.set(gated, spec);
+  return gated;
 }

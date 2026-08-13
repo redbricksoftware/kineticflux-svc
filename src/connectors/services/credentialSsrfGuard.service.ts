@@ -81,8 +81,13 @@ const AZURE_ACCOUNT_NAME_RE = /^[a-z0-9]{3,24}$/;
  * (`credentialSsrfGuard.realResolver.spec.ts`, "shared-dto distinguishes the two
  * failures by message"). If shared-dto ever rewords either string, that test
  * fails rather than this guard silently reverting to one message for everything.
+ *
+ * Exported so `connectorRegistry.service.ts`'s adapter-level gate splits the two
+ * failures the same way (CONNREG-1-4) off the SAME message coupling — a second
+ * hand-written copy of this string match is exactly what the contract test above
+ * would NOT protect.
  */
-function isMalformedUrlError(err: unknown, field: string): boolean {
+export function isMalformedUrlError(err: unknown, field: string): boolean {
   return err instanceof Error && err.message === `${field}: not a valid URL`;
 }
 
