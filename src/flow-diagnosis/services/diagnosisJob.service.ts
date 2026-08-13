@@ -5,7 +5,7 @@ import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, Ve
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { PostAdminUsageWithHoldsDTO } from '../../token-svc/dto/index.js';
 import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
-import type { LlmCompleteResult, LlmUsage } from '../../assist/llm/types.js';
+import type { LlmCompleteResult, LlmProvider, LlmUsage } from '../../assist/llm/types.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
@@ -19,18 +19,30 @@ import { buildDiagnosisContext, type DiagnosisComponentNote, type DiagnosisConte
 import { buildDiagnosisMessages } from './diagnosisPrompt.js';
 
 /**
- * Terminal reasons stamped on `FlowDiagnosis.failReason`. Closed vocabulary the
- * REST surface (task 5) + web (task 7) render against.
- *   - LLM_ERROR         — the single LLM attempt threw (non-timeout), OR Assist
- *                         could not be resolved at job time (backstop; eligibility
- *                         already gated on it).
- *   - LLM_TIMEOUT       — the 120s AbortController fired.
+ * Reasons stamped on `FlowDiagnosis.failReason`. Closed vocabulary the REST surface
+ * (task 5) + web (task 7) render against.
+ *   - LLM_ERROR         — the single LLM attempt threw (non-timeout), the provider
+ *                         could not be CONSTRUCTED (BYO baseUrl resolution / SDK
+ *                         client), OR Assist could not be resolved at job time
+ *                         (backstop; eligibility already gated on it).
+ *   - LLM_TIMEOUT       — the 120s AbortController fired during the LLM call.
  *   - CONTEXT_ERROR     — context assembly/redaction failed; NOTHING was sent to
  *                         the LLM (D7 fail-closed).
  *   - USAGE_POST_FAILED — the diagnosis COMPLETED but the token-svc usage post
  *                         failed; status stays COMPLETED, this is an advisory flag.
  *   - ORPHANED          — the boot sweep force-failed a stuck PENDING/RUNNING row
  *                         (see diagnosisSweep.service).
+ *
+ * ── The one non-terminal member ───────────────────────────────────────────────
+ * Four of these say WHY the row is FAILED. `USAGE_POST_FAILED` does not: it rides
+ * on a COMPLETED row as an advisory about billing, and the diagnosis it annotates
+ * succeeded. That is a deliberate reuse of the column (the alternative was a
+ * migration for a flag nothing currently renders — see `stampUsagePostFailed`),
+ * and it holds only because the two uses can never collide: the marker is written
+ * under a `status = COMPLETED` guard, so it can neither create a FAILED-looking
+ * row nor overwrite the reason a row is genuinely terminal for. Anything reading
+ * `failReason` must therefore read `status` with it. The shared-dto entity's own
+ * doc comment states the same contract.
  */
 export type DiagnosisFailReason = 'LLM_ERROR' | 'LLM_TIMEOUT' | 'CONTEXT_ERROR' | 'USAGE_POST_FAILED' | 'ORPHANED';
 
@@ -71,6 +83,12 @@ export interface UsageReservationHolds {
  *   4. Persists COMPLETED + meters the spend via token-svc, then emits
  *      `diagnosis.completed`. Any failure lands FAILED + `diagnosis.failed`; the
  *      method NEVER throws (it is dispatched detached).
+ *
+ * Both guarded writes in step 1 and step 5 can lose to the boot sweep, and the two
+ * branches answer to one rule: the DB row is the record, and this job never speaks
+ * over it. A lost CAS means the work never starts; a lost completion means the
+ * result is discarded — but the LLM spend by then is real, so it is still metered.
+ * Neither branch emits an event: whoever terminalized the row owns its story.
  */
 @Injectable()
 export class DiagnosisJobService {
@@ -153,15 +171,33 @@ export class DiagnosisJobService {
       return;
     }
 
-    // 4. SINGLE LLM attempt under a 120s abort. NEVER retried — a retry after a call
-    //    that may already have reached the provider risks double-billing.
+    // 4a. Build the provider BEFORE arming the abort. On a BYO baseUrl this resolves
+    //     DNS and constructs an SDK client (`buildApiKeyClient` →
+    //     `resolveAndValidatePinnedTarget`), and NEITHER accepts an AbortSignal — so
+    //     while the timer spanned it, a slow resolver simply ate the budget of the
+    //     call it is supposed to bound: `complete` then received an already-aborted
+    //     signal and never reached the provider, or a construction failure arriving
+    //     after 120s was mis-stamped LLM_TIMEOUT. Constructing first is what makes
+    //     DIAGNOSIS_TIMEOUT_MS honest — it is documented as the ceiling on the LLM
+    //     call, and `DiagnosisEligibilityService` derives its slot TTL from that
+    //     claim. A construction failure is an LLM_ERROR: no call was ever made.
+    let provider: LlmProvider;
+    try {
+      provider = await buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
+    } catch (err) {
+      this.log.warn(`diagnosis ${diagnosisId}: LLM provider construction failed (no call was made) → LLM_ERROR: ${err instanceof Error ? err.message : String(err)}`);
+      await this.markFailed(diagnosis, 'LLM_ERROR');
+      return;
+    }
+
+    // 4b. SINGLE LLM attempt under a 120s abort. NEVER retried — a retry after a call
+    //     that may already have reached the provider risks double-billing.
     const cacheable = resolved.provider !== AssistProviderENUM.OLLAMA;
     const request = { modelId: resolved.modelId, ...buildDiagnosisMessages(context, cacheable) };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), DIAGNOSIS_TIMEOUT_MS);
     let result: LlmCompleteResult;
     try {
-      const provider = await buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
       result = await provider.complete(request, controller.signal);
     } catch (err) {
       const reason: DiagnosisFailReason = controller.signal.aborted ? 'LLM_TIMEOUT' : 'LLM_ERROR';
@@ -176,8 +212,10 @@ export class DiagnosisJobService {
     //    clobbered (and vice-versa). summary = first non-empty markdown-stripped line.
     const markdown = result.text ?? '';
     // Priced once and reused by the usage post — the row's cost and the amount
-    // reported as unbilled platform spend must be the same number, not two
+    // reported as billed platform spend must be the same number, not two
     // independent calls into a catalog that could be refreshed between them.
+    // Computed BEFORE the guarded write because the discard branch below needs it
+    // too: the spend is metered whether or not the row is still ours.
     const costUsd = this.safeCost(resolved.modelId, result.usage);
     const done = await this.diagWrite.update(
       { diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING },
@@ -192,16 +230,80 @@ export class DiagnosisJobService {
       },
     );
     if (!done.affected) {
-      this.log.warn(`diagnosis ${diagnosisId}: no longer RUNNING at completion (swept?) — skipping usage post + event`);
+      // ── LOST RACE: the boot sweep terminalized this row while we were mid-call ──
+      //
+      // Only `DiagnosisSweepService` can move a row out of RUNNING, so this means it
+      // force-failed us to FAILED/ORPHANED (the job outlived DIAGNOSIS_ORPHAN_STALE_MS
+      // and an svc instance booted in that window). The RESULT is gone — the sweep's
+      // row is terminal and re-claiming it would resurrect a status another writer
+      // owns. The SPEND is not: the provider was already called and already paid.
+      //
+      // BILLING DECISION — meter it anyway. Returning here (the old behaviour) put
+      // real platform cash on the wire with no usage_event to charge it against,
+      // which is precisely the unbilled-platform-spend class R1 closed by introducing
+      // providerSource=PLATFORM. It is also the same call `liveCreditHoldId` already
+      // makes for a dead credit hold: once the money is spent, "abandon it" would
+      // lose the result AND leave the spend unbilled, so we keep the billing half.
+      //
+      // The cost we accept in exchange is real and worth naming: on a platform-funded
+      // diagnosis the org is charged credits for an answer it will never see. That is
+      // the better side of the trade because (a) the alternative is an unbilled leak
+      // the platform absorbs, unbounded in exactly the scenario that produces it — a
+      // rolling deploy while an org's flows are failing in bursts; (b) an org-key
+      // (BYO) diagnosis, the common case, is charged nothing either way — its own key
+      // already paid the provider and the post only records the cost; and (c) the
+      // charge is idempotency-keyed on `diagnosisId`, so an operator who decides a
+      // given occurrence deserves a credit can reverse exactly one event, and no
+      // replay can double-charge it. `diagnosisResultDiscardedAfterSpend` is what
+      // makes that reversible-by-hand story practical: it counts the occurrences
+      // instead of leaving them to be reconstructed from logs.
+      //
+      // The credit hold is unaffected and is still named on the post. The sweep is a
+      // pure UPDATE over `flow_diagnoses` — it touches neither Redis nor token-svc —
+      // and the lease is released by the consumer's `finally` in THIS process, which
+      // has not run yet. So the netting works here exactly as on the normal path.
+      //
+      // NO EVENT is emitted, in either direction. `diagnosis.completed` would
+      // contradict a row that reads FAILED, and `diagnosis.failed` would announce a
+      // failReason WE chose over the ORPHANED the sweep actually stamped — the same
+      // wrong-reason second event `markFailed` now guards against. The sweep emits
+      // nothing by design (it is a data-convergence pass); this branch matches it.
+      KFMetrics.diagnosisResultDiscardedAfterSpend.add(1, { source: resolved.source });
+      this.log.warn(
+        `diagnosis ${diagnosisId}: no longer RUNNING at completion (boot sweep force-failed it to ORPHANED) — the result is DISCARDED, but the ` +
+          `${resolved.source}-key LLM spend already happened, so it is still metered (idempotencyKey=${diagnosisId}) rather than silently absorbed. No event emitted.`,
+      );
+      await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
       return;
     }
 
     // 6. Meter the spend (single attempt, never retried). A billing-post failure
     //    keeps the diagnosis COMPLETED and only stamps an advisory USAGE_POST_FAILED.
-    await this.recordUsage(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
+    await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
 
     // 7. The diagnosis result is durable — signal success regardless of billing.
+    //    `meterSpend` cannot reject, which is what keeps that unconditional: the
+    //    result is committed by the time we get here, and no bookkeeping fault may
+    //    hide it from the run-detail and canvas surfaces that wait on this event.
     this.events.emit('diagnosis.completed', { diagnosisId, organizationId, flowId, flowRunId });
+  }
+
+  /**
+   * {@link recordUsage} with a hard "never rejects" boundary around it.
+   *
+   * `run()` is dispatched detached and must not throw, and on the completion path
+   * the ONLY thing standing between the committed COMPLETED row and
+   * `diagnosis.completed` is this call — so a fault anywhere in the metering path
+   * (metrics, logging, an unexpected client throw outside the post's own try) must
+   * not cost the caller the event. `recordUsage` already catches the post itself;
+   * this is the structural guarantee that stays true if it ever stops.
+   */
+  private async meterSpend(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage, costUsd: string | null, holds: UsageReservationHolds, creditHold: CreditHoldHandle | null): Promise<void> {
+    try {
+      await this.recordUsage(diagnosis, resolved, usage, costUsd, holds, creditHold);
+    } catch (err) {
+      this.log.error(`diagnosis ${diagnosis.diagnosisId}: usage metering threw unexpectedly — the diagnosis row is unaffected and the result stands`, err instanceof Error ? err.stack : String(err));
+    }
   }
 
   /**
@@ -344,7 +446,37 @@ export class DiagnosisJobService {
       }
     } catch (err) {
       this.log.warn(`diagnosis ${diagnosisId}: token-svc usage post failed (diagnosis stays COMPLETED, flagging USAGE_POST_FAILED): ${err instanceof Error ? err.message : String(err)}`);
-      await this.diagWrite.update({ diagnosisId, organizationId }, { failReason: 'USAGE_POST_FAILED' });
+      await this.stampUsagePostFailed(diagnosis);
+    }
+  }
+
+  /**
+   * The durable advisory marker for a lost charge — an ANNOTATION on a completed
+   * diagnosis, never a status write, and never load-bearing.
+   *
+   * Two guards, for two different mistakes:
+   *
+   *  - `status = COMPLETED` in the WHERE. Unqualified, this update would also fire
+   *    on the swept-row path above, overwriting the ORPHANED the sweep stamped with
+   *    a marker about billing. `failReason` is the field that says WHY a row is
+   *    terminal; a row that is terminal for a different reason must keep saying so,
+   *    and the advisory only makes sense on the status it describes.
+   *  - try/catch. This runs inside the handler for a token-svc failure, and the
+   *    thing that most often accompanies "the network is unhappy" is "the database
+   *    is unhappy". A rejection here used to propagate out of `run()` and swallow
+   *    `diagnosis.completed` — losing the user's result over a failed footnote
+   *    about billing. The WARN above is the record of record either way; this is a
+   *    convenience for whoever later reads the row.
+   */
+  private async stampUsagePostFailed(diagnosis: FlowDiagnosis): Promise<void> {
+    const { diagnosisId, organizationId } = diagnosis;
+    try {
+      const stamped = await this.diagWrite.update({ diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.COMPLETED }, { failReason: 'USAGE_POST_FAILED' });
+      if (!stamped.affected) {
+        this.log.warn(`diagnosis ${diagnosisId}: USAGE_POST_FAILED marker not stamped — the row is no longer COMPLETED (swept?), and its own failReason must stand. The WARN above is the record of the lost charge.`);
+      }
+    } catch (err) {
+      this.log.warn(`diagnosis ${diagnosisId}: could not stamp the USAGE_POST_FAILED marker (${err instanceof Error ? err.message : String(err)}) — the diagnosis is COMPLETED and unaffected; the WARN above is the record of the lost charge.`);
     }
   }
 
@@ -420,15 +552,55 @@ export class DiagnosisJobService {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
     // Guard status='RUNNING' so a boot sweep that already terminalized the row is
     // not resurrected; we won the CAS above so the row is RUNNING in the normal case.
-    await this.diagWrite.update({ diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING }, { status: FlowDiagnosisStatusENUM.FAILED, failReason });
+    const failed = await this.diagWrite.update({ diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING }, { status: FlowDiagnosisStatusENUM.FAILED, failReason });
+    // The event must follow the write, exactly as step 5 does. On 0 rows the sweep
+    // already stamped ORPHANED, so emitting would announce a SECOND terminal event
+    // for one diagnosis, carrying a failReason that disagrees with the row every
+    // consumer then reads back — worse than the silence, because the row is already
+    // terminal and nothing is waiting on us.
+    if (!failed.affected) {
+      this.log.warn(`diagnosis ${diagnosisId}: FAILED/${failReason} write matched 0 rows — the boot sweep already terminalized it (ORPHANED); suppressing diagnosis.failed so the row and the event cannot disagree`);
+      return;
+    }
     this.events.emit('diagnosis.failed', { diagnosisId, organizationId, flowId, flowRunId, failReason });
   }
 }
 
 /**
+ * Inline emphasis, matched only as complete PAIRS, unwrapped to its content.
+ *
+ * The order matters: code spans first (so a backticked identifier keeps whatever
+ * is inside it), then `**` before `*` (so bold is not mistaken for two italics).
+ *
+ * The underscore forms are anchored to word boundaries — an opening `_` must
+ * follow the start of the line or a space/opening bracket, and its closer must be
+ * followed by whitespace, closing punctuation or the end. That is what separates
+ * `_emphasis_` from the `_` in `http_request`.
+ */
+const MARKDOWN_EMPHASIS_PAIRS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/`([^`\n]+)`/g, '$1'],
+  [/\*\*([^*\n]+)\*\*/g, '$1'],
+  [/\*([^*\n]+)\*/g, '$1'],
+  [/(^|[\s(["'])__([^_\n]+)__(?=[\s)\].,;:!?"']|$)/g, '$1$2'],
+  [/(^|[\s(["'])_([^_\n]+)_(?=[\s)\].,;:!?"']|$)/g, '$1$2'],
+];
+
+/**
  * First non-empty line, stripped of leading markdown heading/list markers and
- * inline emphasis, capped. The prompt asks the model to open with a heading-less
- * summary line; this defends against a model that still prefixes one.
+ * paired inline emphasis, capped. The prompt asks the model to open with a
+ * heading-less summary line; this defends against a model that still prefixes one.
+ *
+ * The emphasis strip is pair-anchored rather than a global `[*_\`]` wipe because
+ * the wipe did not distinguish a marker from a character inside an identifier —
+ * and the prompt explicitly asks the model to name the failing component and
+ * vertex, so identifiers are the payload of this line, not decoration.
+ * `` `http_request` `` came out as `httprequest` and `flow_run_id` as `flowrunid`:
+ * worse than a leftover asterisk, because a mangled name still reads like a real
+ * one and matches nothing the user can search the canvas or the docs for.
+ *
+ * Unpaired markers are deliberately left in place. A lone `*` is arithmetic or a
+ * footnote far more often than it is a broken emphasis span, and this line is
+ * rendered as plain text.
  */
 function firstLineSummary(text: string): string {
   const line =
@@ -436,10 +608,8 @@ function firstLineSummary(text: string): string {
       .split('\n')
       .map((l) => l.trim())
       .find((l) => l.length > 0) ?? '';
-  return line
-    .replace(/^#+\s*/, '')
-    .replace(/^[-*+]\s+/, '')
-    .replace(/[*_`]/g, '')
+  const stripped = line.replace(/^#+\s*/, '').replace(/^[-*+]\s+/, '');
+  return MARKDOWN_EMPHASIS_PAIRS.reduce((acc, [pattern, replacement]) => acc.replace(pattern, replacement), stripped)
     .trim()
     .slice(0, 500);
 }

@@ -96,6 +96,22 @@ export const KFMetrics = {
     description: "Platform-funded auto-diagnosis spend charged back to orgs, in micro-USD (integer; 1e-6 USD); svc's own cost estimate",
     valueType: ValueType.INT,
   }),
+  // A diagnosis whose LLM call SUCCEEDED — real provider tokens spent — but whose
+  // COMPLETED write found the row already terminal, because the boot orphan sweep
+  // force-failed it to ORPHANED while the call was in flight. The result is thrown
+  // away; the spend is metered anyway (see `diagnosisJob.service` step 5), so this
+  // is deliberately NOT a sibling of `assistUsagePostFailed` — nothing is missing
+  // from the ledger. What it counts is the org's side of that trade: a diagnosis
+  // that was paid for and will never be seen.
+  //
+  // Reaching it takes a job that outlived DIAGNOSIS_ORPHAN_STALE_MS (10m, versus a
+  // 120s LLM ceiling) AND an svc boot in that window, so a sustained non-zero rate
+  // is a real signal: jobs are stalling far past their bound, or the stale
+  // threshold has been tuned below what a legitimate diagnosis can take.
+  // `source` says which key funded the discarded call.
+  diagnosisResultDiscardedAfterSpend: meter.createCounter('kf.flow_diagnosis.result_discarded_after_spend_total', {
+    description: 'Auto-diagnoses whose result the orphan sweep discarded after the LLM spend had already happened; the spend is still metered',
+  }),
   // An Assist LLM call whose usage POST to token-svc failed. Every non-zero
   // increment is spend that happened and was NOT billed: the org consumed real
   // provider tokens (and, on a platform-funded turn, real platform cash) with no

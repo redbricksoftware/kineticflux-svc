@@ -138,6 +138,18 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
 
 type DiagWriteMock = ReturnType<typeof build>['diagWrite'];
 
+/**
+ * The sweep race, staged: our PENDING→RUNNING CAS wins, and the NEXT guarded write
+ * (the COMPLETED persist, or `markFailed`'s FAILED persist) finds 0 rows because the
+ * boot sweep already terminalized the row as FAILED/ORPHANED underneath us.
+ *
+ * That second `affected: 0` is only reachable through the sweep — nothing else moves
+ * a row out of RUNNING — which is exactly why both branches went untested.
+ */
+function loseSecondWrite(diagWrite: DiagWriteMock) {
+  diagWrite.update.mockResolvedValueOnce({ affected: 1 }).mockResolvedValueOnce({ affected: 0 });
+}
+
 function completedCall(diagWrite: DiagWriteMock) {
   return diagWrite.update.mock.calls.find((c) => (c[1] as { status?: string })?.status === FlowDiagnosisStatusENUM.COMPLETED);
 }
@@ -483,6 +495,182 @@ describe('DiagnosisJobService.run — CAS contention', () => {
   });
 });
 
+/**
+ * The two branches that only the boot sweep can produce. Both were unreachable in
+ * the suite until now, and both hinge on the same question: what is true once the
+ * row we were working on has been terminalized by someone else?
+ */
+describe('DiagnosisJobService.run — the boot sweep took the row mid-flight', () => {
+  describe('at completion (step 5 lost the race)', () => {
+    it('METERS the spend anyway — the provider was already paid, and dropping the post is the unbilled-platform-spend class R1 closed', async () => {
+      const { svc, diagWrite, tokenSvc } = build({ source: 'platform' });
+      loseSecondWrite(diagWrite);
+
+      await svc.run(makeDiagnosis());
+
+      expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+      const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
+      expect(body).toMatchObject({ orgId: ORG, name: 'auto_diagnosis', providerSource: ProviderSourceENUM.PLATFORM, idempotencyKey: DIAG_ID });
+    });
+
+    it('meters an org-key diagnosis too — BYO records the cost the org’s own key really paid', async () => {
+      const { svc, diagWrite, tokenSvc } = build({ source: 'org' });
+      loseSecondWrite(diagWrite);
+
+      await svc.run(makeDiagnosis());
+
+      expect((tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string }).providerSource).toBe(ProviderSourceENUM.BYO);
+    });
+
+    it('still names the live credit hold — the lease belongs to THIS process and another pod’s sweep did not release it', async () => {
+      const { svc, diagWrite, tokenSvc } = build();
+      loseSecondWrite(diagWrite);
+
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+
+      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ creditReservationId: 'cred-1' });
+    });
+
+    it('emits NOTHING — the row is the sweep’s FAILED/ORPHANED, so diagnosis.completed would contradict it and diagnosis.failed would restate it with the wrong reason', async () => {
+      const { svc, diagWrite, events } = build();
+      loseSecondWrite(diagWrite);
+
+      await svc.run(makeDiagnosis());
+
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('does not clobber the sweep’s ORPHANED failReason when the usage post ALSO fails', async () => {
+      const { svc, diagWrite, tokenSvc } = build();
+      loseSecondWrite(diagWrite);
+      tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new Error('token-svc 503'));
+
+      await expect(svc.run(makeDiagnosis())).resolves.toBeUndefined();
+
+      const marker = diagWrite.update.mock.calls.find((c) => (c[1] as { failReason?: string })?.failReason === 'USAGE_POST_FAILED');
+      // The advisory stamp is guarded on COMPLETED, so on a swept row it matches
+      // nothing instead of overwriting the reason the row is actually terminal for.
+      expect((marker?.[0] as { status?: string } | undefined)?.status).toBe(FlowDiagnosisStatusENUM.COMPLETED);
+    });
+
+    it('counts the discarded result — an org paid for a diagnosis it will never see', async () => {
+      const adds: Array<Record<string, unknown>> = [];
+      const spy = jest.spyOn(KFMetrics.diagnosisResultDiscardedAfterSpend, 'add').mockImplementation((_v, attrs) => {
+        // OTEL's no-op provider shares ONE instrument across every createCounter,
+        // so filter to this counter's own attribute shape (see the R1 suite below).
+        if (attrs && 'source' in attrs) adds.push(attrs);
+      });
+      try {
+        const { svc, diagWrite } = build({ source: 'platform' });
+        loseSecondWrite(diagWrite);
+
+        await svc.run(makeDiagnosis());
+        expect(adds).toEqual([{ source: 'platform' }]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('counts NOTHING on the happy path — the counter must mean "discarded", not "ran"', async () => {
+      const adds: Array<Record<string, unknown>> = [];
+      const spy = jest.spyOn(KFMetrics.diagnosisResultDiscardedAfterSpend, 'add').mockImplementation((_v, attrs) => {
+        if (attrs && 'source' in attrs) adds.push(attrs);
+      });
+      try {
+        const { svc } = build({ source: 'platform' });
+        await svc.run(makeDiagnosis());
+        expect(adds).toEqual([]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  describe('at failure (markFailed lost the race)', () => {
+    it('emits NO diagnosis.failed when the guarded FAILED write matched 0 rows — the sweep already stamped ORPHANED and a second event would name a different reason', async () => {
+      const { svc, diagWrite, events } = build();
+      loseSecondWrite(diagWrite);
+      fakeComplete.mockRejectedValueOnce(new Error('provider 429'));
+
+      await expect(svc.run(makeDiagnosis())).resolves.toBeUndefined();
+
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('negative control: it DOES emit when its own write won the row', async () => {
+      const { svc, events } = build();
+      fakeComplete.mockRejectedValueOnce(new Error('provider 429'));
+
+      await svc.run(makeDiagnosis());
+
+      expect(events.emit).toHaveBeenCalledWith('diagnosis.failed', expect.objectContaining({ failReason: 'LLM_ERROR' }));
+    });
+  });
+});
+
+/**
+ * DIAGNOSIS_TIMEOUT_MS is documented as the hard ceiling on the LLM call, and
+ * `DiagnosisEligibilityService` derives its concurrency-slot TTL from it. Anything
+ * the timer spans that the abort cannot actually interrupt makes both claims false.
+ */
+describe('DiagnosisJobService.run — the 120s abort covers the LLM call, not provider construction', () => {
+  it('hands provider.complete a signal that has NOT already been spent on constructing the provider', async () => {
+    jest.useFakeTimers();
+    try {
+      const { svc } = build();
+      let release: (() => void) | undefined;
+      buildLlmProvider.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ complete: fakeComplete } as unknown as LlmProvider);
+          }),
+      );
+
+      const p = svc.run(makeDiagnosis());
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      // A BYO baseUrl resolves DNS and builds an SDK client; neither takes a signal,
+      // so a slow one used to burn the whole budget before the call it bounds.
+      jest.advanceTimersByTime(150_000);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      release!();
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      await p;
+
+      expect(fakeComplete).toHaveBeenCalledTimes(1);
+      expect(fakeComplete.mock.calls[0][1].aborted).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a slow provider construction that FAILS is LLM_ERROR, not LLM_TIMEOUT — no LLM call ever happened to time out', async () => {
+    jest.useFakeTimers();
+    try {
+      const { svc, diagWrite } = build();
+      let fail: (() => void) | undefined;
+      buildLlmProvider.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = () => reject(new Error('getaddrinfo EAI_AGAIN ollama.internal'));
+          }),
+      );
+
+      const p = svc.run(makeDiagnosis());
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      jest.advanceTimersByTime(150_000);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      fail!();
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      await p;
+
+      expect(failedCall(diagWrite)![1]).toMatchObject({ status: FlowDiagnosisStatusENUM.FAILED, failReason: 'LLM_ERROR' });
+      expect(fakeComplete).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 describe('DiagnosisJobService.run — failure paths (never throws)', () => {
   it('LLM error → FAILED LLM_ERROR, no usage post, diagnosis.failed emitted', async () => {
     const { svc, diagWrite, tokenSvc, events } = build();
@@ -560,6 +748,64 @@ describe('DiagnosisJobService.run — billing resilience', () => {
     fakeComplete.mockRejectedValueOnce(new Error('boom'));
     await svc.run(makeDiagnosis());
     expect(fakeComplete).toHaveBeenCalledTimes(1);
+  });
+
+  // The advisory stamp is bookkeeping about a durable result. It may never become
+  // the reason the caller loses that result, and it may never rewrite the reason
+  // some OTHER writer terminalized the row for.
+  it('guards the advisory stamp on status=COMPLETED — it is an annotation on a completed row, not a status write', async () => {
+    const { svc, diagWrite, tokenSvc } = build();
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new Error('token-svc 503'));
+
+    await svc.run(makeDiagnosis());
+
+    const marker = diagWrite.update.mock.calls.find((c) => (c[1] as { failReason?: string })?.failReason === 'USAGE_POST_FAILED')!;
+    expect(marker[0]).toEqual({ diagnosisId: DIAG_ID, organizationId: ORG, status: FlowDiagnosisStatusENUM.COMPLETED });
+    expect((marker[1] as { status?: string }).status).toBeUndefined();
+  });
+
+  it('emits diagnosis.completed even when the advisory stamp itself REJECTS — the result is durable and the caller must hear about it', async () => {
+    const { svc, diagWrite, tokenSvc, events } = build();
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new Error('token-svc 503'));
+    // CAS, then COMPLETED, then the stamp — which the DB refuses.
+    diagWrite.update.mockResolvedValueOnce({ affected: 1 }).mockResolvedValueOnce({ affected: 1 }).mockRejectedValueOnce(new Error('connection terminated'));
+
+    await expect(svc.run(makeDiagnosis())).resolves.toBeUndefined();
+
+    expect(events.emit).toHaveBeenCalledWith('diagnosis.completed', { diagnosisId: DIAG_ID, organizationId: ORG, flowId: FLOW_ID, flowRunId: RUN_ID });
+  });
+});
+
+/**
+ * The summary is the only part of a diagnosis most users read — it is what the
+ * run-detail row and the canvas banner render. The prompt asks the model to name
+ * the failing component and vertex, so identifiers are the payload, not noise.
+ */
+describe('firstLineSummary — emphasis is stripped in PAIRS so identifiers survive', () => {
+  const summaryOf = async (text: string) => {
+    const { svc, diagWrite } = build();
+    fakeComplete.mockResolvedValueOnce({ text, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 }, toolCalls: [] });
+    await svc.run(makeDiagnosis());
+    return (completedCall(diagWrite)![1] as { summary: string }).summary;
+  };
+
+  it.each([
+    ['a backticked componentId', 'The `http_request` step could not reach the API.', 'The http_request step could not reach the API.'],
+    ['a bare snake_case identifier', 'Vertex fetch_order_v2 failed because flow_run_id was empty.', 'Vertex fetch_order_v2 failed because flow_run_id was empty.'],
+    ['bold around an identifier', '**`kineticflux.http_request`** returned 500.', 'kineticflux.http_request returned 500.'],
+    ['a bold lead-in', '**Root cause:** the endpoint returned 500.', 'Root cause: the endpoint returned 500.'],
+    ['underscore emphasis at word boundaries', 'The _timeout_ hit while calling send_email.', 'The timeout hit while calling send_email.'],
+    ['a heading + list marker the model prefixed anyway', '# **Summary**\n- the `send_email` step failed', 'Summary'],
+  ])('%s', async (_label, text, expected) => {
+    expect(await summaryOf(text)).toBe(expected);
+  });
+
+  it('leaves an UNPAIRED marker alone rather than guessing — a lone asterisk is not emphasis', async () => {
+    expect(await summaryOf('The rate limit is 5 requests/sec * 3 pods.')).toBe('The rate limit is 5 requests/sec * 3 pods.');
+  });
+
+  it('still caps at 500 chars', async () => {
+    expect(await summaryOf('x'.repeat(600))).toHaveLength(500);
   });
 });
 
