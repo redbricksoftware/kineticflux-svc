@@ -1,4 +1,5 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { QueryFailedError } from 'typeorm';
 import type { Repository, DataSource, EntityManager } from 'typeorm';
 import { jest as jestEsm } from '@jest/globals';
 import { Connector, ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, UpdateConnectorInstanceDTO, SecretRef } from '@kineticflux/shared-dto';
@@ -401,7 +402,14 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     // EntityManager-aware call to flip the old SecretRef inactive inside the
     // outer txn (see secretRef.service.ts).
     markInactive: jest.fn().mockResolvedValue(undefined),
-  } as unknown as SecretRefService & { create: jest.Mock; softDelete: jest.Mock; resolve: jest.Mock; markInactive: jest.Mock };
+    // Org-scoped existence probe used to validate a caller-supplied secretRefId
+    // (CONNECTORINS-1-6) and to decide whether a rename may carry the backing
+    // ref's name (CONNECTORINS-1-9). Default row's name deliberately does NOT
+    // follow the `connector-instance:<name>` convention, so renames are a no-op
+    // unless a test opts in.
+    findActiveInOrg: jest.fn().mockResolvedValue(buildSecretRefRow()),
+    update: jest.fn().mockResolvedValue(buildSecretRefRow()),
+  } as unknown as SecretRefService & { create: jest.Mock; softDelete: jest.Mock; resolve: jest.Mock; markInactive: jest.Mock; findActiveInOrg: jest.Mock; update: jest.Mock };
 
   // GoogleOauthService is injected so the Google JSON-paste arm can call
   // exchangeUserSuppliedRefresh. Most tests don't touch the Google path —
@@ -2653,6 +2661,8 @@ describe('ConnectorInstanceService', () => {
             value: JSON.stringify({ token: 'sk_test_abc123' }),
           }),
           ACTOR,
+          undefined,
+          expect.anything(), // EntityManager — create() now writes ref + row in one txn (CONNECTORINS-1-4)
         );
         expect(instanceWrite.save).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -2702,6 +2712,8 @@ describe('ConnectorInstanceService', () => {
             value: JSON.stringify({ password: 'hunter2' }),
           }),
           ACTOR,
+          undefined,
+          expect.anything(), // EntityManager — create() now writes ref + row in one txn (CONNECTORINS-1-4)
         );
         const basicSaved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(basicSaved.authType).toBe(ConnectorAuthTypeENUM.BASIC);
@@ -2729,6 +2741,8 @@ describe('ConnectorInstanceService', () => {
             value: JSON.stringify({ value: 'sk_live_xyz' }),
           }),
           ACTOR,
+          undefined,
+          expect.anything(), // EntityManager — create() now writes ref + row in one txn (CONNECTORINS-1-4)
         );
         const apiKeySaved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(apiKeySaved.metadata).toMatchObject({ headerName: 'X-API-Key' });
@@ -2784,6 +2798,8 @@ describe('ConnectorInstanceService', () => {
             value: JSON.stringify({ clientSecret: 'app-secret-very-very-secret' }),
           }),
           ACTOR,
+          undefined,
+          expect.anything(), // EntityManager — create() now writes ref + row in one txn (CONNECTORINS-1-4)
         );
         const oauthSaved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(oauthSaved.authType).toBe(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS);
@@ -3717,9 +3733,10 @@ describe('ConnectorInstanceService', () => {
       await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url] = (fetchMock.mock.calls[0] ?? []) as [string];
+      const [url, init] = (fetchMock.mock.calls[0] ?? []) as [string, RequestInit];
       expect(url).toContain('https://oauth2.googleapis.com/revoke');
-      expect(url).toContain(encodeURIComponent('google-refresh-token'));
+      // CONNECTORINS-1-11: the token rides in the form body, not the URL.
+      expect(String(init.body)).toContain(encodeURIComponent('google-refresh-token'));
 
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
     });
@@ -3796,6 +3813,512 @@ describe('ConnectorInstanceService', () => {
 
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+
+    // -------------------------------------------------------------------------
+    // CONNECTORINS-1-1 (HIGH) — revocation must dispatch on (vendor, authType),
+    // never on authType alone.
+    //
+    // The seed catalog registers FOUR vendor/authType pairs that touch a
+    // revocable authType: google/GOOGLE_OAUTH2, slack/BOT_TOKEN,
+    // airtable/AIRTABLE_OAUTH2 — and telegram/BOT_TOKEN, which has no
+    // revocation endpoint of its own but DOES store its live token under the
+    // same 'botToken' key Slack's arm reads. An authType-only switch therefore
+    // POSTs a Telegram bot token to slack.com as a Bearer header: cross-vendor
+    // credential egress to an unrelated third party.
+    //
+    // These are negative controls: each asserts that a vendor which shares a
+    // revocable authType but is NOT the arm's owner produces ZERO egress. They
+    // fail (fetch called with the foreign vendor's token) against the
+    // authType-only dispatch.
+    // -------------------------------------------------------------------------
+    describe('vendor gating (CONNECTORINS-1-1)', () => {
+      function buildVendorConnector(vendor: string, authType: ConnectorAuthTypeENUM, connectorId: string): Connector {
+        return {
+          connectorId,
+          vendor,
+          displayName: vendor,
+          category: ConnectorCategoryENUM.OTHER,
+          icon: vendor,
+          authType,
+          allowedAuthTypes: [authType],
+          docsUrl: null,
+          status: ConnectorStatusENUM.GA,
+          deprecationNote: null,
+          standardFields: EMPTY_STANDARD_FIELDS,
+        };
+      }
+
+      const FOREIGN_CONNECTOR_ID = 'cccccccc-5555-5555-5555-555555555555';
+
+      /** The live-credential vault envelope each revocable authType stores. */
+      const VAULT_BY_AUTHTYPE: Record<string, Record<string, string>> = {
+        [ConnectorAuthTypeENUM.BOT_TOKEN]: { botToken: 'telegram-live-bot-token' },
+        [ConnectorAuthTypeENUM.GOOGLE_OAUTH2]: { refreshToken: 'foreign-refresh-token' },
+        [ConnectorAuthTypeENUM.AIRTABLE_OAUTH2]: { accessToken: 'foreign-access-token' },
+      };
+
+      it.each([
+        // The shipped bug: telegram is a seeded BOT_TOKEN vendor.
+        { vendor: 'telegram', authType: ConnectorAuthTypeENUM.BOT_TOKEN, owner: 'slack' },
+        // Same hazard class on the other two arms — a future vendor seeded with
+        // a revocable authType must not inherit another vendor's endpoint.
+        { vendor: 'some-other-oauth-vendor', authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2, owner: 'google' },
+        { vendor: 'some-other-oauth-vendor', authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, owner: 'airtable' },
+      ])('$vendor ($authType) sends NO revocation request to the $owner endpoint', async ({ vendor, authType }) => {
+        const connector = buildVendorConnector(vendor, authType, FOREIGN_CONNECTOR_ID);
+        const instance = buildInstance({
+          connectorId: FOREIGN_CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          authType: null,
+          connector,
+        });
+        const { svc, secretRefService, instanceWrite } = build([instance], [connector]);
+
+        (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify(VAULT_BY_AUTHTYPE[authType]));
+
+        await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+        // ZERO outbound requests: no vendor arm owns this (vendor, authType) pair.
+        expect(fetchMock).not.toHaveBeenCalled();
+        // The delete itself still completes.
+        expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+      });
+
+      it('telegram bot token never appears in any outbound request body, URL, or header', async () => {
+        const telegram = buildVendorConnector('telegram', ConnectorAuthTypeENUM.BOT_TOKEN, FOREIGN_CONNECTOR_ID);
+        const instance = buildInstance({ connectorId: FOREIGN_CONNECTOR_ID, secretRefId: SECRET_REF_ID, authType: null, connector: telegram });
+        const { svc, secretRefService } = build([instance], [telegram]);
+
+        (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ botToken: 'telegram-live-bot-token' }));
+
+        await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+        const everySentByte = JSON.stringify(fetchMock.mock.calls);
+        expect(everySentByte).not.toContain('telegram-live-bot-token');
+        expect(everySentByte).not.toContain('slack.com');
+      });
+
+      it('warns (rather than silently skipping) when a revocable authType has no vendor arm', async () => {
+        const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+        try {
+          const telegram = buildVendorConnector('telegram', ConnectorAuthTypeENUM.BOT_TOKEN, FOREIGN_CONNECTOR_ID);
+          const instance = buildInstance({ connectorId: FOREIGN_CONNECTOR_ID, secretRefId: SECRET_REF_ID, authType: null, connector: telegram });
+          const { svc } = build([instance], [telegram]);
+
+          await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+          const warned = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
+          expect(warned).toContain('telegram');
+        } finally {
+          warnSpy.mockRestore();
+        }
+      });
+
+      it('still revokes for the arm-owning vendor when the instance overrides authType (slack)', async () => {
+        // Multi-auth slack instance whose instance.authType pins BOT_TOKEN.
+        const slack = buildVendorConnector('slack', ConnectorAuthTypeENUM.BOT_TOKEN, SLACK_CONNECTOR_ID);
+        const instance = buildInstance({
+          connectorId: SLACK_CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          authType: ConnectorAuthTypeENUM.BOT_TOKEN,
+          connector: slack,
+        });
+        const { svc, secretRefService } = build([instance], [slack]);
+        (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ botToken: 'xoxb-real-slack' }));
+
+        await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const [url] = (fetchMock.mock.calls[0] ?? []) as [string];
+        expect(url).toBe('https://slack.com/api/auth.revoke');
+      });
+    });
+
+    // -------------------------------------------------------------------------
+    // CONNECTORINS-1-11 (LOW) — the Google refresh token must not ride in the
+    // request URL (proxy/access-log exposure); Google accepts it form-encoded.
+    // -------------------------------------------------------------------------
+    it('Google revocation carries the token in the POST body, not the URL query string', async () => {
+      const googleInstance = buildGoogleInstance();
+      const { svc, secretRefService } = build([googleInstance], [buildGoogleConnector()]);
+
+      (secretRefService.resolve as jest.Mock).mockResolvedValueOnce(JSON.stringify({ refreshToken: 'google-refresh-token' }));
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      const [url, init] = (fetchMock.mock.calls[0] ?? []) as [string, RequestInit];
+      expect(url).toBe('https://oauth2.googleapis.com/revoke');
+      expect(url).not.toContain('google-refresh-token');
+      expect(url).not.toContain('token=');
+      expect(String(init.body)).toBe(`token=${encodeURIComponent('google-refresh-token')}`);
+      expect((init.headers as Record<string, string>)?.['Content-Type']).toBe('application/x-www-form-urlencoded');
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CONNECTORINS-1-2 (HIGH) — delete() must retire the instance's SecretRef.
+  //
+  // For the ~40 non-revocable auth types nothing else ever retires it: the
+  // credential stays decryptable in Vault indefinitely, and the row stays
+  // isActive=true under the partial unique index UQ_secret_refs_org_name, so
+  // re-creating an instance with the same name 409s on the SECRET name.
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('delete — SecretRef retirement (CONNECTORINS-1-2)', () => {
+    it('soft-deletes the backing SecretRef so the Vault credential stops being resolvable', async () => {
+      const { svc, secretRefService } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      expect(secretRefService.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, ACTOR);
+    });
+
+    it('retires the ref AFTER removing the instance row (FK connector_instances.secretRefId is ON DELETE RESTRICT)', async () => {
+      const order: string[] = [];
+      const { svc, secretRefService, instanceWrite } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+      instanceWrite.remove.mockImplementation(() => {
+        order.push('remove');
+        return Promise.resolve(undefined);
+      });
+      (secretRefService.softDelete as jest.Mock).mockImplementation(() => {
+        order.push('softDelete');
+        return Promise.resolve({ hardDeleted: true });
+      });
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      expect(order).toEqual(['remove', 'softDelete']);
+    });
+
+    it('does not call softDelete for a vaultless instance (secretRefId null)', async () => {
+      const { svc, secretRefService, instanceWrite } = build([buildInstance({ secretRefId: null })]);
+
+      await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
+
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it('a SecretRef shared with other bindings is NOT killed — softDelete reports hardDeleted=false and the delete still succeeds', async () => {
+      const { svc, secretRefService, instanceWrite } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+      // Binding-aware retain branch: the row flips inactive, Vault is untouched.
+      (secretRefService.softDelete as jest.Mock).mockResolvedValueOnce({ hardDeleted: false });
+
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
+
+      expect(secretRefService.softDelete).toHaveBeenCalledTimes(1);
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it('a softDelete failure is swallowed — the instance delete still completes and emits', async () => {
+      const { svc, secretRefService, instanceWrite, events } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+      (secretRefService.softDelete as jest.Mock).mockRejectedValueOnce(new Error('vault unreachable'));
+
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).resolves.toBeUndefined();
+
+      expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.deleted', expect.objectContaining({ connectorInstanceId: INSTANCE_ID }));
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CONNECTORINS-1-3 (MED) — the rotate arm's `instance.secretRefId!`
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('update — credsJsonPatch rotate on a credential-less instance (CONNECTORINS-1-3)', () => {
+    it('rotates from an empty envelope instead of 404ing when secretRefId is null', async () => {
+      // create() legally persists secretRefId=null when the caller supplies
+      // neither credsJson nor secretRefId (the Assist create_connector_instance
+      // tool does exactly this). Patching a secret in later must work.
+      const bare = {
+        ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
+        secretRefId: null,
+        metadata: { host: 'sftp.example.com', username: 'svc', authMode: 'password' },
+      } as ConnectorInstance;
+      const { svc, secretRefService } = build([bare], [buildSftpConnector()]);
+      // Faithful stand-in for the real SecretRefService.resolve, which throws
+      // NotFoundException('SecretRef null not found or inactive') for a
+      // non-existent id — the default '{}' stub would hide the defect entirely.
+      (secretRefService.resolve as jest.Mock).mockImplementation((_org: string, id: unknown) => (typeof id === 'string' ? Promise.resolve('{}') : Promise.reject(new NotFoundException(`SecretRef ${String(id)} not found or inactive`))));
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { password: 'hunter2' } }, ACTOR)).resolves.toBeDefined();
+
+      // No vault read was attempted for a null ref…
+      expect(secretRefService.resolve).not.toHaveBeenCalled();
+      // …and the patch landed in a freshly-created envelope.
+      const created = callArg<{ value: string }>(secretRefService.create, 1);
+      expect(JSON.parse(created.value)).toEqual({ password: 'hunter2' });
+    });
+
+    it('does not attempt markInactive when there was no previous ref', async () => {
+      const bare = {
+        ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
+        secretRefId: null,
+        metadata: { host: 'sftp.example.com', username: 'svc', authMode: 'password' },
+      } as ConnectorInstance;
+      const { svc, secretRefService } = build([bare], [buildSftpConnector()]);
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { password: 'hunter2' } }, ACTOR);
+
+      expect(secretRefService.markInactive).not.toHaveBeenCalled();
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CONNECTORINS-1-4 (MED) — create() atomicity
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('create — SecretRef/instance atomicity (CONNECTORINS-1-4)', () => {
+    function s3Dto(name = 'Prod S3'): CreateConnectorInstanceDTO {
+      return {
+        connectorId: S3_CONNECTOR_ID,
+        name,
+        credsJson: { accessKeyId: 'AKIA' + 'X'.repeat(16), secretAccessKey: 'x'.repeat(40), region: 'us-east-1', bucket: 'my-data' },
+        environment: ConnectorEnvironmentENUM.PRODUCTION,
+      };
+    }
+
+    it('writes the SecretRef and the instance row inside ONE transaction', async () => {
+      const { svc, instanceWrite, secretRefService, dataSource } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      await svc.create(ORG_A, s3Dto(), ACTOR);
+
+      expect((dataSource.transaction as jest.Mock)).toHaveBeenCalledTimes(1);
+      // The SecretRef insert is threaded through the txn's EntityManager, so a
+      // later instance-save failure rolls the ref row back with it.
+      const em = callArg<unknown>(secretRefService.create, 4);
+      expect(em).toBeDefined();
+    });
+
+    it('maps a UQ_connector_instances_org_name violation to the documented 409 (not a raw 500)', async () => {
+      const { svc, instanceWrite } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+      // Replica lag / concurrent create: the name pre-check passed on the read
+      // replica, the writer rejects.
+      instanceWrite.save.mockRejectedValueOnce(Object.assign(new QueryFailedError('INSERT INTO connector_instances', [], new Error('duplicate key value violates unique constraint')), { code: '23505', constraint: 'UQ_connector_instances_org_name' }));
+
+      const err = await svc.create(ORG_A, s3Dto(), ACTOR).then(
+        () => {
+          throw new Error('expected rejection');
+        },
+        (e: unknown) => e,
+      );
+
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as { response?: { code?: string } }).response?.code).toBe('CONNECTOR_INSTANCE_NAME_CONFLICT');
+    });
+
+    it('propagates a non-uniqueness save failure unchanged', async () => {
+      const { svc, instanceWrite } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+      instanceWrite.save.mockRejectedValueOnce(new Error('connection terminated'));
+
+      await expect(svc.create(ORG_A, s3Dto(), ACTOR)).rejects.toThrow('connection terminated');
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CONNECTORINS-1-5 (MED) — an authType-only PATCH must not silently no-op
+  // CONNECTORINS-1-8 (LOW) — metadata + credsJsonPatch must not clobber
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('update — authType and metadata guards (CONNECTORINS-1-5 / 1-8)', () => {
+    function httpInstance(authType: ConnectorAuthTypeENUM): ConnectorInstance {
+      return {
+        ...buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID }),
+        authType,
+        metadata: { authType: 'NONE' },
+        secretRefId: null,
+      } as ConnectorInstance;
+    }
+
+    it('rejects a PATCH that changes authType without a full credsJson', async () => {
+      const { svc, instanceWrite, events } = build([httpInstance(ConnectorAuthTypeENUM.NONE)], [buildGenericHttpConnector()]);
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, { authType: ConnectorAuthTypeENUM.BEARER }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+
+      // The silent-success symptom: no row save, no `updated` event.
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('accepts an authType echo that matches the instance (no mode change)', async () => {
+      const { svc } = build([httpInstance(ConnectorAuthTypeENUM.NONE)], [buildGenericHttpConnector()]);
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, { authType: ConnectorAuthTypeENUM.NONE, enabled: false }, ACTOR)).resolves.toBeDefined();
+    });
+
+    it('still rejects authType alongside credsJsonPatch with the credsJsonPatch-specific message', async () => {
+      const { svc } = build([httpInstance(ConnectorAuthTypeENUM.NONE)], [buildGenericHttpConnector()]);
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, { authType: ConnectorAuthTypeENUM.BEARER, credsJsonPatch: { headerName: 'X-Key' } }, ACTOR)).rejects.toThrow(/credsJsonPatch cannot change auth mode/);
+    });
+
+    it('rejects metadata combined with credsJsonPatch instead of silently clobbering the validated merge', async () => {
+      const { svc, instanceWrite } = build([httpInstance(ConnectorAuthTypeENUM.NONE)], [buildGenericHttpConnector()]);
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { headerName: 'X-Key' }, metadata: { headerName: 'clobbered', injected: true } }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('metadata alone (no credsJsonPatch) still replaces metadata as before', async () => {
+      const { svc, instanceWrite } = build([httpInstance(ConnectorAuthTypeENUM.NONE)], [buildGenericHttpConnector()]);
+
+      await svc.update(ORG_A, INSTANCE_ID, { metadata: { region: 'eu-west-1' } }, ACTOR);
+
+      const saveArg = callArg<ConnectorInstance>(instanceWrite.save);
+      expect(saveArg.metadata).toEqual({ region: 'eu-west-1' });
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CONNECTORINS-1-6 (MED) — a caller-supplied secretRefId must exist in :orgId
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('secretRefId ownership validation (CONNECTORINS-1-6)', () => {
+    const FOREIGN_REF_ID = '99999999-8888-7777-6666-555555555555';
+
+    it('create rejects a secretRefId that does not resolve within the org', async () => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+      // Org-scoped lookup misses → the ref belongs to another org (or is gone).
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValueOnce(null);
+
+      await expect(svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Borrowed', secretRefId: FOREIGN_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('create validates the ref against the REQUEST org, never the caller-supplied one', async () => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      await svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Own ref', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR);
+
+      expect(secretRefService.findActiveInOrg).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID);
+    });
+
+    it('update rejects a cross-org secretRefId', async () => {
+      const { svc, instanceWrite, secretRefService } = build();
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValueOnce(null);
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, { secretRefId: FOREIGN_REF_ID }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('create without a caller-supplied secretRefId performs no ref lookup', async () => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+
+      await svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Vaultless', environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR);
+
+      expect(secretRefService.findActiveInOrg).not.toHaveBeenCalled();
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CONNECTORINS-1-7 (LOW) — listUsage id-filter semantics
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('listUsage — explicit-but-empty id filter (CONNECTORINS-1-7)', () => {
+    it('returns [] for an explicitly empty ids list rather than every instance in the org', async () => {
+      // `?ids=,,` parses to [] in the controller. Falling back to "all of org"
+      // is the opposite of what the caller asked for.
+      const { svc } = build([buildInstance(), buildInstance({ connectorInstanceId: INSTANCE_ID_2, name: 'Second' })]);
+
+      await expect(svc.listUsage(ORG_A, [])).resolves.toEqual([]);
+    });
+
+    it('omitted ids (undefined) still reports every instance in the org', async () => {
+      const { svc } = build([buildInstance(), buildInstance({ connectorInstanceId: INSTANCE_ID_2, name: 'Second' })]);
+
+      const result = await svc.listUsage(ORG_A);
+      expect(result).toHaveLength(2);
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CONNECTORINS-1-9 (LOW) — a rename must carry the backing SecretRef's name
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('update — rename carries the backing SecretRef name (CONNECTORINS-1-9)', () => {
+    it('renames the service-created ref so the old instance name is reusable', async () => {
+      const instance = buildInstance({ name: 'Old Name', secretRefId: SECRET_REF_ID });
+      const { svc, secretRefService } = build([instance]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'connector-instance:Old Name' }));
+
+      await svc.update(ORG_A, INSTANCE_ID, { name: 'New Name' }, ACTOR);
+
+      expect(secretRefService.update).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, { name: 'connector-instance:New Name' }, ACTOR);
+    });
+
+    it('leaves a user-owned / shared ref alone (name does not follow the service convention)', async () => {
+      const instance = buildInstance({ name: 'Old Name', secretRefId: SECRET_REF_ID });
+      const { svc, secretRefService } = build([instance]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
+
+      await svc.update(ORG_A, INSTANCE_ID, { name: 'New Name' }, ACTOR);
+
+      expect(secretRefService.update).not.toHaveBeenCalled();
+    });
+
+    it('a failing ref rename does not fail the instance rename', async () => {
+      const instance = buildInstance({ name: 'Old Name', secretRefId: SECRET_REF_ID });
+      const { svc, secretRefService, instanceWrite } = build([instance]);
+      (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'connector-instance:Old Name' }));
+      (secretRefService.update as jest.Mock).mockRejectedValueOnce(new ConflictException('A secret with that name already exists in this organization'));
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, { name: 'New Name' }, ACTOR)).resolves.toBeDefined();
+      expect(instanceWrite.save).toHaveBeenCalled();
+    });
+
+    it('an update that does not rename never touches the ref', async () => {
+      const { svc, secretRefService } = build([buildInstance({ name: 'Same', secretRefId: SECRET_REF_ID })]);
+
+      await svc.update(ORG_A, INSTANCE_ID, { enabled: false }, ACTOR);
+
+      expect(secretRefService.update).not.toHaveBeenCalled();
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // CONNECTORINS-1-10 (LOW) — the no-op comparison must be order-independent
+  // for nested objects, as its docblock claims.
+  // ───────────────────────────────────────────────────────────────────────────
+  describe('update — no-op detection is structural for nested metadata (CONNECTORINS-1-10)', () => {
+    function ollamaInstanceWith(metadata: Record<string, unknown>): ConnectorInstance {
+      return {
+        ...buildInstance({ connectorId: OLLAMA_CONNECTOR_ID }),
+        authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+        metadata,
+        secretRefId: null,
+      } as ConnectorInstance;
+    }
+
+    it('a nested object whose keys arrive in a different order is still a no-op', async () => {
+      // jsonb round-trips object keys in storage order; the client sends its own.
+      const stored = { baseUrl: 'https://ollama.example.com', options: { temperature: 0.2, topP: 0.9 } };
+      const { svc, instanceWrite, events } = build([ollamaInstanceWith(stored)], [buildOllamaConnector()]);
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { options: { topP: 0.9, temperature: 0.2 } } }, ACTOR);
+
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('a genuinely different nested value is still detected as a change', async () => {
+      const stored = { baseUrl: 'https://ollama.example.com', options: { temperature: 0.2, topP: 0.9 } };
+      const { svc, instanceWrite } = build([ollamaInstanceWith(stored)], [buildOllamaConnector()]);
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { options: { topP: 0.9, temperature: 0.7 } } }, ACTOR);
+
+      expect(instanceWrite.save).toHaveBeenCalled();
+    });
+
+    it('array order remains significant (arrays are ordered values, not bags)', async () => {
+      const stored = { baseUrl: 'https://ollama.example.com', stop: ['a', 'b'] };
+      const { svc, instanceWrite } = build([ollamaInstanceWith(stored)], [buildOllamaConnector()]);
+
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { stop: ['b', 'a'] } }, ACTOR);
+
+      expect(instanceWrite.save).toHaveBeenCalled();
     });
   });
 });

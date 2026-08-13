@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { ConnectorInstance, ConnectorInstanceUsageDTO, CreateConnectorInstanceDTO, FlowDependencyEdge, NodeTypeENUM, PermissionENUM, UpdateConnectorInstanceDTO } from '@kineticflux/shared-dto';
 import { ConnectorEnvironmentENUM, ConnectorStatusENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceController } from './connectorInstance.controller.js';
@@ -266,6 +266,26 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService } = build();
       await ctrl.listUsage(ORG_A, `${INSTANCE_ID},`);
       expect(instanceService.listUsage).toHaveBeenCalledWith(ORG_A, [INSTANCE_ID]);
+    });
+
+    // CONNECTORINS-1-7: the ids reach an `In(...)` predicate and a `$2::uuid[]`
+    // cast against a uuid column, so a non-UUID value fails inside Postgres as
+    // 22P02 and surfaces as a 500 instead of a validation 400.
+    it('rejects a non-UUID id with a 400 instead of letting Postgres 22P02 become a 500', async () => {
+      const { ctrl, instanceService } = build();
+      await expect(ctrl.listUsage(ORG_A, `${INSTANCE_ID},not-a-uuid`)).rejects.toBeInstanceOf(BadRequestException);
+      expect(instanceService.listUsage).not.toHaveBeenCalled();
+    });
+
+    it('names every malformed id in the 400 message', async () => {
+      const { ctrl } = build();
+      await expect(ctrl.listUsage(ORG_A, 'nope,also-nope')).rejects.toThrow(/nope, also-nope/);
+    });
+
+    it('an all-empty ids param passes an empty array through (means "no instances", not "all")', async () => {
+      const { ctrl, instanceService } = build();
+      await ctrl.listUsage(ORG_A, ',,');
+      expect(instanceService.listUsage).toHaveBeenCalledWith(ORG_A, []);
     });
   });
 

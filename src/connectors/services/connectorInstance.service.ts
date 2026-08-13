@@ -17,7 +17,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, In, QueryFailedError, Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
@@ -33,6 +33,66 @@ import { mergeCredsPatch } from '../utils/credsRemoval.util.js';
 // instance delete. Revocation is fire-and-forget — a hung provider must NOT
 // block the delete (PATTERN-ABORT). 5s is generous for a single POST/DELETE.
 const OAUTH_REVOKE_TIMEOUT_MS = 5_000;
+
+/**
+ * The (vendor, authType) pairs this service knows how to revoke at the provider.
+ *
+ * Both halves of the key are load-bearing. `authType` alone does NOT identify a
+ * provider: the seed catalog registers TWO BOT_TOKEN vendors — slack and
+ * telegram — and telegram's credential schema stores its live token under the
+ * same `botToken` key Slack's arm reads. Dispatching on authType alone
+ * therefore POSTs a Telegram bot token to slack.com/api/auth.revoke as a Bearer
+ * header: cross-vendor credential egress to an unrelated third party, while the
+ * Telegram token itself is never revoked. Every arm must match the vendor that
+ * owns the endpoint being called.
+ */
+const REVOCATION_ARMS: ReadonlyArray<{ vendor: string; authType: ConnectorAuthTypeENUM }> = [
+  { vendor: 'google', authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2 },
+  { vendor: 'slack', authType: ConnectorAuthTypeENUM.BOT_TOKEN },
+  { vendor: 'airtable', authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2 },
+];
+
+/**
+ * AuthTypes for which SOME vendor has a revocation arm. Used only to tell
+ * "this vendor has no revocation endpoint, by design" (silent) apart from
+ * "this vendor shares a revocable authType but no arm claims it" (warn) — the
+ * latter is how a newly-seeded vendor announces that it needs its own arm
+ * rather than silently inheriting another vendor's.
+ */
+const REVOCABLE_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(REVOCATION_ARMS.map((a) => a.authType));
+
+/**
+ * Name the service gives the SecretRef it creates to back an instance's
+ * credential envelope. Refs matching this shape are owned by the instance (so a
+ * rename carries them and a delete retires them); any other name means the ref
+ * was supplied by the caller and is potentially shared, so it is left alone.
+ */
+function instanceSecretRefName(instanceName: string): string {
+  return `connector-instance:${instanceName}`;
+}
+
+/** `connector_instances` (organizationId, name) uniqueness — InitialSchema. */
+const UQ_CONNECTOR_INSTANCES_ORG_NAME = 'UQ_connector_instances_org_name';
+
+/**
+ * Translate a Postgres unique violation (SQLSTATE 23505) on
+ * UQ_connector_instances_org_name into the 409 the controller documents.
+ *
+ * create() pre-checks the name on the READ REPLICA, so replica lag or a
+ * concurrent create can pass that check and still lose the race at the writer.
+ * Without this mapping the caller sees a raw QueryFailedError → 500 instead of
+ * the same CONNECTOR_INSTANCE_NAME_CONFLICT the pre-check produces.
+ */
+function rethrowInstanceNameCollision(err: unknown, name: string): never {
+  const pg = err as QueryFailedError & { code?: string; constraint?: string };
+  if (err instanceof QueryFailedError && pg.code === '23505' && pg.constraint === UQ_CONNECTOR_INSTANCES_ORG_NAME) {
+    throw new ConflictException({
+      code: 'CONNECTOR_INSTANCE_NAME_CONFLICT',
+      message: `A connector instance named "${name}" already exists in this organization.`,
+    });
+  }
+  throw err;
+}
 
 @Injectable()
 export class ConnectorInstanceService {
@@ -150,26 +210,29 @@ export class ConnectorInstanceService {
       dto = { ...dto, credsJson: await this.credentialValidation.expandGoogleOAuth2InputToEnvelope(dto.credsJson) };
     }
 
+    // A caller-supplied secretRefId must actually name a live secret in THIS
+    // org before we bind an instance to it. The only backstop otherwise is the
+    // FK, which enforces global existence — a cross-org or soft-deleted id
+    // persists silently and only surfaces much later as an opaque 404 when the
+    // runner resolves credentials mid-run.
+    if (dto.secretRefId !== undefined) {
+      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId);
+    }
+
     // Persist credsJson to Vault and derive metadata split.
     // generic_http with authType=NONE is a special case: no Vault SecretRef is created
     // (the instance carries no sensitive credential — secretRefId=null persists).
-    let resolvedSecretRefId: string | null = dto.secretRefId ?? null;
+    const callerSecretRefId: string | null = dto.secretRefId ?? null;
     let resolvedMetadata: Record<string, unknown> | null = dto.metadata ?? null;
+    // Vault payload for the SecretRef this create must mint, stashed rather than
+    // written inline so the write can join the instance-save transaction below.
+    let pendingVaultJson: Record<string, unknown> | null = null;
 
     const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
     if (dto.credsJson !== undefined && !isNoneVaultlessMode) {
       const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
-      const secretRef = await this.secretRefService.create(
-        organizationId,
-        {
-          name: `connector-instance:${dto.name}`,
-          kind: SecretKindENUM.GENERIC,
-          value: JSON.stringify(vaultJson),
-        },
-        actorUserId,
-      );
-      resolvedSecretRefId = secretRef.secretRefId;
+      pendingVaultJson = vaultJson;
       // Merge caller-supplied metadata with the derived non-sensitive fields
       resolvedMetadata = { ...metadata, ...(resolvedMetadata ?? {}) };
     } else if (isNoneVaultlessMode && dto.credsJson !== undefined) {
@@ -183,12 +246,12 @@ export class ConnectorInstanceService {
     // leave the column NULL and the resolver falls back to connector.authType.
     const persistedAuthType: ConnectorAuthTypeENUM | null = connector.allowedAuthTypes.length > 1 ? effectiveAuthType : null;
 
-    const instance = await this.instanceWrite.save(
+    const buildRow = (secretRefId: string | null) =>
       this.instanceWrite.create({
         organizationId,
         connectorId: dto.connectorId,
         name: dto.name,
-        secretRefId: resolvedSecretRefId,
+        secretRefId,
         authType: persistedAuthType,
         metadata: resolvedMetadata,
         enabled: true,
@@ -199,8 +262,46 @@ export class ConnectorInstanceService {
         environment: dto.environment ?? ConnectorEnvironmentENUM.PRODUCTION,
         lastTestStatus: null,
         lastTestedAt: null,
-      }),
-    );
+      });
+
+    // Persist the SecretRef and the instance row ATOMICALLY.
+    //
+    // The name pre-check above runs on the read replica, so replica lag or a
+    // concurrent create can pass it and still lose the race at the writer's
+    // UQ_connector_instances_org_name. Committing the SecretRef first (as this
+    // used to) then failing the instance save left an ACTIVE orphan named
+    // `connector-instance:<name>`, which then tripped UQ_secret_refs_org_name on
+    // EVERY retry of the same create — the user could never create the instance
+    // they just failed to create. update() already wraps its rotation for this
+    // same atomicity class; create() now matches.
+    //
+    // Vault itself is not transactional: a rollback after secretRefService.create
+    // has written the KV path leaves that value orphaned. That is the same
+    // accepted trade-off the rotation path documents — an unreferenced KV entry
+    // is background cleanup, whereas the active ROW was a hard block.
+    let instance: ConnectorInstance;
+    try {
+      instance = await this.dataSource.transaction(async (em) => {
+        let secretRefId = callerSecretRefId;
+        if (pendingVaultJson !== null) {
+          const secretRef = await this.secretRefService.create(
+            organizationId,
+            {
+              name: instanceSecretRefName(dto.name),
+              kind: SecretKindENUM.GENERIC,
+              value: JSON.stringify(pendingVaultJson),
+            },
+            actorUserId,
+            undefined,
+            em,
+          );
+          secretRefId = secretRef.secretRefId;
+        }
+        return em.save(ConnectorInstance, buildRow(secretRefId));
+      });
+    } catch (err) {
+      rethrowInstanceNameCollision(err, dto.name);
+    }
 
     this.events.emit('connector_instance.created', {
       connectorInstanceId: instance.connectorInstanceId,
@@ -213,9 +314,34 @@ export class ConnectorInstanceService {
     return instance;
   }
 
+  /**
+   * Assert that `secretRefId` names a live SecretRef inside `organizationId`.
+   *
+   * The lookup is org-scoped, so a ref belonging to another tenant is
+   * indistinguishable from one that does not exist — both 404, and neither
+   * discloses that the id is real elsewhere.
+   */
+  private async assertSecretRefBelongsToOrg(organizationId: string, secretRefId: string): Promise<void> {
+    const ref = await this.secretRefService.findActiveInOrg(organizationId, secretRefId);
+    if (!ref) {
+      throw new NotFoundException(`SecretRef ${secretRefId} not found in this organization`);
+    }
+  }
+
   async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
     const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId } });
     if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+
+    // Same org-ownership gate as create(): never bind an instance to a ref we
+    // cannot see in this org.
+    if (dto.secretRefId !== undefined) {
+      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId);
+    }
+
+    // Name the instance carries into this call, before any rename is applied —
+    // needed to tell whether the backing SecretRef is the one this service
+    // created for it (and therefore whether a rename should carry it).
+    const previousName = instance.name;
 
     // If renaming, check uniqueness
     if (dto.name !== undefined && dto.name !== instance.name) {
@@ -238,6 +364,39 @@ export class ConnectorInstanceService {
     // Reject ambiguous: caller must provide one or neither, not both
     if (dto.credsJson !== undefined && dto.credsJsonPatch !== undefined) {
       throw new BadRequestException('Provide credsJson OR credsJsonPatch, not both');
+    }
+
+    // Equally ambiguous, and previously unguarded: `metadata` is applied
+    // unconditionally further down, AFTER the credsJsonPatch arms have merged
+    // and validated their result — so sending both silently replaced the
+    // schema-validated merge (or the rotate arm's derived non-secret split) with
+    // raw caller metadata that never passed validateMetadataPatch. Reject rather
+    // than pick a winner: the caller means one of two different things and we
+    // cannot tell which.
+    if (dto.credsJsonPatch !== undefined && dto.metadata !== undefined) {
+      throw new BadRequestException('Provide credsJsonPatch OR metadata, not both — a metadata override would discard the validated patch merge');
+    }
+
+    // An authType change is only meaningful alongside a full credsJson, because
+    // the credential SHAPE varies by mode. dto.authType was consumed ONLY inside
+    // the credsJson arm and rejected ONLY inside the credsJsonPatch arm, so a
+    // body of just {authType} fell between them: it changed nothing, yet still
+    // saved the row and emitted `connector_instance.updated`, telling the caller
+    // the mode had switched when it had not.
+    //
+    // A caller echoing the CURRENT authType back (a form that round-trips every
+    // field) is not asking for a change, so it stays accepted — only a genuine
+    // mode change without credentials is rejected.
+    if (dto.authType !== undefined && dto.credsJson === undefined && dto.credsJsonPatch === undefined) {
+      const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
+      if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
+      // Validates membership in allowedAuthTypes too — an authType-only PATCH
+      // previously skipped that check entirely.
+      const requestedAuthType = this.resolveEffectiveAuthType(connector, dto.authType);
+      const currentAuthType = instance.authType ?? connector.authType;
+      if (requestedAuthType !== currentAuthType) {
+        throw new BadRequestException('authType change requires a full credsJson (the credential shape varies by auth mode)');
+      }
     }
 
     // Deferred SecretRef rotation. When the credsJson / credsJsonPatch branch
@@ -353,18 +512,31 @@ export class ConnectorInstanceService {
           reason: rotateReason,
         });
         let existingVaultJson: Record<string, unknown>;
-        try {
-          const existingVaultJsonRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId!);
-          existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
-        } catch (err) {
-          // Vault 404 = secret missing (e.g. dev-vault reset). Treat the stored
-          // vault as empty so the caller's patch can fully repopulate the secret
-          // instead of blocking the re-save with an opaque 500.
-          if (err instanceof VaultOperationError && err.vaultStatus === 404) {
-            this.logger.warn(`update: Vault 404 on credsJsonPatch path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
-            existingVaultJson = {};
-          } else {
-            throw err;
+        if (!instance.secretRefId) {
+          // No envelope to merge onto. create() legally persists secretRefId=null
+          // when the caller supplied neither credsJson nor secretRefId (the
+          // Assist create_connector_instance tool does exactly this), and
+          // "patch the secret in later" is the supported way to finish such an
+          // instance. Resolving a null ref would throw NotFoundException — which
+          // the Vault-404 carve-out below does NOT catch — and 404 the caller
+          // with 'SecretRef null not found or inactive'. Same treatment as the
+          // missing-vault case: start from an empty envelope and let the patch
+          // populate it; validateCredsShape still rejects an incomplete result.
+          existingVaultJson = {};
+        } else {
+          try {
+            const existingVaultJsonRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+            existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
+          } catch (err) {
+            // Vault 404 = secret missing (e.g. dev-vault reset). Treat the stored
+            // vault as empty so the caller's patch can fully repopulate the secret
+            // instead of blocking the re-save with an opaque 500.
+            if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+              this.logger.warn(`update: Vault 404 on credsJsonPatch path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
+              existingVaultJson = {};
+            } else {
+              throw err;
+            }
           }
         }
 
@@ -545,7 +717,7 @@ export class ConnectorInstanceService {
           const newSecretRef = await this.secretRefService.create(
             organizationId,
             {
-              name: `connector-instance:${instance.name}`,
+              name: instanceSecretRefName(instance.name),
               kind: SecretKindENUM.GENERIC,
               value: JSON.stringify(rotationVaultJson),
             },
@@ -605,6 +777,25 @@ export class ConnectorInstanceService {
       }
     }
 
+    // A rename must carry the SecretRef this service created to back the
+    // instance. Left behind, the ref keeps the name `connector-instance:<old>`
+    // and a later create() reusing the old INSTANCE name — which passes the
+    // instances-only uniqueness check — collides on UQ_secret_refs_org_name and
+    // fails with the confusing "A secret with that name already exists" 409.
+    //
+    // Only refs following this service's naming convention are touched: a ref
+    // the caller supplied via dto.secretRefId may be shared with other
+    // instances or flows, and renaming someone else's secret is not ours to do.
+    // The rotation path above already minted its new ref under the NEW name, so
+    // the convention check is naturally false there and nothing happens twice.
+    //
+    // Best-effort: an instance rename must not fail because the target secret
+    // name is taken (that would surface a secret-namespace collision as a
+    // confusing 409 on a plain rename). Failure just leaves today's behaviour.
+    if (dto.name !== undefined && dto.name !== previousName && saved.secretRefId) {
+      await this.renameBackingSecretRefIfOwned(organizationId, saved.secretRefId, previousName, dto.name, actorUserId, connectorInstanceId);
+    }
+
     this.events.emit('connector_instance.updated', {
       connectorInstanceId: saved.connectorInstanceId,
       organizationId,
@@ -612,6 +803,17 @@ export class ConnectorInstanceService {
     });
 
     return saved;
+  }
+
+  /** Rename the instance-owned SecretRef alongside its instance. Best-effort. */
+  private async renameBackingSecretRefIfOwned(organizationId: string, secretRefId: string, previousName: string, newName: string, actorUserId: string, connectorInstanceId: string): Promise<void> {
+    try {
+      const ref = await this.secretRefService.findActiveInOrg(organizationId, secretRefId);
+      if (!ref || ref.name !== instanceSecretRefName(previousName)) return;
+      await this.secretRefService.update(organizationId, secretRefId, { name: instanceSecretRefName(newName) }, actorUserId);
+    } catch (err) {
+      this.logger.warn(`ConnectorInstanceService.update: renaming backing SecretRef ${secretRefId} to follow instance rename failed — the old name stays reserved. Error: ${(err as Error).message}`, { connectorInstanceId, organizationId, secretRefId });
+    }
   }
 
   /**
@@ -627,6 +829,13 @@ export class ConnectorInstanceService {
    * consistent with the flow graph.
    */
   async listUsage(organizationId: string, connectorInstanceIds?: string[]): Promise<ConnectorInstanceUsageDTO[]> {
+    // An explicitly-supplied but empty id list means "these zero instances",
+    // not "all of them". `?ids=,,` parses to [] in the controller; falling
+    // through to the unfiltered query would report usage for every instance in
+    // the org — the opposite of what was asked, and a much wider answer than
+    // the caller's permissions check anticipated.
+    if (connectorInstanceIds !== undefined && connectorInstanceIds.length === 0) return [];
+
     // Resolve the set of instance IDs we're reporting on. The id filter is
     // pushed into SQL via `In(...)` (org predicate preserved — PATTERN-ORGSCOPE)
     // rather than loading every org instance and filtering in memory.
@@ -711,7 +920,35 @@ export class ConnectorInstanceService {
     // delete. The row removal and event emission below always run.
     await this.revokeOAuthTokenIfApplicable(instance, organizationId);
 
+    // Captured before remove() — TypeORM clears the entity's generated columns
+    // on removal, and nothing downstream re-reads the row.
+    const retiredSecretRefId = instance.secretRefId ?? null;
+
     await this.instanceWrite.remove(instance);
+
+    // Retire the backing SecretRef. Provider-side revocation above covers only
+    // three (vendor, authType) pairs; for every other auth type this is the ONLY
+    // thing that stops the credential being decryptable from Vault after the
+    // user deleted the connector. It also frees the (orgId, name) slot under the
+    // partial unique index UQ_secret_refs_org_name — an orphan left isActive=true
+    // makes re-creating an instance under the same name fail with a misleading
+    // "A secret with that name already exists" 409.
+    //
+    // AFTER the remove, never before: connector_instances.secretRefId is a
+    // ManyToOne with onDelete RESTRICT, so hard-deleting the ref while the
+    // instance row still points at it would violate the FK.
+    //
+    // softDelete is binding-aware — a ref still bound elsewhere (user-shared)
+    // takes its retain branch and is only flipped inactive, never destroyed.
+    // Best-effort: the row is already gone, so a Vault/audit failure here must
+    // not fail the user's delete. It is logged for background cleanup.
+    if (retiredSecretRefId !== null) {
+      try {
+        await this.secretRefService.softDelete(organizationId, retiredSecretRefId, actorUserId);
+      } catch (err) {
+        this.logger.warn(`ConnectorInstanceService.delete: retiring SecretRef ${retiredSecretRefId} failed — credential may remain live in Vault and its name reserved. Error: ${(err as Error).message}`, { connectorInstanceId, organizationId, secretRefId: retiredSecretRefId });
+      }
+    }
 
     this.events.emit('connector_instance.deleted', {
       connectorInstanceId,
@@ -745,10 +982,19 @@ export class ConnectorInstanceService {
 
     const effectiveAuthType = instance.authType ?? connector.authType;
 
-    // Determine whether this authType warrants revocation.
-    const isOAuthRevocable = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 || effectiveAuthType === ConnectorAuthTypeENUM.BOT_TOKEN || effectiveAuthType === ConnectorAuthTypeENUM.AIRTABLE_OAUTH2;
+    // Which arm owns this instance? Matched on BOTH vendor and authType — see
+    // REVOCATION_ARMS for why authType alone is a credential-egress bug.
+    const arm = REVOCATION_ARMS.find((a) => a.vendor === connector.vendor && a.authType === effectiveAuthType);
 
-    if (!isOAuthRevocable) return;
+    if (!arm) {
+      // A vendor that shares a revocable authType but owns no arm is the exact
+      // shape of the telegram/slack hazard. Staying silent here is how the next
+      // such vendor would go unnoticed, so say so — but still skip the call.
+      if (REVOCABLE_AUTH_TYPES.has(effectiveAuthType)) {
+        this.logger.warn(`OAuth revocation skipped for ConnectorInstance ${instance.connectorInstanceId}: vendor '${connector.vendor}' has no revocation arm for authType=${effectiveAuthType}. Its credential is NOT revoked at the provider; add a vendor arm if this vendor supports revocation.`);
+      }
+      return;
+    }
 
     // Resolve the Vault secret to extract the token to revoke.
     if (!instance.secretRefId) return;
@@ -763,19 +1009,25 @@ export class ConnectorInstanceService {
     }
 
     try {
-      switch (effectiveAuthType) {
-        case ConnectorAuthTypeENUM.GOOGLE_OAUTH2: {
+      switch (arm.vendor) {
+        case 'google': {
           // Google: revoke the refresh token (or access token as fallback).
-          // POST https://oauth2.googleapis.com/revoke?token=<token>
+          // POST https://oauth2.googleapis.com/revoke  (token in the FORM BODY)
           // Revoking the refresh token invalidates all derived access tokens.
           const token = (typeof vaultJson['refreshToken'] === 'string' ? vaultJson['refreshToken'] : vaultJson['accessToken']) as string | undefined;
           if (!token) {
             this.logger.warn(`OAuth revocation skipped for Google ConnectorInstance ${instance.connectorInstanceId}: no token in vault`);
             return;
           }
-          const googleResp = await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, {
+          // The token rides in the body, NOT the query string: a URL is echoed
+          // into proxy access logs, HTTP-client instrumentation and any error
+          // message that embeds the request URL, all of which would then hold a
+          // live refresh token. Google documents both forms; this is the safe
+          // one and matches how the Slack/Airtable arms carry theirs (headers).
+          const googleResp = await fetch('https://oauth2.googleapis.com/revoke', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: `token=${encodeURIComponent(token)}`,
             // Best-effort revocation must not hang the delete on a slow/hung
             // provider — bound it (PATTERN-ABORT). The outer catch swallows the
             // resulting AbortError as just another "revocation failed" warning.
@@ -789,7 +1041,7 @@ export class ConnectorInstanceService {
           break;
         }
 
-        case ConnectorAuthTypeENUM.BOT_TOKEN: {
+        case 'slack': {
           // Slack: revoke the bot token via the auth.revoke API method.
           // POST https://slack.com/api/auth.revoke
           // Authorization: Bearer <token>
@@ -819,7 +1071,7 @@ export class ConnectorInstanceService {
           break;
         }
 
-        case ConnectorAuthTypeENUM.AIRTABLE_OAUTH2: {
+        case 'airtable': {
           // Airtable: revoke the access token.
           // DELETE https://airtable.com/oauth2/v1/token/revoke
           // with the access token in the Authorization header as a Bearer.
@@ -1095,17 +1347,40 @@ function pickBoolean(o: Record<string, unknown>, key: string): boolean | undefin
 }
 
 /**
+ * JSON.stringify with object keys emitted in sorted order at every depth, so
+ * two structurally-equal values serialize identically regardless of the order
+ * their keys were inserted. Arrays keep their order — an array is an ordered
+ * value, not a bag, and reordering one IS a change.
+ */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([l], [r]) => (l < r ? -1 : l > r ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
  * True iff a metadata-merge produced no change. ConnectorInstance.metadata is a
- * plain JSON object (jsonb column), so a key-by-key compare on a stable key
- * ordering is sufficient and avoids pulling in a deep-equal dependency. Used by
- * the fast-path PATCH no-op guard. Both sides are treated as {} when null.
+ * plain JSON object (jsonb column), so a key-by-key compare is sufficient and
+ * avoids pulling in a deep-equal dependency. Used by the fast-path PATCH no-op
+ * guard. Both sides are treated as {} when null.
+ *
+ * The per-key compare is key-order-independent at every depth: plain
+ * JSON.stringify is insertion-order-dependent, and the callers merge
+ * jsonb-canonicalized DB metadata with client-ordered credsJsonPatch values, so
+ * two structurally-identical nested objects routinely arrive with different key
+ * order. Comparing those raw reported a change that wasn't one, costing a
+ * spurious row save and a spurious `connector_instance.updated` event on every
+ * routine modal save.
  */
 function metadataUnchanged(before: Record<string, unknown> | null | undefined, after: Record<string, unknown>): boolean {
   const a = before ?? {};
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(after);
   if (aKeys.length !== bKeys.length) return false;
-  // jsonb round-trips values as JSON, so a JSON compare per key is faithful and
-  // order-independent for the value (nested objects compare structurally).
-  return aKeys.every((k) => Object.prototype.hasOwnProperty.call(after, k) && JSON.stringify(a[k]) === JSON.stringify(after[k]));
+  return aKeys.every((k) => Object.prototype.hasOwnProperty.call(after, k) && stableStringify(a[k]) === stableStringify(after[k]));
 }

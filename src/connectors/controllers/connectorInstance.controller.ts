@@ -1,4 +1,4 @@
-import { Body, ConflictException, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { CredentialTestResponseDTO } from '@kineticflux/shared-dto';
 import {
@@ -31,6 +31,17 @@ import { ConnectorInstanceService } from '../services/connectorInstance.service.
 // default. Closes open question #4 from
 // docs/superpowers/specs/2026-05-16-connectors-settings-redesign.md.
 const PREVIEW_TEST_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
+
+/**
+ * The 8-4-4-4-12 hex shape Postgres accepts for its `uuid` type.
+ *
+ * Deliberately NOT the stricter RFC-4122 form (which pins the version and
+ * variant nibbles): Postgres does not check those, so ids that are perfectly
+ * valid `uuid` column values would be rejected here as malformed. The only job
+ * of this gate is to keep a value that Postgres CANNOT parse (22P02 → 500) out
+ * of the query.
+ */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @ApiTags('Connectors — Instances')
 @ApiBearerAuth()
@@ -78,6 +89,7 @@ export class ConnectorInstanceController {
     description: 'Comma-separated connector instance UUIDs to filter. Omit for all-of-org.',
   })
   @ApiOkResponse({ type: [ConnectorInstanceUsageDTO], description: 'Usage data per connector instance.' })
+  @ApiBadRequestResponse({ description: 'One or more values in ?ids= is not a UUID.' })
   async listUsage(@Param('orgId', ParseUUIDPipe) organizationId: string, @Query('ids') idsParam?: string): Promise<ConnectorInstanceUsageDTO[]> {
     const ids = idsParam
       ? idsParam
@@ -85,6 +97,16 @@ export class ConnectorInstanceController {
           .map((s) => s.trim())
           .filter(Boolean)
       : undefined;
+    // The ids land in an `In(...)` predicate and a `$2::uuid[]` cast against a
+    // uuid column, so a non-UUID value fails inside Postgres as 22P02
+    // (invalid_text_representation) and surfaces as a 500. Validate here — a
+    // malformed query string is a client error, not a server fault. `ids`
+    // filtering to empty is meaningful and passes through: the service reads it
+    // as "these zero instances", not "all of them".
+    const malformed = ids?.filter((id) => !UUID_PATTERN.test(id)) ?? [];
+    if (malformed.length > 0) {
+      throw new BadRequestException(`ids must be a comma-separated list of UUIDs; invalid: ${malformed.join(', ')}`);
+    }
     return this.instanceService.listUsage(organizationId, ids);
   }
 
