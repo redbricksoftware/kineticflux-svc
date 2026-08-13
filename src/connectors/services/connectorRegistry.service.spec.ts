@@ -872,7 +872,8 @@ describe('ConnectorRegistryService', () => {
     // adapter fails closed and never dials.
     it('fails CLOSED when the declared field is absent (simulated schema key rename)', async () => {
       const result = await adapterFor('elasticsearch')({ url: 'https://169.254.169.254:9200', username: 'elastic' });
-      expect(result).toEqual({ ok: false, reason: expect.stringContaining('baseUrl is missing from the submitted credentials') });
+      expect(result).toMatchObject({ ok: false });
+      expect((result as { reason: string }).reason).toContain('baseUrl is missing from the submitted credentials');
       expect(elasticsearchTestCredentials).not.toHaveBeenCalled();
       expect(assertPublicUrlAsync).not.toHaveBeenCalled();
     });
