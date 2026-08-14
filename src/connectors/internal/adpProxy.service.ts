@@ -1,14 +1,19 @@
 import * as https from 'node:https';
 import * as http from 'node:http';
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
-import { isVaultField } from '../utils/vaultField.util.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
+// Shared credential helpers (single source of truth — do NOT re-implement locally;
+// see credentials/helpers.ts). throwClassifiedMintError/isTransientMintError map
+// transient IdP/transport failures to 503 (retryable) and genuine 4xx to 400,
+// exactly as every other JIT-mint vendor does.
+import { readMetadataString, requireFieldFromMerged, throwClassifiedMintError } from './credentials/helpers.js';
+import { isTransientMintError, TransientMintError } from './mintErrorClassifier.js';
 
 // ─── Public constants (also exported for tests) ───────────────────────────────
 
@@ -50,31 +55,11 @@ export const ADP_REQUEST_TIMEOUT_MS = 30_000; // 30 s
 const ALLOWED_METHODS: ReadonlySet<string> = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/**
- * Read a string field off a ConnectorInstance.metadata record. Returns
- * `undefined` for null metadata, a missing key, or a non-string value.
- */
-function readMetaString(metadata: Record<string, unknown> | null, key: string): string | undefined {
-  const value = metadata?.[key];
-  return typeof value === 'string' ? value : undefined;
-}
-
-/**
- * Pull a required string field from the merged metadata+vault view. Throws
- * `BadRequestException` with an actionable error if missing or empty.
- * Location ('metadata' vs 'vault secret') is derived from the schema's field
- * `type` — mirrors `requireFieldFromMerged` in connectorInstanceInternal.service.ts.
- */
-function requireField(connectorInstanceId: string, schema: CredentialSchemaDTO, merged: Record<string, unknown>, key: string): string {
-  const value = merged[key];
-  if (typeof value !== 'string' || value.trim() === '') {
-    const field = schema.fields.find((f) => f.key === key);
-    const location = field ? (isVaultField(field) ? 'vault secret' : 'metadata') : 'credsJson';
-    throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: missing or invalid \`${key}\` on ${location}`);
-  }
-  return value;
-}
+//
+// `readMetadataString` and `requireFieldFromMerged` are imported from
+// credentials/helpers.ts (the shared single source of truth). They were
+// previously re-implemented byte-for-byte here and had silently drifted before —
+// centralised as of adpproxyserv-1-3.
 
 /**
  * Reject path traversal sequences that would escape the ADP API path namespace.
@@ -207,7 +192,12 @@ export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
     timer = setTimeout(() => {
       settle(() => {
         req.destroy();
-        reject(new Error(`ADP proxy request timed out after ${ADP_REQUEST_TIMEOUT_MS}ms`));
+        // A whole-request timeout is transient/retryable — mark it explicitly with
+        // TransientMintError so the shared classifier maps it to 503, independent of
+        // the exact prose wording (the "timed out" string alone does not match the
+        // regex). Node-level transport errors carry ECONNREFUSED/ETIMEDOUT/etc. and
+        // are matched by message; the byte-limit abort stays a plain Error (genuine).
+        reject(new TransientMintError(`ADP proxy request timed out after ${ADP_REQUEST_TIMEOUT_MS}ms`));
       });
     }, ADP_REQUEST_TIMEOUT_MS);
     // Allow the process to exit even if a timeout is pending (test hygiene).
@@ -343,6 +333,17 @@ export class AdpProxyService {
       throw new BadRequestException(`ADP proxy only supports MTLS_OAUTH2 ConnectorInstances (got '${authType ?? 'undefined'}')`);
     }
 
+    // ── 4b. Assert the connector is actually ADP (defense-in-depth) ───────────
+    // authType alone does NOT identify a vendor (documented project lesson). Below,
+    // loadAdpCreds hardcodes getSchema('adp') and this service POSTs the instance's
+    // mTLS cert to the fixed api.adp.com. MTLS_OAUTH2 is ADP-exclusive today, but a
+    // future second MTLS_OAUTH2 vendor's cert must NOT be sent to ADP under the ADP
+    // schema. Fail-closed BEFORE any schema lookup or cert materialisation.
+    const vendor = instance.connector?.vendor;
+    if (vendor !== 'adp') {
+      throw new BadRequestException(`ADP proxy: ConnectorInstance ${connectorInstanceId} is not an ADP connector (vendor='${vendor ?? 'undefined'}')`);
+    }
+
     // ── 5. Load ADP credentials from Vault ───────────────────────────────────
     const creds = await this.loadAdpCreds(connectorInstanceId, instance);
 
@@ -368,6 +369,12 @@ export class AdpProxyService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'unknown error';
       this.logger.error(`ADP proxy resource call failed for instance=${connectorInstanceId}: ${msg}`);
+      // Transport-level failures (network blip / timeout) are transient → 503
+      // (retryable), classified via the SAME shared helper the mint path uses; a
+      // genuine error stays a 400. mtlsRequest never puts cert/key/token in `msg`.
+      if (isTransientMintError(err)) {
+        throw new ServiceUnavailableException(`ADP proxy resource call temporarily unavailable: ${msg}`);
+      }
       throw new BadRequestException(`ADP proxy resource call failed: ${msg}`);
     }
 
@@ -391,6 +398,10 @@ export class AdpProxyService {
       } catch (retryErr) {
         const msg = retryErr instanceof Error ? retryErr.message : 'unknown error';
         this.logger.error(`ADP proxy retry resource call failed for instance=${connectorInstanceId}: ${msg}`);
+        // Same transient/genuine split as the first resource call above.
+        if (isTransientMintError(retryErr)) {
+          throw new ServiceUnavailableException(`ADP proxy resource call (retry) temporarily unavailable: ${msg}`);
+        }
         throw new BadRequestException(`ADP proxy resource call (retry) failed: ${msg}`);
       }
     }
@@ -429,9 +440,10 @@ export class AdpProxyService {
   }
 
   /**
-   * Load ADP credentials from Vault + instance metadata. Mirrors the logic in
-   * `materialiseAdp` in connectorInstanceInternal.service.ts — schema-driven
-   * merge (vault wins on overlap) so the field-location map is not hard-coded.
+   * Load ADP credentials from Vault + instance metadata using a schema-driven
+   * merge (vault wins on overlap) so the field-location map is not hard-coded —
+   * the same pattern the connector materialisers use. Field presence is enforced
+   * via the shared `requireFieldFromMerged` helper.
    *
    * SECURITY: never log the returned creds object. The returned interface
    * carries cert/key/clientSecret.
@@ -471,13 +483,13 @@ export class AdpProxyService {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`);
     }
 
-    // Schema-driven merge: vault wins on overlap (same pattern as materialiseAdp).
+    // Schema-driven merge: vault wins on overlap (same pattern the materialisers use).
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     const schema = this.connectorRegistry.getSchema('adp');
-    const require = (key: string): string => requireField(connectorInstanceId, schema, merged, key);
+    const require = (key: string): string => requireFieldFromMerged(connectorInstanceId, schema, merged, key);
 
-    const tokenUrlRaw = readMetaString(instance.metadata, 'tokenUrl') ?? DEFAULT_TOKEN_URL;
+    const tokenUrlRaw = readMetadataString(instance.metadata, 'tokenUrl') ?? DEFAULT_TOKEN_URL;
 
     return {
       clientId: require('clientId'),
@@ -518,18 +530,23 @@ export class AdpProxyService {
         rawBody,
       });
     } catch (err) {
-      // Do not include clientSecret or cert/key in the error.
-      const msg = err instanceof Error ? err.message : 'unknown';
-      throw new BadRequestException(`ADP token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+      // Transport/network failures (ECONNREFUSED/ETIMEDOUT/timeout) are transient →
+      // 503 (retryable); genuine failures stay 400. Classified via the SAME shared
+      // helper every other JIT-mint vendor uses. mtlsRequest never puts
+      // clientSecret/cert/key in the error message, so `err` is secret-free here.
+      throwClassifiedMintError('ADP', connectorInstanceId, err);
     }
 
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       // ADP's `error_description` can carry diagnostic context (e.g. client id /
-      // cert serial). Log it to svc ops logs, but return a GENERIC message to the
-      // runner so it isn't echoed into flow-run error output (SEC-ADP review SEV-L).
+      // cert serial). Log it to svc ops logs, but hand a GENERIC, secret-free
+      // message to the runner so it isn't echoed into flow-run error output
+      // (SEC-ADP review SEV-L). Classify status via the shared helper: a 5xx from
+      // the IdP is a transient outage → 503 (retryable); a 4xx is a genuine
+      // credential/config problem → 400.
       const errorDesc = resp.body != null && typeof resp.body === 'object' && 'error_description' in (resp.body as Record<string, unknown>) ? String((resp.body as Record<string, unknown>).error_description) : `HTTP ${resp.statusCode}`;
       this.logger.warn(`ADP token mint returned ${resp.statusCode} for ConnectorInstance ${connectorInstanceId}: ${errorDesc}`);
-      throw new BadRequestException(`ADP token mint failed for ConnectorInstance ${connectorInstanceId} (HTTP ${resp.statusCode}) — check the connector credentials`);
+      throwClassifiedMintError('ADP', connectorInstanceId, new Error(`ADP token mint returned HTTP ${resp.statusCode}`));
     }
 
     const tokenBody = resp.body as Record<string, unknown>;

@@ -20,7 +20,7 @@
  *  - DTO validation: @Matches on path and query
  */
 import { jest as jestEsm } from '@jest/globals';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 
@@ -588,6 +588,204 @@ describe('AdpProxyService', () => {
 
       expect(result.statusCode).toBe(200);
       expect(result.body).toEqual({ workers: [{ id: '1' }] });
+    });
+  });
+
+  // ── Mint / resource error classification (adpproxyserv-1-1) ──────────────────
+  //
+  // Transient failures (transport errors + 5xx from the IdP / ADP) must surface
+  // as 503 (retryable) via the SHARED throwClassifiedMintError/isTransientMintError
+  // helper — a momentary IdP blip must not permanently fail a run as a 400.
+  // Genuine 4xx / credential errors stay 400. Mirrors every other JIT-mint vendor.
+
+  describe('mint/resource error classification (1-1)', () => {
+    it('surfaces a mint transport error (ECONNREFUSED) as 503 ServiceUnavailableException', async () => {
+      // Mint call errors at the transport layer.
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, null, new Error('connect ECONNREFUSED 10.0.0.1:443')));
+
+      const deps = buildDeps();
+      const svc = buildService(deps);
+
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('surfaces a mint 5xx (IdP outage) as 503 ServiceUnavailableException', async () => {
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(503, JSON.stringify({ error: 'server_error' })));
+
+      const deps = buildDeps();
+      const svc = buildService(deps);
+
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('keeps a genuine mint 4xx (invalid_client) as 400 and never leaks error_description', async () => {
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(400, JSON.stringify({ error: 'invalid_client', error_description: 'client id 999 secret rejected' })));
+
+      const deps = buildDeps();
+      const svc = buildService(deps);
+
+      let caught: Error | null = null;
+      try {
+        await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+      } catch (e) {
+        caught = e as Error;
+      }
+
+      expect(caught).toBeInstanceOf(BadRequestException);
+      // The IdP's error_description is logged to ops only — never echoed to the runner.
+      expect(caught!.message).not.toContain('client id 999');
+    });
+
+    it('surfaces a resource-call transport error (ECONNRESET) as 503 ServiceUnavailableException', async () => {
+      requestMock
+        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok', expires_in: 3600 }))) // mint OK
+        .mockImplementationOnce(makeHttpsMockImpl(200, null, new Error('read ECONNRESET'))); // resource errors
+
+      const deps = buildDeps();
+      const svc = buildService(deps);
+
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+  });
+
+  // ── Vendor assertion (adpproxyserv-1-2) ─────────────────────────────────────
+  //
+  // authType alone does NOT identify a vendor. MTLS_OAUTH2 is ADP-exclusive today,
+  // but a future second MTLS_OAUTH2 vendor's cert must never be POSTed to api.adp.com
+  // under the 'adp' schema. Assert connector.vendor === 'adp' BEFORE getSchema/cert.
+
+  describe('vendor assertion (1-2)', () => {
+    it('rejects an MTLS_OAUTH2 instance whose connector.vendor is NOT adp, before schema/cert', async () => {
+      const deps = buildDeps({
+        instanceRead: {
+          findOne: jest.fn().mockResolvedValue(
+            buildInstance({
+              // Hypothetical future MTLS_OAUTH2 vendor — passes the authType gate.
+              connector: { vendor: 'workday', authType: 'MTLS_OAUTH2' },
+            }),
+          ),
+        },
+      });
+      const svc = buildService(deps);
+
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(BadRequestException);
+
+      // Fail-closed: never reached the ADP schema lookup or sent the cert over mTLS.
+      expect(deps.connectorRegistry.getSchema).not.toHaveBeenCalled();
+      expect(requestMock).not.toHaveBeenCalled();
+    });
+
+    it('still allows the real adp instance (vendor=adp) through to mint', async () => {
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({})));
+
+      const deps = buildDeps();
+      const svc = buildService(deps);
+
+      const result = await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+      expect(result.statusCode).toBe(200);
+      expect(deps.connectorRegistry.getSchema).toHaveBeenCalledWith('adp');
+    });
+  });
+
+  // ── loadAdpCreds error branches + first-mint failures (adpproxyserv-1-4) ─────
+  //
+  // Security-adjacent branches: every failure must produce a CLEAN, secret-free
+  // error (no ciphertext, no other credential material) — not an empty-cred
+  // success or a leak.
+
+  describe('loadAdpCreds error branches (1-4)', () => {
+    it('rejects when the instance has no secretRefId', async () => {
+      const deps = buildDeps({
+        instanceRead: { findOne: jest.fn().mockResolvedValue(buildInstance({ secretRefId: null })) },
+      });
+      const svc = buildService(deps);
+
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(BadRequestException);
+      expect(requestMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects with NotFoundException when the SecretRef row is not found', async () => {
+      const deps = buildDeps({
+        secretRefRead: { findOne: jest.fn().mockResolvedValue(null) },
+      });
+      const svc = buildService(deps);
+
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('rejects a non-JSON Vault payload without leaking the payload bytes', async () => {
+      const CIPHERTEXT_LIKE = 'vault:v2:AAAA-not-json-ciphertext-BBBB';
+      const deps = buildDeps({
+        secretRefService: { resolve: jest.fn().mockResolvedValue(CIPHERTEXT_LIKE) },
+      });
+      const svc = buildService(deps);
+
+      let caught: Error | null = null;
+      try {
+        await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+      } catch (e) {
+        caught = e as Error;
+      }
+
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect(caught!.message).toMatch(/not valid JSON/i);
+      // The raw (possibly ciphertext) payload must never appear in the error.
+      expect(caught!.message).not.toContain(CIPHERTEXT_LIKE);
+    });
+
+    it('rejects a payload missing a required credential field (clientSecret) without leaking other creds', async () => {
+      // Vault payload provides cert + key but NOT clientSecret.
+      const deps = buildDeps({
+        secretRefService: { resolve: jest.fn().mockResolvedValue(JSON.stringify({ certificatePem: GOOD_CERT, privateKeyPem: GOOD_KEY })) },
+      });
+      const svc = buildService(deps);
+
+      let caught: Error | null = null;
+      try {
+        await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+      } catch (e) {
+        caught = e as Error;
+      }
+
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect(caught!.message).toContain('clientSecret');
+      // Naming the missing field must not drag the private key into the message.
+      expect(caught!.message).not.toContain(GOOD_KEY.slice(0, 20));
+      expect(requestMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects a first-mint 200 response that omits access_token', async () => {
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ token_type: 'Bearer' })));
+
+      const deps = buildDeps();
+      const svc = buildService(deps);
+
+      let caught: Error | null = null;
+      try {
+        await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+      } catch (e) {
+        caught = e as Error;
+      }
+
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect(caught!.message).toMatch(/access_token/i);
+    });
+
+    it('rejects an off-allowlist tokenUrl end-to-end (before any mint request)', async () => {
+      const deps = buildDeps({
+        instanceRead: {
+          findOne: jest.fn().mockResolvedValue(
+            buildInstance({
+              metadata: { clientId: 'my-client-id', tokenUrl: 'https://evil.example.com/token' },
+            }),
+          ),
+        },
+      });
+      const svc = buildService(deps);
+
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(BadRequestException);
+      // The allowlist gate fires before the token is ever minted.
+      expect(requestMock).not.toHaveBeenCalled();
     });
   });
 });
