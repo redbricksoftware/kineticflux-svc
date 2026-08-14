@@ -7,6 +7,7 @@ import type { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder
 import type { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { CreditHoldHeartbeat, CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
+import type { LlmStreamEvent } from '../../assist/llm/types.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
 // buildClient awaits this guard before constructing the Anthropic client so an
@@ -443,6 +444,59 @@ describe('ComponentAssistService', () => {
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'x', sink)).rejects.toThrow(NotFoundException);
   });
 
+  // ── vertex/component lifecycle 404s (negative controls) ────────────────────
+  //
+  // The happy-path suite always targets an existing vertex whose component has a
+  // live, Assist-enabled manifest, so the three "not found" guards ahead of the
+  // budget gate went unexercised. Each test pins its OWN branch via the error
+  // message — a bare `rejects.toThrow(NotFoundException)` would pass for any of
+  // the four 404 guards and prove nothing about which one fired.
+
+  it('throws NotFoundException when the vertex id is not in the flow graph (404)', async () => {
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    // baseFlow only contains `v-1`.
+    await expect(svc.stream$('org-1', 'flow-1', 'v-missing', 'x', fakeSink())).rejects.toThrow('vertex v-missing not found');
+    // Guard fires before the budget gate — no reserve, no provider, no metering.
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('throws NotFoundException when the target vertex has no componentId (404)', async () => {
+    const noComponentIdFlow = {
+      id: 'flow-1',
+      data: {
+        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { config: {} } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+    };
+    const flowsNoComponentId = { getById: jest.fn().mockResolvedValue(noComponentIdFlow) };
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flowsNoComponentId, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'x', fakeSink())).rejects.toThrow('vertex v-1 has no componentId');
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('throws NotFoundException when no manifest matches the componentId — the true manifest-not-found path, distinct from assistEnabled:false (404)', async () => {
+    // The vertex references a component that is NOT in the registry at all, so
+    // listManifests().find(...) is undefined → the `!manifest` guard (L168),
+    // NOT the separate `assistEnabled === false` guard right below it (L169).
+    const unknownComponentFlow = {
+      id: 'flow-1',
+      data: {
+        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'does.not.exist', config: {} } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+    };
+    const flowsUnknownComponent = { getById: jest.fn().mockResolvedValue(unknownComponentFlow) };
+    const stream = new AssistStreamService();
+    // componentsEnabled only knows `http.request`, so `does.not.exist` has no manifest.
+    const svc = new ComponentAssistService(stream, flowsUnknownComponent, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'x', fakeSink())).rejects.toThrow('component does.not.exist not found');
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
   it('throws ForbiddenException when org has Assist DISABLED', async () => {
     const disabledConfig = {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'DISABLED' }),
@@ -784,5 +838,91 @@ describe('ComponentAssistService', () => {
 
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
     expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  // ── W15 client-disconnect / abort wiring ───────────────────────────────────
+  //
+  // stream$ wraps the incoming sink so that `sink.close()` (fired by the SSE
+  // transport when the browser disconnects) aborts the turn-level
+  // AbortController it threads into `provider.streamTurn`. That is the stated
+  // reason the method threads the signal: a client that walks away must stop the
+  // vendor stream so the request stops burning tokens.
+  it('W15: a mid-stream client disconnect (sink.close) aborts the turn signal and stops burning tokens', async () => {
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+
+    const sink = fakeSink();
+    // The original close the service snapshots and must keep chaining through.
+    const originalClose = sink.close;
+    let capturedSignal: AbortSignal | undefined;
+
+    // Fake provider: burns 40 tokens, THEN the SSE client disconnects mid-stream
+    // (sink.close). The AbortController the service threaded MUST be aborted by
+    // that close; a signal-honoring provider then aborts its fetch and throws, so
+    // the 999 tokens it would otherwise burn after the disconnect never accrue.
+    const abortingProvider = {
+      // Async generator by contract (LlmProvider.streamTurn); this fake has no
+      // natural await, so the require-await rule is disabled for the declaration.
+      // eslint-disable-next-line @typescript-eslint/require-await
+      streamTurn: async function* (_req: unknown, signal: AbortSignal): AsyncGenerator<LlmStreamEvent> {
+        capturedSignal = signal;
+        yield { type: 'usage', usage: { inputTokens: 40, outputTokens: 4, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 } };
+        // Client goes away here — this is now the service's wrapping close.
+        sink.close();
+        // A signal-honoring provider stops the instant it observes the abort.
+        if (signal.aborted) throw new Error('aborted-by-client-disconnect');
+        // Never reached when the abort wiring holds — would burn 999 more tokens.
+        yield { type: 'usage', usage: { inputTokens: 999, outputTokens: 999, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 } };
+      },
+      complete: jest.fn(),
+    };
+    svc.setProviderForTest(abortingProvider);
+
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow('aborted-by-client-disconnect');
+
+    // The close the service installed fired abort on the very signal it threaded.
+    expect(capturedSignal?.aborted).toBe(true);
+    // The original sink.close was still chained through the wrapper.
+    expect(originalClose).toHaveBeenCalled();
+    // Only the pre-disconnect burn was metered; the post-abort 999 never happened.
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(firstUsageCall()).toMatchObject({ usage: { inputTokens: 40, outputTokens: 4 } });
+  });
+
+  // ── dead-hold branch of liveCreditHoldId ───────────────────────────────────
+  //
+  // If the credit-hold heartbeat was reaped mid-request (isAlive() === false),
+  // the capacity behind that reservation may already belong to a DIFFERENT
+  // reservation, so the usage POST must NOT name it — mirrors
+  // AssistService.liveCreditHoldId. The charge still lands; only the netting is lost.
+  it('does NOT name a reaped (dead) credit hold on the usage POST — posts creditReservationId: null', async () => {
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-reaped' });
+    const releaseCredits = jest.fn().mockResolvedValue(undefined);
+    const budget = {
+      reserveCreditsForPlatformCost,
+      releaseCredits,
+      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+    } as unknown as BudgetGate;
+    // The hold hands back a handle that is ALREADY dead.
+    const deadHeartbeat = {
+      start: jest.fn((_orgId: string, reservationId: string): CreditHoldHandle => ({
+        reservationId,
+        isAlive: () => false,
+        stop: jest.fn(),
+      })),
+    } as unknown as CreditHoldHeartbeat;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, budget, recorder, cost, deadHeartbeat);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 10, output: 2 })) } } as never));
+
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    // The reaped reservation is dropped from the POST — NOT posted against.
+    expect(firstUsageCall()).toMatchObject({ creditReservationId: null });
+    // Sanity: a reservation WAS taken, so null is the dead-hold drop, not a no-hold no-op.
+    expect(reserveCreditsForPlatformCost).toHaveBeenCalled();
+    // The hold is still released in the finally regardless of liveness.
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', 'cr-reaped');
   });
 });

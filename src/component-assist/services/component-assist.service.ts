@@ -27,14 +27,14 @@ import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.t
  * total — third attempt would burn tokens for diminishing returns.
  */
 interface FlowsServiceLike {
-  getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
+  getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown }>;
 }
 
 interface ComponentManifestLike {
   componentId: string;
   displayName: string;
   assistEnabled?: boolean;
-  inputs: ReadonlyArray<{ name: string; displayName?: string; type: string; info?: string; aiHint?: string; options?: readonly string[] }>;
+  inputs: ReadonlyArray<{ name: string; displayName?: string; type: string; info?: string; aiHint?: string; options?: readonly string[]; required?: boolean }>;
   outputs: ReadonlyArray<{ name: string; displayName?: string; type: string }>;
 }
 
@@ -50,7 +50,7 @@ function renderSchemaForAI(inputs: ComponentManifestLike['inputs'], outputs: Com
     const optionsPart = Array.isArray((i as { options?: string[] }).options) && (i as { options?: string[] }).options!.length ? ` [${(i as { options?: string[] }).options!.join(' | ')}]` : '';
     const infoPart = i.info ? ` — ${i.info}` : '';
     const hintPart = i.aiHint ? ` (AI note: ${i.aiHint})` : '';
-    const required = (i as { required?: boolean }).required ? ' *required*' : '';
+    const required = i.required ? ' *required*' : '';
     return `  ${i.name} | "${i.displayName ?? i.name}" | ${i.type}${optionsPart}${required}${infoPart}${hintPart}`;
   });
   const outputLines = outputs.map((o) => `  ${o.name} | "${o.displayName ?? o.name}" | ${o.type}`);
