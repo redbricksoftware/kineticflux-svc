@@ -78,15 +78,10 @@ export const sfmcValidationEntries: ValidationEntry[] = [
     authType: ConnectorAuthTypeENUM.SFMC_OAUTH2,
     dtoClass: SfmcOAuth2CredentialsDTO,
     label: 'SFMC',
-    postValidate: async (_dto, ctx) => {
-      const { credsJson } = ctx;
-      // Verify credentials by minting a test token — proves subdomain + client credentials are valid.
-      const testResult = await ctx.deps.sfmcToken.testCredentials(credsJson.subdomain as string, credsJson.clientId as string, credsJson.clientSecret as string);
-      if (!testResult.ok) {
-        throw new BadRequestException({
-          message: `SFMC credentials test failed: ${testResult.reason}`,
-        });
-      }
-    },
+    // Save-time validation is shape/format-only (see CredentialValidationService.validateCredsShape).
+    // LIVE credential verification (test-token mint via sfmcToken) runs at Test-Connection:
+    // ConnectorInstanceService.testInstance → ConnectorRegistryService.validateAndRun → the
+    // 'sfmc' testAdapter. A save-time postValidate here was dead-on-arrival — sfmc is
+    // schema-registered, so validateCredsShape returns on its schema branch first.
   },
 ];

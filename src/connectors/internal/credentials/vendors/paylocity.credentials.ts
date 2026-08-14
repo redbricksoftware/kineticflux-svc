@@ -81,16 +81,10 @@ export const paylocityValidationEntries: ValidationEntry[] = [
     authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2,
     dtoClass: PaylocityOAuth2CredentialsDTO,
     label: 'Paylocity',
-    postValidate: async (_dto, ctx) => {
-      const { credsJson } = ctx;
-      // Verify credentials by minting a test token — proves clientId + clientSecret are valid
-      // for the WebLinkAPI scope.
-      const testResult = await ctx.deps.paylocityToken.testCredentials(credsJson.clientId as string, credsJson.clientSecret as string);
-      if (!testResult.ok) {
-        throw new BadRequestException({
-          message: `Paylocity credentials test failed: ${testResult.reason}`,
-        });
-      }
-    },
+    // Save-time validation is shape/format-only (see CredentialValidationService.validateCredsShape).
+    // LIVE credential verification (test-token mint via paylocityToken) runs at Test-Connection:
+    // ConnectorInstanceService.testInstance → ConnectorRegistryService.validateAndRun → the
+    // 'paylocity' testAdapter. A save-time postValidate here was dead-on-arrival — paylocity is
+    // schema-registered, so validateCredsShape returns on its schema branch first.
   },
 ];

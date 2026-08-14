@@ -75,15 +75,10 @@ export const cventValidationEntries: ValidationEntry[] = [
     authType: ConnectorAuthTypeENUM.CVENT_OAUTH2,
     dtoClass: CventOAuth2CredentialsDTO,
     label: 'Cvent',
-    postValidate: async (_dto, ctx) => {
-      const { credsJson } = ctx;
-      // Verify credentials by minting a test token — proves clientId + clientSecret are valid.
-      const cventTestResult = await ctx.deps.cventToken.testCredentials(credsJson.clientId as string, credsJson.clientSecret as string);
-      if (!cventTestResult.ok) {
-        throw new BadRequestException({
-          message: `Cvent credentials test failed: ${cventTestResult.reason}`,
-        });
-      }
-    },
+    // Save-time validation is shape/format-only (see CredentialValidationService.validateCredsShape).
+    // LIVE credential verification (test-token mint via cventToken) runs at Test-Connection:
+    // ConnectorInstanceService.testInstance → ConnectorRegistryService.validateAndRun → the
+    // 'cvent' testAdapter. A save-time postValidate here was dead-on-arrival — cvent is
+    // schema-registered, so validateCredsShape returns on its schema branch first.
   },
 ];

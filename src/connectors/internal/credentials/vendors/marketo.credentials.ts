@@ -81,16 +81,11 @@ export const marketoValidationEntries: ValidationEntry[] = [
     authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2,
     dtoClass: MarketoOAuth2CredentialsDTO,
     label: 'Marketo',
-    postValidate: async (_dto, ctx) => {
-      const { credsJson } = ctx;
-      // Verify the credentials by minting a test token + probing leads/describe.
-      // This confirms both the munchkinId resolves and the client credentials are valid.
-      const testResult = await ctx.deps.marketoToken.testCredentials(credsJson.munchkinId as string, credsJson.clientId as string, credsJson.clientSecret as string);
-      if (!testResult.ok) {
-        throw new BadRequestException({
-          message: `Marketo credentials test failed: ${testResult.reason}`,
-        });
-      }
-    },
+    // Save-time validation is shape/format-only (see CredentialValidationService.validateCredsShape).
+    // LIVE credential verification (test-token mint via marketoToken) runs at Test-Connection:
+    // ConnectorInstanceService.testInstance → ConnectorRegistryService.validateAndRun → the
+    // 'marketo' testAdapter. A save-time postValidate here was dead-on-arrival — marketo is
+    // schema-registered, so validateCredsShape returns on its schema branch before the
+    // VALIDATION_TABLE arm (and its hooks) can run.
   },
 ];

@@ -12,12 +12,6 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { GoogleOauthService } from './googleOauth.service.js';
-import { MarketoTokenService } from './marketoToken.service.js';
-import { PaypalTokenService } from './paypalToken.service.js';
-import { SfmcTokenService } from './sfmcToken.service.js';
-import { PaylocityTokenService } from './paylocityToken.service.js';
-import { CventTokenService } from './cventToken.service.js';
-import { CoupaTokenService } from './coupaToken.service.js';
 
 // Minimal value-object stub; the SUT never reads embedded standardFields.
 const EMPTY_STANDARD_FIELDS = {} as unknown as StandardFields;
@@ -479,21 +473,12 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   });
   const dataSource = { transaction: transactionMock } as unknown as DataSource;
 
-  // The token-minting services are only exercised by their respective authType
-  // dispatch arms. Tests that don't hit Marketo/PayPal/SFMC/Paylocity/Cvent/Coupa
-  // paths work correctly with minimal no-op stubs.
-  const marketoToken = {} as unknown as MarketoTokenService;
-  const paypalToken = {} as unknown as PaypalTokenService;
-  const sfmcToken = {} as unknown as SfmcTokenService;
-  const paylocityToken = {} as unknown as PaylocityTokenService;
-  const cventToken = {} as unknown as CventTokenService;
-  const coupaToken = {} as unknown as CoupaTokenService;
-
-  // Real CredentialValidationService — wired with the same real ssrfGuard +
-  // connectorRegistry and the same token-service stubs so credential-shape
-  // validation (delegated to by create/update/test) behaves identically to
-  // when this logic lived inline on ConnectorInstanceService (svc-qual-003 T11).
-  const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken);
+  // Real CredentialValidationService — wired with the same real connectorRegistry +
+  // googleOauth so credential-shape validation (delegated to by create/update/test)
+  // behaves identically to when this logic lived inline on ConnectorInstanceService
+  // (svc-qual-003 T11). Save-time validation is shape/format-only, so no token-minting
+  // services are needed here (live verification runs at Test-Connection).
+  const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth);
 
   const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource);
   return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };

@@ -78,16 +78,10 @@ export const coupaValidationEntries: ValidationEntry[] = [
     authType: ConnectorAuthTypeENUM.COUPA_OAUTH2,
     dtoClass: CoupaOAuth2CredentialsDTO,
     label: 'Coupa',
-    postValidate: async (_dto, ctx) => {
-      const { credsJson } = ctx;
-      // Verify credentials by minting a test token — proves instanceName subdomain is reachable
-      // and the clientId + clientSecret are valid.
-      const coupaTestResult = await ctx.deps.coupaToken.testCredentials(credsJson.instanceName as string, credsJson.clientId as string, credsJson.clientSecret as string);
-      if (!coupaTestResult.ok) {
-        throw new BadRequestException({
-          message: `Coupa credentials test failed: ${coupaTestResult.reason}`,
-        });
-      }
-    },
+    // Save-time validation is shape/format-only (see CredentialValidationService.validateCredsShape).
+    // LIVE credential verification (test-token mint via coupaToken) runs at Test-Connection:
+    // ConnectorInstanceService.testInstance → ConnectorRegistryService.validateAndRun → the
+    // 'coupa' testAdapter. A save-time postValidate here was dead-on-arrival — coupa is
+    // schema-registered, so validateCredsShape returns on its schema branch first.
   },
 ];

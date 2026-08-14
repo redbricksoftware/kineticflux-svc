@@ -1,56 +1,34 @@
 import type { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { MarketoTokenService } from '../../services/marketoToken.service.js';
-import type { PaypalTokenService } from '../../services/paypalToken.service.js';
-import type { SfmcTokenService } from '../../services/sfmcToken.service.js';
-import type { PaylocityTokenService } from '../../services/paylocityToken.service.js';
-import type { CventTokenService } from '../../services/cventToken.service.js';
-import type { CoupaTokenService } from '../../services/coupaToken.service.js';
 
 /**
- * Collaborators available to a validation-table entry's `postValidate` / `validate`
- * hook. Property names are IDENTICAL to CredentialValidationService's constructor
- * properties so moved arm bodies only substitute `this.<x>` → `ctx.deps.<x>`.
+ * A credential-validation table row: the strict (non-schema-path) shape check for
+ * one authType, plus the tolerant FORMAT DTO shared by the schema create/rotate
+ * path and the metadata-patch fast path.
  *
- * `paypalToken` is present because the PAYPAL_OAUTH2 arm mints a test token —
- * it is NOT in the materialiser `MaterialiserDeps` counterpart's usage here but
- * the validation-side PayPal hook needs it.
+ * Save-time validation is SHAPE/FORMAT-ONLY by design (CONNSAVE-SSRF — "Save
+ * persists shape-valid config"). There is deliberately NO live-credential
+ * (`postValidate`) or full-custom (`validate`) hook here: LIVE verification —
+ * minting a probe token, opening a socket — happens only at Test-Connection
+ * (`ConnectorInstanceService.testInstance` → `ConnectorRegistryService.validateAndRun`
+ * → the vendor test adapter) and network egress is guarded at resolve time
+ * (`resolveCredentialsEnvelope` → `CredentialSsrfGuardService`). A hook added here
+ * for a schema-registered vendor would be dead-on-arrival, because
+ * `validateCredsShape` returns on its schema branch before the strict arm runs;
+ * omitting the capability from the type keeps that trap impossible-by-construction.
  */
-export interface ValidationDeps {
-  readonly marketoToken: MarketoTokenService;
-  readonly paypalToken: PaypalTokenService;
-  readonly sfmcToken: SfmcTokenService;
-  readonly paylocityToken: PaylocityTokenService;
-  readonly cventToken: CventTokenService;
-  readonly coupaToken: CoupaTokenService;
+export interface ValidationEntry {
+  readonly authType: ConnectorAuthTypeENUM;
+  /** Boilerplate arm: plainToInstance(dtoClass) → validate({whitelist, forbidNonWhitelisted}) → BadRequest `Invalid ${label} credentials`. */
+  readonly dtoClass: new () => object;
+  readonly label: string;
+  /**
+   * DTO for the tolerant FORMAT role (schema-registered create/rotate path AND
+   * the metadata-patch fast path). Defaults to `dtoClass`; set `null` to opt the
+   * authType out of the format role (document why — e.g. a DTO decorator the
+   * schema contract can never satisfy).
+   */
+  readonly formatDto?: (new () => object) | null;
 }
-
-export interface ValidateContext {
-  readonly credsJson: Record<string, unknown>;
-  readonly deps: ValidationDeps;
-}
-
-export type ValidationEntry = { readonly authType: ConnectorAuthTypeENUM } & (
-  | {
-      /** Boilerplate arm: plainToInstance(dtoClass) → validate({whitelist, forbidNonWhitelisted}) → BadRequest `Invalid ${label} credentials`. */
-      readonly dtoClass: new () => object;
-      readonly label: string;
-      /** Runs AFTER the DTO validation passes, receiving the validated instance. */
-      readonly postValidate?: (dto: object, ctx: ValidateContext) => Promise<void>;
-      /**
-       * DTO for the tolerant FORMAT role (schema-registered create/rotate path AND
-       * the metadata-patch fast path). Defaults to `dtoClass`; set `null` to opt the
-       * authType out of the format role (document why — e.g. a DTO decorator the
-       * schema contract can never satisfy).
-       */
-      readonly formatDto?: (new () => object) | null;
-    }
-  | {
-      /** Full-custom arm moved verbatim (for arms whose body deviates from the boilerplate). */
-      readonly validate: (ctx: ValidateContext) => Promise<void>;
-      /** DTO for the tolerant FORMAT role. Custom arms have no dtoClass, so there is no default: omit/null = no format check. */
-      readonly formatDto?: (new () => object) | null;
-    }
-);
 
 /**
  * Format-only registry row: an authType that exists only on schema-registered

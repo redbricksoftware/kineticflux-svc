@@ -61,13 +61,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
-import { MarketoTokenService } from './marketoToken.service.js';
-import { PaypalTokenService } from './paypalToken.service.js';
-import { SfmcTokenService } from './sfmcToken.service.js';
-import { PaylocityTokenService } from './paylocityToken.service.js';
-import { CventTokenService } from './cventToken.service.js';
-import { CoupaTokenService } from './coupaToken.service.js';
-import type { FormatOnlyEntry, ValidationDeps, ValidationEntry } from '../internal/credentials/validation.types.js';
+import type { FormatOnlyEntry, ValidationEntry } from '../internal/credentials/validation.types.js';
 import { ALL_VALIDATION_ENTRIES } from '../internal/credentials/vendors/index.js';
 import { collectRemovalErrors, isCredsFieldRemoval, isFieldEffectivelyRequired } from '../utils/credsRemoval.util.js';
 
@@ -248,7 +242,8 @@ export function buildCredentialValidationRegistry(
       throw new Error(`Credential validation table: duplicate registration for '${entry.authType}'`);
     }
     validationTable.set(entry.authType, entry);
-    const formatDto = entry.formatDto === undefined ? ('dtoClass' in entry ? entry.dtoClass : null) : entry.formatDto;
+    // formatDto defaults to the strict arm's dtoClass; `null` opts the authType out.
+    const formatDto = entry.formatDto === undefined ? entry.dtoClass : entry.formatDto;
     if (formatDto) formatDtoByAuthType.set(entry.authType, formatDto);
   }
   for (const entry of formatOnlyEntries) {
@@ -277,25 +272,7 @@ export class CredentialValidationService {
   constructor(
     private readonly connectorRegistry: ConnectorRegistryService,
     private readonly googleOauth: GoogleOauthService,
-    private readonly marketoToken: MarketoTokenService,
-    private readonly paypalToken: PaypalTokenService,
-    private readonly sfmcToken: SfmcTokenService,
-    private readonly paylocityToken: PaylocityTokenService,
-    private readonly cventToken: CventTokenService,
-    private readonly coupaToken: CoupaTokenService,
   ) {}
-
-  /** Collaborators handed to a table entry's postValidate/validate hook. */
-  private get validationDeps(): ValidationDeps {
-    return {
-      marketoToken: this.marketoToken,
-      paypalToken: this.paypalToken,
-      sfmcToken: this.sfmcToken,
-      paylocityToken: this.paylocityToken,
-      cventToken: this.cventToken,
-      coupaToken: this.coupaToken,
-    };
-  }
 
   /**
    * Validates the shape of credsJson against the per-(vendor, authType) DTO.
@@ -309,6 +286,16 @@ export class CredentialValidationService {
       return;
     }
 
+    // SAVE-TIME VALIDATION IS SHAPE/FORMAT-ONLY BY DESIGN (CONNSAVE-SSRF — "Save
+    // persists shape-valid config"). This method checks presence/type/format and
+    // never makes a network call. LIVE credential verification (minting a probe
+    // token, opening a socket) happens ONLY at Test-Connection:
+    // `ConnectorInstanceService.testInstance` → `ConnectorRegistryService.validateAndRun`
+    // → the vendor's test adapter. Egress is separately guarded at resolve time
+    // (`resolveCredentialsEnvelope` → `CredentialSsrfGuardService`). Do not add
+    // save-time vendor API calls here — the ValidationEntry type intentionally
+    // carries no live-verification hook (see validation.types.ts).
+    //
     // Schema-driven validation: connectors with a registered credential schema
     // validate against the schema's field definitions rather than the per-auth-type
     // DTO. The canvas auth modal sends both vault-bound (password) and metadata-bound
@@ -339,6 +326,11 @@ export class CredentialValidationService {
       return;
     }
 
+    // Strict (non-schema) arm — legacy path. Every shipping non-generic_http vendor
+    // is schema-registered, so control returns on the schema branch above and never
+    // reaches here today; the arm survives for a hypothetical future schemaless vendor
+    // that carries a VALIDATION_TABLE row. It is SHAPE-ONLY: `splitCredsJson` mirrors
+    // this same gate (a validated payload can always be split — see splitCredsJson).
     const entry = VALIDATION_TABLE.get(authType);
     if (!entry) {
       // credsJson supplied for an auth type not yet supported for inline credential
@@ -350,11 +342,6 @@ export class CredentialValidationService {
       });
     }
 
-    if ('validate' in entry) {
-      await entry.validate({ credsJson, deps: this.validationDeps });
-      return;
-    }
-
     const instance = plainToInstance(entry.dtoClass, credsJson);
     const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
     if (errors.length > 0) {
@@ -363,7 +350,6 @@ export class CredentialValidationService {
         errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
       });
     }
-    if (entry.postValidate) await entry.postValidate(instance, { credsJson, deps: this.validationDeps });
   }
 
   /**
@@ -603,8 +589,30 @@ export class CredentialValidationService {
       return this.splitViaSchema(schema, credsJson);
     }
 
-    // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called
-    throw new BadRequestException(`splitCredsJson: unsupported authType='${authType}'`);
+    // Schemaless (non-generic_http) vendor. This branch is kept CONSISTENT with
+    // validateCredsShape's non-schema gate — both key off VALIDATION_TABLE — so that
+    // any payload validateCredsShape ACCEPTS can always be split, and any authType it
+    // REJECTS is rejected here with the SAME error (previously this threw a divergent
+    // 'unsupported authType', so a payload validateCredsShape accepted then died here).
+    // Every shipping non-generic_http vendor is schema-registered, so control returns on
+    // the schema branch above and never reaches here today; this exists only for a
+    // hypothetical future schemaless vendor carrying a VALIDATION_TABLE row.
+    if (!VALIDATION_TABLE.has(authType)) {
+      throw new BadRequestException({
+        message: `Inline credsJson is not yet supported for authType='${authType}'. Use the secretRefId field to link an existing SecretRef instead.`,
+        code: 'CREDS_JSON_NOT_YET_SUPPORTED',
+      });
+    }
+    // No runner schema to classify vault vs metadata by → route every non-empty field to
+    // Vault. Conservative by design: an unclassifiable credential field is treated as
+    // sensitive and never surfaced in the (non-secret) metadata column. Empty values are
+    // stored ABSENT, matching splitViaSchema's removal invariant.
+    const vaultJson: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(credsJson)) {
+      if (isCredsFieldRemoval(value)) continue;
+      vaultJson[key] = value;
+    }
+    return { vaultJson, metadata: {} };
   }
 
   /**

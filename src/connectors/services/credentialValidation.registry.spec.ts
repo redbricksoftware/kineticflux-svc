@@ -88,68 +88,75 @@ type Ctor = new () => object;
 const AT = ConnectorAuthTypeENUM;
 
 /**
- * Frozen strict-table inventory: [authType, dtoClass, label, hasPostValidate].
+ * Frozen strict-table inventory: [authType, dtoClass, label].
  * Byte-parity with the pre-unification VALIDATION_TABLE — the strict (non-schema)
  * path's coverage and error labels must not change as a side effect of SVC-QUAL-005.
+ *
+ * Save-time validation is SHAPE/FORMAT-ONLY (CONNSAVE-SSRF): no strict arm carries a
+ * live-verification hook. The token vendors' former `postValidate` (test-token mint)
+ * was dead-on-arrival — those vendors are schema-registered, so validateCredsShape
+ * returns on its schema branch before the strict arm runs — and was removed; live
+ * verification happens at Test-Connection (see the `no live-verification hook` test).
  */
-const STRICT_ROWS: ReadonlyArray<[ConnectorAuthTypeENUM, Ctor, string, boolean]> = [
+const STRICT_ROWS: ReadonlyArray<[ConnectorAuthTypeENUM, Ctor, string]> = [
   // GENERIC_VALIDATION_ENTRIES (central boilerplate)
-  [AT.S3_ACCESS_KEY, S3CredentialsDTO, 'S3', false],
-  [AT.BOT_TOKEN, SlackBotTokenCredentialsDTO, 'Slack', false],
-  [AT.MTLS_OAUTH2, AdpMTLSOAuth2CredentialsDTO, 'ADP', false],
-  [AT.API_KEY, ApiKeyCredentialsDTO, 'API key', false],
-  [AT.AZURE_BLOB_KEY, AzureBlobCredentialsDTO, 'Azure Blob', false],
-  [AT.SALESFORCE_CLIENT_CREDENTIALS, SalesforceClientCredentialsDTO, 'Salesforce', false],
-  [AT.GOOGLE_OAUTH2, GoogleOAuth2CredentialsInputDTO, 'Google', false],
-  [AT.GOOGLE_SERVICE_ACCOUNT, GoogleServiceAccountCredentialsDTO, 'Google Service Account', false],
-  [AT.ZENDESK_API_TOKEN, ZendeskApiTokenCredentialsDTO, 'Zendesk', false],
-  [AT.ZENDESK_OAUTH2, ZendeskOAuth2CredentialsDTO, 'Zendesk OAuth2', false],
-  [AT.GITHUB_PAT, GitHubPatCredentialsDTO, 'GitHub PAT', false],
-  [AT.GITHUB_APP, GitHubAppCredentialsDTO, 'GitHub App', false],
-  [AT.MICROSOFT_OAUTH2, MicrosoftOAuth2CredentialsDTO, 'Microsoft 365', false],
-  [AT.SNOWFLAKE_KEYPAIR, SnowflakeKeypairCredentialsDTO, 'Snowflake key-pair', false],
-  [AT.SNOWFLAKE_PASSWORD, SnowflakePasswordCredentialsDTO, 'Snowflake password', false],
-  [AT.DATABRICKS_PAT, DatabricksPatCredentialsDTO, 'Databricks PAT', false],
-  [AT.AWS_ACCESS_KEY, AwsAccessKeyCredentialsDTO, 'AWS SQS', false],
-  [AT.KAFKA_SASL, KafkaSaslCredentialsDTO, 'Kafka SASL', false],
-  [AT.AIRTABLE_PAT, AirtablePatCredentialsDTO, 'Airtable', false],
-  [AT.AIRTABLE_OAUTH2, AirtableOAuth2CredentialsDTO, 'Airtable OAuth2', false],
-  [AT.NOTION_INTERNAL, NotionInternalCredentialsDTO, 'Notion', false],
-  [AT.NOTION_OAUTH2, NotionOAuth2CredentialsDTO, 'Notion OAuth2', false],
-  [AT.INTERCOM_ACCESS_TOKEN, IntercomAccessTokenCredentialsDTO, 'Intercom', false],
-  [AT.INTERCOM_OAUTH2, IntercomOAuth2CredentialsDTO, 'Intercom OAuth2', false],
-  [AT.SHOPIFY_ACCESS_TOKEN, ShopifyAccessTokenCredentialsDTO, 'Shopify', false],
-  [AT.SHOPIFY_OAUTH2, ShopifyOAuth2CredentialsDTO, 'Shopify OAuth2', false],
-  [AT.JIRA_API_TOKEN, JiraApiTokenCredentialsDTO, 'Jira', false],
-  [AT.JIRA_OAUTH2, JiraOAuth2CredentialsDTO, 'Jira OAuth2', false],
-  [AT.XERO_OAUTH2, XeroOAuth2CredentialsDTO, 'Xero OAuth2', false],
-  [AT.QUICKBOOKS_OAUTH2, QuickbooksOAuth2CredentialsDTO, 'QuickBooks Online OAuth2', false],
-  [AT.LINKEDIN_OAUTH2, LinkedinOAuth2CredentialsDTO, 'LinkedIn OAuth2', false],
-  [AT.ZOOM_OAUTH2, ZoomOAuth2CredentialsDTO, 'Zoom OAuth2', false],
-  [AT.LINEAR_API_KEY, LinearApiKeyCredentialsDTO, 'Linear', false],
-  [AT.LINEAR_OAUTH2, LinearOAuth2CredentialsDTO, 'Linear OAuth2', false],
-  [AT.OLLAMA_CONNECTION, OllamaCredentialsDTO, 'Ollama', false],
-  [AT.RINGCENTRAL_OAUTH2, RingcentralOAuth2CredentialsDTO, 'RingCentral OAuth2', false],
-  [AT.PINTEREST_OAUTH2, PinterestOAuth2CredentialsDTO, 'Pinterest OAuth2', false],
-  [AT.AZURE_COSMOS_KEY, AzureCosmosKeyCredentialsDTO, 'Azure Cosmos DB', false],
-  [AT.MONGODB_CONNECTION_STRING, MongoDbConnectionStringCredentialsDTO, 'MongoDB', false],
-  [AT.WOOCOMMERCE_API_KEY, WoocommerceApiKeyCredentialsDTO, 'WooCommerce', false],
-  // Vendor-file entries (ALL_VALIDATION_ENTRIES). The token-minting arms keep their
-  // postValidate hook; the six host-bearing arms below lost theirs in CONNSAVE-SSRF —
-  // their hook did nothing but call the SSRF guard, which now runs at egress
-  // (resolveCredentialsEnvelope → CredentialSsrfGuardService).
-  [AT.SFTP, SftpCredentialsDTO, 'SFTP', false],
-  [AT.POSTGRES_USERPASS, PostgresCredentialsDTO, 'Postgres', false],
-  [AT.MYSQL_USERPASS, MysqlCredentialsDTO, 'MySQL', false],
-  [AT.MSSQL_USERPASS, MssqlCredentialsDTO, 'MSSQL', false],
-  [AT.REDIS_CONNECTION, RedisConnectionCredentialsDTO, 'Redis connection', false],
-  [AT.RABBITMQ_USERPASS, RabbitMqUserpassCredentialsDTO, 'RabbitMQ', false],
-  [AT.MARKETO_OAUTH2, MarketoOAuth2CredentialsDTO, 'Marketo', true],
-  [AT.PAYPAL_OAUTH2, PaypalOAuth2CredentialsDTO, 'PayPal', true],
-  [AT.SFMC_OAUTH2, SfmcOAuth2CredentialsDTO, 'SFMC', true],
-  [AT.PAYLOCITY_OAUTH2, PaylocityOAuth2CredentialsDTO, 'Paylocity', true],
-  [AT.CVENT_OAUTH2, CventOAuth2CredentialsDTO, 'Cvent', true],
-  [AT.COUPA_OAUTH2, CoupaOAuth2CredentialsDTO, 'Coupa', true],
+  [AT.S3_ACCESS_KEY, S3CredentialsDTO, 'S3'],
+  [AT.BOT_TOKEN, SlackBotTokenCredentialsDTO, 'Slack'],
+  [AT.MTLS_OAUTH2, AdpMTLSOAuth2CredentialsDTO, 'ADP'],
+  [AT.API_KEY, ApiKeyCredentialsDTO, 'API key'],
+  [AT.AZURE_BLOB_KEY, AzureBlobCredentialsDTO, 'Azure Blob'],
+  [AT.SALESFORCE_CLIENT_CREDENTIALS, SalesforceClientCredentialsDTO, 'Salesforce'],
+  [AT.GOOGLE_OAUTH2, GoogleOAuth2CredentialsInputDTO, 'Google'],
+  [AT.GOOGLE_SERVICE_ACCOUNT, GoogleServiceAccountCredentialsDTO, 'Google Service Account'],
+  [AT.ZENDESK_API_TOKEN, ZendeskApiTokenCredentialsDTO, 'Zendesk'],
+  [AT.ZENDESK_OAUTH2, ZendeskOAuth2CredentialsDTO, 'Zendesk OAuth2'],
+  [AT.GITHUB_PAT, GitHubPatCredentialsDTO, 'GitHub PAT'],
+  [AT.GITHUB_APP, GitHubAppCredentialsDTO, 'GitHub App'],
+  [AT.MICROSOFT_OAUTH2, MicrosoftOAuth2CredentialsDTO, 'Microsoft 365'],
+  [AT.SNOWFLAKE_KEYPAIR, SnowflakeKeypairCredentialsDTO, 'Snowflake key-pair'],
+  [AT.SNOWFLAKE_PASSWORD, SnowflakePasswordCredentialsDTO, 'Snowflake password'],
+  [AT.DATABRICKS_PAT, DatabricksPatCredentialsDTO, 'Databricks PAT'],
+  [AT.AWS_ACCESS_KEY, AwsAccessKeyCredentialsDTO, 'AWS SQS'],
+  [AT.KAFKA_SASL, KafkaSaslCredentialsDTO, 'Kafka SASL'],
+  [AT.AIRTABLE_PAT, AirtablePatCredentialsDTO, 'Airtable'],
+  [AT.AIRTABLE_OAUTH2, AirtableOAuth2CredentialsDTO, 'Airtable OAuth2'],
+  [AT.NOTION_INTERNAL, NotionInternalCredentialsDTO, 'Notion'],
+  [AT.NOTION_OAUTH2, NotionOAuth2CredentialsDTO, 'Notion OAuth2'],
+  [AT.INTERCOM_ACCESS_TOKEN, IntercomAccessTokenCredentialsDTO, 'Intercom'],
+  [AT.INTERCOM_OAUTH2, IntercomOAuth2CredentialsDTO, 'Intercom OAuth2'],
+  [AT.SHOPIFY_ACCESS_TOKEN, ShopifyAccessTokenCredentialsDTO, 'Shopify'],
+  [AT.SHOPIFY_OAUTH2, ShopifyOAuth2CredentialsDTO, 'Shopify OAuth2'],
+  [AT.JIRA_API_TOKEN, JiraApiTokenCredentialsDTO, 'Jira'],
+  [AT.JIRA_OAUTH2, JiraOAuth2CredentialsDTO, 'Jira OAuth2'],
+  [AT.XERO_OAUTH2, XeroOAuth2CredentialsDTO, 'Xero OAuth2'],
+  [AT.QUICKBOOKS_OAUTH2, QuickbooksOAuth2CredentialsDTO, 'QuickBooks Online OAuth2'],
+  [AT.LINKEDIN_OAUTH2, LinkedinOAuth2CredentialsDTO, 'LinkedIn OAuth2'],
+  [AT.ZOOM_OAUTH2, ZoomOAuth2CredentialsDTO, 'Zoom OAuth2'],
+  [AT.LINEAR_API_KEY, LinearApiKeyCredentialsDTO, 'Linear'],
+  [AT.LINEAR_OAUTH2, LinearOAuth2CredentialsDTO, 'Linear OAuth2'],
+  [AT.OLLAMA_CONNECTION, OllamaCredentialsDTO, 'Ollama'],
+  [AT.RINGCENTRAL_OAUTH2, RingcentralOAuth2CredentialsDTO, 'RingCentral OAuth2'],
+  [AT.PINTEREST_OAUTH2, PinterestOAuth2CredentialsDTO, 'Pinterest OAuth2'],
+  [AT.AZURE_COSMOS_KEY, AzureCosmosKeyCredentialsDTO, 'Azure Cosmos DB'],
+  [AT.MONGODB_CONNECTION_STRING, MongoDbConnectionStringCredentialsDTO, 'MongoDB'],
+  [AT.WOOCOMMERCE_API_KEY, WoocommerceApiKeyCredentialsDTO, 'WooCommerce'],
+  // Vendor-file entries (ALL_VALIDATION_ENTRIES). None carry a live-verification hook:
+  // the six host-bearing arms lost their SSRF postValidate in CONNSAVE-SSRF (the guard now
+  // runs at egress — resolveCredentialsEnvelope → CredentialSsrfGuardService), and the six
+  // token-minting arms lost their dead-on-arrival test-token postValidate (live verification
+  // moved to Test-Connection: ConnectorInstanceService.testInstance → validateAndRun).
+  [AT.SFTP, SftpCredentialsDTO, 'SFTP'],
+  [AT.POSTGRES_USERPASS, PostgresCredentialsDTO, 'Postgres'],
+  [AT.MYSQL_USERPASS, MysqlCredentialsDTO, 'MySQL'],
+  [AT.MSSQL_USERPASS, MssqlCredentialsDTO, 'MSSQL'],
+  [AT.REDIS_CONNECTION, RedisConnectionCredentialsDTO, 'Redis connection'],
+  [AT.RABBITMQ_USERPASS, RabbitMqUserpassCredentialsDTO, 'RabbitMQ'],
+  [AT.MARKETO_OAUTH2, MarketoOAuth2CredentialsDTO, 'Marketo'],
+  [AT.PAYPAL_OAUTH2, PaypalOAuth2CredentialsDTO, 'PayPal'],
+  [AT.SFMC_OAUTH2, SfmcOAuth2CredentialsDTO, 'SFMC'],
+  [AT.PAYLOCITY_OAUTH2, PaylocityOAuth2CredentialsDTO, 'Paylocity'],
+  [AT.CVENT_OAUTH2, CventOAuth2CredentialsDTO, 'Cvent'],
+  [AT.COUPA_OAUTH2, CoupaOAuth2CredentialsDTO, 'Coupa'],
 ];
 
 /**
@@ -198,13 +205,24 @@ describe('credential validation registry (SVC-QUAL-005 parity)', () => {
       expect([...VALIDATION_TABLE.keys()].sort()).toEqual(STRICT_ROWS.map(([at]) => at).sort());
     });
 
-    it.each(STRICT_ROWS)('%s → dtoClass/label/postValidate preserved', (authType, dto, label, hasPostValidate) => {
+    it.each(STRICT_ROWS)('%s → dtoClass/label preserved', (authType, dto, label) => {
       const entry = VALIDATION_TABLE.get(authType);
       expect(entry).toBeDefined();
       if (!entry || !('dtoClass' in entry)) throw new Error(`expected boilerplate arm for ${authType}`);
       expect(entry.dtoClass).toBe(dto);
       expect(entry.label).toBe(label);
-      expect(typeof entry.postValidate === 'function').toBe(hasPostValidate);
+    });
+
+    // Save-time validation is SHAPE/FORMAT-ONLY (CONNSAVE-SSRF). No strict arm may carry a
+    // live-verification hook: `postValidate`/`validate` on a schema-registered vendor is
+    // dead-on-arrival (validateCredsShape returns on its schema branch first). Live
+    // verification runs at Test-Connection. This is a runtime guard against re-introducing
+    // the trap — the ValidationEntry type also structurally forbids these keys.
+    it.each(STRICT_ROWS)('%s carries no live-verification hook (save-time is format-only)', (authType) => {
+      const entry = VALIDATION_TABLE.get(authType);
+      expect(entry).toBeDefined();
+      expect(entry && 'postValidate' in entry).toBe(false);
+      expect(entry && 'validate' in entry).toBe(false);
     });
   });
 
@@ -231,7 +249,7 @@ describe('credential validation registry (SVC-QUAL-005 parity)', () => {
   });
 
   describe('getCredsDTOClass consumes the same registry (no third structure to drift)', () => {
-    const service = new CredentialValidationService({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    const service = new CredentialValidationService({} as never, {} as never);
 
     it.each(Object.values(ConnectorAuthTypeENUM))('non-generic vendor: %s resolves via FORMAT_DTO_BY_AUTH_TYPE', (authType) => {
       const connector = { vendor: 'some_vendor' } as Connector;

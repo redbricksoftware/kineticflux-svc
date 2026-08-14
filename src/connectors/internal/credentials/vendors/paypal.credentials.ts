@@ -76,11 +76,10 @@ export const paypalValidationEntries: ValidationEntry[] = [
     authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2,
     dtoClass: PaypalOAuth2CredentialsDTO,
     label: 'PayPal',
-    postValidate: async (dto, ctx) => {
-      const instance = dto as PaypalOAuth2CredentialsDTO;
-      // Validate by minting a test token — proves clientId + clientSecret are valid
-      // for the chosen environment. Token is discarded after validation.
-      await ctx.deps.paypalToken.mintToken(instance.environment, instance.clientId, instance.clientSecret);
-    },
+    // Save-time validation is shape/format-only (see CredentialValidationService.validateCredsShape).
+    // LIVE credential verification (test-token mint via paypalToken) runs at Test-Connection:
+    // ConnectorInstanceService.testInstance → ConnectorRegistryService.validateAndRun → the
+    // 'paypal' testAdapter. A save-time postValidate here was dead-on-arrival — paypal is
+    // schema-registered, so validateCredsShape returns on its schema branch first.
   },
 ];
