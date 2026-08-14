@@ -258,6 +258,16 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()].sort()).toEqual([...EXPECTED_OVERRIDE_IDS].sort());
     });
 
+    it('keeps override entries in ALPHABETICAL insertion order — enforces the map doc comment (connectorweb-1-2)', () => {
+      // Distinct from the sorted-set comparison above: this pins the ACTUAL
+      // insertion order, so a new override appended out of place reds the build.
+      // That is what delivers the "parallel batches touch different line ranges
+      // and merge cleanly" property the map's header comment promises — the
+      // comment used to claim alphabetical order the map did not actually keep.
+      const keys = [...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()];
+      expect(keys).toEqual([...keys].sort());
+    });
+
     it('never restates the platform default — an override exists only to differ from it', () => {
       // Differ in AT LEAST ONE field: a vendor may reuse the default STRATEGY
       // with its own header (notion reuses HMAC_SHA256 under
@@ -485,6 +495,35 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
     it('REGRESSION — an ordinary filter list is carried through untouched', () => {
       expect(normalizeEventTypes(['push', 'merge_request', 'issue'])).toEqual(['push', 'merge_request', 'issue']);
       expect(buildConnectorWebhookExtraConfig(spec, { eventTypes: ['push'] })['eventTypes']).toEqual(['push']);
+    });
+
+    // ── connectorweb-1-3: trim event-filter whitespace so it can't silently miss ──
+    it('TRIMS surrounding whitespace so an authored " push" matches the vendor "push"', () => {
+      // matchesEventTypeFilter is a strict includes/=== against the vendor's
+      // whitespace-free token, so an untrimmed authored filter would silently
+      // never match — a control that does nothing. Trim on the SAVE side fixes it.
+      expect(normalizeEventTypes([' push', 'pull_request ', '  issues.opened  '])).toEqual(['push', 'pull_request', 'issues.opened']);
+      expect(normalizeEventType('  ticket.created ')).toBe('ticket.created');
+      // End-to-end through the filter itself:
+      expect(matchesEventTypeFilter({ eventTypes: [' push'] }, 'push')).toBe(true);
+      expect(matchesEventTypeFilter({ eventType: ' push ' }, 'push')).toBe(true);
+      // And the flow-save path (the one that bypassed class-validator) trims too:
+      expect(buildConnectorWebhookExtraConfig(spec, { eventTypes: [' push'] })['eventTypes']).toEqual(['push']);
+    });
+
+    it('drops an all-whitespace filter entry (blank after trim) rather than persisting a dead value', () => {
+      expect(normalizeEventTypes([' push', '   ', '\t\n'])).toEqual(['push']);
+      expect(normalizeEventType('    ')).toBeNull();
+      // A lone all-whitespace entry leaves no filter → accept-all, never a
+      // filter that matches nothing.
+      expect(matchesEventTypeFilter({ eventTypes: ['   '] }, 'anything')).toBe(true);
+    });
+
+    it('bounds the token AFTER trimming — surrounding padding does not count toward the cap', () => {
+      // Mirrors normalizeVerifyToken: trim, then bounds-check the trimmed value.
+      const maxToken = 'a'.repeat(MAX_EVENT_TYPE_LENGTH);
+      expect(normalizeEventTypes([`  ${maxToken}  `])).toEqual([maxToken]);
+      expect(normalizeEventType(`  ${maxToken}  `)).toBe(maxToken);
     });
   });
 

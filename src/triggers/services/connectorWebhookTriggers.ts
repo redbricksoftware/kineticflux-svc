@@ -152,6 +152,10 @@ export const DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE: ConnectorWebhookSignatureSpec 
  * An entry that does neither is dead weight, and a unit test rejects it.
  */
 export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, ConnectorWebhookSignatureSpec> = new Map<string, ConnectorWebhookSignatureSpec>([
+  // Entries are kept ALPHABETICAL by componentId: a new trigger's override
+  // inserts at its sorted position, so parallel trigger batches adding to
+  // this same map touch different line ranges and merge cleanly. Pinned by
+  // the "entries are sorted by componentId" unit test so it cannot drift.
   [
     'adp.adp_trigger',
     {
@@ -180,9 +184,6 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
     },
   ],
-  // ── Trigger batch T-A ────────────────────────────────────────────────────
-  // Entries are kept alphabetical by componentId so parallel trigger batches
-  // adding to this same map merge cleanly.
   [
     'calendly.calendly_events_trigger',
     {
@@ -222,6 +223,17 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     },
   ],
   [
+    'gitlab.gitlab_webhook_trigger',
+    {
+      // GitLab's X-Gitlab-Token is a PLAIN shared-secret compare (no HMAC) —
+      // fits the existing API_KEY strategy as-is; only the header name
+      // differs from the API_KEY default (X-Api-Key). No timestamp header.
+      signatureStrategy: SignatureStrategyENUM.API_KEY,
+      signatureHeader: 'X-Gitlab-Token',
+      timestampHeader: null,
+    },
+  ],
+  [
     'hubspot.hubspot_events_trigger',
     {
       // `X-HubSpot-Signature-v3: <base64 hmacSha256("POST" + requestUri +
@@ -255,6 +267,80 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       timestampHeader: null,
       // Keyed by the app's `client_secret` from its Basic Info page. Intercom
       // generates it; the subscriber cannot set it.
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+    },
+  ],
+  [
+    'jira.jira_webhook_trigger',
+    {
+      // Jira Cloud admin-registered webhooks (System > WebHooks, secret added
+      // Feb 2024): `X-Hub-Signature: sha256=<hex hmacSha256(rawBody)>`, no
+      // timestamp header. Byte-identical to the existing HMAC_SHA256 default
+      // shape (hex, `sha256=` prefix) — only the header name and the absence
+      // of a timestamp differ, so this reuses HMAC_SHA256 rather than a new
+      // strategy class. Verified against developer.atlassian.com +
+      // community.atlassian.com, 2026-08-02.
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+      signatureHeader: 'X-Hub-Signature',
+      timestampHeader: null,
+    },
+  ],
+  [
+    'linear.linear_webhook_trigger',
+    {
+      // Linear `Linear-Signature`: hex HMAC-SHA256 of the raw body, no
+      // prefix, no timestamp mixed into the signed payload (linear.app/
+      // developers/webhooks, verified 2026-08-02; Linear separately sends
+      // `Linear-Timestamp` for a client-side replay check, but does not
+      // include it in the signed payload, so timestampHeader stays null
+      // here rather than changing what bytes are signed).
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_HEX,
+      signatureHeader: 'Linear-Signature',
+      timestampHeader: null,
+      // VENDOR_MINTED despite Linear's GraphQL `WebhookCreateInput.secret`
+      // being caller-suppliable (orchestrator ruling 2026-08-03). kineticflux
+      // never auto-registers vendor webhooks — an operator creates them in the
+      // vendor's own console, and Linear's Settings › API › Webhooks UI MINTS
+      // and displays the signing secret rather than accepting one. The
+      // API-created path (where the operator does choose the value) still
+      // works: they supply the value they chose. The failure modes are
+      // asymmetric — classified PLATFORM_MINTED, a UI-created webhook 401s
+      // silently and invisibly; classified VENDOR_MINTED, an API-creator
+      // pastes a secret they already hold. Fail-safe wins.
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+    },
+  ],
+  [
+    'monday.monday_webhook_trigger',
+    {
+      // monday.com signs an HS256 JWT into the Authorization header (not a
+      // body HMAC) — needs its own strategy (T-C). The `create_webhook`
+      // challenge is answered ahead of this strategy by the ingress's unsigned
+      // challenge probe (monday sends it with no signature at all); see
+      // monday-webhook.trigger.ts for the remaining OAuth-App precondition
+      // before the JWT is ever sent.
+      signatureStrategy: SignatureStrategyENUM.MONDAY_JWT,
+      signatureHeader: 'Authorization',
+      timestampHeader: null,
+      // The JWT is signed with the monday App's Signing Secret, shown in the
+      // app's configuration screen. It is issued by monday per app; the
+      // webhook-create call accepts no secret.
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+    },
+  ],
+  [
+    'notion.notion_webhook_trigger',
+    {
+      // Notion's X-Notion-Signature: sha256=<hex> HMAC-SHA256 over the raw
+      // body with no timestamp concatenation is byte-identical to the
+      // HMAC_SHA256 default's behavior when timestampHeader is unset — only
+      // the header name differs from the default (X-Kf-Signature).
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+      signatureHeader: 'X-Notion-Signature',
+      timestampHeader: null,
+      // Keyed by the `verification_token` Notion delivers in the one-time
+      // subscription-handshake payload (and re-shows in the integration's
+      // Webhooks tab). Notion generates it; the subscriber cannot set it.
       secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
     },
   ],
@@ -322,51 +408,6 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     },
   ],
   [
-    'gitlab.gitlab_webhook_trigger',
-    {
-      // GitLab's X-Gitlab-Token is a PLAIN shared-secret compare (no HMAC) —
-      // fits the existing API_KEY strategy as-is; only the header name
-      // differs from the API_KEY default (X-Api-Key). No timestamp header.
-      signatureStrategy: SignatureStrategyENUM.API_KEY,
-      signatureHeader: 'X-Gitlab-Token',
-      timestampHeader: null,
-    },
-  ],
-  [
-    'monday.monday_webhook_trigger',
-    {
-      // monday.com signs an HS256 JWT into the Authorization header (not a
-      // body HMAC) — needs its own strategy (T-C). The `create_webhook`
-      // challenge is answered ahead of this strategy by the ingress's unsigned
-      // challenge probe (monday sends it with no signature at all); see
-      // monday-webhook.trigger.ts for the remaining OAuth-App precondition
-      // before the JWT is ever sent.
-      signatureStrategy: SignatureStrategyENUM.MONDAY_JWT,
-      signatureHeader: 'Authorization',
-      timestampHeader: null,
-      // The JWT is signed with the monday App's Signing Secret, shown in the
-      // app's configuration screen. It is issued by monday per app; the
-      // webhook-create call accepts no secret.
-      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
-    },
-  ],
-  [
-    'notion.notion_webhook_trigger',
-    {
-      // Notion's X-Notion-Signature: sha256=<hex> HMAC-SHA256 over the raw
-      // body with no timestamp concatenation is byte-identical to the
-      // HMAC_SHA256 default's behavior when timestampHeader is unset — only
-      // the header name differs from the default (X-Kf-Signature).
-      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
-      signatureHeader: 'X-Notion-Signature',
-      timestampHeader: null,
-      // Keyed by the `verification_token` Notion delivers in the one-time
-      // subscription-handshake payload (and re-shows in the integration's
-      // Webhooks tab). Notion generates it; the subscriber cannot set it.
-      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
-    },
-  ],
-  [
     'stripe.stripe_events_trigger',
     {
       // `Stripe-Signature: t=<unix-seconds>,v1=<hex hmac>[,v1=…]` over
@@ -385,57 +426,14 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     },
   ],
   [
-    'zoom.zoom_events_trigger',
+    'typeform.typeform_webhook_trigger',
     {
-      // `x-zm-signature: v0=<hex hmacSha256('v0:' + ts + ':' + rawBody)>`.
-      signatureStrategy: SignatureStrategyENUM.ZOOM_V0,
-      signatureHeader: 'x-zm-signature',
-      // Unlike Stripe/Calendly the timestamp is a separate header — but it is
-      // inside the signed message, so it is authenticated and safe to gate on.
-      timestampHeader: 'x-zm-request-timestamp',
-      // Keyed by the app's "Secret Token", generated by Zoom on the app's
-      // Feature page (regenerate-only; not settable).
-      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
-    },
-  ],
-  [
-    'jira.jira_webhook_trigger',
-    {
-      // Jira Cloud admin-registered webhooks (System > WebHooks, secret added
-      // Feb 2024): `X-Hub-Signature: sha256=<hex hmacSha256(rawBody)>`, no
-      // timestamp header. Byte-identical to the existing HMAC_SHA256 default
-      // shape (hex, `sha256=` prefix) — only the header name and the absence
-      // of a timestamp differ, so this reuses HMAC_SHA256 rather than a new
-      // strategy class. Verified against developer.atlassian.com +
-      // community.atlassian.com, 2026-08-02.
-      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
-      signatureHeader: 'X-Hub-Signature',
+      // Typeform `Typeform-Signature`: `sha256=<base64 hmacSha256(rawBody)>`,
+      // no timestamp header (typeform.com/developers/webhooks/secure-your-
+      // webhooks, verified 2026-08-02).
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_BASE64,
+      signatureHeader: 'Typeform-Signature',
       timestampHeader: null,
-    },
-  ],
-  [
-    'linear.linear_webhook_trigger',
-    {
-      // Linear `Linear-Signature`: hex HMAC-SHA256 of the raw body, no
-      // prefix, no timestamp mixed into the signed payload (linear.app/
-      // developers/webhooks, verified 2026-08-02; Linear separately sends
-      // `Linear-Timestamp` for a client-side replay check, but does not
-      // include it in the signed payload, so timestampHeader stays null
-      // here rather than changing what bytes are signed).
-      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_HEX,
-      signatureHeader: 'Linear-Signature',
-      timestampHeader: null,
-      // VENDOR_MINTED despite Linear's GraphQL `WebhookCreateInput.secret`
-      // being caller-suppliable (orchestrator ruling 2026-08-03). kineticflux
-      // never auto-registers vendor webhooks — an operator creates them in the
-      // vendor's own console, and Linear's Settings › API › Webhooks UI MINTS
-      // and displays the signing secret rather than accepting one. The
-      // API-created path (where the operator does choose the value) still
-      // works: they supply the value they chose. The failure modes are
-      // asymmetric — classified PLATFORM_MINTED, a UI-created webhook 401s
-      // silently and invisibly; classified VENDOR_MINTED, an API-creator
-      // pastes a secret they already hold. Fail-safe wins.
-      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
     },
   ],
   [
@@ -464,14 +462,17 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     },
   ],
   [
-    'typeform.typeform_webhook_trigger',
+    'zoom.zoom_events_trigger',
     {
-      // Typeform `Typeform-Signature`: `sha256=<base64 hmacSha256(rawBody)>`,
-      // no timestamp header (typeform.com/developers/webhooks/secure-your-
-      // webhooks, verified 2026-08-02).
-      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_BASE64,
-      signatureHeader: 'Typeform-Signature',
-      timestampHeader: null,
+      // `x-zm-signature: v0=<hex hmacSha256('v0:' + ts + ':' + rawBody)>`.
+      signatureStrategy: SignatureStrategyENUM.ZOOM_V0,
+      signatureHeader: 'x-zm-signature',
+      // Unlike Stripe/Calendly the timestamp is a separate header — but it is
+      // inside the signed message, so it is authenticated and safe to gate on.
+      timestampHeader: 'x-zm-request-timestamp',
+      // Keyed by the app's "Secret Token", generated by Zoom on the app's
+      // Feature page (regenerate-only; not settable).
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
     },
   ],
 ]);
@@ -568,10 +569,19 @@ export const MAX_EVENT_TYPE_LENGTH = 128;
 
 /**
  * LOW-1: coerce a canvas-authored `eventTypes` value into a bounded string
- * array. Non-arrays become `[]` ("all events"); non-string, empty and
- * over-long elements are DROPPED rather than rejected, because a bad filter
+ * array. Non-arrays become `[]` ("all events"); non-string, blank (after trim)
+ * and over-long elements are DROPPED rather than rejected, because a bad filter
  * must never abort a flow save — the same posture the malformed-schedule arm
  * in TriggerSyncService already takes.
+ *
+ * Each element is TRIMMED before bounds-checking, mirroring
+ * {@link normalizeVerifyToken}'s policy. Without it a canvas author's stray
+ * whitespace (`' push'`) persists verbatim and then silently never matches the
+ * vendor's `'push'` in {@link matchesEventTypeFilter} (strict `includes` /
+ * `===`) — a filter that does nothing, exactly the "control that silently does
+ * nothing" class this file already guards against. Vendor event-type tokens
+ * carry no surrounding whitespace (they are tokens like `push`, `pull_request`,
+ * `message.created`), so trimming can only remove accidental padding.
  *
  * Exported so the PATCH path applies the identical normalization: the finding
  * is precisely that the two write paths must agree.
@@ -581,8 +591,9 @@ export function normalizeEventTypes(raw: unknown): string[] {
   const out: string[] = [];
   for (const value of raw) {
     if (typeof value !== 'string') continue;
-    if (value.length === 0 || value.length > MAX_EVENT_TYPE_LENGTH) continue;
-    out.push(value);
+    const trimmed = value.trim();
+    if (trimmed.length === 0 || trimmed.length > MAX_EVENT_TYPE_LENGTH) continue;
+    out.push(trimmed);
     if (out.length >= MAX_EVENT_TYPES) break;
   }
   return out;
@@ -591,8 +602,11 @@ export function normalizeEventTypes(raw: unknown): string[] {
 /** LOW-1: single-value counterpart of {@link normalizeEventTypes}. `null` means "absent". */
 export function normalizeEventType(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  if (raw.length === 0 || raw.length > MAX_EVENT_TYPE_LENGTH) return null;
-  return raw;
+  // Trim before bounds-checking — same policy as normalizeEventTypes /
+  // normalizeVerifyToken; an untrimmed scalar filter silently never matches.
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_EVENT_TYPE_LENGTH) return null;
+  return trimmed;
 }
 
 /**
