@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
+import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity.js';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import {
   Category,
@@ -38,6 +39,43 @@ interface CommunityRawRow {
 }
 
 /**
+ * Opaque keyset cursor for the cross-org community catalog feed
+ * (2026-08-13-communitytem-1-2). Encodes the last row's stable
+ * (createdAt, templateId) tuple — the exact tuple the feed is ordered by — so a
+ * page boundary is defined by a value, not a base64 OFFSET. The old offset
+ * cursor shifted whenever a template flipped LIVE or was archived between two
+ * page fetches, duplicating or skipping the boundary row; a keyset boundary is
+ * immune to that churn. Same base64url-JSON shape platformEventLogQuery uses.
+ *
+ * NOTE (breaking, accepted pre-launch): this changes the on-the-wire cursor
+ * format from a base64 integer offset to base64url JSON. A cursor minted by the
+ * old build decodes to null here and degrades to the first page — safe, and
+ * there are no long-lived cursors to strand.
+ */
+interface CommunityKeysetCursor {
+  createdAt: Date;
+  templateId: string;
+}
+function encodeCommunityCursor(createdAt: Date, templateId: string): string {
+  return Buffer.from(JSON.stringify({ c: createdAt.toISOString(), t: templateId })).toString('base64url');
+}
+function decodeCommunityCursor(cursor: string | null | undefined): CommunityKeysetCursor | null {
+  if (!cursor) return null;
+  try {
+    const obj: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (typeof obj !== 'object' || obj === null) return null;
+    const { c, t } = obj as Record<string, unknown>;
+    if (typeof c !== 'string' || typeof t !== 'string') return null;
+    const createdAt = new Date(c);
+    if (Number.isNaN(createdAt.getTime())) return null;
+    return { createdAt, templateId: t };
+  } catch {
+    // Malformed / truncated / wrong-format cursor → treat as no cursor (first page).
+    return null;
+  }
+}
+
+/**
  * Publisher-facing surface for COMMUNITY-scope templates (community-templates
  * Task 6, spec 2026-07-04-community-templates-design.md §4): publish a new
  * community template, stage/re-run an update, unpublish (archive), and list
@@ -67,6 +105,8 @@ export class CommunityTemplateService {
     private readonly categoryRead: Repository<Category>,
     @InjectRepository(TemplateRating, 'read')
     private readonly ratingRead: Repository<TemplateRating>,
+    // Default connection — for the version-predicated publishUpdate commit (T1).
+    private readonly dataSource: DataSource,
     private readonly events: KFEventEmitterV2,
     // Provided by ComponentsModule (TemplatesModule imports it). @Optional so
     // unit specs that construct the service directly fall back to ALL_MANIFESTS.
@@ -184,10 +224,12 @@ export class CommunityTemplateService {
     // categoryIds is @IsOptional() — an omitted list means "leave categories alone",
     // not "clear them". Only replace when the publisher explicitly sent a list
     // (mirrors TemplateService.updateFromSource's identical guard).
-    const categories = dto.categoryIds !== undefined ? await this.loadCategories(dto.categoryIds) : template.categories;
+    const categoriesChanged = dto.categoryIds !== undefined;
+    const prevCategories = template.categories;
+    const nextCategories = categoriesChanged ? await this.loadCategories(dto.categoryIds!) : prevCategories;
 
     // Controlled vocabulary, not prose — applies on both paths (see the doc comment).
-    template.categories = categories;
+    template.categories = nextCategories;
     template.updatedBy = userId;
 
     const proposedMetadata: PendingTemplateMetadata = {
@@ -198,6 +240,9 @@ export class CommunityTemplateService {
       attribution: dto.attribution,
     };
 
+    // The scalar columns to write under the version predicate, built to mirror the
+    // in-memory mutations below so the returned entity matches what the DB holds.
+    let scalarSet: QueryDeepPartialEntity<Template>;
     const mode: CommunityTemplatePublishedPayload['mode'] = isRejected ? 'INITIAL' : 'UPDATE';
     if (isRejected) {
       // Full republish in place: nothing of this template is live (reviewStatus
@@ -211,6 +256,20 @@ export class CommunityTemplateService {
       template.reviewStatus = TemplateReviewStatusENUM.SCANNING;
       template.reviewNote = null;
       template.scanVerdict = null;
+      scalarSet = {
+        name: proposedMetadata.name,
+        description: proposedMetadata.description,
+        icon: proposedMetadata.icon,
+        gradient: proposedMetadata.gradient,
+        attribution: proposedMetadata.attribution,
+        nodes: blanked as unknown as QueryDeepPartialEntity<Template>['nodes'],
+        edges: edges as unknown as QueryDeepPartialEntity<Template>['edges'],
+        sourceFlowId: dto.sourceFlowId,
+        reviewStatus: TemplateReviewStatusENUM.SCANNING,
+        reviewNote: null,
+        scanVerdict: null,
+        updatedBy: userId,
+      };
     } else {
       // LIVE: stage the update; the old graph AND the old metadata stay live
       // until the new ones clear scan/review (SVC-SEC-242).
@@ -219,23 +278,83 @@ export class CommunityTemplateService {
       template.pendingMetadata = proposedMetadata;
       template.pendingReviewStatus = TemplateReviewStatusENUM.SCANNING;
       template.pendingScanVerdict = null;
+      scalarSet = {
+        pendingNodes: blanked as unknown as QueryDeepPartialEntity<Template>['pendingNodes'],
+        pendingEdges: edges as unknown as QueryDeepPartialEntity<Template>['pendingEdges'],
+        pendingMetadata: proposedMetadata,
+        pendingReviewStatus: TemplateReviewStatusENUM.SCANNING,
+        pendingScanVerdict: null,
+        updatedBy: userId,
+      };
     }
 
-    let saved: Template;
-    try {
-      saved = await this.templateWrite.save(template);
-    } catch (err) {
-      rethrowIfNameCollision(err);
-      throw err;
-    }
+    await this.commitVersionedPublishUpdate(template.templateId, template.lockVersion, scalarSet, prevCategories, nextCategories, categoriesChanged);
+    // The UPDATE bumped @VersionColumn in the DB; reflect it on the returned entity.
+    template.lockVersion += 1;
 
     await this.events.sendMessage(TEMPLATE_COMMUNITY_PUBLISHED, {
-      templateId: saved.templateId,
+      templateId: template.templateId,
       organizationId: orgId,
       mode,
     } satisfies CommunityTemplatePublishedPayload);
 
-    return saved;
+    return template;
+  }
+
+  /**
+   * Commit a publishUpdate under a DB-enforced optimistic lock
+   * (2026-08-13-communitytem-1-1).
+   *
+   * The pre-check above ("reviewStatus is LIVE/REJECTED, no pending update in
+   * flight") is a read-then-check-then-write TOCTOU: `Repository.save()` on
+   * TypeORM 1.1.0 bumps the @VersionColumn in the SET clause but never adds it
+   * to the WHERE, so two concurrent publishUpdate calls that BOTH pass the
+   * pre-check would both last-write-win on the pending columns AND both emit
+   * `template.community_published{mode:UPDATE}`, double-firing the scan pipeline
+   * — the exact invariant ("only one update in flight") the method claims to
+   * enforce. This mirrors the sibling `TemplateService._commitVersionedUpdate`
+   * (F2 roulette): a version-predicated conditional UPDATE that the DB rejects
+   * (`affected === 0`) when the row's version has moved since we read it, so the
+   * loser of the race takes the 409 rather than a silent second event.
+   *
+   * lockVersion is read + CAS'd server-side (from the row we just loaded), NOT
+   * carried on the DTO: unlike a user-facing edit, "one update in flight" is a
+   * server invariant, not an optimistic-concurrency token the client supplies —
+   * `PublishCommunityTemplateDTO` deliberately has no lockVersion field.
+   */
+  private async commitVersionedPublishUpdate(templateId: string, claimedLockVersion: number, scalarSet: QueryDeepPartialEntity<Template>, prevCategories: Category[], nextCategories: Category[], categoriesChanged: boolean): Promise<void> {
+    try {
+      await this.dataSource.transaction(async (em) => {
+        const result = await em.createQueryBuilder().update(Template).set(scalarSet).where('"templateId" = :templateId AND "lockVersion" = :claimed', { templateId, claimed: claimedLockVersion }).execute();
+
+        if (result.affected === 0) {
+          // The row's version advanced between our read and this write — a
+          // concurrent publishUpdate (or scan/review promote) won the race and
+          // is now the one update in flight. Surface the same 409 the pre-check
+          // gives, so exactly one of two racing updates proceeds.
+          throw new ConflictException('An update is already in progress for this community template');
+        }
+
+        // A version-predicated UPDATE does not maintain the ManyToMany join
+        // table, so sync `template_categories` explicitly (delta only) in the
+        // same transaction. Categories apply immediately on both paths.
+        if (categoriesChanged) {
+          const prevIds = new Set(prevCategories.map((c) => c.categoryId));
+          const nextIds = new Set(nextCategories.map((c) => c.categoryId));
+          const toAdd = nextCategories.filter((c) => !prevIds.has(c.categoryId));
+          const toRemove = prevCategories.filter((c) => !nextIds.has(c.categoryId));
+          if (toAdd.length > 0 || toRemove.length > 0) {
+            await em.createQueryBuilder().relation(Template, 'categories').of(templateId).addAndRemove(toAdd, toRemove);
+          }
+        }
+      });
+    } catch (err) {
+      if (err instanceof ConflictException) throw err;
+      // REJECTED-path republish can rename the primary row into a
+      // uq_template_name_per_scope collision → documented 409.
+      rethrowIfNameCollision(err);
+      throw err; // unreachable (rethrowIfNameCollision always throws), kept for control-flow
+    }
   }
 
   // ─── archive ─────────────────────────────────────────────────────────────
@@ -247,6 +366,15 @@ export class CommunityTemplateService {
     });
     if (!template) {
       throw new NotFoundException(`Community template ${templateId} not found`);
+    }
+
+    // Idempotent (the controller advertises the route as such,
+    // 2026-08-13-communitytem-1-3): a repeat archive of an already-ARCHIVED row
+    // is a no-op — no redundant save, and no second `template.archived` event
+    // (every emit writes a mutation-audit row and may fan out to downstream
+    // side-effecting consumers).
+    if (template.status === TemplateStatusENUM.ARCHIVED) {
+      return;
     }
 
     template.status = TemplateStatusENUM.ARCHIVED;
@@ -281,10 +409,18 @@ export class CommunityTemplateService {
 
   /**
    * Cross-org catalog feed — LIVE + ACTIVE community rows only, paginated with
-   * a base64-offset cursor (mirrors `FlowService.listForOrg`). Reachable by
-   * any org member (spec §5); `assertMembership` is the gate since these
-   * routes carry `@NoPermissionCheck()` (no single-permission model fits
-   * "any org member may browse").
+   * a KEYSET cursor on the stable (createdAt, templateId) tuple
+   * (2026-08-13-communitytem-1-2). Reachable by any org member (spec §5);
+   * `assertMembership` is the gate since these routes carry
+   * `@NoPermissionCheck()` (no single-permission model fits "any org member may
+   * browse").
+   *
+   * Keyset, not OFFSET: the LIVE+ACTIVE membership of this feed mutates under
+   * the reader (a template flips LIVE, another is archived), so a base64-OFFSET
+   * cursor fed to `.skip(n)` shifts every offset and duplicates or skips the
+   * page-boundary row. A `WHERE (createdAt, templateId) < (cursor)` boundary is
+   * defined by the last row's own values, so intervening inserts/removes cannot
+   * move it.
    *
    * DELIBERATE DEVIATION from a naive `leftJoinAndSelect('t.categories', ...)`
    * on this paginated query: `categories` is a many-to-many (to-many) relation,
@@ -300,8 +436,7 @@ export class CommunityTemplateService {
     this.assertMembership(orgId, caller);
 
     const take = Math.min(Math.max(limit ?? 30, 1), 100);
-    const offset = cursor ? parseInt(Buffer.from(cursor, 'base64').toString('utf8'), 10) : 0;
-    const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
+    const decodedCursor = decodeCommunityCursor(cursor);
 
     const qb = this.templateRead
       .createQueryBuilder('t')
@@ -311,10 +446,19 @@ export class CommunityTemplateService {
       .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r').where('r."templateId" = t."templateId"'), 'thumbsUpCount')
       .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r2').where('r2."templateId" = t."templateId" AND r2."userId" = :viewerId'), 'viewerThumb')
       .setParameter('viewerId', caller.userId)
-      .where(`t."scope" = 'COMMUNITY' AND t."status" = 'ACTIVE' AND t."reviewStatus" = 'LIVE' AND t."deletedDate" IS NULL`)
-      .orderBy('t.createdAt', 'DESC')
+      .where(`t."scope" = 'COMMUNITY' AND t."status" = 'ACTIVE' AND t."reviewStatus" = 'LIVE' AND t."deletedDate" IS NULL`);
+
+    if (decodedCursor) {
+      // Row-value (tuple) comparison: matches the (createdAt DESC, templateId DESC)
+      // ordering below — "strictly older than the last row I saw".
+      qb.andWhere('(t."createdAt", t."templateId") < (:cursorCreatedAt, :cursorTemplateId)', {
+        cursorCreatedAt: decodedCursor.createdAt,
+        cursorTemplateId: decodedCursor.templateId,
+      });
+    }
+
+    qb.orderBy('t.createdAt', 'DESC')
       .addOrderBy('t.templateId', 'DESC')
-      .skip(safeOffset)
       .take(take + 1);
 
     const { entities, raw } = await qb.getRawAndEntities<CommunityRawRow>();
@@ -322,7 +466,8 @@ export class CommunityTemplateService {
     const hasMore = entities.length > take;
     const pageEntities = hasMore ? entities.slice(0, take) : entities;
     const pageRaw = hasMore ? raw.slice(0, take) : raw;
-    const nextCursor = hasMore ? Buffer.from(String(safeOffset + take), 'utf8').toString('base64') : null;
+    const lastRow = pageEntities[pageEntities.length - 1];
+    const nextCursor = hasMore && lastRow ? encodeCommunityCursor(lastRow.createdAt, lastRow.templateId) : null;
 
     const categoriesByTemplateId = await this.loadCategoriesByTemplateId(pageEntities.map((t) => t.templateId));
 

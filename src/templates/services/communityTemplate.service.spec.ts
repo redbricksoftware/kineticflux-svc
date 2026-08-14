@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { In, QueryFailedError, Relation, Repository } from 'typeorm';
+import { DataSource, In, QueryFailedError, Relation, Repository } from 'typeorm';
 import type { Category, ComponentManifestDTO, Flow, FlowNode, FlowVersion, Organization, PublishCommunityTemplateDTO, StandardFields, Template, TemplateRating, User } from '@kineticflux/shared-dto';
 import { ComponentCategoryENUM, ComponentKindENUM, InputTypeENUM, TemplateAttributionENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -138,8 +138,9 @@ function makeCaller(overrides: Partial<TemplateCaller> = {}): TemplateCaller {
 /**
  * Chainable QueryBuilder mock for listCommunity/getDetail. Mirrors the shape
  * exercised: comment/leftJoin/leftJoinAndSelect/addSelect/setParameter/where/
- * orderBy/addOrderBy/skip/take all return `this`; getRawAndEntities resolves
- * to the configured { entities, raw } pair.
+ * andWhere/orderBy/addOrderBy/take all return `this`; getRawAndEntities resolves
+ * to the configured { entities, raw } pair. `andWhere` carries the keyset cursor
+ * boundary predicate (listCommunity, 2026-08-13-communitytem-1-2).
  */
 function makeCommunityQb(entities: Template[] = [], raw: Array<Record<string, unknown>> = []) {
   const qb: Record<string, jest.Mock> = {
@@ -149,9 +150,9 @@ function makeCommunityQb(entities: Template[] = [], raw: Array<Record<string, un
     addSelect: jest.fn(),
     setParameter: jest.fn(),
     where: jest.fn(),
+    andWhere: jest.fn(),
     orderBy: jest.fn(),
     addOrderBy: jest.fn(),
-    skip: jest.fn(),
     take: jest.fn(),
     getRawAndEntities: jest.fn().mockResolvedValue({ entities, raw }),
   };
@@ -159,6 +160,42 @@ function makeCommunityQb(entities: Template[] = [], raw: Array<Record<string, un
     if (key !== 'getRawAndEntities') qb[key].mockReturnValue(qb);
   }
   return qb;
+}
+
+/**
+ * Fake EntityManager for `dataSource.transaction(cb)` — backs publishUpdate's
+ * version-predicated `em.createQueryBuilder().update().set().where().execute()`
+ * (2026-08-13-communitytem-1-1) plus the optional
+ * `.relation('categories').of(id).addAndRemove(add, remove)` join-table sync.
+ * A single chainable object backs both `.update()` and `.relation()`. Set
+ * `affected: 0` to simulate the losing side of a concurrent-update race.
+ */
+interface FakeTxEm {
+  em: { createQueryBuilder: jest.Mock };
+  captured: { setValues?: Record<string, unknown>; whereParams?: Record<string, unknown>; addAndRemove?: unknown[] };
+}
+function makeTxEm(opts: { affected?: number; executeError?: Error } = {}): FakeTxEm {
+  const captured: FakeTxEm['captured'] = {};
+  const qb: Record<string, jest.Mock> = {
+    update: jest.fn(),
+    set: jest.fn().mockImplementation((v: Record<string, unknown>) => {
+      captured.setValues = v;
+      return qb;
+    }),
+    where: jest.fn().mockImplementation((_sql: unknown, params: Record<string, unknown>) => {
+      captured.whereParams = params;
+      return qb;
+    }),
+    execute: jest.fn().mockImplementation(() => (opts.executeError ? Promise.reject(opts.executeError) : Promise.resolve({ affected: opts.affected ?? 1, raw: {} }))),
+    relation: jest.fn(),
+    of: jest.fn(),
+    addAndRemove: jest.fn().mockImplementation((...args: unknown[]) => {
+      captured.addAndRemove = args;
+      return Promise.resolve(undefined);
+    }),
+  };
+  for (const key of ['update', 'relation', 'of']) qb[key].mockReturnValue(qb);
+  return { em: { createQueryBuilder: jest.fn().mockReturnValue(qb) }, captured };
 }
 
 /** Chainable QueryBuilder mock for `loadThumbsUpCounts` (grouped bulk count over template_ratings). */
@@ -198,6 +235,9 @@ interface MockCategoryRead {
 interface MockRatingRead {
   createQueryBuilder: jest.Mock;
 }
+interface MockDataSource {
+  transaction: jest.Mock;
+}
 interface MockEvents {
   sendMessage: jest.Mock;
 }
@@ -210,6 +250,7 @@ describe('CommunityTemplateService', () => {
   let flowVersionRead: MockFlowVersionRead;
   let categoryRead: MockCategoryRead;
   let ratingRead: MockRatingRead;
+  let dataSource: MockDataSource;
   let events: MockEvents;
 
   beforeEach(() => {
@@ -222,6 +263,9 @@ describe('CommunityTemplateService', () => {
     flowVersionRead = { findOne: jest.fn().mockResolvedValue(makeFlowVersion()) };
     categoryRead = { findBy: jest.fn().mockResolvedValue([]) };
     ratingRead = { createQueryBuilder: jest.fn().mockReturnValue(makeRatingCountQb([])) };
+    // Default: the version-predicated UPDATE affects 1 row (the caller won the
+    // race). Tests that exercise a lost race override with mockImplementationOnce.
+    dataSource = { transaction: jest.fn().mockImplementation((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm().em)) };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
     service = new CommunityTemplateService(
@@ -231,6 +275,7 @@ describe('CommunityTemplateService', () => {
       flowVersionRead as unknown as Repository<FlowVersion>,
       categoryRead as unknown as Repository<Category>,
       ratingRead as unknown as Repository<TemplateRating>,
+      dataSource as unknown as DataSource,
       events as unknown as KFEventEmitterV2,
     );
   });
@@ -466,6 +511,66 @@ describe('CommunityTemplateService', () => {
       await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toBeInstanceOf(NotFoundException);
       expect(templateWrite.save).not.toHaveBeenCalled();
     });
+
+    // ─── version guard / TOCTOU (2026-08-13-communitytem-1-1) ────────────────
+
+    it('commits the update via a version-predicated UPDATE — WHERE carries the just-read lockVersion, SET stages the pending columns (not a bare save)', async () => {
+      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, lockVersion: 7 });
+      templateWrite.findOne.mockResolvedValue(live);
+      applyBlanking.mockReturnValue([{ id: 'staged' }]);
+      const tx = makeTxEm({ affected: 1 });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
+
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'V2' }));
+
+      // The optimistic-lock predicate CAS's on the row version we read (the fix).
+      expect(tx.captured.whereParams).toMatchObject({ templateId: TPL_ID, claimed: 7 });
+      // The versioned UPDATE actually stages the pending update.
+      expect(tx.captured.setValues).toMatchObject({
+        pendingReviewStatus: TemplateReviewStatusENUM.SCANNING,
+        pendingNodes: [{ id: 'staged' }],
+        updatedBy: USER_ID,
+      });
+      // Returned entity reflects the DB @VersionColumn bump; no non-versioned save path.
+      expect(result.lockVersion).toBe(8);
+      expect(templateWrite.save).not.toHaveBeenCalled();
+      expect(events.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('concurrent LIVE-row updates: the loser (UPDATE affected 0) 409s and emits NO second event — exactly one update proceeds, both CAS on the same read version', async () => {
+      // Two requests each load their own row snapshot, both at version 3.
+      const liveA = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, lockVersion: 3 });
+      const liveB = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, lockVersion: 3 });
+      templateWrite.findOne.mockResolvedValueOnce(liveA).mockResolvedValueOnce(liveB);
+      const winner = makeTxEm({ affected: 1 });
+      const loser = makeTxEm({ affected: 0 });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(winner.em)).mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(loser.em));
+
+      const settled = await Promise.allSettled([service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO()), service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())]);
+
+      expect(settled.map((s) => s.status).sort()).toEqual(['fulfilled', 'rejected']);
+      const rejected = settled.find((s) => s.status === 'rejected') as PromiseRejectedResult;
+      expect(rejected.reason).toBeInstanceOf(ConflictException);
+      // Both attempts predicated the write on the SAME version they read — that
+      // predicate is what serializes them; the DB rejects the second (affected 0).
+      expect(winner.captured.whereParams).toMatchObject({ claimed: 3 });
+      expect(loser.captured.whereParams).toMatchObject({ claimed: 3 });
+      // The scan pipeline fires exactly once (the double-fire the finding names).
+      expect(events.sendMessage).toHaveBeenCalledTimes(1);
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, { templateId: TPL_ID, organizationId: ORG_A, mode: 'UPDATE' });
+    });
+
+    it('REJECTED-path republish rename → 409 name collision surfaces from the versioned commit (not a 500)', async () => {
+      const rejected = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.REJECTED, pendingReviewStatus: null });
+      templateWrite.findOne.mockResolvedValue(rejected);
+      const collision = Object.assign(new QueryFailedError('', [], new Error()), {
+        message: `duplicate key value violates unique constraint "uq_template_name_per_scope"`,
+      });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ executeError: collision }).em));
+
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'Taken' }))).rejects.toBeInstanceOf(ConflictException);
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
   });
 
   // ─── archive() ───────────────────────────────────────────────────────────
@@ -491,6 +596,19 @@ describe('CommunityTemplateService', () => {
       templateWrite.findOne.mockResolvedValue(null);
 
       await expect(service.archive(ORG_A, USER_ID, TPL_ID)).rejects.toBeInstanceOf(NotFoundException);
+      expect(templateWrite.save).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('already-ARCHIVED row → idempotent no-op: no redundant save, no second template.archived event (2026-08-13-communitytem-1-3)', async () => {
+      // The controller advertises the route as Idempotent; a repeat archive must
+      // not re-save or re-emit (each emit writes a mutation-audit row + may fan
+      // out to side-effecting consumers). Negative control is the ACTIVE-row
+      // test above, which DOES save + emit.
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED }));
+
+      await service.archive(ORG_A, USER_ID, TPL_ID);
+
       expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
@@ -685,6 +803,57 @@ describe('CommunityTemplateService', () => {
       expect(json).not.toContain(FLOW_ID);
       expect(json).not.toContain('scanVerdict');
     });
+
+    // ─── category hydration (2026-08-13-communitytem-1-4) ────────────────────
+
+    it('hydrates categories from the bulk second-fetch into the mapped items (guards the to-many skip/take merge)', async () => {
+      // Every other listCommunity test stubs templateRead.find → [], so the
+      // second-fetch-and-merge never runs with real data. Prove a non-empty
+      // category map actually reaches the output DTO.
+      const row = makeTemplate({ templateId: 'tpl-1' });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      const cat = makeCategory('cat-hydrated');
+      templateRead.find.mockResolvedValue([{ templateId: 'tpl-1', categories: [cat] }]);
+
+      const result = await service.listCommunity(ORG_A, makeCaller());
+
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0].categories).toEqual([expect.objectContaining({ categoryId: 'cat-hydrated', name: 'Category cat-hydrated' })]);
+    });
+
+    // ─── keyset cursor decode / boundary / nextCursor (2026-08-13-communitytem-1-2, 1-5) ──
+
+    it('keyset round-trip: page-1 nextCursor drives page-2 boundary WHERE on the (createdAt, templateId) tuple', async () => {
+      const boundaryCreatedAt = new Date('2026-03-03T04:05:06.000Z');
+      const rows = [makeTemplate({ templateId: 'tpl-1', createdAt: new Date('2026-03-05') }), makeTemplate({ templateId: 'tpl-2', createdAt: boundaryCreatedAt }), makeTemplate({ templateId: 'tpl-3', createdAt: new Date('2026-03-01') })];
+      const raw = rows.map(() => ({ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }));
+      const page1Qb = makeCommunityQb(rows, raw); // 3 rows, limit 2 → hasMore, boundary = last-of-page = tpl-2
+      templateRead.createQueryBuilder.mockReturnValue(page1Qb);
+      templateRead.find.mockResolvedValue([]);
+
+      const page1 = await service.listCommunity(ORG_A, makeCaller(), 2);
+
+      expect(page1.nextCursor).not.toBeNull();
+      expect(page1Qb.andWhere).not.toHaveBeenCalled(); // page 1 has no cursor boundary
+
+      const page2Qb = makeCommunityQb([], []);
+      templateRead.createQueryBuilder.mockReturnValue(page2Qb);
+      await service.listCommunity(ORG_A, makeCaller(), 2, page1.nextCursor!);
+
+      // The cursor decoded back to the exact boundary tuple and became the WHERE.
+      expect(page2Qb.andWhere).toHaveBeenCalledWith('(t."createdAt", t."templateId") < (:cursorCreatedAt, :cursorTemplateId)', { cursorCreatedAt: boundaryCreatedAt, cursorTemplateId: 'tpl-2' });
+    });
+
+    it('malformed cursor → first page (no boundary WHERE applied, does not throw)', async () => {
+      const qb = makeCommunityQb([], []);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      const result = await service.listCommunity(ORG_A, makeCaller(), 30, 'not-a-valid-cursor!!!');
+
+      expect(result.items).toEqual([]);
+      expect(qb.andWhere).not.toHaveBeenCalled();
+    });
   });
 
   // ─── getDetail() ─────────────────────────────────────────────────────────
@@ -787,6 +956,7 @@ describe('CommunityTemplateService', () => {
         flowVersionRead as unknown as Repository<FlowVersion>,
         categoryRead as unknown as Repository<Category>,
         ratingRead as unknown as Repository<TemplateRating>,
+        dataSource as unknown as DataSource,
         events as unknown as KFEventEmitterV2,
         [secretManifest()],
       );
