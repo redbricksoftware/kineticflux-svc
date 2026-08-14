@@ -51,10 +51,14 @@ import type { MaterialiserDeps } from './credentials/context.js';
  * is additionally guarded at the transport level by `InternalRunnerGuard`
  * (SVC_INTERNAL_TOKEN bearer + HMAC).
  *
- * Currently serves the auth-types in `SUPPORTED_AUTH_TYPES`
- * (S3_ACCESS_KEY, SFTP); any other auth-type results in a 400 so we
- * never inadvertently expose credentials whose shape the runner-side
- * dispatcher cannot parse.
+ * Serves the auth-types enumerated in `SUPPORTED_AUTH_TYPES`
+ * (credentials/envelope.ts — the source of truth; do NOT re-enumerate it here).
+ * That set has grown to cover roughly the whole connector catalog (~70 auth
+ * types: S3_ACCESS_KEY, SFTP, the generic_http NONE/BEARER/BASIC/API_KEY/OAUTH2
+ * modes, OLLAMA_CONNECTION, and the per-vendor OAuth2 / API-key / database /
+ * messaging types). Any auth-type NOT in that set results in a 400 so we never
+ * inadvertently expose credentials whose shape the runner-side dispatcher cannot
+ * parse.
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.3
  * See: meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7
@@ -219,7 +223,16 @@ export class ConnectorInstanceInternalService {
       comment: '@cross-org: bootstrap lookup of org from runId (resolveCredentialsEnvelopeForRun)',
     });
     if (!run) {
-      // Uniform 404 — never reveal whether the run or the instance was the miss.
+      // Distinguishable not-found messages are intentional here. This service's
+      // three miss paths (run / ConnectorInstance / SecretRef) throw entity-tagged
+      // messages; in prod the GlobalExceptionFilter redacts the embedded UUID to
+      // `[id]` but leaves the entity-type prefix, so the body still names WHICH
+      // entity missed. That is an accepted, useful internal-debugging aid — NOT an
+      // enumeration oracle: this endpoint is reachable only by an authenticated
+      // internal caller (InternalRunnerGuard: SVC_INTERNAL_TOKEN + HMAC) and the
+      // lookup is already org-scoped (G2 IDOR fix). The uniform-401/404
+      // anti-enumeration property this codebase enforces is for the EXTERNAL,
+      // unauthenticated webhook-ingress paths, not this internal one.
       throw new NotFoundException(`Run ${flowRunId} not found`);
     }
     return this.resolveCredentialsEnvelope(connectorInstanceId, run.organizationId);
@@ -269,16 +282,18 @@ export class ConnectorInstanceInternalService {
 
     // Phase 4 fast-path: generic_http with authType=NONE is a vault-less
     // configuration (instance has secretRefId=null by construction). Return
-    // an empty creds envelope without round-tripping Vault. This is the only
-    // arm where secretRefId is permitted to be null.
+    // an empty creds envelope without round-tripping Vault. This is one of THREE
+    // vault-less arms permitted to have a null secretRefId — all short-circuit
+    // BEFORE the `if (!instance.secretRefId)` guard below: generic_http/NONE
+    // (here), OLLAMA_CONNECTION, and mcp/NONE. Every other arm requires a SecretRef.
     if (vendor === 'generic_http' && authType === ConnectorAuthTypeENUM.NONE) {
       await this.guardEgress(vendor, instance.metadata ?? {});
       return { vendor: 'generic_http', authType: ConnectorAuthTypeENUM.NONE, creds: {} };
     }
 
-    // Phase 1 (standalone-component credential migration): OLLAMA_CONNECTION
-    // is the only non-generic_http authType whose envelope has no Vault
-    // payload — baseUrl lives entirely on instance.metadata. Short-circuit
+    // Phase 1 (standalone-component credential migration): OLLAMA_CONNECTION's
+    // envelope has no Vault payload — baseUrl lives entirely on instance.metadata
+    // (mcp/NONE below is the other non-generic_http vault-less arm). Short-circuit
     // before the SecretRef lookup just like the generic_http NONE arm above.
     if (authType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION) {
       await this.guardEgress(vendor, instance.metadata ?? {});
