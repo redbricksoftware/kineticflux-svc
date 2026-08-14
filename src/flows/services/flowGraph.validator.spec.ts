@@ -4,7 +4,20 @@ jest.mock('@kineticflux/runner', () => ({
 }));
 
 import { EntityManager, FindOperator } from 'typeorm';
-import { COMPONENT_NODE_TYPE, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, FlowGraph, FlowIoTypeENUM, InputTypeENUM, SecretRef, type ValidationError } from '@kineticflux/shared-dto';
+import {
+  COMPONENT_NODE_TYPE,
+  ComponentCategoryENUM,
+  ComponentKindENUM,
+  type ComponentManifestDTO,
+  FlowGraph,
+  FlowIoTypeENUM,
+  InputTypeENUM,
+  SecretRef,
+  type ValidationError,
+  VERTEX_SAMPLE_OUTPUTS_KEY,
+  type VertexOutputSampleDTO,
+  VertexSampleSourceENUM,
+} from '@kineticflux/shared-dto';
 import { FlowGraphValidator } from './flowGraph.validator.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
@@ -291,6 +304,27 @@ describe('FlowGraphValidator — per-node component validation', () => {
     expect(errs.filter((e) => e.code === 'UNKNOWN_INPUT' && e.inputName === 'componentVersion')).toEqual([]);
   });
 
+  it('does not flag __sampleOutputs (vertex output samples) as UNKNOWN_INPUT on save OR publish', async () => {
+    // __sampleOutputs (VERTEX_SAMPLE_OUTPUTS_KEY) is a design-reserved persisted
+    // node.data key holding VertexOutputSampleDTO[] (vertex-samples feature,
+    // 2026-07-25). It is NOT a manifest input on any component, so before the
+    // exemption any vertex carrying stored samples produced UNKNOWN_INPUT →
+    // FlowService.validateGraphStructure turned it into a 422 on BOTH save
+    // (updateData → validateStructure) AND publish (validateGraphFull).
+    const g = emptyGraph();
+    g.nodes = [
+      node('n', 'test.full', {
+        sReq: 'ok',
+        [VERTEX_SAMPLE_OUTPUTS_KEY]: [{ label: 'Example', data: { id: 1 }, source: VertexSampleSourceENUM.USER_PASTED }] satisfies VertexOutputSampleDTO[],
+      }),
+    ];
+    const isSampleUnknownInput = (e: ValidationError): boolean => e.code === 'UNKNOWN_INPUT' && 'inputName' in e && e.inputName === VERTEX_SAMPLE_OUTPUTS_KEY;
+    // Save path (structural pass only)
+    expect(v.validateStructure(g).filter(isSampleUnknownInput)).toEqual([]);
+    // Publish path (full validate = structural + completeness)
+    expect((await v.validate(g, ORG, buildEntityManager([]))).filter(isSampleUnknownInput)).toEqual([]);
+  });
+
   describe('input-level activeWhen — skips required-ness for inactive inputs', () => {
     it('skips MISSING_REQUIRED_INPUT for an inactive CONNECTOR_INSTANCE when activeWhen evaluates false', async () => {
       // provider=openai → anthropicCredential's activeWhen { provider: 'anthropic' } is false → must not flag missing.
@@ -438,6 +472,20 @@ describe('FlowGraphValidator — per-input-type validation', () => {
     expect(errs).toContainEqual(expect.objectContaining({ inputName: 'ms', value: 'bad' }));
     expect(errs).toContainEqual(expect.objectContaining({ inputName: 'ms', value: 'worse' }));
     expect(errs.filter((e) => e.code === 'INVALID_ENUM_VALUE' && e.inputName === 'ms')).toHaveLength(2);
+  });
+
+  it('MULTISELECT INVALID_ENUM_VALUE.allowed is a COPY, not the shared manifest options array', async () => {
+    // Mutation safety: DROPDOWN/TAB return `[...allowed]`; MULTISELECT must too,
+    // so a downstream mutation of ValidationError.allowed can't corrupt the
+    // process-wide manifest's readonly `options` array.
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.full', withReq({ ms: ['bad'] }))];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    const enumErr = errs.find((e) => e.code === 'INVALID_ENUM_VALUE' && 'inputName' in e && e.inputName === 'ms') as (ValidationError & { allowed: readonly string[] }) | undefined;
+    expect(enumErr).toBeDefined();
+    const msOptions = (FULL_MANIFEST.inputs.find((i) => i.name === 'ms') as { options: readonly string[] }).options;
+    expect(enumErr!.allowed).toEqual(['x', 'y', 'z']);
+    expect(enumErr!.allowed).not.toBe(msOptions);
   });
 
   it('BOOLEAN with non-bool -> INVALID_TYPE', async () => {
@@ -1480,6 +1528,25 @@ describe('FlowGraphValidator — template validation', () => {
     const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
     const jsonErrs = errs.filter((e) => e.code === 'TEMPLATE_DATA_JSON_INVALID');
     expect(jsonErrs).toEqual([]);
+  });
+
+  it('DATA whole-value ref whose braces enclose a "}" -> no spurious TEMPLATE_DATA_JSON_INVALID', async () => {
+    // The parser's readStringLiteral permits `}` inside a quoted filter arg, so
+    // `default('{}')` is a parse-valid whole-value ref. The old naive `[^}]*`
+    // whole-value/placeholder regex mis-split it, leaving raw template text in
+    // the JSON.parse probe → spurious TEMPLATE_DATA_JSON_INVALID at publish.
+    const g = upstreamThenConsumer({ dataInput: "{{ up.result | default('{}') }}" });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs.filter((e) => e.code === 'TEMPLATE_DATA_JSON_INVALID')).toEqual([]);
+  });
+
+  it('DATA embedded ref whose braces enclose a "}" is substituted correctly -> no spurious TEMPLATE_DATA_JSON_INVALID', async () => {
+    // Embedded mode: the ref sits inside a JSON object literal. Correct span
+    // detection substitutes the whole `{{…}}` for a placeholder, yielding
+    // `{"k": "__TPLREF__"}` — valid JSON.
+    const g = upstreamThenConsumer({ dataInput: '{"k": {{ up.result | default(\'{}\') }}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs.filter((e) => e.code === 'TEMPLATE_DATA_JSON_INVALID')).toEqual([]);
   });
 
   it('template inside SECRET input -> no template validation (skip)', async () => {

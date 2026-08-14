@@ -1,7 +1,20 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { augmentAllManifestsWithErrorPort } from '@kineticflux/runner/engine';
-import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
+import {
+  COMPONENT_NODE_TYPE,
+  type ComponentManifestDTO,
+  type ComponentNodeData,
+  DataMapperConfigDTO,
+  FlowGraph,
+  type InputDefinitionDTO,
+  InputTypeENUM,
+  RESERVED_NODE_DATA_KEYS,
+  SecretRef,
+  type SecretRefRow,
+  ValidationError,
+  VERTEX_SAMPLE_OUTPUTS_KEY,
+} from '@kineticflux/shared-dto';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { RESERVED_NOW_REF } from '@kineticflux/shared-dto/template-expressions/date-presets';
@@ -331,14 +344,28 @@ export class FlowGraphValidator {
           // No manifest or empty outputs → skip (defer to runtime)
         }
 
-        // 4. DATA inputs in embedded mode: validate JSON structure
+        // 4. DATA inputs in embedded mode: validate JSON structure.
+        //
+        // Locate the {{…}} spans via the shared template parser's segments —
+        // the SAME parser (and therefore the same span boundaries) the runtime
+        // resolver uses — NOT a naive `[^}]*` regex. A parse-valid ref whose
+        // braces enclose a `}` (e.g. `{{ up.x | default('{}') }}`, where the
+        // parser's readStringLiteral permits `}` inside a quoted filter arg) is
+        // one span here; the old regex mis-split it, leaving raw template text
+        // in the JSON.parse probe → spurious TEMPLATE_DATA_JSON_INVALID.
+        // `parseResult` is guaranteed `ok` at this point (the `!parseResult.ok`
+        // branch above `continue`s).
         if (input.type === InputTypeENUM.DATA) {
-          const trimmed = value.trim();
-          // Whole-value mode: exactly one ref that spans the entire value (ignoring whitespace)
-          const isWholeValue = /^\s*\{\{[^}]*\}\}\s*$/.test(trimmed);
+          const segments = parseResult.segments;
+          const refCount = segments.reduce((n, s) => (s.kind === 'ref' ? n + 1 : n), 0);
+          // Whole-value mode: exactly one ref and only whitespace literal text
+          // around it (mirrors the prior `^\s*{{…}}\s*$` intent, brace-safely).
+          const hasNonWhitespaceLiteral = segments.some((s) => s.kind === 'literal' && s.text.trim() !== '');
+          const isWholeValue = refCount === 1 && !hasNonWhitespaceLiteral;
           if (!isWholeValue) {
-            // Embedded mode: replace each {{...}} with a placeholder and try JSON.parse
-            const placeholder = value.replace(/\{\{[^}]*\}\}/g, '"__TPLREF__"');
+            // Embedded mode: rebuild the value with each {{…}} ref replaced by a
+            // JSON string placeholder, then check the surrounding structure parses.
+            const placeholder = segments.map((s) => (s.kind === 'ref' ? '"__TPLREF__"' : s.text)).join('');
             try {
               JSON.parse(placeholder);
             } catch {
@@ -498,20 +525,36 @@ function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string
   return dd.options;
 }
 
+/**
+ * Non-input `node.data` keys the structural pass must NOT flag as UNKNOWN_INPUT.
+ *
+ * Built from shared-dto's canonical framework-metadata set — `componentId`
+ * (manifest discriminator), `componentVersion` (stamped manifest version for the
+ * upgrade pipeline, ComponentNodeData §3.4), `errorPolicy` (per-vertex
+ * VertexErrorPolicyDTO, validated separately by validateErrorPolicy()) — so this
+ * exempt set stays in lockstep with the template blanker / field classifier that
+ * own that constant, PLUS two svc-validator-specific reserved keys:
+ *   • `config` — per-component config blob, validated separately by
+ *     validateComponentConfig(); not part of the shared classifier's set.
+ *   • VERTEX_SAMPLE_OUTPUTS_KEY (`__sampleOutputs`) — design-reserved persisted
+ *     vertex output samples (VertexOutputSampleDTO[], shipped 2026-07-25). The
+ *     IsBoundedFlowGraph DTO boundary permits it and templateFieldClassifier
+ *     treats it as first-class (CAPTURED_SAMPLE), but it is NOT a manifest input
+ *     on any component — so without this exemption any vertex carrying stored
+ *     samples yields UNKNOWN_INPUT → 422 on BOTH save and publish. See the
+ *     shared-dto VERTEX_SAMPLE_OUTPUTS_KEY JSDoc, which documents this exemption.
+ */
+const NON_INPUT_RESERVED_KEYS: ReadonlySet<string> = new Set<string>([...RESERVED_NODE_DATA_KEYS, 'config', VERTEX_SAMPLE_OUTPUTS_KEY]);
+
 function validateInputKeys(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
   const errors: ValidationError[] = [];
   const data = (node.data ?? {}) as Record<string, unknown>;
   const inputByName = new Map(manifest.inputs.map((i) => [i.name, i]));
 
-  // Unknown inputs (keys in data not in manifest). Reserved per-node metadata
-  // keys are exempted: `componentId` is the manifest discriminator,
-  // `componentVersion` is the stamped manifest version used by the upgrade
-  // pipeline (shared-dto ComponentNodeData §3.4), `config` is the
-  // per-component config blob validated separately by validateComponentConfig(),
-  // and `errorPolicy` is the optional per-vertex retry/continue-on-error policy
-  // (VertexErrorPolicyDTO) validated separately by validateErrorPolicy().
+  // Unknown inputs (keys in data not in the manifest), skipping reserved
+  // per-node metadata keys (NON_INPUT_RESERVED_KEYS).
   for (const key of Object.keys(data)) {
-    if (key === 'componentId' || key === 'componentVersion' || key === 'config' || key === 'errorPolicy') continue;
+    if (NON_INPUT_RESERVED_KEYS.has(key)) continue;
     if (!inputByName.has(key)) {
       errors.push({ code: 'UNKNOWN_INPUT', nodeId: node.id, inputName: key });
     }
@@ -627,7 +670,10 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
                 nodeId: node.id,
                 inputName: input.name,
                 value: String(v),
-                allowed: opts,
+                // Copy the manifest's readonly options array (like DROPDOWN/TAB
+                // above) so a downstream mutation of `allowed` can't corrupt the
+                // process-wide shared manifest.
+                allowed: [...opts],
               });
             }
           }

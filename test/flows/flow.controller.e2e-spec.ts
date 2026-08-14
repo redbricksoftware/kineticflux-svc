@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { FlowSecretBinding, InputTypeENUM, PermissionENUM, RoleENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { FlowSecretBinding, InputTypeENUM, PermissionENUM, RoleENUM, SecretKindENUM, SecretRef, VERTEX_SAMPLE_OUTPUTS_KEY, VertexSampleSourceENUM } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -82,6 +82,39 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     };
     const res = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
     expect(res.status).toBe(200);
+  });
+
+  it('saves AND publishes a flow whose vertex carries __sampleOutputs (no UNKNOWN_INPUT 422)', async () => {
+    // Regression (flowgraphval-1-1): __sampleOutputs (VERTEX_SAMPLE_OUTPUTS_KEY)
+    // is a design-reserved persisted node.data key (VertexOutputSampleDTO[]) that
+    // the IsBoundedFlowGraph DTO boundary explicitly permits, but which is not a
+    // manifest input on any component. Before the exemption the structural pass
+    // flagged it UNKNOWN_INPUT → 422 on BOTH save (PATCH) and publish (POST).
+    const data = {
+      nodes: [
+        {
+          id: 'n1',
+          type: 'component',
+          position: { x: 0, y: 0 },
+          data: {
+            componentId: triggerComponentId,
+            [VERTEX_SAMPLE_OUTPUTS_KEY]: [{ label: 'Sample', outputName: 'body', data: { ok: true }, source: VertexSampleSourceENUM.USER_PASTED }],
+          },
+        },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    // Save (PATCH → validateGraphStructure).
+    const patchRes = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
+    expect(patchRes.status).toBe(200);
+
+    // Publish (POST /publish → validateGraphFull = structural + completeness).
+    const publishRes = await request(httpServer(app)).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
+    // Neither pass may emit an UNKNOWN_INPUT for the samples key.
+    expect(validationErrors(publishRes).filter((e) => e.code === 'UNKNOWN_INPUT' && e.inputName === VERTEX_SAMPLE_OUTPUTS_KEY)).toEqual([]);
+    expect(publishRes.status).toBe(200);
   });
 
   it('rejects unknown componentId with 422 + UNKNOWN_COMPONENT_ID', async () => {
