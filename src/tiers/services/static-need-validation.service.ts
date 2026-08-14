@@ -103,6 +103,12 @@ interface KfTierPin {
   versionPin?: string;
 }
 
+/** The valid `TierKeyENUM` members, for runtime membership checks on free-form graph data. */
+const TIER_KEYS: ReadonlySet<string> = new Set<string>(Object.values(TierKeyENUM));
+function isTierKey(value: string): value is TierKeyENUM {
+  return TIER_KEYS.has(value);
+}
+
 /**
  * Reads the Task-14 vertex-data contract off a node: `data.modelSource ===
  * 'KF_TIER'`, `data.tier` (TierKeyENUM string, default FOCUS), `data.versionPin`
@@ -116,11 +122,22 @@ function extractKfTierPin(node: FlowNode): KfTierPin | null {
 
   const rawTier = node.data['tier'];
   // `tier` is free-form persisted vertex data (a plain string, not an enum at
-  // the storage layer); cast at this single boundary point so every downstream
-  // comparison against a TierRoutingViewDTO's tierKey is enum-typed on both
-  // sides (same "well-known field, read once, cast once" idiom as
-  // ModelSourceENUM/tier reads elsewhere in this file).
-  const tierKey = typeof rawTier === 'string' && rawTier.length > 0 ? (rawTier as TierKeyENUM) : TierKeyENUM.FOCUS;
+  // the storage layer). VALIDATE enum membership at this single boundary point
+  // rather than blindly casting (roulette 1-1b, defense in depth): an absent/
+  // empty tier is the FOCUS default (Task-14 contract), a real TierKeyENUM
+  // member is used as-is, and a NON-empty non-member is a malformed vertex we
+  // SKIP (return null) — the same "unrecognized enum ⇒ skip" idiom this function
+  // already applies to componentId/modelSource above. Skipping is behaviour-
+  // preserving vs. before (a bogus tier 404s at token-svc and is skipped anyway)
+  // AND it stops a crafted `../`-bearing tier from ever reaching
+  // TokenSvcClientService.resolveTierRouting, whose path interpolates the value.
+  let tierKey: TierKeyENUM;
+  if (typeof rawTier === 'string' && rawTier.length > 0) {
+    if (!isTierKey(rawTier)) return null;
+    tierKey = rawTier;
+  } else {
+    tierKey = TierKeyENUM.FOCUS;
+  }
 
   const rawPin = node.data['versionPin'];
   const versionPin = typeof rawPin === 'string' && rawPin.length > 0 && rawPin !== 'latest' ? rawPin : undefined;

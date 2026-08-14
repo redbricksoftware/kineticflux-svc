@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException, ForbiddenException, GatewayTimeoutException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadGatewayException, ForbiddenException, GatewayTimeoutException, InternalServerErrorException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { AxiosInstance } from 'axios';
 import nock from 'nock';
 import * as http from 'node:http';
@@ -161,5 +161,110 @@ describe('TokenSvcClientService', () => {
     const destroySpy = jest.spyOn(agent, 'destroy');
     svc.onModuleDestroy();
     expect(destroySpy).toHaveBeenCalledTimes(1);
+  });
+
+  // ---------------------------------------------------------------------------
+  // roulette 1-1a — path-segment injection. A caller-supplied value interpolated
+  // RAW into a request path lets a crafted `../`-bearing value normalize (via
+  // axios' new URL()) into a DIFFERENT admin route, all while carrying the
+  // X-Admin-Key. encodeURIComponent on each segment keeps `../` inert.
+  // ---------------------------------------------------------------------------
+  describe('path-segment encoding prevents traversal (roulette 1-1a)', () => {
+    it('percent-encodes a ../-bearing tierKey so it cannot traverse to a sibling admin route', async () => {
+      let capturedPath = '';
+      nock(baseUrl)
+        .get(/.*/)
+        .reply(function (uri) {
+          capturedPath = uri;
+          return [200, { tierKey: 'FOCUS', version: '1', candidates: [] }];
+        });
+
+      // Unencoded, `/v1/tier-routing/../admin/credit/peg/resolve` normalizes to
+      // `/v1/admin/credit/peg/resolve`. Encoded, the `..` stays inside one segment.
+      await svc.resolveTierRouting('../admin/credit/peg');
+
+      expect(capturedPath).toBe('/v1/tier-routing/..%2Fadmin%2Fcredit%2Fpeg/resolve');
+      expect(capturedPath).not.toContain('/admin/credit/peg');
+    });
+
+    it('percent-encodes a ../-bearing orgId on a POST route (creditCheck)', async () => {
+      let capturedPath = '';
+      nock(baseUrl)
+        .post(/.*/)
+        .reply(function (uri) {
+          capturedPath = uri;
+          return [200, { remainingCredits: '0' }];
+        });
+
+      await svc.creditCheck('../../admin/credit/peg');
+
+      expect(capturedPath).toBe('/v1/admin/organizations/..%2F..%2Fadmin%2Fcredit%2Fpeg/credit/check');
+      expect(capturedPath).not.toMatch(/\/v1\/admin\/credit\/peg/);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // roulette 1-2 — TOKEN_SVC_TIMEOUT_MS parsing. `?? '10000'` only guards
+  // undefined, so '' -> Number('') === 0 and 'abc' -> NaN, both of which axios
+  // treats as NO timeout (defeats the GatewayTimeout mapping + drain deadline).
+  // ---------------------------------------------------------------------------
+  describe('TOKEN_SVC_TIMEOUT_MS parsing (roulette 1-2)', () => {
+    function makeWithTimeout(v: string | undefined): TokenSvcClientService {
+      const config = {
+        get: (k: string) => {
+          if (k === 'TOKEN_SVC_BASE_URL') return baseUrl;
+          if (k === 'TOKEN_SVC_ADMIN_KEY') return adminKey;
+          if (k === 'TOKEN_SVC_TIMEOUT_MS') return v;
+          return undefined;
+        },
+      } as unknown as ConfigService;
+      return new TokenSvcClientService(config);
+    }
+
+    it('an empty-string env falls back to the 10000ms default (not 0 = no timeout)', () => {
+      const client = (makeWithTimeout('') as unknown as WithClient).client;
+      expect(client.defaults.timeout).toBe(10000);
+    });
+
+    it('a non-numeric env falls back to the 10000ms default (not NaN = no timeout)', () => {
+      const client = (makeWithTimeout('abc') as unknown as WithClient).client;
+      expect(client.defaults.timeout).toBe(10000);
+    });
+
+    it('a zero/negative env falls back to the 10000ms default', () => {
+      expect((makeWithTimeout('0') as unknown as WithClient).client.defaults.timeout).toBe(10000);
+      expect((makeWithTimeout('-5') as unknown as WithClient).client.defaults.timeout).toBe(10000);
+    });
+
+    it('a valid positive number is honored', () => {
+      const client = (makeWithTimeout('250') as unknown as WithClient).client;
+      expect(client.defaults.timeout).toBe(250);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // roulette 1-3 — required-key handling. Header builders threw a bare Error
+  // synchronously, evaluated as the header argument OUTSIDE run()'s try, so a
+  // missing key escaped as an unmapped 500 (and, in non-async wrappers, threw
+  // instead of rejecting). The admin key is required config -> fail fast at
+  // boot; orgKey is a per-call arg -> mapped HttpException via a rejection.
+  // ---------------------------------------------------------------------------
+  describe('required-key handling (roulette 1-3)', () => {
+    it('throws at construction when TOKEN_SVC_ADMIN_KEY is missing (fail-fast, like the baseURL check)', () => {
+      const config = {
+        get: (k: string) => (k === 'TOKEN_SVC_BASE_URL' ? baseUrl : undefined),
+      } as unknown as ConfigService;
+      expect(() => new TokenSvcClientService(config)).toThrow(/TOKEN_SVC_ADMIN_KEY/);
+    });
+
+    it('orgGet with an empty orgKey REJECTS with a mapped HttpException — never a synchronous bare Error', async () => {
+      let p: Promise<unknown> | undefined;
+      // Must not throw synchronously: a non-async wrapper would throw here,
+      // before a caller can attach .catch.
+      expect(() => {
+        p = svc.orgGet('/v1/x', '');
+      }).not.toThrow();
+      await expect(p!).rejects.toBeInstanceOf(InternalServerErrorException);
+    });
   });
 });

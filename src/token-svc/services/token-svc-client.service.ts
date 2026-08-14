@@ -193,6 +193,14 @@ const ERROR_BODY_MAX_BYTES = 8 * 1024;
 const ERROR_BODY_DRAIN_MS = 2_000;
 
 /**
+ * Default axios request timeout when `TOKEN_SVC_TIMEOUT_MS` is unset or
+ * malformed. It must be a finite positive number — axios treats `0`/`NaN` as
+ * "no timeout", which would silently defeat the {@link GatewayTimeoutException}
+ * mapping in `toHttp` and the 2s error-body drain deadline.
+ */
+const DEFAULT_TOKEN_SVC_TIMEOUT_MS = 10_000;
+
+/**
  * A Readable arrives as `response.data` on the `responseType: 'stream'` route.
  * Duck-typed as well as `instanceof`-checked so a stream handed back by a mock
  * adapter is caught too — the point is that no stream-shaped value ever reaches
@@ -221,16 +229,34 @@ function plainBody(data: unknown): { code?: string; message?: string } {
 export class TokenSvcClientService implements OnModuleDestroy {
   private readonly logger = new Logger(TokenSvcClientService.name);
   private readonly client: AxiosInstance;
+  /**
+   * Validated at construction (roulette 1-3): the admin key is required for
+   * every admin route this client exposes, so a missing value is a boot-time
+   * misconfiguration, not a per-request condition. Holding it here means
+   * `adminHeaders()` can never throw synchronously as a `run()` argument and
+   * escape run()'s try/catch as an unmapped 500.
+   */
+  private readonly adminKey: string;
 
   constructor(private readonly config: ConfigService) {
     const baseURL = this.config.get<string>('TOKEN_SVC_BASE_URL');
     if (!baseURL) throw new Error('TOKEN_SVC_BASE_URL is required');
-    const timeoutRaw = this.config.get<string>('TOKEN_SVC_TIMEOUT_MS') ?? '10000';
+    // roulette 1-3: fail fast at boot on the admin key too, matching the
+    // baseURL check above (svc's "required config ⇒ throw in constructor"
+    // posture). fail-closed — svc must not start with a broken token-svc auth.
+    const adminKey = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');
+    if (!adminKey) throw new Error('TOKEN_SVC_ADMIN_KEY is required');
+    this.adminKey = adminKey;
+    // roulette 1-2: parse + validate the timeout. `Number('')` is 0 and
+    // `Number('abc')` is NaN — axios treats both as NO timeout, so guard for a
+    // finite positive value and fall back to the default otherwise.
+    const parsedTimeout = Number(this.config.get<string>('TOKEN_SVC_TIMEOUT_MS'));
+    const timeout = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : DEFAULT_TOKEN_SVC_TIMEOUT_MS;
     // svc-34-F5: configure keep-alive for BOTH http and https so connection
     // pooling works regardless of the TOKEN_SVC_BASE_URL scheme.
     this.client = axios.create({
       baseURL,
-      timeout: Number(timeoutRaw),
+      timeout,
       validateStatus: (status) => status >= 200 && status < 500,
       httpAgent: new http.Agent({ keepAlive: true }),
       httpsAgent: new https.Agent({ keepAlive: true }),
@@ -300,7 +326,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * postpaid overage — that is expected, not an error.
    */
   creditCheck(orgId: string, signal?: AbortSignal): Promise<CreditVerdictDTO> {
-    return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${orgId}/credit/check`, {}, undefined, signal);
+    return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/check`, {}, undefined, signal);
   }
 
   /**
@@ -333,7 +359,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * key must be unique per logical unit of work, not per process attempt.
    */
   reserveCredits(orgId: string, amountCreditsMicro: string, idempotencyKey?: string, signal?: AbortSignal): Promise<ReserveCreditResponse> {
-    return this.adminPost<ReserveCreditResponse>(`/v1/admin/organizations/${orgId}/credit/reserve`, { amountCreditsMicro, ...(idempotencyKey ? { idempotencyKey } : {}) }, undefined, signal);
+    return this.adminPost<ReserveCreditResponse>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/reserve`, { amountCreditsMicro, ...(idempotencyKey ? { idempotencyKey } : {}) }, undefined, signal);
   }
 
   /**
@@ -344,7 +370,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * {@link CreditHoldHeartbeat} rather than calling it ad hoc.
    */
   extendCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditExtendResponse> {
-    return this.adminPost<CreditExtendResponse>(`/v1/admin/organizations/${orgId}/credit/extend`, { reservationId }, undefined, signal);
+    return this.adminPost<CreditExtendResponse>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/extend`, { reservationId }, undefined, signal);
   }
 
   /**
@@ -363,7 +389,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * read {@link RecordUsageAdminResponse.creditHoldStatus} instead.
    */
   consumeCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditConsumeResponse> {
-    return this.adminPost<CreditConsumeResponse>(`/v1/admin/organizations/${orgId}/credit/consume`, { reservationId }, undefined, signal);
+    return this.adminPost<CreditConsumeResponse>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/consume`, { reservationId }, undefined, signal);
   }
 
   /**
@@ -375,7 +401,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * without this a TCP-hung release idled the full axios default (10s).
    */
   releaseCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditReleaseResponse> {
-    return this.adminPost<CreditReleaseResponse>(`/v1/admin/organizations/${orgId}/credit/release`, { reservationId }, undefined, signal);
+    return this.adminPost<CreditReleaseResponse>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/release`, { reservationId }, undefined, signal);
   }
 
   recordConnectorUsageAdmin(body: PostConnectorUsageDTO): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {
@@ -414,7 +440,12 @@ export class TokenSvcClientService implements OnModuleDestroy {
    */
   async resolveTierRouting(tierKey: string, versionPin?: string): Promise<TierRoutingViewDTO | null> {
     try {
-      return await this.adminGet<TierRoutingViewDTO>(`/v1/tier-routing/${tierKey}/resolve`, versionPin ? { versionPin } : undefined);
+      // roulette 1-1a: encode the interpolated segment. `tierKey` can reach here
+      // from free-form flow-graph vertex data (StaticNeedValidationService), so a
+      // crafted `../`-bearing value would otherwise be normalized by axios'
+      // `new URL()` into a DIFFERENT admin route while still carrying X-Admin-Key.
+      // (The graph-level enum-membership check is the paired defense.)
+      return await this.adminGet<TierRoutingViewDTO>(`/v1/tier-routing/${encodeURIComponent(tierKey)}/resolve`, versionPin ? { versionPin } : undefined);
     } catch (err) {
       if (err instanceof NotFoundException) return null;
       throw err;
@@ -435,13 +466,16 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * responsible for the org disclosure-setting gate before calling this.
    */
   getServedModelsForRun(orgId: string, flowRunId: string): Promise<{ items: ServedModelDTO[]; nextCursor: string | null }> {
-    return this.adminGet(`/v1/admin/organizations/${orgId}/usage/flow-runs/${flowRunId}/served-models`);
+    return this.adminGet(`/v1/admin/organizations/${encodeURIComponent(orgId)}/usage/flow-runs/${encodeURIComponent(flowRunId)}/served-models`);
   }
 
-  orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {
+  // `async` (roulette 1-3): so a throw while building the headers becomes a
+  // REJECTED promise a caller's `.catch` sees, not a synchronous throw — and
+  // `orgHeaders` throws a mapped HttpException, not a bare Error.
+  async orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {
     return this.run<T>('GET', path, { params, headers: this.orgHeaders(orgKey) });
   }
-  orgPost<T = unknown>(path: string, orgKey: string, body?: unknown): Promise<T> {
+  async orgPost<T = unknown>(path: string, orgKey: string, body?: unknown): Promise<T> {
     return this.run<T>('POST', path, { data: body, headers: this.orgHeaders(orgKey) });
   }
 
@@ -522,13 +556,17 @@ export class TokenSvcClientService implements OnModuleDestroy {
   }
 
   private adminHeaders(extra?: Record<string, string>): Record<string, string> {
-    const key = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');
-    if (!key) throw new Error('TOKEN_SVC_ADMIN_KEY is required');
-    return { 'X-Admin-Key': key, ...extra };
+    // Key is validated (and its presence guaranteed) in the constructor, so this
+    // never throws — see the `adminKey` field (roulette 1-3).
+    return { 'X-Admin-Key': this.adminKey, ...extra };
   }
 
   private orgHeaders(orgKey: string): Record<string, string> {
-    if (!orgKey) throw new Error('orgKey is required');
+    // roulette 1-3: a missing per-call orgKey is a caller (svc-side) bug. Throw a
+    // MAPPED HttpException (500) rather than a bare Error so it never surfaces as
+    // a generic unmapped 500; the async orgGet/orgPost wrappers turn this throw
+    // into a rejection. Fail-closed — never send an empty `Bearer ` to token-svc.
+    if (!orgKey) throw new InternalServerErrorException('orgKey is required');
     return { Authorization: `Bearer ${orgKey}` };
   }
 

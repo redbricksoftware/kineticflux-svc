@@ -224,4 +224,29 @@ describe('StaticNeedValidationService.validateForPublish', () => {
     expect(errors).toEqual([]);
     expect(resolveModelCapabilities).not.toHaveBeenCalled();
   });
+
+  // roulette 1-1b (root cause) — `data.tier` is free-form persisted vertex data.
+  // A crafted non-enum tier (e.g. a `../`-bearing path-traversal string) must be
+  // rejected at extraction, never cast to TierKeyENUM and forwarded to
+  // token-svc's path-interpolating resolveTierRouting.
+  it('does NOT forward a malformed (non-TierKeyENUM) tier to token-svc — it is skipped at extraction', async () => {
+    const resolveTierRouting = jest.fn().mockResolvedValue(null);
+    const resolveModelCapabilities = jest.fn();
+    const svc = new StaticNeedValidationService({ resolveTierRouting, resolveModelCapabilities } as never);
+
+    const errors = await svc.validateForPublish(llmAgentGraph({ tier: '../admin/credit/peg' }));
+
+    expect(errors).toEqual([]);
+    expect(resolveTierRouting).not.toHaveBeenCalled();
+    expect(resolveModelCapabilities).not.toHaveBeenCalled();
+  });
+
+  it('still forwards a valid non-default tier (DEEP) — the enum-membership guard does not over-block', async () => {
+    const resolveTierRouting = jest.fn().mockResolvedValue(null);
+    const svc = new StaticNeedValidationService({ resolveTierRouting, resolveModelCapabilities: jest.fn() } as never);
+
+    await svc.validateForPublish(llmAgentGraph({ tier: 'DEEP' }));
+
+    expect(resolveTierRouting).toHaveBeenCalledWith('DEEP', undefined);
+  });
 });
