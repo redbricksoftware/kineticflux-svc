@@ -1331,7 +1331,7 @@ describe('SecretRefService', () => {
 
       await h.service.update(ORG_ID, 'ref-lock', { value: 'v2' }, USER_ID);
 
-      const queryCalls = h.dataSource.query.mock.calls;
+      const queryCalls = h.dataSource.query.mock.calls as unknown as ReadonlyArray<readonly [string, unknown[]?]>;
       const lockCallIdx = queryCalls.findIndex(([sql, params]) => sql === 'SELECT pg_advisory_lock($1)' && params?.[0] === expectedKey);
       const unlockCallIdx = queryCalls.findIndex(([sql, params]) => sql === 'SELECT pg_advisory_unlock($1)' && params?.[0] === expectedKey);
       expect(lockCallIdx).toBeGreaterThanOrEqual(0);
@@ -1352,7 +1352,7 @@ describe('SecretRefService', () => {
 
       await h.service.update(ORG_ID, 'ref-lock', { value: 'v2' }, USER_ID);
 
-      const queryCalls = h.dataSource.query.mock.calls;
+      const queryCalls = h.dataSource.query.mock.calls as unknown as ReadonlyArray<readonly [string, unknown[]?]>;
       const rotationTryIdx = queryCalls.findIndex(([sql]) => sql.includes('pg_try_advisory_lock_shared'));
       const perRefLockIdx = queryCalls.findIndex(([sql, params]) => sql === 'SELECT pg_advisory_lock($1)' && params?.[0] === expectedKey);
       expect(rotationTryIdx).toBeGreaterThanOrEqual(0);
