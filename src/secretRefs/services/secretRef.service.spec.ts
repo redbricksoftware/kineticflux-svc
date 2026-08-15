@@ -1194,6 +1194,174 @@ describe('SecretRefService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // secretrefser-1-1 (MED, encryption-at-rest) — a value update against an
+  // EXISTING PHASE2 ref whose vault is NOT ACTIVE and NOT LOCKED (STRANDED /
+  // UNINITIALIZED / absent) must FAIL CLOSED, never plaintext-overwrite the
+  // ciphertext KV path. The LOCKED case is BUG-313 above; this is the
+  // STRANDED/UNINITIALIZED/absent twin. Routing keys on the REF's phase, not just
+  // vault status, so a reconciler-STRANDED vault (reachable via OAuth token
+  // write-backs / Assist key updates) can no longer corrupt a live credential.
+  // -------------------------------------------------------------------------
+  describe('update — PHASE2 ref on a non-ACTIVE, non-LOCKED vault (secretrefser-1-1)', () => {
+    function seedPhase2Ref(): SecretRef {
+      const existingRef: SecretRef = {
+        secretRefId: 'ref-p2-stranded',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'my-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-p2-stranded`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        wrappedDek: 'vault:v1:old-wrapped-dek',
+        kekVersion: KEK_VERSION,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(existingRef);
+      h.repos.secretRefRead.findOne.mockResolvedValue(existingRef);
+      return existingRef;
+    }
+
+    it('STRANDED vault + PHASE2 ref → throws VAULT_STRANDED and writes NO plaintext (ciphertext untouched)', async () => {
+      seedPhase2Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.STRANDED }));
+
+      await expect(h.service.update(ORG_ID, 'ref-p2-stranded', { value: 'attacker-visible-plaintext' }, USER_ID)).rejects.toThrow(ConflictException);
+      await expect(h.service.update(ORG_ID, 'ref-p2-stranded', { value: 'attacker-visible-plaintext' }, USER_ID)).rejects.toThrow(/VAULT_STRANDED/i);
+
+      // The core encryption-at-rest guarantee: no cleartext reached the vault, the
+      // existing ciphertext KV path was never overwritten/re-versioned, no row saved.
+      expect(h.vault.write).not.toHaveBeenCalled();
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.save).not.toHaveBeenCalled();
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('UNINITIALIZED vault + PHASE2 ref → throws SECRET_REF_UNREADABLE, no plaintext write', async () => {
+      seedPhase2Ref();
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.UNINITIALIZED }));
+
+      await expect(h.service.update(ORG_ID, 'ref-p2-stranded', { value: 'plaintext' }, USER_ID)).rejects.toThrow(/SECRET_REF_UNREADABLE/i);
+      expect(h.vault.write).not.toHaveBeenCalled();
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+    });
+
+    it('absent vault row (null) + a half-migrated ref carrying only wrappedDek → still fails closed (refIsPhase2 = EITHER marker)', async () => {
+      // migrationState left PHASE1 but wrappedDek present — the gate must treat it
+      // as encrypted rather than guess and plaintext-overwrite the wrapped value.
+      const halfRef: SecretRef = {
+        secretRefId: 'ref-half',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'half-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-half`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        wrappedDek: 'vault:v1:orphan-dek',
+        kekVersion: KEK_VERSION,
+        migrationState: SecretRefMigrationStateENUM.PHASE1,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(halfRef);
+      h.repos.secretRefRead.findOne.mockResolvedValue(halfRef);
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+
+      await expect(h.service.update(ORG_ID, 'ref-half', { value: 'plaintext' }, USER_ID)).rejects.toThrow(/SECRET_REF_UNREADABLE/i);
+      expect(h.vault.write).not.toHaveBeenCalled();
+    });
+
+    it('negative control — a genuine PHASE1 ref on a STRANDED vault still plaintext-overwrites (gate keys on the REF, not just the vault)', async () => {
+      const p1Ref: SecretRef = {
+        secretRefId: 'ref-p1-on-stranded',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'p1-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-p1-on-stranded`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        migrationState: SecretRefMigrationStateENUM.PHASE1,
+        wrappedDek: undefined,
+        kekVersion: undefined,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(p1Ref);
+      h.repos.secretRefRead.findOne.mockResolvedValue(p1Ref);
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.STRANDED }));
+
+      await h.service.update(ORG_ID, 'ref-p1-on-stranded', { value: 'rotated-plaintext' }, USER_ID);
+
+      // A plaintext-by-design ref is unaffected — its overwrite still lands, no Phase-2 crypto.
+      expect(h.vault.write).toHaveBeenCalledTimes(1);
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // secretrefser-1-2 (LOW, concurrency) — concurrent value-updates of the SAME
+  // ref must not desync the KV DEK from the row's wrappedDek. A per-ref EXCLUSIVE
+  // advisory lock (keyed on secretRefId) is held across the kv-write + row-save
+  // pair, nested inside the shared rotation lock. Deterministic concurrency is
+  // impractical in the mocked harness, so this pins the LOCK ORDERING that makes
+  // the serialization real (no @VersionColumn migration was needed).
+  // -------------------------------------------------------------------------
+  describe('update — per-ref serialization lock (secretrefser-1-2)', () => {
+    function seedPhase2Active(): void {
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      const ref: SecretRef = {
+        secretRefId: 'ref-lock',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'lock-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-lock`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        wrappedDek: 'vault:v1:old',
+        kekVersion: KEK_VERSION,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(ref);
+      h.repos.secretRefRead.findOne.mockResolvedValue(ref);
+    }
+
+    it('takes an EXCLUSIVE pg_advisory_lock keyed on the secretRefId, BEFORE the KV write and released AFTER the row save', async () => {
+      seedPhase2Active();
+      const expectedKey = computeAdvisoryLockKey('ref-lock', 'secretref-update');
+
+      await h.service.update(ORG_ID, 'ref-lock', { value: 'v2' }, USER_ID);
+
+      const queryCalls = h.dataSource.query.mock.calls as ReadonlyArray<readonly [string, unknown[]?]>;
+      const lockCallIdx = queryCalls.findIndex(([sql, params]) => sql === 'SELECT pg_advisory_lock($1)' && (params as unknown[] | undefined)?.[0] === expectedKey);
+      const unlockCallIdx = queryCalls.findIndex(([sql, params]) => sql === 'SELECT pg_advisory_unlock($1)' && (params as unknown[] | undefined)?.[0] === expectedKey);
+      expect(lockCallIdx).toBeGreaterThanOrEqual(0);
+      expect(unlockCallIdx).toBeGreaterThanOrEqual(0);
+
+      // Ordering across the shared query mock + the vault mock (invocationCallOrder
+      // is a single global monotonic counter across all jest mocks).
+      const lockOrder = h.dataSource.query.mock.invocationCallOrder[lockCallIdx];
+      const unlockOrder = h.dataSource.query.mock.invocationCallOrder[unlockCallIdx];
+      const kvWriteOrder = (h.vault.kvWriteVersion as jest.Mock).mock.invocationCallOrder[0];
+      expect(lockOrder).toBeLessThan(kvWriteOrder);
+      expect(kvWriteOrder).toBeLessThan(unlockOrder);
+    });
+
+    it('acquires the per-ref lock INSIDE the shared rotation lock (rotation-shared try first)', async () => {
+      seedPhase2Active();
+      const expectedKey = computeAdvisoryLockKey('ref-lock', 'secretref-update');
+
+      await h.service.update(ORG_ID, 'ref-lock', { value: 'v2' }, USER_ID);
+
+      const queryCalls = h.dataSource.query.mock.calls as ReadonlyArray<readonly [string, unknown[]?]>;
+      const rotationTryIdx = queryCalls.findIndex(([sql]) => sql.includes('pg_try_advisory_lock_shared'));
+      const perRefLockIdx = queryCalls.findIndex(([sql, params]) => sql === 'SELECT pg_advisory_lock($1)' && (params as unknown[] | undefined)?.[0] === expectedKey);
+      expect(rotationTryIdx).toBeGreaterThanOrEqual(0);
+      expect(perRefLockIdx).toBeGreaterThanOrEqual(0);
+      expect(h.dataSource.query.mock.invocationCallOrder[rotationTryIdx]).toBeLessThan(h.dataSource.query.mock.invocationCallOrder[perRefLockIdx]);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // F2 — a duplicate (organizationId, name) must surface as the 409 the
   // controller documents (@ApiConflictResponse), not a raw QueryFailedError
   // that GlobalExceptionFilter turns into a 500. The partial unique index
@@ -2091,6 +2259,63 @@ describe('SecretRefService', () => {
         where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
       });
       expect(h.em.save).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // secretrefser-1-3 (LOW) — secretref.created must NOT be emitted while the
+  // caller's outer transaction is still open (a rollback then fires a phantom
+  // event synchronous @OnEvent consumers act on). createPhase1/2 defer the emit
+  // on the em path; the transaction owner emits it post-commit.
+  // -------------------------------------------------------------------------
+  describe('reissueActive — secretref.created emit timing (secretrefser-1-3)', () => {
+    beforeEach(() => {
+      // Phase-1 org (no vault row) so create() takes the em-threaded plaintext path.
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null);
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+    });
+
+    function createdEmits(): ReadonlyArray<readonly [string, unknown]> {
+      return (h.events.sendMessage.mock.calls as ReadonlyArray<readonly [string, unknown]>).filter(([name]) => name === 'secretref.created');
+    }
+
+    it('own-txn path (no em): emits exactly one secretref.created AFTER the transaction commits', async () => {
+      h.em.findOne.mockResolvedValue(null);
+
+      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID);
+
+      // One created event, emitted by reissueActive after its own commit —
+      // createPhase1 (em path) did NOT emit it inline.
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID }));
+      expect(createdEmits()).toHaveLength(1);
+    });
+
+    it('own-txn path: a rolled-back transaction (cb runs, then commit fails) emits NO secretref.created', async () => {
+      h.em.findOne.mockResolvedValue(null);
+      // Run the create body inside the txn (em path), THEN fail the commit — the
+      // exact "em-path create whose outer txn rolls back" scenario.
+      h.dataSource.transaction.mockImplementationOnce(async (cb: (mgr: typeof h.em) => Promise<unknown>) => {
+        await cb(h.em);
+        throw new Error('commit failed');
+      });
+
+      await expect(h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow('commit failed');
+
+      expect(createdEmits()).toHaveLength(0);
+    });
+
+    it('caller-em path (em supplied): does NOT emit secretref.created — the caller owns the post-commit emit', async () => {
+      const callerEm = {
+        findOne: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        save: jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' })),
+      } as unknown as EntityManager;
+
+      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, callerEm);
+
+      // No inline emit anywhere on the em path (reissueOAuthInstance.util emits it
+      // post-commit — covered in reissueOAuthInstance.util.spec).
+      expect(createdEmits()).toHaveLength(0);
     });
   });
 
