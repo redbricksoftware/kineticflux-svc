@@ -51,30 +51,38 @@ export interface ReissueOAuthInstanceParams {
  * rolled-back reconnect never emits a phantom event.
  */
 export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInstanceDeps, params: ReissueOAuthInstanceParams): Promise<ConnectorInstance> {
-  const { instance, wasExisting } = await deps.instanceWrite.manager.transaction(async (em): Promise<{ instance: ConnectorInstance; wasExisting: boolean }> => {
-    const secret = await deps.secretRefService.reissueActive(params.organizationId, { name: params.secretName, kind: SecretKindENUM.GENERIC, value: params.secretValue }, params.userId, em);
+  const { instance, wasExisting, newSecretRefId } = await deps.instanceWrite.manager.transaction(
+    async (em): Promise<{ instance: ConnectorInstance; wasExisting: boolean; newSecretRefId: string }> => {
+      const secret = await deps.secretRefService.reissueActive(params.organizationId, { name: params.secretName, kind: SecretKindENUM.GENERIC, value: params.secretValue }, params.userId, em);
 
-    const existing = await em.findOne(ConnectorInstance, {
-      where: { organizationId: params.organizationId, connectorId: params.connectorId, name: params.instanceName },
-    });
-    if (existing) {
-      existing.secretRefId = secret.secretRefId;
-      existing.enabled = true;
-      existing.metadata = params.metadata;
-      return { instance: await em.save(existing), wasExisting: true };
-    }
+      const existing = await em.findOne(ConnectorInstance, {
+        where: { organizationId: params.organizationId, connectorId: params.connectorId, name: params.instanceName },
+      });
+      if (existing) {
+        existing.secretRefId = secret.secretRefId;
+        existing.enabled = true;
+        existing.metadata = params.metadata;
+        return { instance: await em.save(existing), wasExisting: true, newSecretRefId: secret.secretRefId };
+      }
 
-    const created = em.create(ConnectorInstance, {
-      organizationId: params.organizationId,
-      connectorId: params.connectorId,
-      name: params.instanceName,
-      secretRefId: secret.secretRefId,
-      authType: params.authType,
-      enabled: true,
-      metadata: params.metadata,
-    });
-    return { instance: await em.save(created), wasExisting: false };
-  });
+      const created = em.create(ConnectorInstance, {
+        organizationId: params.organizationId,
+        connectorId: params.connectorId,
+        name: params.instanceName,
+        secretRefId: secret.secretRefId,
+        authType: params.authType,
+        enabled: true,
+        metadata: params.metadata,
+      });
+      return { instance: await em.save(created), wasExisting: false, newSecretRefId: secret.secretRefId };
+    },
+  );
+
+  // secretrefser-1-3: reissueActive ran on the em path, so it DEFERRED its
+  // secretref.created emission to the transaction owner (us). Emit it AFTER commit,
+  // alongside the connector_instance.* event, so a rolled-back reconnect fires
+  // NEITHER a phantom secretref.created nor a phantom connector_instance event.
+  await deps.events.sendMessage('secretref.created', { secretRefId: newSecretRefId, organizationId: params.organizationId });
 
   deps.events.emit(wasExisting ? 'connector_instance.updated' : 'connector_instance.created', {
     organizationId: params.organizationId,

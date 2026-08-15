@@ -29,7 +29,9 @@ const UQ_SECRET_REFS_ORG_NAME = 'UQ_secret_refs_org_name';
 /**
  * Translate a Postgres unique-violation (SQLSTATE 23505) on
  * `UQ_secret_refs_org_name` into the 409 the controller documents
- * (`@ApiConflictResponse` on both the create and update routes); rethrow
+ * (`@ApiConflictResponse` on the create route — the controller exposes only
+ * GET/POST/DELETE; `update()` reuses this translation but is service-internal,
+ * not an HTTP route). Rethrow
  * anything else untouched. Without this, a duplicate name — a double-submitted
  * create, or a rename onto a name that is already taken — escaped as a raw
  * `QueryFailedError`, which `GlobalExceptionFilter` has no 23505 mapping for
@@ -101,27 +103,6 @@ export class SecretRefService {
       },
       order: { name: 'ASC' },
     });
-  }
-
-  /**
-   * Org-scoped metadata lookup of a single ACTIVE SecretRef. Returns the row
-   * (name, kind, migration state — never the secret value) or null.
-   *
-   * Purpose is validation, not consumption: callers use it to check that a
-   * caller-supplied secretRefId actually names a live secret in the request's
-   * org before binding something to it, without paying for (or auditing) the
-   * decrypting `resolve` path. Because the predicate is org-scoped, a ref owned
-   * by another tenant is indistinguishable from one that does not exist.
-   *
-   * Replica first, writer on a miss — same rationale as `resolve`: a ref
-   * created moments earlier (Assist creating a secret then immediately binding
-   * a connector instance to it) must not read as missing because of lag. The
-   * fallback carries the identical (secretRefId, organizationId, isActive)
-   * predicate, so it is never a scoping bypass.
-   */
-  async findActiveInOrg(organizationId: string, secretRefId: string): Promise<SecretRef | null> {
-    const where = { secretRefId, organizationId, isActive: true };
-    return (await this.readRepo.findOne({ where })) ?? (await this.repo.findOne({ where }));
   }
 
   /**
@@ -295,6 +276,66 @@ export class SecretRefService {
     return orgVault;
   }
 
+  /**
+   * Serialize concurrent value-updates of the SAME SecretRef against each other.
+   *
+   * secretrefser-1-2: `withRotationSharedLock` excludes a concurrent ROTATION, but
+   * two sibling value-updates of the same ref BOTH hold the SHARED rotation lock
+   * (shared locks do not block each other), and SecretRef has no `@VersionColumn`,
+   * so their `kvWriteVersion` + row-save pairs can interleave: the KV ends up under
+   * DEK_B while the row still carries wrappedDek_A → `resolve()`'s AES-GCM auth-tag
+   * fails and the credential is unreadable. An EXCLUSIVE per-ref advisory lock
+   * (keyed on `secretRefId`) held across that pair makes the two updates serialize
+   * — one fully lands before the other reads/writes.
+   *
+   * Nested INSIDE `withRotationSharedLock`, so the acquisition order is ALWAYS
+   * rotation-shared → per-ref. Rotation only ever contends the rotation key and a
+   * per-ref update only contends the per-ref key, so the two lock classes share no
+   * cross-dependency → no deadlock. This is a BLOCKING acquire (a sibling update
+   * queues briefly behind us rather than failing) because the critical section is a
+   * few bounded Vault/DB round-trips; unlike rotation's fail-fast shared try, an
+   * update should not spuriously 409 a user.
+   *
+   * Session-scoped like the rotation lock: pin a dedicated QueryRunner for the
+   * lock's lifetime and DESTROY the pooled connection if the unlock throws, so the
+   * lock can never outlive the connection (mirrors withRotationSharedLock's F6).
+   */
+  private async withSecretRefUpdateLock<T>(secretRefId: string, body: () => Promise<T>): Promise<T> {
+    const lockKey = computeAdvisoryLockKey(secretRefId, 'secretref-update');
+    const runner = this.dataSource.createQueryRunner();
+    await runner.connect();
+    let unlockError: unknown;
+    try {
+      // BLOCKING exclusive acquire — serialize behind any sibling update of this ref.
+      await runner.query('SELECT pg_advisory_lock($1)', [lockKey]);
+      try {
+        return await body();
+      } finally {
+        try {
+          await runner.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+        } catch (err) {
+          unlockError = err;
+          this.logger.error('Per-ref secretref update advisory unlock failed — destroying the pooled connection so the lock cannot outlive it', {
+            // WS-4b: `refId`, not `secretRefId`, to stay clear of KFLogger's
+            // redaction key patterns (this is a non-secret row id).
+            refId: secretRefId,
+            message: (err as Error)?.message,
+          });
+        }
+      }
+    } finally {
+      // Same session-scoped-lock hygiene as withRotationSharedLock (F6): a leaked
+      // per-ref lock would 409 every later update of this ref. Destroy the pooled
+      // connection on unlock failure; otherwise release it normally.
+      const destroyable = runner as typeof runner & { releasePostgresConnection?: (err?: unknown) => Promise<void> };
+      if (unlockError !== undefined && typeof destroyable.releasePostgresConnection === 'function') {
+        await destroyable.releasePostgresConnection(unlockError);
+      } else {
+        await runner.release();
+      }
+    }
+  }
+
   private async createPhase2(organizationId: string, secretRefId: string, vaultPath: string, dto: CreateSecretRefDTO, actorUserId: string, em?: EntityManager): Promise<SecretRef> {
     // Hold the shared rotation lock across the entire encrypt + KV-write + row
     // insert so a create cannot slip between a rotation's rewrap snapshot and
@@ -358,7 +399,16 @@ export class SecretRefService {
           await this.secretAccessLogWrite.save(auditPayload);
         }
 
-        await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+        // secretrefser-1-3: emit secretref.created INLINE only on the standalone
+        // (self-committing) path. When `em` is supplied we are inside the caller's
+        // STILL-OPEN outer transaction (reissueActive → reissueOAuthInstance.util),
+        // and KFEventEmitterV2 dispatches @OnEvent consumers SYNCHRONOUSLY on their
+        // own connections — so emitting here lets a consumer durably record a create
+        // that a later step then rolls back. The transaction OWNER emits it AFTER
+        // commit instead (reissueActive for its own txn; the util for the caller's).
+        if (!em) {
+          await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+        }
         return saved;
       } catch (err) {
         // Compensating PURGE so a Vault KV entry without a row doesn't linger.
@@ -417,10 +467,14 @@ export class SecretRefService {
         isActive: true,
       };
       const saved = em ? await em.save(SecretRef, refPayload) : await this.repo.save(refPayload);
-      await this.events.sendMessage('secretref.created', {
-        secretRefId,
-        organizationId,
-      });
+      // secretrefser-1-3: see createPhase2 — on the em path the caller's outer txn
+      // is still open, so defer the emit; the transaction owner emits it post-commit.
+      if (!em) {
+        await this.events.sendMessage('secretref.created', {
+          secretRefId,
+          organizationId,
+        });
+      }
       return saved;
     } catch (err) {
       // Compensating PURGE so a Vault entry without a row doesn't linger. The
@@ -487,10 +541,22 @@ export class SecretRefService {
         await this.markInactive(mgr, organizationId, prior.secretRefId, actorUserId);
       }
       // create() threads `mgr` into the row insert + audit so they commit
-      // atomically with the markInactive above.
+      // atomically with the markInactive above. Because it runs on the em path it
+      // does NOT emit secretref.created inline (secretrefser-1-3); the transaction
+      // owner emits that AFTER commit.
       return this.create(organizationId, dto, actorUserId, undefined, mgr);
     };
-    return em ? run(em) : this.dataSource.transaction(run);
+    // secretrefser-1-3: when the CALLER owns the transaction (em supplied), the
+    // caller owns the post-commit secretref.created emission too — see
+    // reissueOAuthInstance.util, which emits it alongside connector_instance.* after
+    // ITS commit. When we open our OWN transaction here, emit AFTER it commits so a
+    // rolled-back reissue never fires a phantom created event.
+    if (em) {
+      return run(em);
+    }
+    const created = await this.dataSource.transaction(run);
+    await this.events.sendMessage('secretref.created', { secretRefId: created.secretRefId, organizationId });
+    return created;
   }
 
   /**
@@ -498,8 +564,12 @@ export class SecretRefService {
    *
    * When `value` is provided and the org is Phase 2 ACTIVE, a new DEK inner-wrap
    * is generated (mirrors `create` Phase 2 logic). When `value` is provided and
-   * the org is Phase 1 / uninitialized, the plaintext is overwritten via
-   * `vault.write`. Name-only updates skip all Vault writes.
+   * the vault is NOT ACTIVE, routing depends on the EXISTING ref's phase
+   * (secretrefser-1-1): a genuinely Phase-1 ref (plaintext by design) has its
+   * plaintext overwritten via `vault.write`, but an EXISTING PHASE2 ref FAILS
+   * CLOSED (VAULT_LOCKED / VAULT_STRANDED / SECRET_REF_UNREADABLE) — never
+   * plaintext-overwrite ciphertext, which would corrupt the credential. Name-only
+   * updates skip all Vault writes.
    */
   async update(organizationId: string, secretRefId: string, payload: UpdateSecretRefPayload, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
     const ref = await this.repo.findOne({ where: { secretRefId, organizationId } });
@@ -527,94 +597,47 @@ export class SecretRefService {
 
       const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
 
+      // secretrefser-1-1 (write-side twin of resolve()'s refIsPhase2 read gate): a
+      // ref whose STORED value is ALREADY ciphertext. Either marker alone counts, so
+      // a half-migrated row (only one of the two set) is treated as encrypted rather
+      // than guessed — identical to resolve()'s refIsPhase2.
+      const refIsPhase2 = ref.migrationState === SecretRefMigrationStateENUM.PHASE2 || ref.wrappedDek != null;
+
       if (isPhase2) {
-        // Hold the shared rotation lock across the entire encrypt + KV-write +
-        // row save so a value update cannot land between a rotation's rewrap
-        // snapshot and finalizeRotation (TOCTOU). The previous probe-and-release
-        // ran all the writes unlocked. See withRotationSharedLock.
-        return this.withRotationSharedLock(organizationId, async () => {
-          // F4: `orgVault` above was read before the lock and only routed the
-          // phase decision; re-read under the lock for the crypto inputs.
-          const lockedVault = await this.readOrgVaultUnderLock(organizationId);
-
-          const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion);
-          if (!kDerived) {
-            throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
-          }
-
-          const dek = crypto.randomBytes(32);
-          const valueCt = aesGcmEncrypt(Buffer.from(payload.value!, 'utf8'), dek);
-          const valueCtPacked = packAesGcm(valueCt);
-          const innerBlob = aesGcmEncrypt(dek, kDerived);
-          const innerBlobPacked = packAesGcm(innerBlob);
-          const wrappedDek = await this.vault.transitEncrypt(lockedVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
-
-          // Capture the current KV version BEFORE overwriting it, so we can
-          // restore it if the row save fails. Without this, a save failure
-          // leaves the KV holding ciphertext encrypted under the NEW DEK while
-          // the row still references the OLD wrappedDek — resolve() could then
-          // never unwrap the value (H4). 404 means there is no prior version to
-          // restore (first write), which is fine — nothing to roll back to.
-          let priorKvVersion: number | null = null;
-          try {
-            priorKvVersion = (await this.vault.kvReadVersion(ref.vaultPath)).version;
-          } catch {
-            // No prior version (404) or transient read failure — nothing to roll
-            // back to. Leave priorKvVersion null so the catch below is a no-op.
-          }
-
-          await this.vault.kvWriteVersion(ref.vaultPath, valueCtPacked);
-
-          ref.wrappedDek = wrappedDek;
-          ref.kekVersion = lockedVault.kekVersion;
-          ref.migrationState = SecretRefMigrationStateENUM.PHASE2;
-
-          try {
-            // F7: the DEK_WRAP audit and the row save run in ONE transaction.
-            // They used to be two independent writes with the audit first, so a
-            // failed row save left a `succeeded: true` DEK_WRAP row describing a
-            // re-wrap that never landed — the audit trail claimed the secret was
-            // now under a new DEK while the row still pointed at the old one.
-            // createPhase2 already threads both through a single EntityManager
-            // and softDelete (SVC-SEC-011) makes the same guarantee deliberately.
-            // The compensating KV restore stays OUTSIDE the txn (Vault is not
-            // transactional).
-            const saved = await this.dataSource.transaction(async (m) => {
-              await m.save(SecretAccessLog, {
-                organizationId,
-                secretRefId,
-                actorType: SecretAccessActorTypeENUM.USER,
-                actorId: actorUserId,
-                source: SecretAccessSourceENUM.SVC,
-                action: SecretAccessActionENUM.DEK_WRAP,
-                succeeded: true,
-              });
-              return m.save(SecretRef, ref);
-            });
-            await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
-            return saved;
-          } catch (err) {
-            // Compensating restore: roll the KV back to the version that the
-            // still-current row's wrappedDek can unwrap. Best-effort — swallow
-            // restore failures so a Vault hiccup during cleanup doesn't mask the
-            // original error. Mirrors createPhase2's compensating-cleanup intent.
-            if (priorKvVersion !== null) {
-              await this.vault.kvRollback(ref.vaultPath, priorKvVersion).catch(() => {});
-            }
-            rethrowSecretRefNameCollision(err);
-          }
-        });
-      } else {
-        // Phase 1 fallback: overwrite plaintext in Vault KV via legacy write.
-        await this.vault.write(ref.vaultPath, payload.value, {
-          organizationId,
-          secretRefId,
-          actorType: SecretAccessActorTypeENUM.USER,
-          actorId: actorUserId,
-          source: SecretAccessSourceENUM.SVC,
-          ipAddress,
-        });
+        // Hold the shared rotation lock across the encrypt + KV-write + row save
+        // (TOCTOU vs a concurrent rotation — see withRotationSharedLock), and INSIDE
+        // it the per-ref update lock so sibling value-updates of THIS ref serialize
+        // rather than desyncing the KV DEK from the row's wrappedDek (secretrefser-1-2).
+        // The order is always rotation-shared → per-ref, so the two lock classes can
+        // never deadlock.
+        return this.withRotationSharedLock(organizationId, () => this.withSecretRefUpdateLock(secretRefId, () => this.rewritePhase2Value(organizationId, secretRefId, ref, payload.value!, actorUserId)));
       }
+
+      // secretrefser-1-1: LOCKED already threw above, so a non-ACTIVE vault here is
+      // STRANDED / UNINITIALIZED / absent — it CANNOT re-wrap. An EXISTING PHASE2 ref
+      // must NOT fall to the plaintext branch below: overwriting its ciphertext KV
+      // path with cleartext (while migrationState stays PHASE2) CORRUPTS the
+      // credential — resolve() then fails closed (VAULT_STRANDED / unreadable) and a
+      // plaintext secret sits at a ciphertext path, unreadable by every caller. FAIL
+      // CLOSED instead, mirroring resolve()'s read-side gate. Only a genuinely
+      // Phase-1 ref (plaintext by design) may take the plaintext overwrite.
+      if (refIsPhase2) {
+        if (orgVault?.status === OrgVaultStatusENUM.STRANDED) {
+          throw new ConflictException(`VAULT_STRANDED — the organization's KEK is gone from Vault; PHASE2 secret ${secretRefId} cannot be re-encrypted (see runbooks/vault-dev-reinit.md)`);
+        }
+        throw new ConflictException(`SECRET_REF_UNREADABLE — secret ${secretRefId} is PHASE2 but its vault is ${orgVault?.status ?? 'absent'}; refusing to plaintext-overwrite its ciphertext`);
+      }
+
+      // Phase 1 fallback: a genuinely Phase-1 ref (plaintext by design) on a
+      // Phase-1 / non-Phase-2 vault — overwrite plaintext in Vault KV via legacy write.
+      await this.vault.write(ref.vaultPath, payload.value, {
+        organizationId,
+        secretRefId,
+        actorType: SecretAccessActorTypeENUM.USER,
+        actorId: actorUserId,
+        source: SecretAccessSourceENUM.SVC,
+        ipAddress,
+      });
     }
 
     // Name-only and Phase-1 value updates land here. A rename onto a name
@@ -628,6 +651,83 @@ export class SecretRefService {
     }
     await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
     return saved;
+  }
+
+  /**
+   * Phase-2 value re-wrap for update(): fresh DEK, encrypt value, inner-wrap the
+   * DEK under K_derived, Transit outer-wrap, KV-write the ciphertext, then persist
+   * the DEK_WRAP audit + row-save atomically. Extracted from update()'s value path
+   * so the shared rotation lock AND the per-ref update lock (secretrefser-1-2) can
+   * compose around it without deep inline nesting. MUST run inside both locks.
+   */
+  private async rewritePhase2Value(organizationId: string, secretRefId: string, ref: SecretRef, newValue: string, actorUserId: string): Promise<SecretRef> {
+    // F4: update()'s `orgVault` was read before the lock and only routed the phase
+    // decision; re-read under the lock for the crypto inputs.
+    const lockedVault = await this.readOrgVaultUnderLock(organizationId);
+
+    const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion);
+    if (!kDerived) {
+      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+    }
+
+    const dek = crypto.randomBytes(32);
+    const valueCt = aesGcmEncrypt(Buffer.from(newValue, 'utf8'), dek);
+    const valueCtPacked = packAesGcm(valueCt);
+    const innerBlob = aesGcmEncrypt(dek, kDerived);
+    const innerBlobPacked = packAesGcm(innerBlob);
+    const wrappedDek = await this.vault.transitEncrypt(lockedVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
+
+    // Capture the current KV version BEFORE overwriting it, so we can restore it if
+    // the row save fails. Without this, a save failure leaves the KV holding
+    // ciphertext encrypted under the NEW DEK while the row still references the OLD
+    // wrappedDek — resolve() could then never unwrap the value (H4). 404 means there
+    // is no prior version to restore (first write), which is fine.
+    let priorKvVersion: number | null = null;
+    try {
+      priorKvVersion = (await this.vault.kvReadVersion(ref.vaultPath)).version;
+    } catch {
+      // No prior version (404) or transient read failure — nothing to roll back to.
+      // Leave priorKvVersion null so the catch below is a no-op.
+    }
+
+    await this.vault.kvWriteVersion(ref.vaultPath, valueCtPacked);
+
+    ref.wrappedDek = wrappedDek;
+    ref.kekVersion = lockedVault.kekVersion;
+    ref.migrationState = SecretRefMigrationStateENUM.PHASE2;
+
+    try {
+      // F7: the DEK_WRAP audit and the row save run in ONE transaction. They used to
+      // be two independent writes with the audit first, so a failed row save left a
+      // `succeeded: true` DEK_WRAP row describing a re-wrap that never landed — the
+      // audit trail claimed the secret was now under a new DEK while the row still
+      // pointed at the old one. createPhase2 already threads both through a single
+      // EntityManager and softDelete (SVC-SEC-011) makes the same guarantee. The
+      // compensating KV restore stays OUTSIDE the txn (Vault is not transactional).
+      const saved = await this.dataSource.transaction(async (m) => {
+        await m.save(SecretAccessLog, {
+          organizationId,
+          secretRefId,
+          actorType: SecretAccessActorTypeENUM.USER,
+          actorId: actorUserId,
+          source: SecretAccessSourceENUM.SVC,
+          action: SecretAccessActionENUM.DEK_WRAP,
+          succeeded: true,
+        });
+        return m.save(SecretRef, ref);
+      });
+      await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
+      return saved;
+    } catch (err) {
+      // Compensating restore: roll the KV back to the version that the still-current
+      // row's wrappedDek can unwrap. Best-effort — swallow restore failures so a
+      // Vault hiccup during cleanup doesn't mask the original error. Mirrors
+      // createPhase2's compensating-cleanup intent.
+      if (priorKvVersion !== null) {
+        await this.vault.kvRollback(ref.vaultPath, priorKvVersion).catch(() => {});
+      }
+      rethrowSecretRefNameCollision(err);
+    }
   }
 
   /**
@@ -934,7 +1034,7 @@ export class SecretRefService {
       // resolve outcome must not hinge on the audit sink's availability.
       this.logger.error('SecretAccessLog DEK_UNWRAP insert failed — audit entry dropped', {
         message: (auditErr as Error)?.message,
-        // WS-4b: see recordVaultLockedRefusalAudit above — `refId`, not `secretRefId`.
+        // WS-4b: see recordResolveRefusalAudit above — `refId`, not `secretRefId`.
         refId: secretRefId,
         organizationId,
         succeeded,

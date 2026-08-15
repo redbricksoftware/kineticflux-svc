@@ -28,6 +28,7 @@ import type { AccessContext } from './vault.client.js';
 import { SecretRefService } from './secretRef.service.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
 import { aesGcmEncrypt, packAesGcm } from '../../orgVault/utils/aesGcm.util.js';
+import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
 
 // Relations / embedded value objects the SUT never reads but the entity type
 // requires. Declaring them `undefined` and widening to the real field type
