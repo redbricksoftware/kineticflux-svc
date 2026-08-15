@@ -80,7 +80,10 @@ export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInst
   // secretref.created emission to the transaction owner (us). Emit it AFTER commit,
   // alongside the connector_instance.* event, so a rolled-back reconnect fires
   // NEITHER a phantom secretref.created nor a phantom connector_instance event.
-  await deps.events.sendMessage('secretref.created', { secretRefId: newSecretRefId, organizationId: params.organizationId });
+  // `emit` (not sendMessage) matches this util's existing dispatch convention and
+  // is behaviourally identical for the @OnEvent('secretref.created') consumer —
+  // both funnel through EventEmitter2.emit('secretref.created', …).
+  deps.events.emit('secretref.created', { secretRefId: newSecretRefId, organizationId: params.organizationId });
 
   deps.events.emit(wasExisting ? 'connector_instance.updated' : 'connector_instance.created', {
     organizationId: params.organizationId,

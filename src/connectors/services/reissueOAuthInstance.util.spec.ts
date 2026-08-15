@@ -33,7 +33,7 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
     };
     const transaction = jest.fn((cb: (m: typeof em) => Promise<unknown>) => cb(em));
     const secretRefService = { reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-ref' }) };
-    const events = { emit: jest.fn(), sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const events = { emit: jest.fn() };
     const deps = {
       secretRefService,
       instanceWrite: { manager: { transaction } } as unknown as Repository<ConnectorInstance>,
@@ -54,7 +54,7 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
     expect(em.save).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: 'inst-1', secretRefId: 'new-ref', enabled: true, metadata: { subdomain: 'acct' } }));
     // secretrefser-1-3: reissueActive deferred secretref.created to us; we emit it
     // post-commit with the new ref id (a rolled-back reconnect would fire neither).
-    expect(events.sendMessage).toHaveBeenCalledWith('secretref.created', { secretRefId: 'new-ref', organizationId: 'org-1' });
+    expect(events.emit).toHaveBeenCalledWith('secretref.created', { secretRefId: 'new-ref', organizationId: 'org-1' });
     expect(events.emit).toHaveBeenCalledWith('connector_instance.updated', expect.objectContaining({ organizationId: 'org-1', connectorInstanceId: 'inst-1', actorUserId: 'user-1', source: 'vendor-oauth' }));
     expect(result.connectorInstanceId).toBe('inst-1');
   });
@@ -66,6 +66,8 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
     const result = await reissueOAuthSecretAndUpsertInstance(deps, PARAMS);
 
     expect(em.create).toHaveBeenCalledWith(ConnectorInstance, expect.objectContaining({ organizationId: 'org-1', connectorId: 'conn-1', name: PARAMS.instanceName, secretRefId: 'new-ref', authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2, enabled: true }));
+    // secretrefser-1-3: the deferred secretref.created fires post-commit here too.
+    expect(events.emit).toHaveBeenCalledWith('secretref.created', { secretRefId: 'new-ref', organizationId: 'org-1' });
     expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ connectorInstanceId: 'inst-new', source: 'vendor-oauth' }));
     expect(result.connectorInstanceId).toBe('inst-new');
   });
@@ -78,10 +80,9 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
     await expect(reissueOAuthSecretAndUpsertInstance(deps, PARAMS)).rejects.toThrow('repoint failed');
     // reissueActive ran WITH the em, so the failed repoint rolls its markInactive+create back.
     expect(secretRefService.reissueActive).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), em);
-    // No phantom connector_instance event on a rolled-back reconnect...
+    // No phantom event on a rolled-back reconnect — neither secretref.created nor
+    // connector_instance.* (both emitted post-commit, secretrefser-1-3): the
+    // deferred emits live AFTER the (rejected) transaction, so nothing fires.
     expect(events.emit).not.toHaveBeenCalled();
-    // ...and no phantom secretref.created either (secretrefser-1-3): the deferred
-    // emit lives AFTER the (rejected) transaction, so it never fires on rollback.
-    expect(events.sendMessage).not.toHaveBeenCalled();
   });
 });
