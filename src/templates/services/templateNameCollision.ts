@@ -39,3 +39,23 @@ export function rethrowIfNameCollision(err: unknown): never {
 export function isUniqueViolation(err: unknown, constraint: string): boolean {
   return err instanceof QueryFailedError && (err as QueryFailedError & { code?: string; constraint?: string }).code === '23505' && (err as QueryFailedError & { constraint?: string }).constraint === constraint;
 }
+
+/**
+ * True when `err` is a Postgres integrity violation raised by a referencing row
+ * blocking a delete/update: `restrict_violation` (SQLSTATE 23001, raised by an
+ * ON DELETE/UPDATE RESTRICT constraint) or `foreign_key_violation` (23503, raised
+ * by NO ACTION / general FK checks). BOTH matter — an `ON DELETE RESTRICT`
+ * constraint raises 23001, not 23503. Same driver-error-property convention as
+ * `isUniqueViolation` (TypeORM copies the raw `pg` error's `code`/`constraint`
+ * onto `QueryFailedError`). When `constraint` is omitted, any such violation
+ * matches — sufficient for `TemplateService.delete`, where the only FK that can
+ * block a template DELETE is `flows.basedOnTemplateId` (ON DELETE RESTRICT), so a
+ * 23001/23503 there unambiguously means "a flow references this template"
+ * (roulette templateserv-1-2).
+ */
+export function isForeignKeyViolation(err: unknown, constraint?: string): boolean {
+  if (!(err instanceof QueryFailedError)) return false;
+  const e = err as QueryFailedError & { code?: string; constraint?: string };
+  if (e.code !== '23001' && e.code !== '23503') return false;
+  return constraint === undefined || e.constraint === constraint;
+}

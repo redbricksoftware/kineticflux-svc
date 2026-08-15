@@ -23,7 +23,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
-import { TemplateService, type TemplateCaller } from './template.service.js';
+import { TEMPLATE_LIST_MAX, TemplateService, type TemplateCaller } from './template.service.js';
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -160,6 +160,7 @@ function makeQb(results: Template[] = []) {
     innerJoin: jest.fn(),
     andWhere: jest.fn(),
     orderBy: jest.fn(),
+    take: jest.fn(),
     getMany: jest.fn().mockResolvedValue(results),
   };
   // chain-able
@@ -241,6 +242,28 @@ interface MockTemplateWrite {
   save: jest.Mock;
   delete: jest.Mock;
   create: jest.Mock;
+  createQueryBuilder: jest.Mock;
+}
+
+// Capturing UPDATE QueryBuilder for the REPO (archive/unarchive now issue a
+// column-scoped `templateWrite.createQueryBuilder().update().set().where().execute()`
+// instead of a full-entity save — roulette templateserv-1-1).
+function makeRepoUpdateQb(opts: { affected?: number; executeError?: Error } = {}): { qb: Record<string, jest.Mock>; captured: { setValues?: Record<string, unknown>; whereParams?: unknown } } {
+  const captured: { setValues?: Record<string, unknown>; whereParams?: unknown } = {};
+  const qb: Record<string, jest.Mock> = {
+    update: jest.fn(),
+    set: jest.fn().mockImplementation((v: Record<string, unknown>) => {
+      captured.setValues = v;
+      return qb;
+    }),
+    where: jest.fn().mockImplementation((_sql: unknown, params: unknown) => {
+      captured.whereParams = params;
+      return qb;
+    }),
+    execute: jest.fn().mockImplementation(() => (opts.executeError ? Promise.reject(opts.executeError) : Promise.resolve({ affected: opts.affected ?? 1, raw: {} }))),
+  };
+  qb.update.mockReturnValue(qb);
+  return { qb, captured };
 }
 interface MockTemplateRead {
   findOne: jest.Mock;
@@ -277,6 +300,9 @@ describe('TemplateService', () => {
       save: jest.fn(),
       delete: jest.fn(),
       create: jest.fn(),
+      // Default: a column-scoped UPDATE that affects 1 row. archive/unarchive tests
+      // that inspect the SET payload override this with their own makeRepoUpdateQb().
+      createQueryBuilder: jest.fn().mockImplementation(() => makeRepoUpdateQb().qb),
     };
 
     templateRead = {
@@ -463,6 +489,15 @@ describe('TemplateService', () => {
 
       const calls = qb.andWhere.mock.calls as unknown[][];
       expect(calls.some((args) => typeof args[0] === 'string' && args[0].includes('t.scope <> :communityScope'))).toBe(true);
+    });
+
+    it('applies a defensive row ceiling (TEMPLATE_LIST_MAX) so scope=ALL cannot materialize unbounded (templateserv-1-3)', async () => {
+      const qb = makeQb([]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await service.list({ scope: 'ALL' }, makePlatformAdminCaller());
+
+      expect(qb.take).toHaveBeenCalledWith(TEMPLATE_LIST_MAX);
     });
   });
 
@@ -813,187 +848,144 @@ describe('TemplateService', () => {
   // ─── patch ─────────────────────────────────────────────────────────────────
 
   describe('patch()', () => {
+    // patch now issues a column-scoped UPDATE inside dataSource.transaction
+    // (roulette templateserv-1-1) instead of a full-entity save(). We capture the
+    // SET payload so tests can assert EXACTLY which columns are written — nodes/edges
+    // must never appear (that omission is what prevents the lost-update clobber),
+    // and "absent leaves untouched" now means "column omitted from the UPDATE".
+    let tx: FakeTxEm;
     beforeEach(() => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
-      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(makeTemplate());
+      categoryRead.findBy.mockResolvedValue([]);
+      tx = makeTxEm();
+      dataSource.transaction.mockImplementation((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
     });
 
-    it('explicit null clears description', async () => {
-      const tpl = makeTemplate({ description: 'existing' });
-      templateWrite.findOne.mockResolvedValue(tpl);
-
-      let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation((entity) => {
-        saved = entity as Template;
-        return Promise.resolve(entity as Template);
-      });
-
-      const dto: PatchTemplateDTO = { description: null };
-      await service.patch(TPL_ID, dto, makePlatformAdminCaller());
-
-      expect(saved?.description).toBeNull();
+    it('never writes nodes/edges — the column-scoped UPDATE omits the jsonb graph (templateserv-1-1)', async () => {
+      await service.patch(TPL_ID, { name: 'X' }, makePlatformAdminCaller());
+      expect(tx.captured.setValues).not.toHaveProperty('nodes');
+      expect(tx.captured.setValues).not.toHaveProperty('edges');
+      expect(tx.em.createQueryBuilder).toHaveBeenCalled();
+      expect(templateWrite.save).not.toHaveBeenCalled();
     });
 
-    it('absent description leaves existing value', async () => {
-      const tpl = makeTemplate({ description: 'keep me' });
-      templateWrite.findOne.mockResolvedValue(tpl);
+    it('explicit null clears description (SET carries description: null)', async () => {
+      await service.patch(TPL_ID, { description: null }, makePlatformAdminCaller());
+      expect(tx.captured.setValues?.description).toBeNull();
+    });
 
-      let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation((entity) => {
-        saved = entity as Template;
-        return Promise.resolve(entity as Template);
-      });
-
-      const dto: PatchTemplateDTO = { name: 'New Name' }; // description not in DTO
-      await service.patch(TPL_ID, dto, makePlatformAdminCaller());
-
-      expect(saved?.description).toBe('keep me');
+    it('absent description is omitted from the UPDATE (leaves the stored value untouched)', async () => {
+      await service.patch(TPL_ID, { name: 'New Name' }, makePlatformAdminCaller());
+      expect(tx.captured.setValues).not.toHaveProperty('description');
+      expect(tx.captured.setValues?.name).toBe('New Name');
     });
 
     it('name collision in patch → ConflictException', async () => {
-      const caller = makePlatformAdminCaller();
       const err = Object.assign(new QueryFailedError('', [], new Error()), {
         message: `duplicate key value violates unique constraint "uq_template_name_per_scope"`,
       });
-      templateWrite.save.mockRejectedValue(err);
+      tx = makeTxEm({ executeError: err });
+      dataSource.transaction.mockImplementation((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
-      await expect(service.patch(TPL_ID, { name: 'Taken Name' }, caller)).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.patch(TPL_ID, { name: 'Taken Name' }, makePlatformAdminCaller())).rejects.toBeInstanceOf(ConflictException);
     });
 
-    it('emits template.updated', async () => {
+    it('404 when the row was concurrently hard-deleted (UPDATE affects 0 rows)', async () => {
+      tx = makeTxEm({ affected: 0 });
+      dataSource.transaction.mockImplementation((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
+
+      await expect(service.patch(TPL_ID, { name: 'X' }, makePlatformAdminCaller())).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('emits template.updated with the new name', async () => {
       await service.patch(TPL_ID, { name: 'X' }, makePlatformAdminCaller());
-      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UPDATED, expect.objectContaining({ actorUserId: USER_ID }));
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UPDATED, expect.objectContaining({ actorUserId: USER_ID, name: 'X' }));
     });
 
-    it('categoryIds replacement: validates then sets categories', async () => {
+    it('categoryIds replacement: validates then syncs the join-table delta (add cat, remove none)', async () => {
       const cat = makeCategory();
       categoryRead.findBy.mockResolvedValue([cat]);
-
-      let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation((entity) => {
-        saved = entity as Template;
-        return Promise.resolve(entity as Template);
-      });
-
+      // loaded template has categories: [] (makeTemplate default) → pure add. The
+      // column-scoped UPDATE does NOT cascade the ManyToMany, so the service syncs
+      // the delta via .relation().of().addAndRemove().
       await service.patch(TPL_ID, { categoryIds: [CAT_ID] }, makePlatformAdminCaller());
-      expect(saved?.categories).toEqual([cat]);
+      expect(tx.captured.addAndRemove).toEqual([[cat], []]);
     });
 
-    it('patch only mutates the supplied keys when DTO comes through ValidationPipe (plainToInstance)', async () => {
-      // Simulate what NestJS ValidationPipe (transform:true) does: plainToInstance materializes
-      // every declared property as undefined — only the wire keys should mutate.
+    it('patch only writes the supplied keys when DTO comes through ValidationPipe (plainToInstance)', async () => {
+      // ValidationPipe (transform:true) materializes every declared property as
+      // undefined — only the wire keys should reach the UPDATE.
       const dto = plainToInstance(PatchTemplateDTO, { name: 'New Name' });
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ description: 'keep me', icon: 'orig-icon', gradient: '7' }));
 
-      const existing = makeTemplate({ description: 'keep me', icon: 'orig-icon', gradient: '7' });
-      templateWrite.findOne.mockResolvedValue(existing);
-      templateRead.findOne.mockResolvedValue(existing);
+      await service.patch(TPL_ID, dto, makePlatformAdminCaller());
 
-      let savedArg: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation((entity) => {
-        savedArg = entity as Template;
-        return Promise.resolve(entity as Template);
-      });
-
-      await service.patch(existing.templateId, dto, makePlatformAdminCaller());
-
-      expect(savedArg?.name).toBe('New Name');
-      expect(savedArg?.description).toBe('keep me');
-      expect(savedArg?.icon).toBe('orig-icon');
-      expect(savedArg?.gradient).toBe('7');
+      expect(tx.captured.setValues?.name).toBe('New Name');
+      expect(tx.captured.setValues).not.toHaveProperty('description');
+      expect(tx.captured.setValues).not.toHaveProperty('icon');
+      expect(tx.captured.setValues).not.toHaveProperty('gradient');
     });
 
     it('patch CLEARS description when explicit null is provided via ValidationPipe', async () => {
       const dto = plainToInstance(PatchTemplateDTO, { description: null });
-
-      const existing = makeTemplate({ description: 'old' });
-      templateWrite.findOne.mockResolvedValue(existing);
-      templateRead.findOne.mockResolvedValue(existing);
-
-      let savedArg: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation((entity) => {
-        savedArg = entity as Template;
-        return Promise.resolve(entity as Template);
-      });
-
-      await service.patch(existing.templateId, dto, makePlatformAdminCaller());
-
-      expect(savedArg?.description).toBeNull();
+      await service.patch(TPL_ID, dto, makePlatformAdminCaller());
+      expect(tx.captured.setValues?.description).toBeNull();
     });
 
     // F1: PATCH must persist aiSummary/aiUsageNotes with the same
     // null-clears / absent-leaves-alone semantics as description.
     it('patch updates aiSummary and aiUsageNotes to new values', async () => {
-      const existing = makeTemplate({ aiSummary: 'old summary', aiUsageNotes: 'old notes' });
-      templateWrite.findOne.mockResolvedValue(existing);
-
-      let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation((entity) => {
-        saved = entity as Template;
-        return Promise.resolve(entity as Template);
-      });
-
       await service.patch(TPL_ID, { aiSummary: 'new summary', aiUsageNotes: 'new notes' }, makePlatformAdminCaller());
-
-      expect(saved?.aiSummary).toBe('new summary');
-      expect(saved?.aiUsageNotes).toBe('new notes');
+      expect(tx.captured.setValues?.aiSummary).toBe('new summary');
+      expect(tx.captured.setValues?.aiUsageNotes).toBe('new notes');
     });
 
     it('patch explicit null clears aiSummary and aiUsageNotes', async () => {
       const dto = plainToInstance(PatchTemplateDTO, { aiSummary: null, aiUsageNotes: null });
-      const existing = makeTemplate({ aiSummary: 'has value', aiUsageNotes: 'also has value' });
-      templateWrite.findOne.mockResolvedValue(existing);
-      templateRead.findOne.mockResolvedValue(existing);
-
-      let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation((entity) => {
-        saved = entity as Template;
-        return Promise.resolve(entity as Template);
-      });
-
-      await service.patch(existing.templateId, dto, makePlatformAdminCaller());
-
-      expect(saved?.aiSummary).toBeNull();
-      expect(saved?.aiUsageNotes).toBeNull();
+      await service.patch(TPL_ID, dto, makePlatformAdminCaller());
+      expect(tx.captured.setValues?.aiSummary).toBeNull();
+      expect(tx.captured.setValues?.aiUsageNotes).toBeNull();
     });
 
     it('patch leaves aiSummary/aiUsageNotes untouched when absent (via ValidationPipe plainToInstance)', async () => {
       const dto = plainToInstance(PatchTemplateDTO, { name: 'Renamed' });
-      const existing = makeTemplate({ aiSummary: 'keep summary', aiUsageNotes: 'keep notes' });
-      templateWrite.findOne.mockResolvedValue(existing);
-      templateRead.findOne.mockResolvedValue(existing);
-
-      let saved: Partial<Template> | undefined;
-      templateWrite.save.mockImplementation((entity) => {
-        saved = entity as Template;
-        return Promise.resolve(entity as Template);
-      });
-
-      await service.patch(existing.templateId, dto, makePlatformAdminCaller());
-
-      expect(saved?.aiSummary).toBe('keep summary');
-      expect(saved?.aiUsageNotes).toBe('keep notes');
+      await service.patch(TPL_ID, dto, makePlatformAdminCaller());
+      expect(tx.captured.setValues).not.toHaveProperty('aiSummary');
+      expect(tx.captured.setValues).not.toHaveProperty('aiUsageNotes');
     });
   });
 
   // ─── archive / unarchive ──────────────────────────────────────────────────
 
   describe('archive()', () => {
-    it('sets status to ARCHIVED and emits template.archived', async () => {
+    it('issues a column-scoped UPDATE of only status=ARCHIVED (never a full-entity save) and emits template.archived', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ACTIVE }));
-      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
+      const upd = makeRepoUpdateQb();
+      templateWrite.createQueryBuilder.mockReturnValue(upd.qb);
       templateRead.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED }));
 
       await service.archive(TPL_ID, makePlatformAdminCaller());
 
-      expect(templateWrite.save).toHaveBeenCalledWith(expect.objectContaining({ status: TemplateStatusENUM.ARCHIVED }));
+      // Only `status` is written — nodes/edges are NOT in the SET, so a concurrent
+      // graph edit cannot be clobbered (templateserv-1-1).
+      expect(upd.captured.setValues).toEqual({ status: TemplateStatusENUM.ARCHIVED });
+      expect(upd.captured.setValues).not.toHaveProperty('nodes');
+      expect(upd.captured.whereParams).toEqual({ templateId: TPL_ID });
+      expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_ARCHIVED, expect.objectContaining({ actorUserId: USER_ID }));
+    });
+
+    it('404 when the row was concurrently hard-deleted (UPDATE affects 0 rows)', async () => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ACTIVE }));
+      templateWrite.createQueryBuilder.mockReturnValue(makeRepoUpdateQb({ affected: 0 }).qb);
+
+      await expect(service.archive(TPL_ID, makePlatformAdminCaller())).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('always emits even if already archived (idempotent)', async () => {
       const alreadyArchived = makeTemplate({ status: TemplateStatusENUM.ARCHIVED });
       templateWrite.findOne.mockResolvedValue(alreadyArchived);
-      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(alreadyArchived);
 
       await service.archive(TPL_ID, makePlatformAdminCaller());
@@ -1003,20 +995,30 @@ describe('TemplateService', () => {
   });
 
   describe('unarchive()', () => {
-    it('sets status to ACTIVE and emits template.unarchived', async () => {
+    it('issues a column-scoped UPDATE of only status=ACTIVE (never a full-entity save) and emits template.unarchived', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED }));
-      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
+      const upd = makeRepoUpdateQb();
+      templateWrite.createQueryBuilder.mockReturnValue(upd.qb);
       templateRead.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ACTIVE }));
 
       await service.unarchive(TPL_ID, makePlatformAdminCaller());
 
-      expect(templateWrite.save).toHaveBeenCalledWith(expect.objectContaining({ status: TemplateStatusENUM.ACTIVE }));
+      expect(upd.captured.setValues).toEqual({ status: TemplateStatusENUM.ACTIVE });
+      expect(upd.captured.setValues).not.toHaveProperty('nodes');
+      expect(upd.captured.whereParams).toEqual({ templateId: TPL_ID });
+      expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UNARCHIVED, expect.objectContaining({ actorUserId: USER_ID }));
+    });
+
+    it('404 when the row was concurrently hard-deleted (UPDATE affects 0 rows)', async () => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED }));
+      templateWrite.createQueryBuilder.mockReturnValue(makeRepoUpdateQb({ affected: 0 }).qb);
+
+      await expect(service.unarchive(TPL_ID, makePlatformAdminCaller())).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('always emits even if not archived', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ACTIVE }));
-      templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(makeTemplate());
 
       await service.unarchive(TPL_ID, makePlatformAdminCaller());
@@ -1072,6 +1074,23 @@ describe('TemplateService', () => {
         const fakeEm = {
           find: jest.fn().mockResolvedValue([makeFlow()]),
           delete: jest.fn(),
+        };
+        return cb(fakeEm);
+      });
+
+      await expect(service.delete(TPL_ID, makePlatformAdminCaller())).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('translates a RESTRICT foreign-key violation (flow inserted in the check→delete window) to a 409 (templateserv-1-2)', async () => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ scope: TemplateScopeENUM.PLATFORM }));
+      // Pre-check finds NO referencing flows (they raced in AFTER the read), but the
+      // DELETE fails because flows.basedOnTemplateId is ON DELETE RESTRICT — Postgres
+      // raises restrict_violation, SQLSTATE 23001 (NOT 23503).
+      const fkErr = Object.assign(new QueryFailedError('', [], new Error()), { code: '23001' });
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          find: jest.fn().mockResolvedValue([]),
+          delete: jest.fn().mockRejectedValue(fkErr),
         };
         return cb(fakeEm);
       });

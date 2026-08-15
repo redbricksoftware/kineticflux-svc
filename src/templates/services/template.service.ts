@@ -11,7 +11,7 @@ import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFOR
 import { applyBlanking } from './templateBlanking.js';
 import { canEditTemplate } from './templatePermissions.js';
 import { loadOrgFlowGraph } from './templateGraphSource.js';
-import { rethrowIfNameCollision } from './templateNameCollision.js';
+import { isForeignKeyViolation, rethrowIfNameCollision } from './templateNameCollision.js';
 
 // ─── Caller interface ──────────────────────────────────────────────────────────
 
@@ -23,6 +23,18 @@ export interface TemplateCaller {
 }
 
 // ─── List args ─────────────────────────────────────────────────────────────────
+
+/**
+ * Defensive server-side ceiling on `list()` (roulette templateserv-1-3). The
+ * endpoint returns a bare `TemplateRowDTO[]` (no envelope) — web's
+ * `useListTemplates` consumes that array shape directly — so we deliberately do
+ * NOT switch to a `{ items, nextCursor }` cursor response here, which would break
+ * the browser client. Instead we cap the row count so an unfiltered `scope=ALL`
+ * request cannot materialize an unbounded result set into memory. Full cursor
+ * pagination (svc envelope + web + UI-lib consumers) is tracked as a cross-repo
+ * follow-up; this cap is the safe, non-breaking stopgap.
+ */
+export const TEMPLATE_LIST_MAX = 1000;
 
 export interface ListTemplatesArgs {
   scope?: TemplateScopeENUM | 'ALL';
@@ -120,6 +132,9 @@ export class TemplateService {
     }
 
     qb.orderBy('t.name', 'ASC');
+    // Defensive ceiling — see TEMPLATE_LIST_MAX. Bounds the result set without
+    // changing the bare-array response shape web depends on.
+    qb.take(TEMPLATE_LIST_MAX);
     return qb.getMany();
   }
 
@@ -539,44 +554,55 @@ export class TemplateService {
   async patch(templateId: string, dto: PatchTemplateDTO, caller: TemplateCaller): Promise<Template> {
     const template = await this._loadAndCheckEditable(templateId, caller);
 
-    if (dto.name !== undefined) {
-      template.name = dto.name;
-    }
-    // explicit null clears; absent (undefined, materialized by plainToInstance) leaves untouched
-    if (dto.description !== undefined) {
-      template.description = dto.description; // null clears, string assigns
-    }
-    if (dto.icon !== undefined) {
-      template.icon = dto.icon;
-    }
-    if (dto.gradient !== undefined) {
-      template.gradient = dto.gradient;
-    }
-    if (dto.aiSummary !== undefined) {
-      template.aiSummary = dto.aiSummary; // null clears, string assigns
-    }
-    if (dto.aiUsageNotes !== undefined) {
-      template.aiUsageNotes = dto.aiUsageNotes;
-    }
+    // Column-scoped delta: ONLY the fields this PATCH actually sets. Absent keys
+    // (undefined, materialized by plainToInstance) are left untouched; explicit
+    // null clears. Crucially this set NEVER contains nodes/edges — so unlike the
+    // previous full-entity `save()` it cannot re-write the jsonb graph columns,
+    // and a concurrent `update()` that committed a new graph between our load and
+    // our write is not silently clobbered back (roulette templateserv-1-1). PATCH
+    // has no lockVersion, so this structural narrowing — not an optimistic-lock
+    // predicate — is what makes it safe against the lost-update race.
+    const set: QueryDeepPartialEntity<Template> = { updatedBy: caller.userId };
+    if (dto.name !== undefined) set.name = dto.name;
+    if (dto.description !== undefined) set.description = dto.description; // null clears
+    if (dto.icon !== undefined) set.icon = dto.icon;
+    if (dto.gradient !== undefined) set.gradient = dto.gradient;
+    if (dto.aiSummary !== undefined) set.aiSummary = dto.aiSummary; // null clears
+    if (dto.aiUsageNotes !== undefined) set.aiUsageNotes = dto.aiUsageNotes;
 
-    if (dto.categoryIds !== undefined) {
-      template.categories = await this._validateAndLoadCategories(dto.categoryIds);
-    }
+    const nextCategories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : undefined;
 
-    template.updatedBy = caller.userId;
+    await this.dataSource.transaction(async (em) => {
+      try {
+        const result = await em.createQueryBuilder().update(Template).set(set).where('"templateId" = :templateId', { templateId }).execute();
+        if (result.affected === 0) {
+          // Row concurrently hard-deleted between our load and this write.
+          throw new NotFoundException(`Template ${templateId} not found`);
+        }
+      } catch (err) {
+        rethrowIfNameCollision(err); // 409 on uq_template_name_per_scope; rethrows everything else (incl. the 404 above)
+        throw err; // unreachable (rethrowIfNameCollision returns never); kept for control-flow
+      }
 
-    try {
-      await this.templateWrite.save(template);
-    } catch (err) {
-      rethrowIfNameCollision(err);
-      throw err;
-    }
+      // A column-scoped UPDATE does not maintain the ManyToMany join table, so
+      // sync `template_categories` explicitly (delta only) inside the same
+      // transaction when the caller supplied a new set. Mirrors _commitVersionedUpdate.
+      if (nextCategories !== undefined) {
+        const prevIds = new Set(template.categories.map((c) => c.categoryId));
+        const nextIds = new Set(nextCategories.map((c) => c.categoryId));
+        const toAdd = nextCategories.filter((c) => !prevIds.has(c.categoryId));
+        const toRemove = template.categories.filter((c) => !nextIds.has(c.categoryId));
+        if (toAdd.length > 0 || toRemove.length > 0) {
+          await em.createQueryBuilder().relation(Template, 'categories').of(templateId).addAndRemove(toAdd, toRemove);
+        }
+      }
+    });
 
     await this.events.sendMessage(TEMPLATE_UPDATED, {
       templateId: template.templateId,
       scope: template.scope,
       organizationId: template.organizationId,
-      name: template.name,
+      name: dto.name ?? template.name,
       actorUserId: caller.userId,
     });
 
@@ -587,8 +613,13 @@ export class TemplateService {
 
   async archive(templateId: string, caller: TemplateCaller): Promise<Template> {
     const template = await this._loadAndCheckEditable(templateId, caller);
-    template.status = TemplateStatusENUM.ARCHIVED;
-    await this.templateWrite.save(template);
+    // Column-scoped UPDATE of only `status` — never a full-entity save() that
+    // would re-write the jsonb nodes/edges and clobber a concurrent graph edit
+    // (roulette templateserv-1-1).
+    const result = await this.templateWrite.createQueryBuilder().update(Template).set({ status: TemplateStatusENUM.ARCHIVED }).where('"templateId" = :templateId', { templateId }).execute();
+    if (result.affected === 0) {
+      throw new NotFoundException(`Template ${templateId} not found`);
+    }
 
     await this.events.sendMessage(TEMPLATE_ARCHIVED, {
       templateId: template.templateId,
@@ -605,8 +636,11 @@ export class TemplateService {
 
   async unarchive(templateId: string, caller: TemplateCaller): Promise<Template> {
     const template = await this._loadAndCheckEditable(templateId, caller);
-    template.status = TemplateStatusENUM.ACTIVE;
-    await this.templateWrite.save(template);
+    // Column-scoped UPDATE of only `status` — see archive() (roulette templateserv-1-1).
+    const result = await this.templateWrite.createQueryBuilder().update(Template).set({ status: TemplateStatusENUM.ACTIVE }).where('"templateId" = :templateId', { templateId }).execute();
+    if (result.affected === 0) {
+      throw new NotFoundException(`Template ${templateId} not found`);
+    }
 
     await this.events.sendMessage(TEMPLATE_UNARCHIVED, {
       templateId: template.templateId,
@@ -625,11 +659,19 @@ export class TemplateService {
     const template = await this._loadAndCheckEditable(templateId, caller);
 
     await this.dataSource.transaction(async (em) => {
-      // Lock referencing flow rows to close the TOCTOU window between check and delete.
+      // Friendly-path pre-check: when flows already reference this template, refuse
+      // with the exact referencing flow ids so the caller sees what blocks the
+      // delete. This SELECT is NOT what closes the check→delete race — a plain read
+      // (even the old `FOR SHARE`) takes no gap/predicate lock in Postgres, so a
+      // flow INSERTed after this read would slip through and, under the previous
+      // ON DELETE SET NULL, have its lineage silently nulled instead of blocking
+      // the delete (roulette templateserv-1-2). The atomic guarantee now lives in
+      // the schema: flows.basedOnTemplateId is ON DELETE RESTRICT (migration
+      // 1780600000000), so a racing insert makes the DELETE below fail with a
+      // restrict_violation (SQLSTATE 23001), which we translate to the same 409.
       const referencingFlows = await em.find(Flow, {
         where: { basedOnTemplateId: templateId },
         select: { flowId: true },
-        lock: { mode: 'pessimistic_read' },
       });
 
       if (referencingFlows.length > 0) {
@@ -639,7 +681,20 @@ export class TemplateService {
         });
       }
 
-      await em.delete(Template, { templateId });
+      try {
+        await em.delete(Template, { templateId });
+      } catch (err) {
+        if (isForeignKeyViolation(err)) {
+          // A flow referencing this template was inserted in the check→delete
+          // window; ON DELETE RESTRICT blocked the delete. Surface the same 409
+          // the pre-check would have (the specific flow ids are no longer in hand,
+          // but the contract — "referenced templates cannot be deleted" — holds).
+          throw new ConflictException({
+            message: 'Template is referenced by one or more flows and cannot be deleted',
+          });
+        }
+        throw err;
+      }
     });
 
     await this.events.sendMessage(TEMPLATE_DELETED, {
