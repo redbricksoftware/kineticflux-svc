@@ -106,6 +106,27 @@ export class SecretRefService {
   }
 
   /**
+   * Org-scoped metadata lookup of a single ACTIVE SecretRef. Returns the row
+   * (name, kind, migration state — never the secret value) or null.
+   *
+   * Purpose is validation, not consumption: callers use it to check that a
+   * caller-supplied secretRefId actually names a live secret in the request's
+   * org before binding something to it, without paying for (or auditing) the
+   * decrypting `resolve` path. Because the predicate is org-scoped, a ref owned
+   * by another tenant is indistinguishable from one that does not exist.
+   *
+   * Replica first, writer on a miss — same rationale as `resolve`: a ref
+   * created moments earlier (Assist creating a secret then immediately binding
+   * a connector instance to it) must not read as missing because of lag. The
+   * fallback carries the identical (secretRefId, organizationId, isActive)
+   * predicate, so it is never a scoping bypass.
+   */
+  async findActiveInOrg(organizationId: string, secretRefId: string): Promise<SecretRef | null> {
+    const where = { secretRefId, organizationId, isActive: true };
+    return (await this.readRepo.findOne({ where })) ?? (await this.repo.findOne({ where }));
+  }
+
+  /**
    * List the user-facing names of secrets bound to a specific flow within a
    * specific organization. Returns names only — never values.
    *
