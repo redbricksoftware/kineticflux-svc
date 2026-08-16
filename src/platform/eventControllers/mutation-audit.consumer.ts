@@ -61,10 +61,6 @@ const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
  *    Fully automated events use the SYSTEM_ACTOR_USER_ID sentinel.
  *
  * GAP REPORT (events in scope that have no actorUserId in payload):
- *  - token_svc.llm.created / token_svc.model.created / token_svc.model_price.set:
- *    payload has no actorUserId (platform admin actions via admin-token-svc
- *    controller that doesn't thread user context). Written with SYSTEM actor.
- *  - token_svc.org.created / token_svc.org.updated: same — no actor threaded.
  *  - token_webhook.alert.received / token_webhook.billing.received:
  *    inbound webhook from token-svc; no human actor. Written with SYSTEM actor.
  *  - componentaimetadata.upserted / componentaimetadata.removed:
@@ -93,9 +89,15 @@ const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
  *    revoked/sessionrotated (actor nested under `actor.userId`).
  *  - template.approved/rejected/suspended/reinstated (cross-org moderation) +
  *    community_published/created/updated/archived/unarchived/deleted (SVC-SEC-168).
- *  - token_svc.billing_plan/credit_policy/enterprise_terms.updated +
- *    promo_code.minted (SYSTEM actor — actor threading for the whole token-svc
- *    admin-proxy family is SVC-SEC-141's broader scope).
+ *  - SVC-SEC-141 (2026-08-16, roulette 2026-08-16-admintokensv-1-1) CLOSED the
+ *    admin-token-svc-proxy actor gap: org.created/updated, api_key.issued/
+ *    revoked, credit_policy.updated, webhooks.updated, llm.created,
+ *    model.created, model_price.set, billing_export.triggered,
+ *    billing_plan/enterprise_terms.updated, promo_code.minted now all resolve
+ *    the real acting PLATFORM_ADMIN via this.actor(p) — the controller threads
+ *    auditActorFields(auditActorOf(user)). SYSTEM remains the fallback for any
+ *    payload that omits actorUserId (e.g. org-token-svc's sibling
+ *    credit_policy.updated emitter, which is out of this fix's scope).
  *  - token_svc.credit_peg.set + tier_rate.created/published (the pricing writes
  *    that set what every tenant is charged) — actor threaded, role left to
  *    actor()'s 'UNKNOWN' because these routes gate on FLUX_PRICING_CONFIGURE.
@@ -743,16 +745,20 @@ export class MutationAuditConsumer {
   // ─── token_svc.* ────────────────────────────────────────────────────────────
 
   /**
-   * GAP: token_svc events carry no actorUserId and some carry no orgId —
-   * they are platform-admin actions via the admin-token-svc proxy controller
-   * that does not thread user context into the emit payload.
-   * Written with SYSTEM_ACTOR_USER_ID; targetOrgId from orgId field when present.
+   * SVC-SEC-141: the admin-token-svc proxy controller now threads the acting
+   * admin's identity (auditActorFields(auditActorOf(user))) into every mutation
+   * it emits, so these read the real actor via the shared actor() helper —
+   * SYSTEM_ACTOR_USER_ID/SYSTEM_ACTOR_ROLE remains the fallback for any payload
+   * that omits it (there is currently no such emitter, but the fallback is
+   * cheap and keeps this handler from throwing on an unexpected shape).
+   * Some events still carry no orgId — targetOrgId from orgId field when present.
    */
   @OnEvent('token_svc.org.created')
   async onTokenSvcOrgCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.org.created',
       targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
@@ -763,9 +769,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.org.updated')
   async onTokenSvcOrgUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.org.updated',
       targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
@@ -776,9 +783,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.api_key.issued')
   async onTokenSvcApiKeyIssued(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.api_key.issued',
       targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'token_api_key',
@@ -789,9 +797,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.api_key.revoked')
   async onTokenSvcApiKeyRevoked(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.api_key.revoked',
       targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'token_api_key',
@@ -815,9 +824,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.webhooks.updated')
   async onTokenSvcWebhooksUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.webhooks.updated',
       targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
@@ -829,9 +839,10 @@ export class MutationAuditConsumer {
   /** GAP: no orgId in payload — token_svc LLM/model entries are global. */
   @OnEvent('token_svc.llm.created')
   async onTokenSvcLlmCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.llm.created',
       targetOrgId: null,
       targetResourceType: 'token_llm',
@@ -842,9 +853,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.model.created')
   async onTokenSvcModelCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.model.created',
       targetOrgId: null,
       targetResourceType: 'token_model',
@@ -855,9 +867,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.model_price.set')
   async onTokenSvcModelPriceSet(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.model_price.set',
       targetOrgId: null,
       targetResourceType: 'token_model',
@@ -868,9 +881,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.billing_export.triggered')
   async onTokenSvcBillingExportTriggered(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.billing_export.triggered',
       targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
@@ -880,13 +894,12 @@ export class MutationAuditConsumer {
   }
 
   /**
-   * FLUX-UX-3 C2 (T5) — ops manual credit-grant capability. Unlike its
-   * token_svc.* siblings above (documented GAP: the admin-token-svc proxy
-   * family doesn't thread user context), this event DOES carry a real actor —
+   * FLUX-UX-3 C2 (T5) — ops manual credit-grant capability.
    * AdminTokenSvcController.issueCreditGrant threads `actorUserId`/`actorRole`
    * from the verified JWT, so the shared actor() helper (not the SYSTEM
-   * sentinel) resolves it correctly. A financial mutation is exactly the case
-   * the platform audit trail exists for.
+   * sentinel) resolves it correctly — as do its token_svc.* siblings above
+   * (SVC-SEC-141). A financial mutation is exactly the case the platform audit
+   * trail exists for.
    */
   @OnEvent('token_svc.credit_grant.created')
   async onTokenSvcCreditGrantCreated(p: Record<string, unknown>): Promise<void> {
@@ -1710,14 +1723,19 @@ export class MutationAuditConsumer {
     });
   }
 
-  // ─── token_svc.* billing policy (SYSTEM actor — SVC-SEC-141 broader scope) ────
-
-  /** GAP: admin-token-svc proxy emits carry no actor (see SVC-SEC-141). */
+  // ─── token_svc.* billing policy (real actor — SVC-SEC-141 CLOSED) ──────────
+  // The admin-token-svc proxy now threads auditActorFields(auditActorOf(user))
+  // into these emits, so this.actor(p) resolves the real acting admin instead
+  // of the SYSTEM sentinel. `token_svc.credit_policy.updated` has a second,
+  // org-scoped emitter (OrgTokenSvcController.updateCreditPolicy) that does NOT
+  // yet thread an actor — out of scope here (admin-token-svc.controller only);
+  // this.actor(p)'s SYSTEM fallback keeps that path's behaviour unchanged.
   @OnEvent('token_svc.billing_plan.updated')
   async onTokenSvcBillingPlanUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.billing_plan.updated',
       targetOrgId: null,
       targetResourceType: 'token_billing_plan',
@@ -1728,9 +1746,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.credit_policy.updated')
   async onTokenSvcCreditPolicyUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.credit_policy.updated',
       targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
@@ -1741,9 +1760,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.enterprise_terms.updated')
   async onTokenSvcEnterpriseTermsUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.enterprise_terms.updated',
       targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
@@ -1754,9 +1774,10 @@ export class MutationAuditConsumer {
 
   @OnEvent('token_svc.promo_code.minted')
   async onTokenSvcPromoCodeMinted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'token_svc.promo_code.minted',
       targetOrgId: null,
       targetResourceType: 'token_promo_code',

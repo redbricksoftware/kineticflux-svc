@@ -8,13 +8,12 @@ import { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.d
 import { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';
 import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '@kineticflux/shared-dto/token-svc/creditPolicy.dto';
 import { PlanKeyENUM } from '@kineticflux/shared-dto/enums/planKey.enum';
-import type { SetEnterpriseTermsDTO } from '@kineticflux/shared-dto/billing/enterpriseTerms.dto';
-import type { MintPromoCodeDTO } from '@kineticflux/shared-dto/billing/promoCode.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { auditActorFields, auditActorOf } from '../../auth/helpers/auditActor.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import {
@@ -84,9 +83,9 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Create a token-svc org' })
   @ApiCreatedResponse({ type: OrgRowDTO })
-  async createOrg(@Body() body: CreateOrgDTO): Promise<OrgRowDTO> {
+  async createOrg(@Body() body: CreateOrgDTO, @CurrentUser() user: RequestUser): Promise<OrgRowDTO> {
     const row = await this.client.adminPost<OrgRowDTO>('/v1/admin/organizations', body);
-    this.events.emit('token_svc.org.created', { orgId: row.id, name: row.name });
+    this.events.emit('token_svc.org.created', { orgId: row.id, name: row.name, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -115,9 +114,9 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Update a token-svc org' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiOkResponse({ type: OrgRowDTO })
-  async updateOrg(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgDTO): Promise<OrgRowDTO> {
+  async updateOrg(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgDTO, @CurrentUser() user: RequestUser): Promise<OrgRowDTO> {
     const row = await this.client.adminPatch<OrgRowDTO>(`/v1/admin/organizations/${id}`, body);
-    this.events.emit('token_svc.org.updated', { orgId: id });
+    this.events.emit('token_svc.org.updated', { orgId: id, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -138,10 +137,10 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Issue an org API key (plaintext returned exactly once)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiCreatedResponse({ type: OrgApiKeyIssuedDTO })
-  async issueOrgApiKey(@Param('id', ParseUUIDPipe) id: string, @Body() body: CreateOrgApiKeyDTO): Promise<OrgApiKeyIssuedDTO> {
+  async issueOrgApiKey(@Param('id', ParseUUIDPipe) id: string, @Body() body: CreateOrgApiKeyDTO, @CurrentUser() user: RequestUser): Promise<OrgApiKeyIssuedDTO> {
     const row = await this.client.adminPost<OrgApiKeyIssuedDTO>(`/v1/admin/organizations/${id}/api-keys`, body);
-    // Plaintext is in the response — never log it. Emit only the metadata.
-    this.events.emit('token_svc.api_key.issued', { orgId: id, keyId: row.id, keyPrefix: row.keyPrefix });
+    // Plaintext is in the response — never log it. Emit only the metadata (+ actor).
+    this.events.emit('token_svc.api_key.issued', { orgId: id, keyId: row.id, keyPrefix: row.keyPrefix, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -152,9 +151,9 @@ export class AdminTokenSvcController {
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiParam({ name: 'keyId', type: String, format: 'uuid' })
   @ApiNoContentResponse({ description: 'Key revoked.' })
-  async revokeOrgApiKey(@Param('id', ParseUUIDPipe) id: string, @Param('keyId', ParseUUIDPipe) keyId: string): Promise<void> {
+  async revokeOrgApiKey(@Param('id', ParseUUIDPipe) id: string, @Param('keyId', ParseUUIDPipe) keyId: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.client.adminDelete(`/v1/admin/organizations/${id}/api-keys/${keyId}`);
-    this.events.emit('token_svc.api_key.revoked', { orgId: id, keyId });
+    this.events.emit('token_svc.api_key.revoked', { orgId: id, keyId, ...auditActorFields(auditActorOf(user)) });
   }
 
   /**
@@ -170,9 +169,9 @@ export class AdminTokenSvcController {
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiBody({ type: UpdateCreditPolicyDTO })
   @ApiOkResponse({ type: CreditPolicyDTO })
-  async updateCreditPolicy(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateCreditPolicyDTO): Promise<CreditPolicyDTO> {
+  async updateCreditPolicy(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateCreditPolicyDTO, @CurrentUser() user: RequestUser): Promise<CreditPolicyDTO> {
     const row = await this.client.adminPatch<CreditPolicyDTO>(`/v1/admin/organizations/${id}/credit/policy`, body);
-    this.events.emit('token_svc.credit_policy.updated', { orgId: id });
+    this.events.emit('token_svc.credit_policy.updated', { orgId: id, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -197,10 +196,9 @@ export class AdminTokenSvcController {
   @ApiCreatedResponse({ type: CreditGrantRowDTO })
   async issueCreditGrant(@Param('id', ParseUUIDPipe) id: string, @Body() body: CreateCreditGrantDTO, @CurrentUser() user: RequestUser): Promise<CreditGrantRowDTO> {
     const row = await this.client.adminPost<CreditGrantRowDTO>(`/v1/admin/organizations/${id}/credit/grants`, { ...body, actorUserId: user.sub });
-    // Unlike its token_svc.* siblings (documented GAP in mutation-audit.consumer.ts —
-    // this proxy family doesn't thread user context), this event DOES carry a real
-    // actor: user.sub is available here for free, and a financial mutation is exactly
-    // the case the platform audit trail exists for.
+    // A financial mutation is exactly the case the platform audit trail exists
+    // for, so this event carries a real actor (as do all the mutation routes in
+    // this controller — see auditActorFields/auditActorOf, SVC-SEC-141).
     this.events.emit('token_svc.credit_grant.created', { orgId: id, grantId: row.id, amountCredits: row.amountCredits, actorUserId: user.sub, actorRole: 'PLATFORM_ADMIN' });
     return row;
   }
@@ -210,9 +208,9 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Set alert + billing webhook URLs/secrets and email recipients' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiOkResponse({ type: OrgWebhooksDTO })
-  async putWebhooks(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgWebhooksDTO): Promise<OrgWebhooksDTO> {
+  async putWebhooks(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgWebhooksDTO, @CurrentUser() user: RequestUser): Promise<OrgWebhooksDTO> {
     const row = await this.client.adminPut<OrgWebhooksDTO>(`/v1/admin/organizations/${id}/webhooks`, body);
-    this.events.emit('token_svc.webhooks.updated', { orgId: id });
+    this.events.emit('token_svc.webhooks.updated', { orgId: id, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -223,9 +221,9 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Create a new LLM in the catalog' })
   @ApiCreatedResponse({ type: LlmRowDTO })
-  async createLlm(@Body() body: CreateLlmDTO): Promise<LlmRowDTO> {
+  async createLlm(@Body() body: CreateLlmDTO, @CurrentUser() user: RequestUser): Promise<LlmRowDTO> {
     const row = await this.client.adminPost<LlmRowDTO>('/v1/admin/catalog/llms', body);
-    this.events.emit('token_svc.llm.created', { llmId: row.id, slug: row.slug });
+    this.events.emit('token_svc.llm.created', { llmId: row.id, slug: row.slug, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -234,9 +232,9 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Create a new model under an LLM' })
   @ApiCreatedResponse({ type: ModelRowDTO })
-  async createModel(@Body() body: CreateModelDTO): Promise<ModelRowDTO> {
+  async createModel(@Body() body: CreateModelDTO, @CurrentUser() user: RequestUser): Promise<ModelRowDTO> {
     const row = await this.client.adminPost<ModelRowDTO>('/v1/admin/catalog/models', body);
-    this.events.emit('token_svc.model.created', { modelId: row.id, llmId: row.llmId, slug: row.slug });
+    this.events.emit('token_svc.model.created', { modelId: row.id, llmId: row.llmId, slug: row.slug, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -246,9 +244,9 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Insert a new effective-dated price (closes the prior price)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiCreatedResponse({ type: ModelPriceRowDTO })
-  async setModelPrice(@Param('id', ParseUUIDPipe) id: string, @Body() body: SetModelPriceDTO): Promise<ModelPriceRowDTO> {
+  async setModelPrice(@Param('id', ParseUUIDPipe) id: string, @Body() body: SetModelPriceDTO, @CurrentUser() user: RequestUser): Promise<ModelPriceRowDTO> {
     const row = await this.client.adminPost<ModelPriceRowDTO>(`/v1/admin/catalog/models/${id}/prices`, body);
-    this.events.emit('token_svc.model_price.set', { modelId: id, priceId: row.id });
+    this.events.emit('token_svc.model_price.set', { modelId: id, priceId: row.id, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -261,13 +259,13 @@ export class AdminTokenSvcController {
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiQuery({ name: 'period', required: true, type: String, example: '2026-04' })
   @ApiCreatedResponse({ type: BillingExportRunRowDTO })
-  async triggerBillingExport(@Param('id', ParseUUIDPipe) id: string, @Query('period') period: string): Promise<BillingExportRunRowDTO> {
+  async triggerBillingExport(@Param('id', ParseUUIDPipe) id: string, @Query('period') period: string, @CurrentUser() user: RequestUser): Promise<BillingExportRunRowDTO> {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period ?? '')) {
       throw new BadRequestException('period must be YYYY-MM');
     }
     // Pass period via query params so axios handles encoding rather than via URL-string interpolation.
     const row = await this.client.adminPost<BillingExportRunRowDTO>(`/v1/admin/organizations/${id}/billing-export/run`, undefined, { period });
-    this.events.emit('token_svc.billing_export.triggered', { orgId: id, period, runId: row.id });
+    this.events.emit('token_svc.billing_export.triggered', { orgId: id, period, runId: row.id, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -504,9 +502,9 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Edit a billing plan catalog entry' })
   @ApiParam({ name: 'key', enum: PlanKeyENUM })
-  async updateBillingPlan(@Param('key', new ParseEnumPipe(PlanKeyENUM)) key: PlanKeyENUM, @Body() body: Record<string, unknown>): Promise<unknown> {
+  async updateBillingPlan(@Param('key', new ParseEnumPipe(PlanKeyENUM)) key: PlanKeyENUM, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     const row = await this.client.adminPatch(`/v1/admin/billing/plans/${key}`, body);
-    this.events.emit('token_svc.billing_plan.updated', { key });
+    this.events.emit('token_svc.billing_plan.updated', { key, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -515,9 +513,15 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: "Set an org's Enterprise negotiated billing terms" })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiBody({ description: 'SetEnterpriseTermsDTO' })
-  async setEnterpriseTerms(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: SetEnterpriseTermsDTO): Promise<unknown> {
+  async setEnterpriseTerms(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    // Thin passthrough: token-svc validates the body shape — this proxy does not
+    // duplicate that validation. `body` is deliberately typed Record<string,
+    // unknown> rather than the SetEnterpriseTermsDTO interface: an interface has
+    // no runtime metatype, so a class-validator @Body() annotated with it would
+    // erase to Object and the global forbidNonWhitelisted ValidationPipe would
+    // validate nothing while still reading as validated (roulette 1-3).
     const row = await this.client.adminPut(`/v1/admin/billing/organizations/${orgId}/enterprise-terms`, body);
-    this.events.emit('token_svc.enterprise_terms.updated', { orgId });
+    this.events.emit('token_svc.enterprise_terms.updated', { orgId, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -526,9 +530,16 @@ export class AdminTokenSvcController {
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Mint a Stripe promo code (percent-off or amount-off)' })
   @ApiBody({ description: 'MintPromoCodeDTO' })
-  async mintPromoCode(@Body() body: MintPromoCodeDTO): Promise<unknown> {
+  async mintPromoCode(@Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    // Thin passthrough (see setEnterpriseTerms above for why body is
+    // Record<string, unknown> rather than the MintPromoCodeDTO interface —
+    // roulette 1-3). `code` is narrowed defensively for the emit only; the
+    // forwarded body is untouched. Only string/number/boolean go through
+    // String() — an object would stringify to the useless '[object Object]'.
+    const rawCode = body['code'];
+    const code = typeof rawCode === 'string' ? rawCode : typeof rawCode === 'number' || typeof rawCode === 'boolean' ? String(rawCode) : '';
     const row = await this.client.adminPost('/v1/admin/billing/promo-codes', body);
-    this.events.emit('token_svc.promo_code.minted', { code: body.code });
+    this.events.emit('token_svc.promo_code.minted', { code, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 }

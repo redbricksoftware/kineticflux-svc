@@ -477,57 +477,176 @@ describe('MutationAuditConsumer', () => {
   });
 
   // ─── token_svc.* ────────────────────────────────────────────────────────────
+  // SVC-SEC-141 (roulette 2026-08-16-admintokensv-1-1): the admin-token-svc
+  // proxy now threads the acting admin into every mutation event below, so
+  // these handlers resolve the real actor via the shared actor() helper
+  // (previously hardcoded SYSTEM_ACTOR_USER_ID/SYSTEM_ACTOR_ROLE). Each also
+  // keeps a SYSTEM-fallback case, proving a payload that omits actorUserId
+  // (e.g. a future/alternate emitter) still degrades safely.
 
   describe('token_svc.org.created', () => {
-    it('uses SYSTEM actorUserId, maps orgId as both targetOrgId + targetResourceId', async () => {
+    it('resolves the real actor when the payload carries one, maps orgId as both targetOrgId + targetResourceId', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcOrgCreated({ orgId: ORG_A, name: 'Acme', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.org.created');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
+      expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.metadata).toMatchObject({ name: 'Acme' });
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
       const { consumer, auditWrite } = build();
       await consumer.onTokenSvcOrgCreated({ orgId: ORG_A, name: 'Acme' });
       const row = saved(auditWrite);
-      expect(row.action).toBe('token_svc.org.created');
       expect(row.actorUserId).toBe(SYSTEM_USER);
+    });
+  });
+
+  describe('token_svc.org.updated', () => {
+    it('resolves the real actor when the payload carries one', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcOrgUpdated({ orgId: ORG_A, actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.org.updated');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
       expect(row.targetOrgId).toBe(ORG_A);
-      expect(row.metadata).toMatchObject({ name: 'Acme' });
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcOrgUpdated({ orgId: ORG_A });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
     });
   });
 
   describe('token_svc.api_key.issued', () => {
-    it('captures keyPrefix in metadata', async () => {
+    it('captures keyPrefix in metadata and resolves the real actor', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTokenSvcApiKeyIssued({ orgId: ORG_A, keyId: 'k1', keyPrefix: 'kf_' });
+      await consumer.onTokenSvcApiKeyIssued({ orgId: ORG_A, keyId: 'k1', keyPrefix: 'kf_', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
       const row = saved(auditWrite);
       expect(row.action).toBe('token_svc.api_key.issued');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
       expect(row.metadata).toMatchObject({ keyPrefix: 'kf_' });
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcApiKeyIssued({ orgId: ORG_A, keyId: 'k1', keyPrefix: 'kf_' });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+  });
+
+  describe('token_svc.api_key.revoked', () => {
+    it('resolves the real actor when the payload carries one', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcApiKeyRevoked({ orgId: ORG_A, keyId: 'k1', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.api_key.revoked');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
+      expect(row.targetResourceId).toBe('k1');
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcApiKeyRevoked({ orgId: ORG_A, keyId: 'k1' });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+  });
+
+  describe('token_svc.webhooks.updated', () => {
+    it('resolves the real actor when the payload carries one', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcWebhooksUpdated({ orgId: ORG_A, actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.webhooks.updated');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
+      expect(row.targetOrgId).toBe(ORG_A);
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcWebhooksUpdated({ orgId: ORG_A });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
     });
   });
 
   describe('token_svc.llm.created', () => {
-    it('writes NULL targetOrgId (global entity)', async () => {
+    it('writes NULL targetOrgId (global entity) and resolves the real actor', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTokenSvcLlmCreated({ llmId: 'l1', slug: 'anthropic' });
+      await consumer.onTokenSvcLlmCreated({ llmId: 'l1', slug: 'anthropic', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
       const row = saved(auditWrite);
       expect(row.action).toBe('token_svc.llm.created');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
       expect(row.targetOrgId).toBeNull();
       expect(row.metadata).toMatchObject({ slug: 'anthropic' });
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcLlmCreated({ llmId: 'l1', slug: 'anthropic' });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
     });
   });
 
   describe('token_svc.model.created', () => {
-    it('writes NULL targetOrgId + captures llmId + slug in metadata', async () => {
+    it('writes NULL targetOrgId + captures llmId + slug in metadata, resolves the real actor', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTokenSvcModelCreated({ modelId: 'm1', llmId: 'l1', slug: 'claude-3' });
+      await consumer.onTokenSvcModelCreated({ modelId: 'm1', llmId: 'l1', slug: 'claude-3', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
       const row = saved(auditWrite);
       expect(row.action).toBe('token_svc.model.created');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
       expect(row.targetOrgId).toBeNull();
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcModelCreated({ modelId: 'm1', llmId: 'l1', slug: 'claude-3' });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+  });
+
+  describe('token_svc.model_price.set', () => {
+    it('writes NULL targetOrgId + captures priceId in metadata, resolves the real actor', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcModelPriceSet({ modelId: 'm1', priceId: 'price-1', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.model_price.set');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
+      expect(row.targetOrgId).toBeNull();
+      expect(row.metadata).toMatchObject({ priceId: 'price-1' });
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcModelPriceSet({ modelId: 'm1', priceId: 'price-1' });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
     });
   });
 
   describe('token_svc.billing_export.triggered', () => {
-    it('captures period and runId in metadata', async () => {
+    it('captures period and runId in metadata, resolves the real actor', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTokenSvcBillingExportTriggered({ orgId: ORG_A, period: '2026-04', runId: 'r1' });
+      await consumer.onTokenSvcBillingExportTriggered({ orgId: ORG_A, period: '2026-04', runId: 'r1', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
       const row = saved(auditWrite);
       expect(row.action).toBe('token_svc.billing_export.triggered');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
       expect(row.metadata).toMatchObject({ period: '2026-04', runId: 'r1' });
+    });
+
+    it('falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcBillingExportTriggered({ orgId: ORG_A, period: '2026-04', runId: 'r1' });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
     });
   });
 
@@ -1176,36 +1295,67 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
-  describe('SVC-SEC-134 token_svc billing-policy handlers (SYSTEM actor)', () => {
-    it('token_svc.billing_plan.updated writes a global SYSTEM row keyed by plan key', async () => {
+  describe('SVC-SEC-141 (closed 2026-08-16) token_svc billing-policy handlers — real actor', () => {
+    it('token_svc.billing_plan.updated writes a global row keyed by plan key, with the threaded actor', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTokenSvcBillingPlanUpdated({ key: 'ENTERPRISE' });
+      await consumer.onTokenSvcBillingPlanUpdated({ key: 'ENTERPRISE', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
       const row = saved(auditWrite);
       expect(row.action).toBe('token_svc.billing_plan.updated');
-      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
       expect(row.targetOrgId).toBeNull();
       expect(row.metadata).toMatchObject({ key: 'ENTERPRISE' });
     });
 
-    it('token_svc.credit_policy.updated / enterprise_terms.updated map orgId', async () => {
+    it('token_svc.billing_plan.updated falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcBillingPlanUpdated({ key: 'ENTERPRISE' });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+
+    it('token_svc.credit_policy.updated / enterprise_terms.updated map orgId and resolve the threaded actor', async () => {
       const c = build();
-      await c.consumer.onTokenSvcCreditPolicyUpdated({ orgId: ORG_A, platformFieldsTouched: true });
+      await c.consumer.onTokenSvcCreditPolicyUpdated({ orgId: ORG_A, platformFieldsTouched: true, actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
       const crow = saved(c.auditWrite);
       expect(crow.action).toBe('token_svc.credit_policy.updated');
       expect(crow.targetOrgId).toBe(ORG_A);
+      expect(crow.actorUserId).toBe(ACTOR_ID);
+      expect(crow.actorRole).toBe('PLATFORM_ADMIN');
 
       const e = build();
-      await e.consumer.onTokenSvcEnterpriseTermsUpdated({ orgId: ORG_A });
-      expect(saved(e.auditWrite).targetOrgId).toBe(ORG_A);
+      await e.consumer.onTokenSvcEnterpriseTermsUpdated({ orgId: ORG_A, actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      const erow = saved(e.auditWrite);
+      expect(erow.targetOrgId).toBe(ORG_A);
+      expect(erow.actorUserId).toBe(ACTOR_ID);
+      expect(erow.actorRole).toBe('PLATFORM_ADMIN');
     });
 
-    it('token_svc.promo_code.minted writes a global SYSTEM row', async () => {
+    it("token_svc.credit_policy.updated falls back to SYSTEM when no actorUserId is threaded (e.g. the org-scoped sibling emitter, which does not thread one — out of this fix's scope)", async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onTokenSvcPromoCodeMinted({ code: 'LAUNCH50' });
+      await consumer.onTokenSvcCreditPolicyUpdated({ orgId: ORG_A, platformFieldsTouched: true });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+
+    it('token_svc.enterprise_terms.updated falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcEnterpriseTermsUpdated({ orgId: ORG_A });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+
+    it('token_svc.promo_code.minted writes a global row with the threaded actor', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcPromoCodeMinted({ code: 'LAUNCH50', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
       const row = saved(auditWrite);
       expect(row.action).toBe('token_svc.promo_code.minted');
-      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
       expect(row.metadata).toMatchObject({ code: 'LAUNCH50' });
+    });
+
+    it('token_svc.promo_code.minted falls back to SYSTEM when no actorUserId is threaded', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcPromoCodeMinted({ code: 'LAUNCH50' });
+      expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
     });
   });
 });

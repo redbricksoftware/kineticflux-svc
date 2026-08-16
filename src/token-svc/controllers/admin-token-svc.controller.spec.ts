@@ -24,8 +24,28 @@ import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AdminTokenSvcController } from './admin-token-svc.controller.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { ModelPriceRowDTO, PublicLlmDTO, PublicModelDTO, PublicModelPriceDTO } from '../dto/index.js';
+import type {
+  ModelPriceRowDTO,
+  PublicLlmDTO,
+  PublicModelDTO,
+  PublicModelPriceDTO,
+  CreateOrgDTO,
+  OrgRowDTO,
+  UpdateOrgDTO,
+  CreateOrgApiKeyDTO,
+  OrgApiKeyIssuedDTO,
+  UpdateOrgWebhooksDTO,
+  OrgWebhooksDTO,
+  CreateLlmDTO,
+  LlmRowDTO,
+  CreateModelDTO,
+  ModelRowDTO,
+  SetModelPriceDTO,
+  BillingExportRunRowDTO,
+} from '../dto/index.js';
 import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
+import { TokenApiKeyScopeENUM } from '@kineticflux/shared-dto/enums/tokenApiKeyScope.enum';
+import { TokenBillingExportStatusENUM } from '@kineticflux/shared-dto/enums/tokenBillingExportStatus.enum';
 import type { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
 import type { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
 import type { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';
@@ -40,6 +60,19 @@ describe('AdminTokenSvcController — catalog routes', () => {
   // The pricing routes gate on FLUX_PRICING_CONFIGURE, so their acting user is
   // not necessarily a PLATFORM_ADMIN — see the emit payloads' missing actorRole.
   const PRICING_ADMIN: RequestUser = { sub: 'cccccccc-cccc-cccc-cccc-cccccccccccc', username: 'pricing-ops', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
+  // SVC-SEC-141 (roulette 2026-08-16-admintokensv-1-1): the PLATFORM_ADMIN-gated
+  // mutation routes below now thread auditActorFields(auditActorOf(user)) into
+  // their audit emits — mirrors tierRegistryAdmin.controller.spec.ts's
+  // ADMIN_USER/ACTOR_FIELDS pattern. A platform-scoped RoleMembership entry
+  // (organizationId: null) resolves 'PLATFORM_ADMIN' via derivePlatformActorRole.
+  const PLATFORM_ADMIN_USER: RequestUser = {
+    sub: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+    username: 'platform-admin-2',
+    tokenVersion: 1,
+    mustChangePassword: false,
+    userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+  };
+  const ACTOR_FIELDS = { actorUserId: PLATFORM_ADMIN_USER.sub, actorRole: 'PLATFORM_ADMIN' };
 
   beforeEach(async () => {
     clientMock = {
@@ -194,6 +227,256 @@ describe('AdminTokenSvcController — catalog routes', () => {
     });
   });
 
+  // ─── T10: Org CRUD (roulette 2026-08-16-admintokensv-1-1/1-2) ─────────────
+
+  describe('POST orgs', () => {
+    it('forwards the body and emits token_svc.org.created naming the acting admin', async () => {
+      const body: CreateOrgDTO = { name: 'Acme' };
+      const row: OrgRowDTO = { id: 'org-1', name: 'Acme', emailRecipients: [], currency: 'USD', isActive: true, billingExportDayOfMonth: 1, createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z' };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.createOrg(body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/organizations', body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.org.created', { orgId: 'org-1', name: 'Acme', ...ACTOR_FIELDS });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.createOrg);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  describe('PATCH orgs/:id', () => {
+    const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+    it('forwards the body and emits token_svc.org.updated naming the acting admin', async () => {
+      const body: UpdateOrgDTO = { name: 'Acme Inc.' };
+      const row: OrgRowDTO = { id: ORG, name: 'Acme Inc.', emailRecipients: [], currency: 'USD', isActive: true, billingExportDayOfMonth: 1, createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-02T00:00:00.000Z' };
+      clientMock.adminPatch.mockResolvedValueOnce(row);
+
+      const result = await controller.updateOrg(ORG, body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}`, body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.org.updated', { orgId: ORG, ...ACTOR_FIELDS });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.updateOrg);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  // ─── T11: API keys (roulette 2026-08-16-admintokensv-1-1/1-2) ─────────────
+
+  describe('POST orgs/:id/api-keys', () => {
+    const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const row: OrgApiKeyIssuedDTO = { id: 'key-1', keyPrefix: 'tok_live_AB', plaintext: 'tok_live_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345', name: 'primary', scope: TokenApiKeyScopeENUM.ORG, createdAt: '2026-08-01T00:00:00.000Z' };
+
+    it('forwards the body and emits token_svc.api_key.issued naming the acting admin', async () => {
+      const body: CreateOrgApiKeyDTO = { name: 'primary' };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.issueOrgApiKey(ORG, body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/api-keys`, body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.api_key.issued', { orgId: ORG, keyId: 'key-1', keyPrefix: 'tok_live_AB', ...ACTOR_FIELDS });
+    });
+
+    it('never puts the plaintext key in the emitted event — only orgId/keyId/keyPrefix (+ actor)', async () => {
+      const body: CreateOrgApiKeyDTO = { name: 'primary' };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      await controller.issueOrgApiKey(ORG, body, PLATFORM_ADMIN_USER);
+
+      const [, payload] = eventsMock.emit.mock.calls[eventsMock.emit.mock.calls.length - 1] as [string, Record<string, unknown>];
+      expect(payload).toEqual({ orgId: ORG, keyId: 'key-1', keyPrefix: 'tok_live_AB', ...ACTOR_FIELDS });
+      expect(Object.keys(payload)).not.toContain('plaintext');
+      expect(JSON.stringify(payload)).not.toContain('tok_live_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345');
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.issueOrgApiKey);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  describe('DELETE orgs/:id/api-keys/:keyId', () => {
+    const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const KEY_ID = '55555555-5555-5555-5555-555555555555';
+
+    it('calls the delete and emits token_svc.api_key.revoked naming the acting admin', async () => {
+      clientMock.adminDelete.mockResolvedValueOnce(undefined);
+
+      await controller.revokeOrgApiKey(ORG, KEY_ID, PLATFORM_ADMIN_USER);
+
+      expect(clientMock.adminDelete).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/api-keys/${KEY_ID}`);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.api_key.revoked', { orgId: ORG, keyId: KEY_ID, ...ACTOR_FIELDS });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.revokeOrgApiKey);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  // ─── PUT orgs/:id/webhooks ──────────────────────────────────────────────
+
+  describe('PUT orgs/:id/webhooks', () => {
+    const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+    it('forwards the body and emits token_svc.webhooks.updated naming the acting admin', async () => {
+      const body: UpdateOrgWebhooksDTO = { alertWebhookUrl: 'https://hooks.example.com/alerts' };
+      const row: OrgWebhooksDTO = { orgId: ORG, alertWebhookUrl: 'https://hooks.example.com/alerts', alertWebhookConfigured: true, billingWebhookUrl: null, billingWebhookConfigured: false, emailRecipients: [], billingExportDayOfMonth: 1 };
+      clientMock.adminPut.mockResolvedValueOnce(row);
+
+      const result = await controller.putWebhooks(ORG, body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPut).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/webhooks`, body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.webhooks.updated', { orgId: ORG, ...ACTOR_FIELDS });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.putWebhooks);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  // ─── T13: Catalog mutations (roulette 2026-08-16-admintokensv-1-1) ────────
+
+  describe('POST catalog/llms', () => {
+    it('forwards the body and emits token_svc.llm.created naming the acting admin', async () => {
+      const body: CreateLlmDTO = { slug: 'anthropic', displayName: 'Anthropic' };
+      const row: LlmRowDTO = { id: 'llm-1', slug: 'anthropic', displayName: 'Anthropic' };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.createLlm(body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/catalog/llms', body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.llm.created', { llmId: 'llm-1', slug: 'anthropic', ...ACTOR_FIELDS });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.createLlm);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  describe('POST catalog/models', () => {
+    it('forwards the body and emits token_svc.model.created naming the acting admin', async () => {
+      const body: CreateModelDTO = { llmId: 'llm-1', slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' };
+      const row: ModelRowDTO = { id: 'model-1', llmId: 'llm-1', slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', isActive: true, retiredAt: null };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.createModel(body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/catalog/models', body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.model.created', { modelId: 'model-1', llmId: 'llm-1', slug: 'claude-sonnet-4-6', ...ACTOR_FIELDS });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.createModel);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  describe('POST catalog/models/:id/prices', () => {
+    it('forwards the body and emits token_svc.model_price.set naming the acting admin', async () => {
+      const body: SetModelPriceDTO = { inputMicroCentsPerToken: '300', outputMicroCentsPerToken: '1500', cacheWriteMicroCentsPerToken: '375', cacheReadMicroCentsPerToken: '30' };
+      const row: ModelPriceRowDTO = {
+        id: 'price-1',
+        modelId: 'model-1',
+        inputMicroCentsPerToken: '300',
+        outputMicroCentsPerToken: '1500',
+        cacheWriteMicroCentsPerToken: '375',
+        cacheReadMicroCentsPerToken: '30',
+        currency: 'USD',
+        effectiveFrom: '2026-08-01T00:00:00.000Z',
+        effectiveTo: null,
+      };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.setModelPrice('model-1', body, PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/catalog/models/model-1/prices', body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.model_price.set', { modelId: 'model-1', priceId: 'price-1', ...ACTOR_FIELDS });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.setModelPrice);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  // ─── T14: Billing-export trigger (roulette 2026-08-16-admintokensv-1-1/1-2) ─
+
+  describe('POST orgs/:id/billing-export/run', () => {
+    const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const row: BillingExportRunRowDTO = {
+      id: 'run-1',
+      orgId: ORG,
+      periodStart: '2026-04-01T00:00:00.000Z',
+      periodEnd: '2026-05-01T00:00:00.000Z',
+      totalCostCents: '0',
+      currency: 'USD',
+      eventCount: 0,
+      status: TokenBillingExportStatusENUM.PENDING,
+      attempts: 0,
+      lastError: null,
+      deliveredAt: null,
+      payloadHash: 'sha256:placeholder',
+      createdAt: '2026-08-01T00:00:00.000Z',
+    };
+
+    it('accepts a valid YYYY-MM period, forwards it, and emits token_svc.billing_export.triggered naming the acting admin', async () => {
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.triggerBillingExport(ORG, '2026-04', PLATFORM_ADMIN_USER);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/billing-export/run`, undefined, { period: '2026-04' });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.billing_export.triggered', { orgId: ORG, period: '2026-04', runId: 'run-1', ...ACTOR_FIELDS });
+    });
+
+    it('rejects a period that is not YYYY-MM with BadRequestException and does not proxy or emit', async () => {
+      await expect(controller.triggerBillingExport(ORG, '2026-4', PLATFORM_ADMIN_USER)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(controller.triggerBillingExport(ORG, '2026-13', PLATFORM_ADMIN_USER)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(controller.triggerBillingExport(ORG, 'not-a-period', PLATFORM_ADMIN_USER)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminPost).not.toHaveBeenCalled();
+      expect(eventsMock.emit).not.toHaveBeenCalled();
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.triggerBillingExport);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
   // ─── Task 17b: POST admin/token-svc/credit/peg ─────────────────────────────
 
   describe('POST credit/peg', () => {
@@ -262,16 +545,16 @@ describe('AdminTokenSvcController — catalog routes', () => {
   describe('PATCH orgs/:id/credit/policy', () => {
     const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
-    it('forwards the full body (no field-level split — PLATFORM_ADMIN may set everything) and emits token_svc.credit_policy.updated', async () => {
+    it('forwards the full body (no field-level split — PLATFORM_ADMIN may set everything) and emits token_svc.credit_policy.updated naming the acting admin', async () => {
       const body = { billingMode: 'POSTPAID', overageCapCredits: '500', thresholdPercents: [50, 80] };
       const row = { orgId: ORG, billingMode: 'POSTPAID', billingPeriod: 'MONTHLY', allotmentCredits: '1000', overageCapCredits: '500', rolloverPercent: 0, thresholdPercents: [50, 80], negotiatedOverageRateMicroCents: null };
       clientMock.adminPatch.mockResolvedValueOnce(row);
 
-      const result = await controller.updateCreditPolicy(ORG, body as never);
+      const result = await controller.updateCreditPolicy(ORG, body as never, PLATFORM_ADMIN_USER);
 
       expect(result).toBe(row);
       expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/policy`, body);
-      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG, ...ACTOR_FIELDS });
     });
 
     it('is decorated with PLATFORM_ADMIN permission', () => {
@@ -531,15 +814,15 @@ describe('AdminTokenSvcController — catalog routes', () => {
   });
 
   describe('PATCH billing/plans/:key', () => {
-    it('proxies the body to /v1/admin/billing/plans/:key and emits an event', async () => {
+    it('proxies the body to /v1/admin/billing/plans/:key and emits an event naming the acting admin', async () => {
       const updated = { key: PlanKeyENUM.TEAM, active: false };
       clientMock.adminPatch.mockResolvedValueOnce(updated);
 
-      const result = await controller.updateBillingPlan(PlanKeyENUM.TEAM, { active: false });
+      const result = await controller.updateBillingPlan(PlanKeyENUM.TEAM, { active: false }, PLATFORM_ADMIN_USER);
 
       expect(result).toBe(updated);
       expect(clientMock.adminPatch).toHaveBeenCalledWith('/v1/admin/billing/plans/TEAM', { active: false });
-      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.billing_plan.updated', { key: PlanKeyENUM.TEAM });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.billing_plan.updated', { key: PlanKeyENUM.TEAM, ...ACTOR_FIELDS });
     });
 
     it('is decorated with PLATFORM_ADMIN permission', () => {
@@ -562,15 +845,15 @@ describe('AdminTokenSvcController — catalog routes', () => {
       thresholdPercents: [80, 100],
     };
 
-    it('proxies the body to /v1/admin/billing/organizations/:orgId/enterprise-terms and emits an event', async () => {
+    it('proxies the body to /v1/admin/billing/organizations/:orgId/enterprise-terms and emits an event naming the acting admin', async () => {
       const updated = { ...body };
       clientMock.adminPut.mockResolvedValueOnce(updated);
 
-      const result = await controller.setEnterpriseTerms(orgId, body);
+      const result = await controller.setEnterpriseTerms(orgId, body as unknown as Record<string, unknown>, PLATFORM_ADMIN_USER);
 
       expect(result).toBe(updated);
       expect(clientMock.adminPut).toHaveBeenCalledWith(`/v1/admin/billing/organizations/${orgId}/enterprise-terms`, body);
-      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.enterprise_terms.updated', { orgId });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.enterprise_terms.updated', { orgId, ...ACTOR_FIELDS });
     });
 
     it('is decorated with PLATFORM_ADMIN permission', () => {
@@ -712,16 +995,26 @@ describe('AdminTokenSvcController — catalog routes', () => {
   });
 
   describe('POST billing/promo-codes', () => {
-    it('proxies the body to /v1/admin/billing/promo-codes and emits an event carrying the code', async () => {
+    it('proxies the body to /v1/admin/billing/promo-codes and emits an event carrying the code + the acting admin', async () => {
       const body: MintPromoCodeDTO = { percentOff: 20, code: 'LAUNCH20' };
       const created = { id: 'promo_1', code: 'LAUNCH20', couponId: 'coupon_1', active: true };
       clientMock.adminPost.mockResolvedValueOnce(created);
 
-      const result = await controller.mintPromoCode(body);
+      const result = await controller.mintPromoCode(body as unknown as Record<string, unknown>, PLATFORM_ADMIN_USER);
 
       expect(result).toBe(created);
       expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/billing/promo-codes', body);
-      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.promo_code.minted', { code: 'LAUNCH20' });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.promo_code.minted', { code: 'LAUNCH20', ...ACTOR_FIELDS });
+    });
+
+    it('narrows a non-string code defensively rather than emitting [object Object] or throwing (roulette 1-3: body is Record<string, unknown>, not a validated DTO)', async () => {
+      const body = { percentOff: 20, code: 42 } as unknown as MintPromoCodeDTO;
+      const created = { id: 'promo_2', code: '42', couponId: 'coupon_2', active: true };
+      clientMock.adminPost.mockResolvedValueOnce(created);
+
+      await controller.mintPromoCode(body as unknown as Record<string, unknown>, PLATFORM_ADMIN_USER);
+
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.promo_code.minted', { code: '42', ...ACTOR_FIELDS });
     });
 
     it('is decorated with PLATFORM_ADMIN permission', () => {
