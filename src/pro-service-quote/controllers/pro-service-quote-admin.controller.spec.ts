@@ -1,7 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { QuoteStatusENUM } from '@kineticflux/shared-dto';
 import { ProServiceQuoteAdminController } from './pro-service-quote-admin.controller.js';
-import { ActiveRequestError, IllegalTransitionError } from '../errors.js';
+import { ActiveRequestError, ConcurrentModificationError, IllegalTransitionError } from '../errors.js';
 import { mapQuoteDomainError } from './quote-domain-error.mapper.js';
 import type { ProServiceQuoteService } from '../services/pro-service-quote.service.js';
 import type { ProServiceQuoteSettingsService } from '../services/pro-service-quote-settings.service.js';
@@ -82,6 +82,16 @@ describe('mapQuoteDomainError — shared domain→HTTP mapping (proservicequ-1-2
     } catch (err) {
       expect(err).toBeInstanceOf(ConflictException);
       expect((err as ConflictException).getStatus()).toBe(409);
+    }
+  });
+
+  it('maps ConcurrentModificationError to a 409 carrying the ps_quote_conflict code (psq-1)', () => {
+    expect.assertions(2);
+    try {
+      mapQuoteDomainError(new ConcurrentModificationError());
+    } catch (err) {
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as ConflictException).getResponse()).toMatchObject({ code: 'ps_quote_conflict' });
     }
   });
 

@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common';
-import { ActiveRequestError, IllegalTransitionError } from '../errors.js';
+import { ActiveRequestError, ConcurrentModificationError, IllegalTransitionError } from '../errors.js';
 
 /**
  * Single source of truth for how this module's domain errors map to HTTP.
@@ -30,5 +30,10 @@ export function mapQuoteDomainError(err: unknown): void {
   }
   if (err instanceof IllegalTransitionError) {
     throw new ConflictException(err.message);
+  }
+  if (err instanceof ConcurrentModificationError) {
+    // psq-1: a lost optimistic-lock race on a status transition. 409 so the
+    // client reloads and re-decides; the loser must never have double-emitted.
+    throw new ConflictException({ code: 'ps_quote_conflict' });
   }
 }

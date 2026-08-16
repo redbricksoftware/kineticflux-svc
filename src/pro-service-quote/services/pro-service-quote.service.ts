@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository, FindOptionsWhere, LessThan, QueryFailedError } from 'typeorm';
+import { DataSource, EntityManager, Repository, FindOptionsWhere, IsNull, LessThan, QueryFailedError } from 'typeorm';
 import {
   CreateProServiceQuoteDTO,
   Flow,
@@ -12,11 +12,13 @@ import {
   PreviewProServiceQuoteDTO,
   QuoteCloseReasonENUM,
   QuoteStatusENUM,
+  RoleENUM,
+  RoleMembership,
   UpdateProServiceQuoteDTO,
   User,
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { ActiveRequestError } from '../errors.js';
+import { ActiveRequestError, ConcurrentModificationError } from '../errors.js';
 import { assertValidTransition } from './state-machine.js';
 import { EstimateService } from './estimate.service.js';
 import { QuoteTextService } from './quote-text.service.js';
@@ -65,6 +67,12 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     @InjectRepository(FlowVersion, 'read') private readonly versionReadRepo: Repository<FlowVersion>,
     @InjectRepository(Organization, 'read') private readonly orgReadRepo: Repository<Organization>,
     @InjectRepository(User, 'read') private readonly userReadRepo: Repository<User>,
+    // psq-5: assignedAdminUserId is @IsUUID()-only in the DTO, so a
+    // syntactically-valid but non-admin / nonexistent UUID would either strand a
+    // non-admin as "the assigned admin" or hit the assignedAdmin FK and 500. We
+    // verify the assignee holds a platform-admin RoleMembership before writing —
+    // same membership shape PlatformAdminGuard checks for the ACTOR.
+    @InjectRepository(RoleMembership, 'read') private readonly roleMembershipReadRepo: Repository<RoleMembership>,
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly estimate: EstimateService,
     private readonly quoteText: QuoteTextService,
@@ -238,26 +246,73 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
         });
         if (!result.ok) {
           this.logger.warn(`pro_service_quote webhook delivery not ok quoteId=${saved.id} statusCode=${result.statusCode ?? 'none'} detail=${result.detail ?? ''}`);
-          this.emitWebhookFailed(saved, `status_${result.statusCode ?? 'none'}`);
+          // psq-4: forward result.detail onto the EVENT. A transport error
+          // (deliver()'s catch → { ok:false, detail }) has no statusCode, so the
+          // reason alone is 'status_none'; without detail an alert rule can't see
+          // the real cause (getaddrinfo ENOTFOUND, ECONNREFUSED, TLS error, …).
+          this.emitWebhookFailed(saved, `status_${result.statusCode ?? 'none'}`, result.detail);
         }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(`pro_service_quote webhook delivery threw quoteId=${saved.id} err=${message}`);
-      this.emitWebhookFailed(saved, message);
+      this.emitWebhookFailed(saved, message, message);
     }
 
     return saved;
   }
 
-  /** ASMISC-7: make a swallowed webhook delivery failure observable to ops. */
-  private emitWebhookFailed(quote: ProServiceQuote, reason: string): void {
+  /**
+   * ASMISC-7: make a swallowed webhook delivery failure observable to ops.
+   * psq-4: `detail` carries the transport-level cause (DNS/connect error text)
+   * so an alert rule sees WHY delivery failed, not just the status class — a
+   * transport error has no statusCode, so `reason` collapses to `status_none`
+   * on its own and the real cause used to reach only logger.warn.
+   */
+  private emitWebhookFailed(quote: ProServiceQuote, reason: string, detail?: string): void {
     this.events.emit('pro_service_quote.webhook_failed', {
       organizationId: quote.organizationId,
       quoteId: quote.id,
       flowId: quote.flowId,
       reason,
+      ...(detail !== undefined && detail !== '' ? { detail } : {}),
     });
+  }
+
+  /**
+   * psq-1: compare-and-set a status transition inside the caller's transaction.
+   * Sets `status = to` only WHERE the row is still at `from` (the status
+   * observed before the transition was decided). Matching zero rows means a
+   * concurrent writer already transitioned the row, so throw
+   * ConcurrentModificationError (mapped to 409) — the caller must not persist,
+   * emit, or clear the flow flag. Mirrors submit()'s conditional flag claim.
+   */
+  private async claimStatusTransition(em: EntityManager, quoteId: string, from: QuoteStatusENUM, to: QuoteStatusENUM): Promise<void> {
+    const claim = await em
+      .createQueryBuilder()
+      .update(ProServiceQuote)
+      .set({ status: to })
+      .where('id = :id AND status = :from', { id: quoteId, from })
+      .execute();
+    if (claim.affected !== 1) throw new ConcurrentModificationError();
+  }
+
+  /**
+   * psq-5: verify a proposed assignee holds a PLATFORM-level RoleMembership
+   * (PLATFORM_ADMIN or SUPER_ADMIN, org-null, active) — the same membership
+   * shape PlatformAdminGuard requires of the ACTOR. A non-admin or nonexistent
+   * user id yields a 400 (operator input error) instead of stranding a
+   * non-admin as the assigned admin, or hitting the assignedAdmin FK as a 500.
+   */
+  private async assertAssigneeIsPlatformAdmin(userId: string): Promise<void> {
+    const membership = await this.roleMembershipReadRepo.findOne({
+      where: { userId, organizationId: IsNull(), isActive: true },
+      relations: { role: true },
+    });
+    const roleENUM = membership?.role?.roleENUM;
+    if (roleENUM !== RoleENUM.PLATFORM_ADMIN && roleENUM !== RoleENUM.SUPER_ADMIN) {
+      throw new BadRequestException('assignee_not_platform_admin');
+    }
   }
 
   async list(args: { organizationId: string; status?: QuoteStatusENUM; limit: number; cursor?: string }) {
@@ -290,6 +345,11 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     });
     if (!quote) throw new NotFoundException('quote_not_found');
 
+    // psq-1: snapshot the status the guard below decides against, BEFORE it is
+    // mutated. The transactional compare-and-set re-asserts it under the row
+    // lock so a concurrent transition can't slip through the out-of-txn read.
+    const expectedStatus = quote.status;
+
     let touchedNotes = false;
     let touchedStatus = false;
 
@@ -320,6 +380,15 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     // request another quote. Wrapped in one dataSource.transaction, symmetric
     // with submit() (:104).
     const saved = await this.dataSource.transaction(async (em) => {
+      if (touchedStatus) {
+        // psq-1: optimistic compare-and-set on the status transition. Two
+        // concurrent closes both read the OPEN snapshot outside the txn and both
+        // pass the guard above; this conditional UPDATE (WHERE status = the
+        // observed status) lets exactly ONE win under the row lock. The loser
+        // matches zero rows and throws, rolling back before em.save / the flag
+        // clear / the emit — so no duplicate `closed` event and no flag drift.
+        await this.claimStatusTransition(em, quote.id, expectedStatus, quote.status);
+      }
       const savedQuote = await em.save(ProServiceQuote, quote);
       if (touchedStatus && savedQuote.status === QuoteStatusENUM.CLOSED && savedQuote.flowId) {
         // svc-30-F1: include organizationId in every tenant-scoped UPDATE so the
@@ -370,7 +439,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     const hasMore = items.length > limit;
     const trimmed = hasMore ? items.slice(0, limit) : items;
     const nextCursor = hasMore ? trimmed[trimmed.length - 1].id : null;
-    return { items: trimmed.map((q) => this.toRead(q, null, null, null)), nextCursor };
+    return { items: trimmed.map((q) => this.toRead(q)), nextCursor };
   }
 
   // ASMISC-20: @cross-org: PLATFORM_ADMIN viewing any org's quote — intentional.
@@ -386,7 +455,12 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     const quote = await this.writeRepo.createQueryBuilder('q').comment('@cross-org: PLATFORM_ADMIN loads any org quote by id for admin patch').where('q.id = :quoteId', { quoteId: args.quoteId }).getOne();
     if (!quote) throw new NotFoundException('quote_not_found');
 
+    // psq-1: snapshot the status BEFORE any mutation for the transactional
+    // compare-and-set (see patchOrg / claimStatusTransition).
+    const expectedStatus = quote.status;
+
     let changedAdminNotes = false;
+    let changedOrgNotes = false;
     let changedAssigned = false;
     let statusTo: QuoteStatusENUM | null = null;
 
@@ -394,7 +468,18 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       quote.adminNotes = args.body.adminNotes;
       changedAdminNotes = true;
     }
+    // psq-2: the DTO carries orgNotes (admin→org communication, per the entity
+    // doc) but patchAdmin used to ignore it — an admin PATCH setting orgNotes
+    // 200'd with the value silently dropped. Mirror patchOrg so an admin can
+    // author org-visible notes.
+    if (args.body.orgNotes !== undefined) {
+      quote.orgNotes = args.body.orgNotes;
+      changedOrgNotes = true;
+    }
     if (args.body.assignedAdminUserId !== undefined) {
+      // psq-5: reject a non-admin / nonexistent assignee with a 400 rather than
+      // stranding a non-admin as "the assigned admin" or letting the FK 500.
+      await this.assertAssigneeIsPlatformAdmin(args.body.assignedAdminUserId);
       quote.assignedAdminUserId = args.body.assignedAdminUserId;
       changedAssigned = true;
     }
@@ -421,6 +506,14 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     // transaction so a crash between the two writes can never strand the
     // flow with a CLOSED quote and a still-true flag.
     const saved = await this.dataSource.transaction(async (em) => {
+      if (statusTo !== null) {
+        // psq-1: compare-and-set the transition under the row lock. An
+        // interleaved admin-IN_PROGRESS + requester-CLOSE both read the same
+        // snapshot out-of-txn; this lets exactly one win. The loser throws and
+        // rolls back before em.save / the flag clear / the emit — no duplicate
+        // in_progress/closed events, no proServiceQuoteActive drift.
+        await this.claimStatusTransition(em, quote.id, expectedStatus, statusTo);
+      }
       const savedQuote = await em.save(ProServiceQuote, quote);
       if (statusTo === QuoteStatusENUM.CLOSED && savedQuote.flowId) {
         // Flow PK is flowId — use { flowId: ... } not { id: ... }
@@ -457,6 +550,16 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
         field: 'adminNotes',
       });
     }
+    if (changedOrgNotes) {
+      // psq-2: same field-granular notes_updated event patchOrg emits for the
+      // org-authored path — an admin writing org-visible notes is observable too.
+      this.events.emit('pro_service_quote.notes_updated', {
+        organizationId: saved.organizationId,
+        actorUserId: args.actorUserId,
+        quoteId: saved.id,
+        field: 'orgNotes',
+      });
+    }
     if (changedAssigned) {
       this.events.emit('pro_service_quote.assigned', {
         organizationId: saved.organizationId,
@@ -472,16 +575,23 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
    * ADMIN-FACING projection — includes `adminNotes`. Only
    * `pro-service-quote-admin.controller.ts` may call this. Org-facing routes
    * MUST call `toOrgRead()` instead (DTO-SEC-038/SVC-SEC-243).
+   *
+   * psq-3: `organizationName`/`flowName`/`requesterEmail` are declared on
+   * `ProServiceQuoteRead` but NOT yet wired — every call site passed
+   * `(row, null, null, null)`, so they were permanently null. The dead
+   * enrichment params were dropped; the fields stay on the DTO (a cross-repo
+   * shape change is out of scope) and are emitted as `null` until a future pass
+   * wires the org/flow/requester lookups.
    */
-  toRead(quote: ProServiceQuote, organizationName: string | null, flowName: string | null, requesterEmail: string | null): ProServiceQuoteRead {
+  toRead(quote: ProServiceQuote): ProServiceQuoteRead {
     return {
       id: quote.id,
       organizationId: quote.organizationId,
-      organizationName,
+      organizationName: null,
       flowId: quote.flowId,
-      flowName,
+      flowName: null,
       requesterUserId: quote.requesterUserId,
-      requesterEmail,
+      requesterEmail: null,
       status: quote.status,
       assignedAdminUserId: quote.assignedAdminUserId,
       estimatedMinutesLow: quote.estimatedMinutesLow,
@@ -512,8 +622,8 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
    * Every route in `pro-service-quote.controller.ts` (the org-scoped
    * controller) must call this, never `toRead()`.
    */
-  toOrgRead(quote: ProServiceQuote, organizationName: string | null, flowName: string | null, requesterEmail: string | null): ProServiceQuoteOrgRead {
-    const { adminNotes: _adminNotes, ...orgRead } = this.toRead(quote, organizationName, flowName, requesterEmail);
+  toOrgRead(quote: ProServiceQuote): ProServiceQuoteOrgRead {
+    const { adminNotes: _adminNotes, ...orgRead } = this.toRead(quote);
     return orgRead;
   }
 

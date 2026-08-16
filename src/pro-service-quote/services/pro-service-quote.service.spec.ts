@@ -1,10 +1,10 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { LessThan, QueryFailedError } from 'typeorm';
-import { ProServiceQuote, Flow, FlowVersion, Organization, QuoteStatusENUM, User } from '@kineticflux/shared-dto';
+import { ProServiceQuote, Flow, FlowVersion, Organization, QuoteStatusENUM, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { ProServiceQuoteService } from './pro-service-quote.service.js';
-import { ActiveRequestError } from '../errors.js';
+import { ActiveRequestError, ConcurrentModificationError } from '../errors.js';
 import { EstimateService } from './estimate.service.js';
 import { QuoteTextService } from './quote-text.service.js';
 import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service.js';
@@ -61,6 +61,7 @@ describe('ProServiceQuoteService.submit', () => {
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: versionRepo },
         { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
         { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(RoleMembership, 'read'), useValue: repoMock() },
         {
           provide: getDataSourceToken(),
           useValue: {
@@ -172,6 +173,7 @@ describe('ProServiceQuoteService.submit — webhook failure observability (ASMIS
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: repoMock() },
         { provide: getRepositoryToken(Organization, 'read'), useValue: { ...repoMock(), findOne: jest.fn().mockResolvedValue({ name: 'Org' }) } },
         { provide: getRepositoryToken(User, 'read'), useValue: { ...repoMock(), findOne: jest.fn().mockResolvedValue({ emailOrUserName: 'u@e.com' }) } },
+        { provide: getRepositoryToken(RoleMembership, 'read'), useValue: repoMock() },
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
         { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
         { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
@@ -231,6 +233,19 @@ describe('ProServiceQuoteService.submit — webhook failure observability (ASMIS
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(events.emit).not.toHaveBeenCalledWith('pro_service_quote.webhook_failed', expect.anything());
   });
+
+  // psq-4: a TRANSPORT error (deliver()'s catch → { ok:false, detail } with NO
+  // statusCode) used to emit reason='status_none' with the real cause reaching
+  // only logger.warn — defeating ASMISC-7's "observable ON THE EVENT" goal.
+  it('carries the transport-error detail on the emitted event, not just status_none (psq-4)', async () => {
+    await build();
+    deliver.mockResolvedValue({ ok: false, detail: 'getaddrinfo ENOTFOUND hook.example.com' });
+
+    await svc.submit(submitArgs);
+
+    const detailContainsCause: unknown = expect.stringContaining('ENOTFOUND');
+    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.webhook_failed', expect.objectContaining({ reason: 'status_none', detail: detailContainsCause }));
+  });
 });
 
 // ─── svc-30-F1 / SVC-BUG-034: org-scoped, transactional flow flag updates ────
@@ -281,6 +296,7 @@ describe('ProServiceQuoteService — flow flag update includes organizationId an
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: repoMock() },
         { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
         { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(RoleMembership, 'read'), useValue: repoMock() },
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
         { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
         { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
@@ -394,6 +410,7 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: repoMock() },
         { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
         { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(RoleMembership, 'read'), useValue: repoMock() },
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
         { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
         { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
@@ -525,6 +542,7 @@ describe('ProServiceQuoteService.loadFlowNodes — includes organizationId in fi
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: versionRepo },
         { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
         { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(RoleMembership, 'read'), useValue: repoMock() },
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
         {
           provide: EstimateService,
@@ -611,22 +629,26 @@ describe('ProServiceQuoteService.toRead / toOrgRead (DTO-SEC-038/SVC-SEC-243)', 
   }
 
   it('toRead (admin-facing) includes adminNotes', () => {
-    const out = buildSvc().toRead(buildQuote(), null, null, null);
+    const out = buildSvc().toRead(buildQuote());
     expect(out.adminNotes).toBe('internal — upsell opportunity, NOT for the org');
   });
 
   it('toOrgRead (org-facing) omits adminNotes entirely — not present as a key, not nulled', () => {
-    const out = buildSvc().toOrgRead(buildQuote(), null, null, null);
+    const out = buildSvc().toOrgRead(buildQuote());
     expect(out).not.toHaveProperty('adminNotes');
   });
 
-  it('toOrgRead still returns the org-visible orgNotes and other fields unchanged', () => {
-    const out = buildSvc().toOrgRead(buildQuote(), 'Acme Corp', 'My Flow', 'requester@example.com');
+  // psq-3: the dead organizationName/flowName/requesterEmail enrichment params
+  // were dropped (every call site passed nulls); the DTO fields remain but are
+  // emitted as null until a future pass wires the lookups. The org-visible
+  // orgNotes and the rest of the projection are unchanged.
+  it('toOrgRead still returns the org-visible orgNotes; the not-yet-wired enrichment fields are null (psq-3)', () => {
+    const out = buildSvc().toOrgRead(buildQuote());
     expect(out).toMatchObject({
       id: 'quote-1',
-      organizationName: 'Acme Corp',
-      flowName: 'My Flow',
-      requesterEmail: 'requester@example.com',
+      organizationName: null,
+      flowName: null,
+      requesterEmail: null,
       orgNotes: 'visible to the requesting org',
     });
   });
@@ -656,6 +678,8 @@ interface HarnessOverrides {
   quoteText?: { headlineSummary: string; narrative: string; conversationSummary: string | null };
   listRows?: Record<string, unknown>[];
   listAllRows?: Record<string, unknown>[];
+  /** psq-5: the platform-admin membership the assignee lookup resolves to. */
+  membershipRow?: Record<string, unknown> | null;
 }
 
 interface Harness {
@@ -664,6 +688,7 @@ interface Harness {
   writeRepo: ReturnType<typeof repoMock> & { createQueryBuilder: jest.Mock };
   flowReadRepo: ReturnType<typeof repoMock>;
   versionReadRepo: ReturnType<typeof repoMock>;
+  roleMembershipReadRepo: ReturnType<typeof repoMock>;
   events: { emit: jest.Mock };
   settings: { readSingleton: jest.Mock; readOrgConfig: jest.Mock; readMinutesMap: jest.Mock; resolveRateBand: jest.Mock };
   estimate: { aggregateMinutes: jest.Mock; computeCost: jest.Mock } | EstimateService;
@@ -685,10 +710,13 @@ async function buildHarness(o: HarnessOverrides = {}): Promise<Harness> {
   const writeRepo = repoMock() as ReturnType<typeof repoMock> & { createQueryBuilder: jest.Mock };
   const flowReadRepo = repoMock();
   const versionReadRepo = repoMock();
+  const roleMembershipReadRepo = repoMock();
   const events = { emit: jest.fn() };
 
   flowReadRepo.findOne.mockResolvedValue(o.flowRow === undefined ? { flowId: 'f1', organizationId: 'o1', proServiceQuoteActive: false, name: 'Flow' } : o.flowRow);
   versionReadRepo.findOne.mockResolvedValue(o.versionRow ?? null);
+  // psq-5: assignee membership lookup — default null (no membership → not admin).
+  roleMembershipReadRepo.findOne.mockResolvedValue(o.membershipRow ?? null);
   readRepo.find.mockResolvedValue(o.listRows ?? []);
   readRepo.findOne.mockResolvedValue(o.quoteRow ?? null);
   // patchOrg loads through the WRITER (it is about to save the row).
@@ -748,6 +776,7 @@ async function buildHarness(o: HarnessOverrides = {}): Promise<Harness> {
       { provide: getRepositoryToken(FlowVersion, 'read'), useValue: versionReadRepo },
       { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
       { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+      { provide: getRepositoryToken(RoleMembership, 'read'), useValue: roleMembershipReadRepo },
       { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
       { provide: EstimateService, useValue: estimate },
       { provide: QuoteTextService, useValue: { generate: quoteTextGenerate } },
@@ -757,7 +786,7 @@ async function buildHarness(o: HarnessOverrides = {}): Promise<Harness> {
     ],
   }).compile();
 
-  return { svc: moduleRef.get(ProServiceQuoteService), readRepo, writeRepo, flowReadRepo, versionReadRepo, events, settings, estimate, quoteTextGenerate, txQb, txEm, readQb, txCallLog };
+  return { svc: moduleRef.get(ProServiceQuoteService), readRepo, writeRepo, flowReadRepo, versionReadRepo, roleMembershipReadRepo, events, settings, estimate, quoteTextGenerate, txQb, txEm, readQb, txCallLog };
 }
 
 const SUBMIT_BODY = { minutesLow: 10, minutesHigh: 20, headlineSummary: 'h', narrative: 'n' };
@@ -1195,5 +1224,124 @@ describe('ProServiceQuoteService.preview — rate / cost / text composition (pro
     const h = await buildHarness({ flowRow: null });
     await expect(h.svc.preview({ organizationId: 'o1', flowId: 'f1' })).rejects.toBeInstanceOf(NotFoundException);
     expect(h.flowReadRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'o1' }) as Record<string, unknown> }));
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// roulette 2026-08-16-proservicequote findings psq-1 / psq-2 / psq-5
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ─── psq-1: patch-path status transitions are a compare-and-set ─────────────
+/**
+ * patchOrg / patchAdmin loaded the quote OUTSIDE the transaction, ran the
+ * transition guard on that snapshot, then persisted with a plain em.save
+ * (UPDATE-by-PK, no `WHERE status = expected`). Two concurrent closes both
+ * observed OPEN, both passed the guard, both UPDATE'd to CLOSED and both emitted
+ * `pro_service_quote.closed` (duplicate audit rows / notifications; an
+ * interleaved admin-IN_PROGRESS + requester-CLOSE could drift the flow flag).
+ * The fix adds an in-transaction compare-and-set — SET status = to WHERE id AND
+ * status = the observed status — requiring affected === 1, matching submit()'s
+ * conditional flag claim.
+ */
+describe('ProServiceQuoteService — patch status transitions are a compare-and-set (psq-1)', () => {
+  const openRow = () => ({ id: 'q1', organizationId: 'o1', flowId: 'f1', status: QuoteStatusENUM.OPEN, requesterUserId: 'u1', closedAt: null, closedByUserId: null });
+
+  it('patchOrg close: the transition UPDATE is CONDITIONAL on the observed status', async () => {
+    const h = await buildHarness({ quoteRow: openRow() });
+    await h.svc.patchOrg({ organizationId: 'o1', quoteId: 'q1', actorUserId: 'u1', actorIsRequester: true, body: { status: QuoteStatusENUM.CLOSED } });
+
+    expect(h.txQb.update).toHaveBeenCalledWith(ProServiceQuote);
+    const [predicate, params] = h.txQb.where.mock.calls[0] as [string, Record<string, unknown>];
+    // Without the status predicate the UPDATE is unconditional and the race stays open.
+    expect(predicate).toContain('status = :from');
+    expect(params).toMatchObject({ id: 'q1', from: QuoteStatusENUM.OPEN });
+  });
+
+  it('patchOrg close winner: exactly ONE pro_service_quote.closed is emitted', async () => {
+    const h = await buildHarness({ quoteRow: openRow() });
+    await h.svc.patchOrg({ organizationId: 'o1', quoteId: 'q1', actorUserId: 'u1', actorIsRequester: true, body: { status: QuoteStatusENUM.CLOSED } });
+    const closed = h.events.emit.mock.calls.filter((c) => c[0] === 'pro_service_quote.closed');
+    expect(closed).toHaveLength(1);
+  });
+
+  it('patchOrg close loser (claim matches zero rows): throws ConcurrentModificationError, saves NOTHING, emits NOTHING', async () => {
+    const h = await buildHarness({ quoteRow: openRow(), claimAffected: 0 });
+    await expect(
+      h.svc.patchOrg({ organizationId: 'o1', quoteId: 'q1', actorUserId: 'u1', actorIsRequester: true, body: { status: QuoteStatusENUM.CLOSED } }),
+    ).rejects.toBeInstanceOf(ConcurrentModificationError);
+    expect(h.txEm.save).not.toHaveBeenCalled();
+    expect(h.events.emit).not.toHaveBeenCalledWith('pro_service_quote.closed', expect.anything());
+  });
+
+  it('patchAdmin close loser (claim matches zero rows): throws ConcurrentModificationError, does not double-emit', async () => {
+    const h = await buildHarness({ quoteRow: openRow(), claimAffected: 0 });
+    await expect(h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { status: QuoteStatusENUM.CLOSED } })).rejects.toBeInstanceOf(ConcurrentModificationError);
+    expect(h.txEm.save).not.toHaveBeenCalled();
+    expect(h.events.emit).not.toHaveBeenCalledWith('pro_service_quote.closed', expect.anything());
+  });
+
+  it('negative control: a winning claim (affected 1) lets patchAdmin IN_PROGRESS through and emits once', async () => {
+    const h = await buildHarness({ quoteRow: openRow() });
+    await h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { status: QuoteStatusENUM.IN_PROGRESS } });
+    const inProgress = h.events.emit.mock.calls.filter((c) => c[0] === 'pro_service_quote.in_progress');
+    expect(inProgress).toHaveLength(1);
+  });
+});
+
+// ─── psq-2: patchAdmin persists orgNotes (was silently dropped) ─────────────
+describe('ProServiceQuoteService.patchAdmin — persists orgNotes (psq-2)', () => {
+  const row = () => ({ id: 'q1', organizationId: 'o1', flowId: 'f1', status: QuoteStatusENUM.OPEN, requesterUserId: 'u1', adminNotes: null, orgNotes: null });
+
+  it('writes body.orgNotes and emits notes_updated with field=orgNotes', async () => {
+    const h = await buildHarness({ quoteRow: row() });
+    const saved = await h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { orgNotes: 'admin-authored org note' } });
+    expect(saved.orgNotes).toBe('admin-authored org note');
+    expect(h.events.emit).toHaveBeenCalledWith('pro_service_quote.notes_updated', expect.objectContaining({ quoteId: 'q1', field: 'orgNotes' }));
+  });
+
+  it('still writes adminNotes independently (both notes in one PATCH → two field-scoped events)', async () => {
+    const h = await buildHarness({ quoteRow: row() });
+    await h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { orgNotes: 'org note', adminNotes: 'admin note' } });
+    const fields = h.events.emit.mock.calls.filter((c) => c[0] === 'pro_service_quote.notes_updated').map((c) => (c[1] as { field: string }).field);
+    expect(fields).toEqual(expect.arrayContaining(['adminNotes', 'orgNotes']));
+  });
+});
+
+// ─── psq-5: assignedAdminUserId must reference a platform admin ─────────────
+/**
+ * assignedAdminUserId was written straight from the @IsUUID()-only DTO with no
+ * check that the target holds a platform-admin RoleMembership — a valid-but-
+ * nonexistent UUID hit the assignedAdmin FK and raised QueryFailedError (23503)
+ * the domain-error mapper does not translate, so an operator input error
+ * surfaced as a 500. patchAdmin now verifies the assignee's membership (same
+ * shape PlatformAdminGuard requires of the actor) and 400s on a miss.
+ */
+describe('ProServiceQuoteService.patchAdmin — assignee must be a platform admin (psq-5)', () => {
+  const row = () => ({ id: 'q1', organizationId: 'o1', flowId: 'f1', status: QuoteStatusENUM.OPEN, requesterUserId: 'u1' });
+  const UUID = '11111111-1111-1111-1111-111111111111';
+
+  it('rejects a nonexistent / non-admin assignee with a 400, before any write (no FK 500)', async () => {
+    const h = await buildHarness({ quoteRow: row(), membershipRow: null });
+    await expect(h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { assignedAdminUserId: UUID } })).rejects.toBeInstanceOf(BadRequestException);
+    expect(h.txEm.save).not.toHaveBeenCalled();
+  });
+
+  it('assigns when the assignee holds a PLATFORM_ADMIN membership + emits assigned, scoped to a platform (org-null) active membership', async () => {
+    const h = await buildHarness({ quoteRow: row(), membershipRow: { role: { roleENUM: RoleENUM.PLATFORM_ADMIN } } });
+    const saved = await h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { assignedAdminUserId: UUID } });
+    expect(saved.assignedAdminUserId).toBe(UUID);
+    expect(h.events.emit).toHaveBeenCalledWith('pro_service_quote.assigned', expect.objectContaining({ assignedAdminUserId: UUID }));
+    expect(h.roleMembershipReadRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ userId: UUID, isActive: true }) as Record<string, unknown> }));
+  });
+
+  it('accepts a SUPER_ADMIN assignee too', async () => {
+    const h = await buildHarness({ quoteRow: row(), membershipRow: { role: { roleENUM: RoleENUM.SUPER_ADMIN } } });
+    await expect(h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { assignedAdminUserId: UUID } })).resolves.toMatchObject({ assignedAdminUserId: UUID });
+  });
+
+  it('does NOT consult the membership repo when assignedAdminUserId is absent (IN_PROGRESS auto-assign to the trusted actor)', async () => {
+    const h = await buildHarness({ quoteRow: row() });
+    await h.svc.patchAdmin({ quoteId: 'q1', actorUserId: 'admin-1', body: { status: QuoteStatusENUM.IN_PROGRESS } });
+    expect(h.roleMembershipReadRepo.findOne).not.toHaveBeenCalled();
   });
 });

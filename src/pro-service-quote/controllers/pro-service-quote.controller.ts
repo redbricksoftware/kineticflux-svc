@@ -40,7 +40,7 @@ export class ProServiceQuoteController {
   async submit(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreateProServiceQuoteDTO, @CurrentUser() user: RequestUser): Promise<ProServiceQuoteOrgRead> {
     try {
       const saved = await this.svc.submit({ organizationId: orgId, flowId, requesterUserId: user.sub, body });
-      return this.svc.toOrgRead(saved, null, null, null);
+      return this.svc.toOrgRead(saved);
     } catch (err) {
       mapQuoteDomainError(err);
       throw err;
@@ -78,7 +78,7 @@ export class ProServiceQuoteController {
     }
     const result = await this.svc.list({ organizationId: orgId, status, limit: limitNum, cursor });
     return {
-      items: result.items.map((q) => this.svc.toOrgRead(q, null, null, null)),
+      items: result.items.map((q) => this.svc.toOrgRead(q)),
       nextCursor: result.nextCursor,
     };
   }
@@ -93,7 +93,7 @@ export class ProServiceQuoteController {
     // NotFoundException from getOwn propagates naturally; infrastructure errors
     // now surface as 5xx so they are visible in error tracking.
     const row = await this.svc.getOwn({ organizationId: orgId, quoteId: id });
-    return this.svc.toOrgRead(row, null, null, null);
+    return this.svc.toOrgRead(row);
   }
 
   @ApiOperation({ summary: 'Update a pro-service quote (org surface: orgNotes or close)' })
@@ -135,7 +135,7 @@ export class ProServiceQuoteController {
         actorIsRequester,
         body,
       });
-      return this.svc.toOrgRead(saved, null, null, null);
+      return this.svc.toOrgRead(saved);
     } catch (err) {
       mapQuoteDomainError(err);
       throw err;

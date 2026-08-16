@@ -159,7 +159,7 @@ export class ProServiceQuoteAdminController {
   async getById(@Param('id', ParseUUIDPipe) id: string): Promise<ProServiceQuoteRead> {
     const row = await this.svc.getAny(id);
     if (!row) throw new NotFoundException('quote_not_found');
-    return this.svc.toRead(row, null, null, null);
+    return this.svc.toRead(row);
   }
 
   @Patch(':id')
@@ -170,7 +170,7 @@ export class ProServiceQuoteAdminController {
     // surface does, so an illegal admin transition must produce the same 409 —
     // unmapped it escaped as a 500. Shares one mapper with the org controller.
     try {
-      return this.svc.toRead(await this.svc.patchAdmin({ quoteId: id, actorUserId: user.sub, body }), null, null, null);
+      return this.svc.toRead(await this.svc.patchAdmin({ quoteId: id, actorUserId: user.sub, body }));
     } catch (err) {
       mapQuoteDomainError(err);
       throw err;
