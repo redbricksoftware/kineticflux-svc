@@ -12,6 +12,7 @@ import { ArtifactValidationService } from '../../artifacts/services/artifact-val
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
 
@@ -749,6 +750,45 @@ describe('RunsEnqueueService', () => {
       await expect(service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' })).rejects.toThrow(NotFoundException);
 
       expect(runsRepo.save).not.toHaveBeenCalled();
+    });
+  });
+
+  // runsenq-2: the three post-commit emit sites wrap events.sendMessage in
+  // try/catch (svc-32-F2): once the FlowRun row is committed and the BullMQ job
+  // enqueued, a failing event bus must NOT surface as an enqueue 5xx — a naive
+  // client retry could double-run the flow. These tests drive sendMessage to
+  // reject at each path and assert the run is still returned (and, for enqueue,
+  // that the runEnqueued metric — recorded AFTER the catch — is still emitted).
+  // Non-vacuous by construction: unwrapping any emit lets the rejection escape,
+  // so `await enqueue*` rejects and the run is never returned.
+  describe('best-effort event emit — a sendMessage rejection never fails the enqueue (runsenq-2)', () => {
+    it('enqueue still returns the run AND records the runEnqueued metric when the run.enqueued emit rejects', async () => {
+      const addSpy = jest.spyOn(KFMetrics.runEnqueued, 'add').mockImplementation(() => undefined);
+      events.sendMessage.mockRejectedValueOnce(new Error('event bus down'));
+
+      const run = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
+
+      expect(run.flowRunId).toBe('fr-1');
+      expect(addSpy).toHaveBeenCalledWith(1, expect.objectContaining({ org_id: 'org-1', trigger_type: RunTriggerENUM.API }));
+      addSpy.mockRestore();
+    });
+
+    it('enqueuePartial still returns the run when the run.partial_enqueued emit rejects', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+      events.sendMessage.mockRejectedValueOnce(new Error('event bus down'));
+
+      const run = await service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' });
+
+      expect(run.flowRunId).toBe('fr-1');
+    });
+
+    it('enqueueSingleVertex still returns the run when the run.single_vertex_enqueued emit rejects', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+      events.sendMessage.mockRejectedValueOnce(new Error('event bus down'));
+
+      const run = await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' });
+
+      expect(run.flowRunId).toBe('fr-1');
     });
   });
 
