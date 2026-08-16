@@ -536,7 +536,18 @@ export class RunsEnqueueService {
     // and the schedule poller's claimAndFire() both call this directly, bypassing
     // those pre-transaction checks entirely. Checked again here, first, before
     // any row is written or side effect (payload offload) runs.
-    if (violatesKfTierOnPremGuard(input.executionTargetAgentId, input.flowSnapshot as FlowGraph)) {
+    //
+    // Scope the backstop to the sub-graph that will EXECUTE. For a PARTIAL run the
+    // worker slices upstream from the target, so a violating vertex downstream of
+    // the target never runs — validate the target's upstream cone, consistent with
+    // enqueuePartial's pre-transaction guard and enqueueSingleVertex (runsenq-4).
+    // Full / single-vertex / schedule / template runs carry a snapshot that already
+    // IS the unit of execution, so they validate it whole (unchanged).
+    const guardGraph =
+      input.kind === FlowRunKindENUM.PARTIAL && input.targetVertexId
+        ? sliceToUpstreamCone(input.flowSnapshot as FlowGraph, input.targetVertexId)
+        : (input.flowSnapshot as FlowGraph);
+    if (violatesKfTierOnPremGuard(input.executionTargetAgentId, guardGraph)) {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
 
@@ -553,7 +564,7 @@ export class RunsEnqueueService {
     // Phase 1 (LOCAL_FS is rejected at the DTO layer); Phase 3 must thread the
     // resolved Runner into KickoffTransactionInput so this validates against the
     // real target rather than the always-null it (and the HTTP callers) pass now.
-    const artifactBackstop = await this.artifactValidation.validateForEnqueue(input.flowSnapshot as FlowGraph, null);
+    const artifactBackstop = await this.artifactValidation.validateForEnqueue(guardGraph, null);
     if (artifactBackstop.errors.length > 0) {
       throw new ConflictException({
         code: 'destination_capability_missing',
@@ -678,11 +689,6 @@ export class RunsEnqueueService {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
     }
 
-    // KF-tier / on-prem guardrail: see enqueue() for rationale.
-    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
-      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
-    }
-
     const graphData = version.data;
 
     // Both "vertex doesn't exist" and "vertex is not a component" return 400.
@@ -692,6 +698,20 @@ export class RunsEnqueueService {
         code: 'INVALID_PARTIAL_TARGET',
         message: `Vertex ${input.targetVertexId} is not a component node.`,
       });
+    }
+
+    // KF-tier / on-prem guardrail (runsenq-4): scope the guard to the sub-graph a
+    // partial run actually EXECUTES — the target plus its upstream cone — NOT the
+    // whole draft graph. The worker slices upstream from the target, so a KF-tier
+    // LLM vertex DOWNSTREAM of the target never runs and must not block the partial
+    // run (enqueueSingleVertex guards its one-node slice for the same reason). Runs
+    // after the invalid-target check (so the cone is computed against a real target)
+    // and before the budget gate (cheap local guard before the token-svc round-trip,
+    // roulette F2). kickoffWithinTransaction re-applies the same cone-scoped check as
+    // a backstop for callers that reach it directly.
+    const executedSubgraph = sliceToUpstreamCone(graphData, input.targetVertexId);
+    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, executedSubgraph)) {
+      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
 
     // Unconditional credits gate — see enqueue() for why it does not ask
@@ -1228,6 +1248,50 @@ export class RunsEnqueueService {
         return this.defaultQueue;
     }
   }
+}
+
+/**
+ * The upstream cone of `targetVertexId`: the target plus every transitive ancestor
+ * reachable by walking edges backwards (source ← target). Mirrors the runner
+ * worker's `sliceUpstream` contract — the exact vertex set a PARTIAL run executes —
+ * and the BFS `previewReuse` uses to build its reuse subgraph. A target not present
+ * in the graph yields just `{targetVertexId}`.
+ */
+function computeUpstreamConeIds(graph: FlowGraph, targetVertexId: string): Set<string> {
+  const upstream = new Map<string, string[]>();
+  for (const e of graph.edges ?? []) {
+    const list = upstream.get(e.target);
+    if (list) list.push(e.source);
+    else upstream.set(e.target, [e.source]);
+  }
+  const cone = new Set<string>();
+  const queue: string[] = [targetVertexId];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (cone.has(id)) continue;
+    cone.add(id);
+    for (const u of upstream.get(id) ?? []) queue.push(u);
+  }
+  return cone;
+}
+
+/**
+ * Slice `graph` to the upstream cone of `targetVertexId` (see
+ * `computeUpstreamConeIds`): nodes = cone members, edges = edges whose BOTH
+ * endpoints are in the cone (the cone is closed under ancestry, so this preserves
+ * every intra-cone edge). Used ONLY to scope enqueuePartial's KF-tier / artifact
+ * guards to the sub-graph the worker actually executes, so a violating vertex
+ * DOWNSTREAM of the target does not falsely block the partial run (runsenq-4). The
+ * whole graph is still persisted as `flowSnapshot`; the worker's own `sliceUpstream`
+ * over the cone is idempotent, so execution is unchanged.
+ */
+function sliceToUpstreamCone(graph: FlowGraph, targetVertexId: string): FlowGraph {
+  const coneIds = computeUpstreamConeIds(graph, targetVertexId);
+  return {
+    ...graph,
+    nodes: (graph.nodes ?? []).filter((n) => coneIds.has(n.id)),
+    edges: (graph.edges ?? []).filter((e) => coneIds.has(e.source) && coneIds.has(e.target)),
+  };
 }
 
 /** True iff `obj` is a plain object whose only own enumerable key is `key`. */

@@ -1534,6 +1534,42 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  // runsenq-4: a partial run executes only the target + its upstream cone (the
+  // worker slices upstream from the target), so a KF-tier / artifact-violating
+  // vertex DOWNSTREAM of the target never runs and must not block the partial run.
+  // enqueuePartial's pre-transaction guard AND kickoffWithinTransaction's backstop
+  // are both scoped to that cone (gated on kind===PARTIAL); the whole graph is still
+  // persisted as flowSnapshot. Both cone-scopings are load-bearing: the happy-path
+  // run flows through both, so reverting EITHER to a whole-graph check turns it RED.
+  describe('enqueuePartial cone-scoped guards (runsenq-4)', () => {
+    // Target 'up' (non-llm) with a KF-tier LLM vertex 'down-llm' DOWNSTREAM of it.
+    const DOWNSTREAM_KF_TIER_GRAPH = {
+      nodes: [
+        { id: 'up', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } },
+        { id: 'down-llm', type: COMPONENT_NODE_TYPE, position: { x: 200, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'KF_TIER' } },
+      ],
+      edges: [{ id: 'e1', source: 'up', target: 'down-llm', sourceHandle: 'out', targetHandle: 'in' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    it('ALLOWS a partial run whose target is UPSTREAM of a KF-tier LLM vertex, even on an on-prem agent (the downstream vertex never executes)', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: DOWNSTREAM_KF_TIER_GRAPH }));
+
+      const run = await service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'up' });
+
+      expect(run.flowRunId).toBe('fr-1');
+    });
+
+    it('STILL rejects when the KF-tier vertex is inside the target’s upstream cone (target = the KF-tier vertex itself)', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: DOWNSTREAM_KF_TIER_GRAPH }));
+
+      await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'down-llm' })).rejects.toThrow(/KF capability tier.*cloud only/);
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+  });
+
   describe('enqueuePartial with reuseStrategy=REUSE', () => {
     it('populates seedOutputs and parentFlowRunId when reusable vertices exist', async () => {
       const graphData = makeChain('A', 'B', 'C');
