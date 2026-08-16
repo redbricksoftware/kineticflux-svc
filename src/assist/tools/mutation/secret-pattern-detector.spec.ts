@@ -35,6 +35,27 @@ describe('looksLikeSecret', () => {
   it('does NOT flag a canonical uuidv7 (org-owned identifier)', () => expect(looksLikeSecret('018f3a1e-2b6c-7d3e-8f4a-1b2c3d4e5f60')).toBe(false));
   it('does NOT flag an upper-case canonical UUID', () => expect(looksLikeSecret('3F2504E0-4F89-41D3-9A0C-0305E82C3301')).toBe(false));
   it('still flags a genuine 40-char base64-ish API key (exemption did not widen)', () => expect(looksLikeSecret('xQ2mZ8vL5nR0pK7wT3yB1aH6sD9fG4jC0eU8iO2k')).toBe(true));
+
+  // secretpatter-1-3: the legacy `sk-<32+ alnum>` regex cannot match a hyphenated
+  // project key; the dedicated `sk-proj-` pattern (allowing `-`/`_`) is the precise net.
+  it('flags a hyphenated OpenAI project key via the sk-proj- pattern', () => {
+    // A SHORT sk-proj key (20-char body, 28 total) is BELOW the 32-char entropy-floor
+    // LENGTH, so the entropy heuristic cannot fire — ONLY the explicit sk-proj- pattern
+    // can catch it. This proves the pattern, not entropy, closes the hyphenated-key gap.
+    expect(looksLikeSecret('sk-proj-Ab3cD4eF5gH6iJ7kL8mN')).toBe(true);
+  });
+  it('does NOT flag sk-proj- with too-short a body (floor not met, no false positive)', () => {
+    expect(looksLikeSecret('sk-proj-abc')).toBe(false);
+  });
+
+  // secretpatter-1-4: floor-quantified github_pat (was exact `{82}`) survives PAT
+  // format drift — a body length other than 82 still matches.
+  it('flags a github_pat with a non-82-char body (floor quantifier, was brittle {82})', () => {
+    expect(looksLikeSecret('github_pat_' + 'a'.repeat(50))).toBe(true); // 50 != 82; failed the old exact regex
+    expect(looksLikeSecret('github_pat_' + 'b'.repeat(90))).toBe(true); // 90 != 82
+    expect(looksLikeSecret('github_pat_' + 'c'.repeat(82))).toBe(true); // canonical length still matches
+  });
+
   it('returns false for non-string', () => expect(looksLikeSecret(42 as unknown as string)).toBe(false));
   it('variableName object reference survives (not a string)', () => {
     // A {variableName:'KF_VAR_...'} ref is not a string — looksLikeSecret returns false
@@ -131,6 +152,26 @@ describe('deepScanForSecret', () => {
     expect(deepScanForSecret(null)).toBe(false);
     expect(deepScanForSecret(undefined)).toBe(false);
     expect(deepScanForSecret(42)).toBe(false);
+  });
+
+  // secretpatter-1-1: `seen` is a GLOBAL visited set (no seen.delete), so a DAG-shared
+  // subtree is SUPPRESSED on its second encounter. These pin that this is safe under
+  // the scan's boolean-OR semantics — a clean shared subtree still scans clean, and a
+  // secret in a shared subtree is caught (short-circuits true on the first visit).
+  describe('secretpatter-1-1 — DAG-shared subtree (global visited set)', () => {
+    it('scans a shared CLEAN subtree correctly (suppressed revisit is still false)', () => {
+      const shared = { name: 'alice', role: 'admin' };
+      expect(deepScanForSecret({ a: shared, b: shared })).toBe(false);
+    });
+
+    it('catches a secret in a shared subtree regardless of the reference path', () => {
+      const shared = { apiKey: 'AKIAIOSFODNN7EXAMPLE' };
+      // Reachable via both `a` and `b`; the first visit short-circuits true.
+      expect(deepScanForSecret({ a: shared, b: shared })).toBe(true);
+      // And when the shared secret is only reachable via the SECOND slot of a
+      // clean-first sibling, it is still found on that slot's first visit.
+      expect(deepScanForSecret({ a: { name: 'ok' }, b: shared })).toBe(true);
+    });
   });
 });
 
@@ -386,6 +427,62 @@ describe('redactSecretsFromText', () => {
 
     it('does NOT redact ordinary words that happen to exceed the candidate length floor', () => {
       const safe = 'authentication failed: verify your credentials and configuration';
+      expect(redactSecretsFromText(safe)).toBe(safe);
+    });
+  });
+
+  // secretpatter-1-2: a SHORT (<32-char) prefix-less opaque bearer token survives the
+  // vendor PATTERNS and the 32-char entropy floor and — because the scan splits on
+  // whitespace — is not glued to the "Bearer" marker either. In an EXPLICIT
+  // Bearer/Authorization context we redact it at a lower bar, WITHOUT over-redacting
+  // ordinary prose that follows the word "Bearer".
+  describe('secretpatter-1-2 — short opaque token in an explicit Bearer/Authorization context', () => {
+    it('redacts a short opaque token after "Authorization: Bearer", preserving the marker', () => {
+      const out = redactSecretsFromText('upstream said Authorization: Bearer aB3xK9qLmZ2p was rejected');
+      expect(out).not.toContain('aB3xK9qLmZ2p');
+      expect(out).toBe('upstream said Authorization: Bearer [REDACTED] was rejected');
+    });
+
+    it('redacts a short opaque token after a bare "Bearer" marker', () => {
+      const out = redactSecretsFromText('header Bearer abc123XYZ_short here');
+      expect(out).not.toContain('abc123XYZ_short');
+      expect(out).toBe('header Bearer [REDACTED] here');
+    });
+
+    it('redacts a sentence-final bearer token, re-attaching the trailing period', () => {
+      const out = redactSecretsFromText('rejected token Bearer aB3xK9qLmZ2p.');
+      expect(out).not.toContain('aB3xK9qLmZ2p');
+      expect(out).toBe('rejected token Bearer [REDACTED].');
+    });
+
+    it('redacts a parenthesised bearer token, preserving the parens', () => {
+      const out = redactSecretsFromText('got (Bearer aB3xK9qLmZ2p) back');
+      expect(out).toBe('got (Bearer [REDACTED]) back');
+    });
+
+    // --- NEGATIVE CONTROLS: ordinary prose after "Bearer"/"Authorization" must survive ---
+    it('does NOT redact "Bearer authentication required" (prose, not a token)', () => {
+      const safe = 'Bearer authentication required';
+      expect(redactSecretsFromText(safe)).toBe(safe);
+    });
+
+    it('does NOT redact "Bearer token expired" (prose, not a token)', () => {
+      const safe = 'Bearer token expired';
+      expect(redactSecretsFromText(safe)).toBe(safe);
+    });
+
+    it('does NOT redact "Authorization is required" (no Bearer marker)', () => {
+      const safe = 'Authorization is required';
+      expect(redactSecretsFromText(safe)).toBe(safe);
+    });
+
+    it('does NOT redact a plain lowercase word after Bearer even when long', () => {
+      const safe = 'Bearer internationalization is a long word';
+      expect(redactSecretsFromText(safe)).toBe(safe);
+    });
+
+    it('does NOT redact a short pure-alphabetic word after Bearer', () => {
+      const safe = 'Please provide a Bearer credential';
       expect(redactSecretsFromText(safe)).toBe(safe);
     });
   });

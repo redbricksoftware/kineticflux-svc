@@ -14,7 +14,11 @@ const PATTERNS: RegExp[] = [
   /^xox[baprs]-[A-Za-z0-9-]{10,}$/,
   // --- GitHub ---
   /^ghp_[A-Za-z0-9]{36,}$/,
-  /^github_pat_[A-Za-z0-9_]{82}$/,
+  // secretpatter-1-4: floor quantifier (was exact `{82}`) so the pattern survives PAT
+  // format drift — a fine-grained PAT of any length >= 40 still matches, matching the
+  // sibling `{36,}`/`{16,}` floor style. The `github_pat_` prefix keeps this specific
+  // enough that widening the body length introduces no false positives.
+  /^github_pat_[A-Za-z0-9_]{40,}$/,
   // --- AWS ---
   /^AKIA[A-Z0-9]{16}$/, // access key ID
   // --- Google ---
@@ -22,7 +26,13 @@ const PATTERNS: RegExp[] = [
   // --- Anthropic (svc-04-F1 / svc-05-F1) ---
   /^sk-ant-[A-Za-z0-9_-]{20,}$/,
   // --- OpenAI ---
-  /^sk-[A-Za-z0-9]{32,}$/, // legacy + sk-proj-* prefix
+  // secretpatter-1-3: this anchored `[A-Za-z0-9]{32,}` body only covers LEGACY
+  // `sk-<32+ alnum>` keys — it canNOT match hyphenated project keys (`sk-proj-…`)
+  // because the `-` after `sk-proj` falls outside the char class. The dedicated
+  // `sk-proj-` pattern below is the precise net for project keys; the high-entropy
+  // heuristic (>=32 chars, charset incl. `-`/`_`) is the backstop for either shape.
+  /^sk-[A-Za-z0-9]{32,}$/, // legacy OpenAI secret key
+  /^sk-proj-[A-Za-z0-9_-]{20,}$/, // OpenAI project key (allows `-`/`_`, floor-quantified)
   // Note: generic 32+ char hex strings are intentionally omitted here — they
   // produce too many false positives (all-same-char hex values like 'A'.repeat(32)
   // are valid hex but clearly not secrets). High-entropy hex secrets are caught by
@@ -189,6 +199,53 @@ export const SECRET_REDACTION_SENTINEL = '[REDACTED]';
 const SECRET_CANDIDATE_RX = /[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g;
 
 /**
+ * secretpatter-1-2: explicit `Bearer `/`Authorization: Bearer ` marker in free-form
+ * text. Group 1 is the marker prefix (preserved verbatim); group 2 is the token that
+ * immediately follows. `redactSecretsFromText` splits on whitespace, so a SHORT
+ * (<32-char) prefix-less opaque bearer token — e.g. `aB3xK9qLmZ2p` — fails both the
+ * vendor PATTERNS and the 32-char entropy floor and would otherwise survive inline.
+ * The marker is strong evidence the next token is a credential, so we redact it at a
+ * LOWER bar (see looksLikeBearerToken). Long, high-entropy bearer tokens are already
+ * caught by the general candidate scan; this only closes the short-token gap.
+ */
+const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
+
+/** Trailing sentence/wrapper punctuation to peel off a captured bearer token so the
+ *  secret core is tested in isolation and the punctuation is re-attached verbatim
+ *  (`Bearer aB3xK9qLmZ2p.` → `Bearer [REDACTED].`). Deliberately EXCLUDES secret-body
+ *  chars (`+ / = _ ~ -`) so a token legitimately ending in one is not truncated. */
+const BEARER_TRAILING_PUNCT_RX = /["'.,;:!?)\]}]+$/;
+
+// Lower-bar thresholds for a token seen in an explicit Bearer/Authorization context.
+const BEARER_TOKEN_MIN_LENGTH = 8; // below this, treat as noise (`Bearer v2`), never a token
+const BEARER_TOKEN_LONG_LENGTH = 20; // an opaque run this long is token-shaped even without digits
+
+/**
+ * secretpatter-1-2: decide whether a token that appears right after an explicit
+ * `Bearer `/`Authorization: Bearer ` marker is secret-SHAPED enough to redact. The
+ * marker lets us drop below the standalone 32-char entropy floor WITHOUT over-redacting
+ * ordinary prose after the word "Bearer" (`Bearer authentication required`, `Bearer
+ * token expired`).
+ *
+ * Redact when the token is >= 8 chars AND is NOT a plain dictionary-style word —
+ * specifically it must EITHER mix letters with digits (opaque tokens such as
+ * `aB3xK9qLmZ2p`, `abc123XYZ_short`) OR be an unusually long (>= 20 char) run. A purely
+ * lowercase word is NEVER a token (excluded up front), so `authentication`/`required`/
+ * `credentials`/`token`/`internationalization` all stay intact; a short pure-alphabetic
+ * word of any case (`Authorization`, `Bearer`) also stays intact (no digits, < 20 chars).
+ */
+function looksLikeBearerToken(token: string): boolean {
+  if (token.length < BEARER_TOKEN_MIN_LENGTH) return false;
+  // A plain lowercase dictionary-style word is never a credential, at any length.
+  if (/^[a-z]+$/.test(token)) return false;
+  // Mixed alphanumeric (at least one digit and one letter) → opaque token.
+  if (/\d/.test(token) && /[A-Za-z]/.test(token)) return true;
+  // Unusually long opaque run (non-lowercase-word) → token.
+  if (token.length >= BEARER_TOKEN_LONG_LENGTH) return true;
+  return false;
+}
+
+/**
  * Scrubs secret-shaped tokens from a free-form text string. Unlike
  * `redactSecretsDeep` (which checks if the ENTIRE string is a secret),
  * this function locates secret-shaped substrings anywhere in the text and
@@ -205,10 +262,23 @@ const SECRET_CANDIDATE_RX = /[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g;
  * still apply (via `looksLikeSecret`), so org identifiers in prose survive.
  *
  * svc-05-F3 / svc-06-F4: applied to `reason` in test_credentials.
+ *
+ * secretpatter-1-2: a FIRST pass redacts a short opaque token that follows an explicit
+ * `Bearer `/`Authorization: Bearer ` marker (which the general candidate scan misses
+ * because such tokens are < 32 chars and carry no vendor prefix), preserving the marker
+ * and any trailing punctuation. Prose after "Bearer" (`Bearer authentication required`)
+ * is left intact — see looksLikeBearerToken. The general candidate scan then runs for
+ * everything else; the sentinel it produced (`[REDACTED]`) is inert to the second pass.
  */
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
-  return text.replace(SECRET_CANDIDATE_RX, (candidate) => {
+  const bearerScrubbed = text.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
+    const trailing = BEARER_TRAILING_PUNCT_RX.exec(token);
+    const suffix = trailing ? trailing[0] : '';
+    const core = suffix ? token.slice(0, token.length - suffix.length) : token;
+    return looksLikeBearerToken(core) ? prefix + SECRET_REDACTION_SENTINEL + suffix : match;
+  });
+  return bearerScrubbed.replace(SECRET_CANDIDATE_RX, (candidate) => {
     if (looksLikeSecret(candidate)) return SECRET_REDACTION_SENTINEL;
     // A trailing `.`/`-`/`~` is ambiguous — sentence punctuation vs. body char.
     // Peel it off and re-test the core so e.g. "…was sk_live_abc." (period-glued,
@@ -268,21 +338,28 @@ function isSecretLeaf(key: string | undefined, value: unknown): boolean {
  * content as suspicious) rather than the prior fail-open false. This prevents
  * adversarially-nested payloads from bypassing the secret gate.
  *
- * svc-04-F3: Uses the visited set to prevent revisiting the same object but
- * does not suppress positives — if a shared object is encountered again we
- * re-check it (by not returning false on second visit).
+ * svc-04-F3 / secretpatter-1-1: `seen` here is a GLOBAL visited set — once an object
+ * is scanned it is never revisited (there is deliberately no `seen.delete`, UNLIKE
+ * redactSecretsDeep). A revisited DAG-shared subtree is therefore SUPPRESSED (returns
+ * false on the second encounter), but that is SAFE under the boolean-OR semantics of a
+ * scan: a clean subtree is clean from every path, and a secret-bearing subtree short-
+ * circuits `true` on its FIRST visit — which propagates up and ends the whole scan
+ * before any second path to that subtree is ever taken. So suppressing revisits can
+ * never hide a secret (see the shared-subtree tests in the spec).
  */
 export function deepScanForSecret(value: unknown, seen: WeakSet<object> = new WeakSet(), key?: string, depth = 0): boolean {
   // svc-06-F3: fail CLOSED on depth cap — treat over-nested content as suspicious.
   if (depth > MAX_DEPTH) return true;
   // Primitive leaf: check key + value together.
   if (typeof value !== 'object' || value === null) return isSecretLeaf(key, value);
-  // svc-04-F3: For cycle detection we still use the visited set, but only to
-  // avoid infinite recursion on true back-edges. We add the object here; a true
-  // cycle would re-enter with seen.has(value)==true and we bail out to false
-  // (a cycle that is not itself a secret leaf is not a secret). Shared (DAG)
-  // references will be re-entered from a different path and re-checked without
-  // being suppressed — the seen set only breaks actual cycles.
+  // secretpatter-1-1: `seen` is a GLOBAL visited set (no seen.delete here, unlike
+  // redactSecretsDeep). Revisiting a shared/DAG object returns false — the subtree is
+  // SUPPRESSED on the second encounter. That is safe because the scan is a boolean OR:
+  // if this subtree held a secret, the FIRST visit already returned true and short-
+  // circuited the entire scan before any other path could reach it here; if it did not,
+  // false is the correct answer from every path. The set's job is thus twofold: break
+  // true cycles (a back-edge re-enters with seen.has(value)===true) and skip redundant
+  // re-walks of already-cleared shared subtrees.
   if (seen.has(value)) return false;
   seen.add(value);
   if (Array.isArray(value)) {
