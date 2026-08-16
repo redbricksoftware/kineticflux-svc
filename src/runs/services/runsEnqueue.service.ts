@@ -29,21 +29,43 @@ const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MA
 const LLM_COMPONENT_ID = 'kineticflux.llm';
 
 /**
- * Returns true iff the flow graph contains an `llm` vertex configured to use a
- * KF capability tier (vertex config `modelSource === ModelSourceENUM.KF_TIER`)
- * rather than a BYO credential. KF tiers resolve JIT platform credentials that
- * only the cloud worker can reach — such a flow must never be allowed to run on
- * an on-prem agent (see the `executionTargetAgentId` check in enqueue/enqueuePartial).
+ * The `kineticflux.llm` manifest's DEFAULT `modelSource` — read once from the
+ * pinned manifest rather than hardcoded so this guard tracks the manifest if the
+ * default ever moves. `modelSource` is a TAB input whose default `value` is
+ * `KF_TIER` (runner `llm.component.ts`). `undefined` if a future runner pin drops
+ * the input or its default — in which case a default-configured vertex is, by the
+ * manifest's own contract, no longer KF-tier and correctly does NOT trip the guard.
+ */
+const LLM_MANIFEST_MODEL_SOURCE_DEFAULT: string | undefined = (() => {
+  const input = MANIFEST_BY_ID.get(LLM_COMPONENT_ID)?.inputs.find((i) => i.name === 'modelSource');
+  const value = input && 'value' in input ? input.value : undefined;
+  return typeof value === 'string' ? value : undefined;
+})();
+
+/**
+ * Returns true iff the flow graph contains an `llm` vertex whose EFFECTIVE
+ * `modelSource` is a KF capability tier (`ModelSourceENUM.KF_TIER`) rather than a
+ * BYO credential. KF tiers resolve JIT platform credentials that only the cloud
+ * worker can reach — such a flow must never be allowed to run on an on-prem agent
+ * (see the `executionTargetAgentId` check in enqueue/enqueuePartial).
  *
- * NOTE: as of this writing the shipped `llm` component (runner/src/components/llm)
- * has no `modelSource` field yet — that lands with the Phase 3 worker-execution +
- * failover work. This guard is forward-compatible scaffolding: it is a no-op today
- * (no vertex can carry `modelSource`) and activates the moment that field ships.
+ * "Effective" is the crux (runsenq-1): the `kineticflux.llm` manifest now ships
+ * `modelSource` with a `KF_TIER` DEFAULT that `applyDefaultInputs` fills at
+ * runtime but that is NOT persisted into `node.data`. So the common case — a
+ * default-configured KF-tier vertex — and any legacy vertex saved before the
+ * field existed both carry NO `modelSource` key. Matching only the persisted
+ * literal (the pre-fix behaviour) let those slip the guard and be enqueued to an
+ * on-prem agent, where `build()` hard-fails (no `tierModelResolver`). We therefore
+ * fall back to the manifest default when the key is absent:
+ * `data.modelSource ?? <manifest default>`.
  */
 export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
   for (const n of data.nodes ?? []) {
     if (n.type !== COMPONENT_NODE_TYPE) continue;
-    if (n.data?.['componentId'] === LLM_COMPONENT_ID && n.data?.['modelSource'] === ModelSourceENUM.KF_TIER) return true;
+    const d = n.data;
+    if (!d || d['componentId'] !== LLM_COMPONENT_ID) continue;
+    const effectiveModelSource = (d['modelSource'] as string | undefined) ?? LLM_MANIFEST_MODEL_SOURCE_DEFAULT;
+    if (effectiveModelSource === ModelSourceENUM.KF_TIER) return true;
   }
   return false;
 }
