@@ -1,11 +1,11 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { ApiAcceptedResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
-import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { OrgVaultService } from '../services/orgVault.service.js';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto.js';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto.js';
@@ -57,9 +57,8 @@ export class OrgVaultController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiCreatedResponse({ description: 'Vault initialized. generatedToken present only when no orgToken was supplied.' })
-  async initialize(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: InitOrgVaultDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.initialize(orgId, dto, userId);
+  async initialize(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: InitOrgVaultDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.initialize(orgId, dto, user.sub);
   }
 
   @Post('rotate')
@@ -76,9 +75,8 @@ export class OrgVaultController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Rotation completed. generatedToken present only when no newToken was supplied.' })
-  async rotate(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotateOrgVaultDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.rotate(orgId, dto, userId);
+  async rotate(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotateOrgVaultDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.rotate(orgId, dto, user.sub);
   }
 
   @Post('rotate/preview')
@@ -96,9 +94,8 @@ export class OrgVaultController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Pending rotation persisted. newToken + newShares returned once.' })
-  async rotatePreview(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotatePreviewDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.rotatePreview(orgId, dto, userId);
+  async rotatePreview(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotatePreviewDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.rotatePreview(orgId, dto, user.sub);
   }
 
   @Post('rotate/commit')
@@ -117,10 +114,9 @@ export class OrgVaultController {
       'Closes bug #34 + #36. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiOkResponse({ description: '202 Accepted — { operationId }. Subscribe to vault SSE stream for progress.' })
-  async rotateCommit(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotateCommitDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.rotateCommit(orgId, dto, userId);
+  @ApiAcceptedResponse({ description: '202 Accepted — { operationId }. Subscribe to vault SSE stream for progress.' })
+  async rotateCommit(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RotateCommitDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.rotateCommit(orgId, dto, user.sub);
   }
 
   @Post('resume-rotation')
@@ -133,9 +129,8 @@ export class OrgVaultController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Rotation resumed.' })
-  async resumeRotation(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: ResumeRotateOrgVaultDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.resumeRotation(orgId, dto, userId);
+  async resumeRotation(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: ResumeRotateOrgVaultDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.resumeRotation(orgId, dto, user.sub);
   }
 
   @Post('verify-token')
@@ -147,15 +142,14 @@ export class OrgVaultController {
     description:
       'Checks that the supplied T_org decrypts the stored canary. If valid, caches K_derived in-process for the ' +
       'lifetime of this pod. Returns { valid: boolean } on a normal attempt — never a 4xx on a single wrong token. ' +
-      'Brute-force protected: throttled to 5/min/IP, and after repeated consecutive failures the organization is ' +
+      'Brute-force protected: throttled to 3/min/IP, and after repeated consecutive failures the organization is ' +
       'temporarily locked out and further attempts return 429 until the window elapses. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: '{ valid: boolean }' })
   @ApiTooManyRequestsResponse({ description: 'Per-IP throttle exceeded, or the org is locked out after repeated failed attempts (VAULT_VERIFY_LOCKED_OUT).' })
-  async verifyToken(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: VerifyOrgTokenDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.verifyToken(orgId, dto, userId);
+  async verifyToken(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: VerifyOrgTokenDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.verifyToken(orgId, dto, user.sub);
   }
 
   @Get('status')
@@ -178,10 +172,9 @@ export class OrgVaultController {
     description: 'Evicts K_derived from the in-process cache so the vault cannot be used to decrypt secrets until ' + '/verify-token is called again. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiOkResponse({ description: '{ locked: true }' })
-  async lock(@Param('orgId', ParseUUIDPipe) orgId: string, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.lock(orgId, userId);
+  @ApiOkResponse({ description: "{ status: 'LOCKED' }" })
+  async lock(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.lock(orgId, user.sub);
   }
 
   @Post('recovery-shares')
@@ -194,9 +187,8 @@ export class OrgVaultController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'New recovery shares. Delivered once — never persisted.' })
-  async addRecoveryShares(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: AddRecoverySharesDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.addRecoveryShares(orgId, dto, userId);
+  async addRecoveryShares(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: AddRecoverySharesDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.addRecoveryShares(orgId, dto, user.sub);
   }
 
   @Post('recover')
@@ -215,9 +207,8 @@ export class OrgVaultController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Recovery successful. generatedToken present only when no newToken was supplied.' })
   @ApiTooManyRequestsResponse({ description: 'Per-IP throttle exceeded, or the org is locked out after repeated failed attempts (VAULT_VERIFY_LOCKED_OUT).' })
-  async recover(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RecoverOrgVaultDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.recover(orgId, dto, userId);
+  async recover(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RecoverOrgVaultDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.recover(orgId, dto, user.sub);
   }
 
   @Post('migrate')
@@ -233,9 +224,8 @@ export class OrgVaultController {
       'operationId. Idempotent — safe to call multiple times. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
-  @ApiOkResponse({ description: '202 Accepted — { operationId }. Subscribe to vault SSE stream for progress.' })
-  async migrate(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() _dto: MigrateOrgVaultDTO, @Req() req: Request) {
-    const userId = (req.user as { sub: string })?.sub ?? 'unknown';
-    return this.orgVaultService.migrate(orgId, userId);
+  @ApiAcceptedResponse({ description: '202 Accepted — { operationId }. Subscribe to vault SSE stream for progress.' })
+  async migrate(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() _dto: MigrateOrgVaultDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.migrate(orgId, user.sub);
   }
 }
