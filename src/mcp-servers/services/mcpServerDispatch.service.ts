@@ -137,9 +137,12 @@ export class McpServerDispatchService {
         return this.rpc(-32602, `unknown tool: ${toolName}`);
       }
 
-      // Enqueue. A flow-interface validation failure surfaces as a 422 with
-      // NO run row created — map it straight to -32602 and return WITHOUT
-      // waiting (there is nothing to wait on).
+      // Enqueue. A flow-interface 422 surfaces with NO run row created — classify
+      // it and return WITHOUT waiting (there is nothing to wait on). The two 422
+      // codes get DIFFERENT answers (mcp-2):
+      //  - input-validation failure → -32602 invalid_params with the per-field
+      //    errors (the caller can fix their arguments).
+      //  - malformed-interface-schema → an INTERNAL error (not caller input), see below.
       let run: FlowRun;
       try {
         run = await this.enqueue.enqueue({
@@ -151,10 +154,21 @@ export class McpServerDispatchService {
           mcpServerId: server.mcpServerId,
         });
       } catch (err) {
-        const issues = extractInputValidationIssues(err);
-        if (issues) {
+        const classified = classifyEnqueueError(err);
+        if (classified?.kind === 'input_validation') {
           ctx.outcome = 'invalid_params';
-          return this.rpc(-32602, 'flow input validation failed', { errors: issues });
+          return this.rpc(-32602, 'flow input validation failed', { errors: classified.errors });
+        }
+        if (classified?.kind === 'interface_schema') {
+          // mcp-2: the FLOW's OWN interface schema is malformed — a server/authoring
+          // fault the caller cannot fix by changing arguments. Answer as an INTERNAL
+          // error (JSON-RPC -32603), mirroring the uncaught-throw internal path's
+          // outcome + correlation errorId, rather than blaming caller input with an
+          // empty `{ errors: [] }`. Surface the schema `detail` (residual-secret
+          // scrubbed per SVC-SEC-056) so the fault is diagnosable without leaking.
+          ctx.outcome = 'internal_error';
+          const detail = classified.detail === null ? undefined : (this.scrubEmbeddedSecrets(classified.detail) as string);
+          return this.rpc(-32603, 'flow interface schema error', { kind: 'internal', errorId: ctx.errorId, detail });
         }
         throw err;
       }
@@ -500,21 +514,45 @@ function readErrorField(error: unknown, primary: string, fallback: string): stri
   return typeof v === 'string' ? v : null;
 }
 
+/** Classified result of the flow-interface 422 `RunsEnqueueService.enqueue` may throw. */
+type EnqueueErrorClassification =
+  /** The CALLER's arguments failed the flow input schema — per-field, caller-actionable. */
+  | { kind: 'input_validation'; errors: Array<{ field: string; message: string }> }
+  /** The FLOW's OWN interface schema is malformed — a server/authoring fault, NOT caller input. */
+  | { kind: 'interface_schema'; detail: string | null };
+
 /**
- * If `err` is the flow-interface 422 (`FLOW_INPUT_VALIDATION_FAILED` or
- * `FLOW_INTERFACE_SCHEMA_ERROR`) that `RunsEnqueueService.enqueue` throws before
- * any run row is created, return its field issues (possibly `[]`); otherwise
- * null so the caller re-throws into the internal-error path.
+ * mcp-2: Classify the flow-interface 422 that `RunsEnqueueService.enqueue` throws
+ * BEFORE any run row is created. The exception carries one of TWO codes that mean
+ * very different things and must NOT be conflated:
+ *  - `FLOW_INPUT_VALIDATION_FAILED` — the caller's arguments failed the flow's input
+ *    schema; the per-field `errors` are actionable → the caller can fix their input.
+ *  - `FLOW_INTERFACE_SCHEMA_ERROR` — the flow's OWN interface schema is malformed (it
+ *    carries a `detail`, NOT per-field `errors`); the caller cannot fix this by
+ *    changing arguments → a server/authoring fault, never caller `invalid_params`.
+ * Returns null for anything else so the caller re-throws into the internal-error path.
+ * (Previously both codes were funneled to `invalid_params` with an empty `errors: []`
+ * for the schema case — misleading the caller into re-editing already-valid arguments.)
  */
-function extractInputValidationIssues(err: unknown): Array<{ field: string; message: string }> | null {
+function classifyEnqueueError(err: unknown): EnqueueErrorClassification | null {
   if (!(err instanceof UnprocessableEntityException)) return null;
   const resp = err.getResponse();
   if (resp === null || typeof resp !== 'object') return null;
   const code = (resp as { code?: unknown }).code;
-  if (code !== 'FLOW_INPUT_VALIDATION_FAILED' && code !== 'FLOW_INTERFACE_SCHEMA_ERROR') return null;
-  const errors = (resp as { errors?: unknown }).errors;
-  if (!Array.isArray(errors)) return [];
-  return errors.filter((e): e is { field: string; message: string } => e !== null && typeof e === 'object' && typeof (e as { field?: unknown }).field === 'string' && typeof (e as { message?: unknown }).message === 'string');
+  if (code === 'FLOW_INPUT_VALIDATION_FAILED') {
+    const errors = (resp as { errors?: unknown }).errors;
+    return { kind: 'input_validation', errors: Array.isArray(errors) ? errors.filter(isFieldIssue) : [] };
+  }
+  if (code === 'FLOW_INTERFACE_SCHEMA_ERROR') {
+    const detail = (resp as { detail?: unknown }).detail;
+    return { kind: 'interface_schema', detail: typeof detail === 'string' ? detail : null };
+  }
+  return null;
+}
+
+/** Narrow one raw enqueue-error issue to the `{ field, message }` per-field shape. */
+function isFieldIssue(e: unknown): e is { field: string; message: string } {
+  return e !== null && typeof e === 'object' && typeof (e as { field?: unknown }).field === 'string' && typeof (e as { message?: unknown }).message === 'string';
 }
 
 /** Re-exported for callers that need the terminal-outcome type without reaching into the waiter. */

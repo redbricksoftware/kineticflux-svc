@@ -190,6 +190,29 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'invalid_params' }));
   });
 
+  // mcp-2: FLOW_INTERFACE_SCHEMA_ERROR means the FLOW's OWN interface schema is
+  // malformed — a server/authoring fault the caller cannot fix by changing
+  // arguments. It must NOT be presented as caller `invalid_params` (-32602) with an
+  // empty `{ errors: [] }` list (which is what treating its absent `errors` as `[]`
+  // used to produce). It maps to an INTERNAL error (-32603, outcome internal_error)
+  // and surfaces the schema `detail`, not an empty errors list.
+  it('enqueue 422 FLOW_INTERFACE_SCHEMA_ERROR → internal_error (-32603), surfaces detail, NOT -32602/{errors:[]}, NO waiter call', async () => {
+    enqueue.enqueue.mockRejectedValue(
+      new UnprocessableEntityException({ code: 'FLOW_INTERFACE_SCHEMA_ERROR', message: 'Flow interface is malformed and cannot validate inputs', detail: 'interface ENUM field has empty enumValues' }),
+    );
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    // NOT the caller-invalid-params answer.
+    expect(res.jsonRpcError?.code).not.toBe(-32602);
+    expect(res.jsonRpcError?.code).toBe(-32603);
+    const data = res.jsonRpcError?.data as { kind?: string; errors?: unknown; detail?: string };
+    // Never blame caller input with an empty errors list.
+    expect(data.errors).toBeUndefined();
+    expect(data.kind).toBe('internal');
+    expect(data.detail).toContain('ENUM');
+    expect(waiter.waitForTerminal).not.toHaveBeenCalled();
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error' }));
+  });
+
   it('waiter is called with (runId, server.organizationId, server.syncTimeoutMs)', async () => {
     waiter.waitForTerminal.mockResolvedValue({ state: 'timeout' });
     await service.dispatchToolCall(makeUserActor(), makeServer({ syncTimeoutMs: 12345 }), 'greet', {});
@@ -569,6 +592,23 @@ describe('McpServerDispatchService', () => {
       expect(res.isError).toBe(false);
       expect(toolset.resolveToolset).toHaveBeenCalledTimes(1);
     });
+
+    // mcp-4 (SVC-SEC-056): listFlows must route its payload through scrubEmbeddedSecrets
+    // too, not just dispatchToolCall/getRunResult. A secret embedded in a benign free-text
+    // leaf (an admin-authored tool DESCRIPTION) survives redactForbiddenValues (not a
+    // whole-string secret, `description` not a sensitive key) and would return verbatim to
+    // the FLOW_READ MCP client without the residual free-text scrub. Negative control:
+    // deleting the scrubEmbeddedSecrets call from listFlows turns this RED.
+    it('SVC-SEC-056: an embedded secret in a listFlows description leaf is scrubbed', async () => {
+      const EMBEDDED = 'xoxb-1234567890-abcdefghijklmnop';
+      toolset.resolveToolset.mockResolvedValue([makeTool({ description: `debug dump exposed token ${EMBEDDED} in the audit log` })]);
+      const res = await service.listFlows(makeClientActor(), makeServer());
+      const payload = JSON.parse(res.content![0].text) as ListFlowsPayloadItem[];
+      expect(payload[0].description).not.toContain(EMBEDDED);
+      expect(payload[0].description).toContain('[REDACTED]');
+      // surrounding prose preserved (isolated-core scrub, not whole-field withhold)
+      expect(payload[0].description).toContain('debug dump exposed token');
+    });
   });
 
   // ---- kf_list_runs --------------------------------------------------------
@@ -706,6 +746,22 @@ describe('McpServerDispatchService', () => {
       const where = call.where;
       expect(where.organizationId).toBe(ORG);
       expect(where.mcpServerId).toBe(SERVER_ID);
+    });
+
+    // mcp-4 (SVC-SEC-056): listRuns must route its payload through scrubEmbeddedSecrets
+    // too. A secret embedded in a run's resolved `toolName` leaf (derived from an
+    // admin-authored flow name) survives redactForbiddenValues (`:`-bounded so not a
+    // whole-string secret, `toolName` not a sensitive key) and would return verbatim
+    // without the residual free-text scrub. Negative control: deleting the
+    // scrubEmbeddedSecrets call from listRuns turns this RED.
+    it('SVC-SEC-056: an embedded secret in a listRuns toolName leaf is scrubbed', async () => {
+      const EMBEDDED = 'xoxb-1234567890-abcdefghijklmnop';
+      toolset.resolveToolset.mockResolvedValue([makeTool({ flowId: FLOW_ID, toolName: `deploy:${EMBEDDED}:rotate` })]);
+      runsRead.find.mockResolvedValue([makeRunRow({ flowId: FLOW_ID })]);
+      const res = await service.listRuns(makeClientActor(), makeServer(), 60);
+      const payload = JSON.parse(res.content![0].text) as ListRunsPayloadItem[];
+      expect(payload[0].toolName).not.toContain(EMBEDDED);
+      expect(payload[0].toolName).toContain('[REDACTED]');
     });
   });
 });
