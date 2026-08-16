@@ -260,14 +260,63 @@ export class WebhookIngressService {
     const verifier = verificationResponderFor(typeof cfg.componentId === 'string' ? cfg.componentId : null);
     // `null` here is every trigger but the ones that opt in — which is what
     // keeps this route inert for the rest of the catalogue.
-    const answered =
-      verifier && trigger.enabled
-        ? verifier.respond({
-            query: args.query,
-            headers: args.headers,
-            config: trigger.config ?? {},
-          })
-        : null;
+
+    // whi-1: `trigger.enabled` is its OWN gate, NOT folded into the verifier
+    // ternary. Folding it in (`verifier && trigger.enabled ? … : null`) sent a
+    // DISABLED — but opt-in and correctly-tokened — trigger into the SIGNATURE_INVALID
+    // reject below, indistinguishable in the delivery log from a genuine token
+    // mismatch. The POST arm records the distinct TRIGGER_DISABLED/410 row (see the
+    // `if (!trigger.enabled)` block after the signature verify), so cause
+    // discrimination diverged between the two arms and an operator was steered to
+    // chase token config instead of the disabled flag. Mirror the POST arm here:
+    //   - no verifier at all          → SIGNATURE_INVALID ("declares no responder")
+    //   - opt-in but switched off      → TRIGGER_DISABLED/410 (checked BEFORE answering)
+    //   - opt-in, enabled, bad token   → SIGNATURE_INVALID ("token mismatch")
+    // All three still answer the uniform 401 — the split is delivery-log-only.
+    if (!verifier) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.SIGNATURE_INVALID,
+        status: 401,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Trigger declares no endpoint-verification responder.',
+      });
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    if (!trigger.enabled) {
+      // Mirror the POST arm's TRIGGER_DISABLED row: delivery-log status 410 for
+      // operator grep-ability; HTTP response is the uniform 401 below. Checked
+      // BEFORE answering so a disabled trigger never echoes the challenge and can
+      // never bootstrap a live vendor subscription while switched off.
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.TRIGGER_DISABLED,
+        status: 410,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Trigger is disabled.',
+      });
+      // Uniform 401 — prevents callers from enumerating disabled triggers.
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    const answered = verifier.respond({
+      query: args.query,
+      headers: args.headers,
+      config: trigger.config ?? {},
+    });
 
     if (!answered) {
       await this.recordReject({
@@ -289,7 +338,7 @@ export class WebhookIngressService {
         userAgent: args.userAgent,
         // Never interpolate the supplied or configured token — the logger
         // redacts by KEY, so a token in a message string would survive.
-        errorMessage: verifier ? 'Endpoint verification refused: token mismatch, unconfigured token, or malformed handshake.' : 'Trigger declares no endpoint-verification responder.',
+        errorMessage: 'Endpoint verification refused: token mismatch, unconfigured token, or malformed handshake.',
       });
       // Uniform 401, identical to every other reject on this route: a wrong
       // token must be indistinguishable from an unknown trigger.

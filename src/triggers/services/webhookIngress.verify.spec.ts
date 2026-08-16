@@ -269,6 +269,34 @@ describe('verify() — token gate', () => {
   });
 });
 
+describe('verify() — whi-1: disabled vs bad-token cause discrimination', () => {
+  // The POST ingress() arm records a distinct TRIGGER_DISABLED/410 row for a
+  // switched-off trigger. Folding `trigger.enabled` into the verifier ternary made
+  // this GET arm record SIGNATURE_INVALID for the SAME state — steering an operator
+  // grepping the delivery log to chase token config instead of the disabled flag.
+  // A disabled — but opt-in and correctly-tokened — trigger must record
+  // TRIGGER_DISABLED, mirroring the POST arm, while still answering the uniform 401.
+  it('records TRIGGER_DISABLED (status 410) for a disabled opt-in, correctly-tokened trigger — not SIGNATURE_INVALID', async () => {
+    const { svc, delivery } = makeSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue(makeTrigger({ enabled: false })) } });
+    await expect(svc.verify(baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.TRIGGER_DISABLED, status: 410 }));
+    // ...and NEVER the misleading SIGNATURE_INVALID row that hid the disabled flag.
+    const results = (delivery.record.mock.calls as unknown as Array<[{ result: WebhookDeliveryResultENUM }]>).map((c) => c[0].result);
+    expect(results).not.toContain(WebhookDeliveryResultENUM.SIGNATURE_INVALID);
+  });
+
+  // Positive discrimination control: an ENABLED trigger whose token does not check
+  // out still records SIGNATURE_INVALID, so the split above is not just relabelling
+  // every rejection on the route.
+  it('still records SIGNATURE_INVALID (status 401) for an ENABLED trigger with a bad token', async () => {
+    const { svc, delivery } = makeSvc();
+    await expect(svc.verify({ ...baseArgs, query: { ...baseArgs.query, 'hub.verify_token': 'wrong-token-value' } })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.SIGNATURE_INVALID, status: 401 }));
+    const results = (delivery.record.mock.calls as unknown as Array<[{ result: WebhookDeliveryResultENUM }]>).map((c) => c[0].result);
+    expect(results).not.toContain(WebhookDeliveryResultENUM.TRIGGER_DISABLED);
+  });
+});
+
 describe('verify() — audit-log discrimination', () => {
   // The delivery log keeps the truthful status so operators can grep it, while
   // the wire response is uniformly 401 — the same split the POST arm uses.
