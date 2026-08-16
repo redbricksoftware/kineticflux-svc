@@ -175,10 +175,11 @@ export class VaultClient {
    * for KV reads, `{ data: { ciphertext } }` for Transit encrypt, etc.); a
    * malformed or tampered body would otherwise either crash with an opaque
    * `cannot read property of undefined` or — worse — feed `undefined` into a
-   * decrypt. `assertShape` walks the expected accessor and throws a typed
-   * InternalServerErrorException naming the operation if any hop is missing or the
-   * leaf is the wrong type. NO field VALUE is included in the error (it may be
-   * ciphertext / a token) — only the operation name + which key was malformed.
+   * decrypt. The `assertObject` / `assertString` / `assertNumber` helpers below
+   * check one hop at a time (composed to walk the nested accessor) and throw a
+   * typed InternalServerErrorException naming the operation if any hop is missing
+   * or the leaf is the wrong type. NO field VALUE is included in the error (it may
+   * be ciphertext / a token) — only the operation name + which key was malformed.
    */
   private assertObject(value: unknown, op: string, where: string): Record<string, unknown> {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -376,12 +377,21 @@ export class VaultClient {
   }
 
   async transitConfigKey(keyName: string, opts: { minDecryptionVersion?: number }): Promise<void> {
+    // Validate the optional field BEFORE the request: `JSON.stringify` drops an
+    // `undefined` value, so an absent minDecryptionVersion would POST `{}` — which
+    // Vault accepts as a 2xx no-op, silently configuring nothing. Fail loudly on
+    // undefined / non-positive-integer so an invalid call is a caught error rather
+    // than a phantom success. (vaultclient-1-3)
+    const minDecryptionVersion = opts.minDecryptionVersion;
+    if (typeof minDecryptionVersion !== 'number' || !Number.isInteger(minDecryptionVersion) || minDecryptionVersion < 1) {
+      throw new InternalServerErrorException('Vault transitConfigKey requires a positive integer minDecryptionVersion');
+    }
     const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}/config`,
       (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ min_decryption_version: opts.minDecryptionVersion }),
+        body: JSON.stringify({ min_decryption_version: minDecryptionVersion }),
       }),
       'transitConfigKey',
     );
@@ -618,7 +628,7 @@ export class VaultClient {
   /**
    * Coarse, SECRET-FREE classification of a transport/parse failure, used for the
    * audit row's `errorReason` and the operational log line. Never includes a field
-   * VALUE: the `assertShape` errors already exclude values, and a raw `err.message`
+   * VALUE: the `assertObject`/`assertString`/`assertNumber` errors already exclude values, and a raw `err.message`
    * could in principle carry op-specific detail, so we key off the typed
    * `vaultStatus` / `err.name` only. The audit row is the system of record; the
    * thrown error itself still propagates to the caller unchanged.
@@ -645,7 +655,7 @@ export class VaultClient {
         // F2 / SVC-SEC-012: a transport-level failure throws out of `op` BEFORE any
         // of the discriminated-union branches below record an audit row — a Vault
         // timeout (VaultOperationError, vaultStatus 0), a raw fetch failure
-        // (ECONNREFUSED → TypeError), or an assertShape/res.json() parse throw.
+        // (ECONNREFUSED → TypeError), or an assertObject/assertString/assertNumber/res.json() parse throw.
         // Left un-audited, an HTTP 500 records succeeded:false while a
         // timeout/parse-failure vanished from the trail — inconsistent with
         // SVC-SEC-012 ("a failed access attempt must never vanish"). Record the

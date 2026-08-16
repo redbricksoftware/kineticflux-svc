@@ -410,6 +410,32 @@ describe('VaultClient', () => {
         }),
       );
     });
+
+    // vaultclient-1-3: an absent minDecryptionVersion makes JSON.stringify drop the
+    // key → Vault gets `{}` and 2xx-no-ops silently. The guard must fail loudly and
+    // issue NO request, so a future optional-relying caller gets a caught error.
+    it('throws a typed validation error and issues NO Vault request when minDecryptionVersion is undefined', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+
+      await expect(client.transitConfigKey('org-1-kek', {})).rejects.toBeInstanceOf(InternalServerErrorException);
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-positive / non-integer minDecryptionVersion before issuing a request', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+
+      for (const bad of [0, -1, 1.5, Number.NaN]) {
+        await expect(client.transitConfigKey('org-1-kek', { minDecryptionVersion: bad })).rejects.toBeInstanceOf(
+          InternalServerErrorException,
+        );
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
   });
 
   // ---------------------------------------------------------------------------
