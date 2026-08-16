@@ -96,6 +96,17 @@ const creditsExceeded = new BudgetExceededException({
   message: 'Credit balance exhausted',
 });
 
+// runsenq-5: assertCreditsAvailable throws blockedBy=BILLING for a SUSPENDED /
+// CANCELED subscription — an inactive-subscription state, not credit exhaustion.
+const billingInactive = new BudgetExceededException({
+  code: 'BUDGET_EXCEEDED',
+  blockedBy: TokenBudgetBlockerENUM.BILLING,
+  remaining: { day: null, week: null, month: null, year: '0' },
+  cap: { day: null, week: null, month: null, year: '0' },
+  currency: 'CREDITS',
+  message: 'Subscription inactive — billing period ended',
+});
+
 describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
   describe('enqueue / enqueuePartial', () => {
     let service: RunsEnqueueService;
@@ -428,6 +439,33 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
     });
 
     it('returns fire:false reason:OVER_BUDGET (non-throwing) when assertCreditsAvailable rejects on a cost-incurring flow', async () => {
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
+      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
+
+      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+      expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
+    });
+
+    /**
+     * runsenq-5. A BILLING-blocked budget error (SUSPENDED / CANCELED subscription)
+     * is NOT credit exhaustion. The old catch mapped every non-unavailable rejection
+     * to OVER_BUDGET, so an operator reading the poller logs saw "over budget" when
+     * the org's subscription was inactive. The catch now distinguishes it.
+     * (Mutation check: collapsing the catch back to a bare `return OVER_BUDGET`
+     * turns this RED.)
+     */
+    it('returns fire:false reason:SUBSCRIPTION_INACTIVE — NOT OVER_BUDGET — when the budget error is BILLING-blocked', async () => {
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(billingInactive);
+      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
+
+      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+      expect(result).toEqual({ fire: false, reason: 'SUBSCRIPTION_INACTIVE' });
+      expect(result).not.toEqual({ fire: false, reason: 'OVER_BUDGET' });
+    });
+
+    it('still returns OVER_BUDGET for genuine credit exhaustion (blockedBy=CREDITS), preserving the existing contract', async () => {
       budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
       const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
 

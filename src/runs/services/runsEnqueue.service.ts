@@ -4,12 +4,14 @@ import { BadRequestException, ConflictException, Injectable, Logger, NotFoundExc
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
@@ -1123,6 +1125,17 @@ export class RunsEnqueueService {
       await this.budgetGate.assertCreditsAvailable(organizationId, 'deny');
     } catch (err) {
       if (err instanceof BudgetGateUnavailableException) return { fire: false, reason: 'BUDGET_CHECK_UNAVAILABLE' };
+      // BILLING vs OVER_BUDGET (runsenq-5): assertCreditsAvailable throws a
+      // BudgetExceededException with blockedBy=BILLING for a SUSPENDED, or CANCELED
+      // past currentPeriodEnd, subscription (budgetGate.service.ts creditExceeded) —
+      // an inactive-subscription state, NOT credit exhaustion. Mapping it to
+      // OVER_BUDGET (the old catch-all) would tell an operator reading the poller
+      // logs that the org ran out of credits when its billing is the real cause.
+      // Genuine credit exhaustion (blockedBy=CREDITS) and any other rejection keep
+      // OVER_BUDGET, preserving the documented poller skip-reason contract.
+      if (err instanceof BudgetExceededException && (err.getResponse() as { blockedBy?: TokenBudgetBlockerENUM }).blockedBy === TokenBudgetBlockerENUM.BILLING) {
+        return { fire: false, reason: 'SUBSCRIPTION_INACTIVE' };
+      }
       return { fire: false, reason: 'OVER_BUDGET' };
     }
 
