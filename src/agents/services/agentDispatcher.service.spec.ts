@@ -491,6 +491,30 @@ describe('AgentDispatcherService', () => {
         expect(await svc.registerConnection('agent-c', 'org-y', 5, makeRes() as unknown as Response)).toBe(false);
       });
     });
+
+    // agdisp-1: check-then-act race on the per-pod cap floor.
+    it('holds the per-pod floor under two CONCURRENT same-org connects while Redis is down', async () => {
+      await withLimit('1', async () => {
+        // admit() fail-OPENs during a Redis outage, so the pod-local floor is the
+        // ONLY thing enforcing the cap. Two different agentIds connect at the same
+        // instant: without an optimistic claim both read the org count BEFORE
+        // either writes `agentOrg`, so both pass a floor of 1 and both register.
+        slotStore.failing = true;
+        const rA = makeRes();
+        const rB = makeRes();
+
+        // Fire both WITHOUT awaiting the first — the interleaving IS the race
+        // window (read org count → await admit → write agentOrg).
+        const [okA, okB] = await Promise.all([
+          svc.registerConnection('agent-a', 'org-race', 5, rA as unknown as Response),
+          svc.registerConnection('agent-b', 'org-race', 5, rB as unknown as Response),
+        ]);
+
+        // Exactly one admitted — the floor of 1 must survive the concurrency.
+        expect([okA, okB].filter(Boolean)).toHaveLength(1);
+        expect([...new Set(['agent-a', 'agent-b'].filter((id) => svc.hasConnection(id)))]).toHaveLength(1);
+      });
+    });
   });
 
   // ---------------------------------------------------------------------------

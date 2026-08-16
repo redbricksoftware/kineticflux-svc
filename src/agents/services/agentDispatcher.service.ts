@@ -200,9 +200,36 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       return false;
     }
 
-    const admission = await this.sseSlots.admit(agentSseSlotsKey(organizationId), agentId, limit);
+    // agdisp-1: OPTIMISTIC CLAIM. The floor count above and the `agentOrg` write
+    // that used to sit at the end of this method straddled the `admit()` await,
+    // so two concurrent same-org connects for DIFFERENT agentIds both read the
+    // pre-write count and both passed a floor that admits only one. Since
+    // `admit()` fail-OPENs during a Redis outage, that local floor is the sole
+    // guard then — and the race defeated it. Claim this agent's `agentOrg` slot
+    // NOW, in the same synchronous tick as the count (JS is single-threaded, so
+    // nothing interleaves before the first await), so a concurrent registration
+    // counts it. Roll the claim back on any downstream rejection or failure; the
+    // cluster-wide ZCARD enforcement and fail-open posture are unchanged.
+    const hadPriorOrg = this.agentOrg.has(agentId);
+    const priorOrg = this.agentOrg.get(agentId);
+    const rollbackOrgClaim = (): void => {
+      // Undo ONLY our speculative claim — a successful registration leaves it in
+      // place, and a pre-existing entry (in-place reconnect) is restored intact.
+      if (hadPriorOrg) this.agentOrg.set(agentId, priorOrg as string);
+      else this.agentOrg.delete(agentId);
+    };
+    this.agentOrg.set(agentId, organizationId);
+
+    let admission: { admitted: boolean };
+    try {
+      admission = await this.sseSlots.admit(agentSseSlotsKey(organizationId), agentId, limit);
+    } catch (err) {
+      rollbackOrgClaim();
+      throw err;
+    }
     if (!admission.admitted) {
       this.logger.warn(`SSE connection cap reached cluster-wide for org ${organizationId} (limit=${limit}); rejecting new connection for agent ${agentId}`);
+      rollbackOrgClaim();
       try {
         res.end();
       } catch {
@@ -220,6 +247,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     // the closed socket here and hand the slot back instead of registering it.
     if (res.writableEnded || res.destroyed) {
       this.logger.warn(`Agent ${agentId} SSE socket closed during registration; not registering`);
+      rollbackOrgClaim();
       void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId);
       return false;
     }
