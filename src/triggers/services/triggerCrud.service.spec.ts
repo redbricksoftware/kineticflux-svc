@@ -1,8 +1,9 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import type { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { MAX_EVENT_TYPES, MAX_EVENT_TYPE_LENGTH, SecretProvenanceENUM, awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { cronNext } from './scheduleCron.util.js';
@@ -661,6 +662,29 @@ describe('TriggerCrudService', () => {
         }),
       );
     });
+
+    // ── trig-3: the post-commit emit is a degrade, not a gate ──────────────
+    // The trigger row (and any rotated secret ref) is durably committed BEFORE
+    // this emit. `KFEventEmitterV2.sendMessage` runs its EventEmitter2 listeners
+    // synchronously, so a throwing listener would otherwise surface as a failed
+    // PATCH — and a client that retries a rotation on that 5xx would mint a
+    // SECOND signing secret and orphan the one it just rotated to.
+    it('warn-and-continues when the trigger.updated emit throws — the committed mutation still succeeds', async () => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        triggers.findOne.mockResolvedValue(makeRow());
+        events.sendMessage.mockRejectedValueOnce(new Error('event bus down'));
+
+        const result = await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
+
+        // Resolves to the persisted response — the emit failure never propagates.
+        expect(result.triggerId).toBe(TRIGGER_ID);
+        const warned = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
+        expect(warned).toContain('trigger.updated');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 
   // ─── HIGH-1: the vendor-secret intake path ───────────────────────────────
@@ -792,6 +816,24 @@ describe('TriggerCrudService', () => {
 
       expect(triggers.findOne).toHaveBeenCalledWith({ where: { triggerId: TRIGGER_ID, organizationId: ORG_ID, flowId: FLOW_ID } });
     });
+
+    // ── trig-3: the emit is post-commit; a throwing listener must not turn a
+    // durably-stored vendor secret into a 5xx that provokes a re-supply retry.
+    it('warn-and-continues when the trigger.signing_secret_set emit throws — the stored secret still resolves void', async () => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        triggers.findOne.mockResolvedValue(vendorMintedRow());
+        secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-vendor' });
+        events.sendMessage.mockRejectedValueOnce(new Error('event bus down'));
+
+        await expect(service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID)).resolves.toBeUndefined();
+
+        const warned = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
+        expect(warned).toContain('trigger.signing_secret_set');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 
   describe('softDelete', () => {
@@ -847,6 +889,94 @@ describe('TriggerCrudService', () => {
 
       expect(dataSource.transaction).toHaveBeenCalledTimes(1);
       expect(triggers.save).not.toHaveBeenCalled();
+    });
+
+    // ── trig-3: the row is already soft-deleted in the committed tx; the emit
+    // failing must not surface as a 5xx (a retry would just re-run the delete).
+    it('warn-and-continues when the trigger.deleted emit throws — the committed delete still resolves void', async () => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        events.sendMessage.mockRejectedValueOnce(new Error('event bus down'));
+
+        await expect(service.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID)).resolves.toBeUndefined();
+
+        // The row was still soft-deleted; only the post-commit announce degraded.
+        expect(em.softDelete).toHaveBeenCalledWith(Trigger, { triggerId: TRIGGER_ID, organizationId: ORG_ID, flowId: FLOW_ID });
+        const warned = warnSpy.mock.calls.map((c) => String(c[0])).join('\n');
+        expect(warned).toContain('trigger.deleted');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+  });
+
+  // ─── trig-2: POLLING scheduler wiring in update()/softDelete() ──────────────
+  //
+  // Every other spec constructs the service with pollScheduler=null, so the
+  // `&& this.pollScheduler` branches in update() (schedule on enable /
+  // unschedule on disable) and softDelete() (unschedule on delete) were never
+  // exercised. This block builds the service WITH a mocked TriggerPollScheduler
+  // and drives a POLLING-kind loaded row to close that regression gap. The
+  // create path never persists POLLING rows, so the row is mocked directly.
+  describe('POLLING scheduler wiring (trig-2)', () => {
+    type PollSchedulerMock = {
+      scheduleTrigger: jest.Mock<Promise<void>, unknown[]>;
+      unscheduleTrigger: jest.Mock<Promise<void>, unknown[]>;
+    };
+    let pollScheduler: PollSchedulerMock;
+    let scheduledService: TriggerCrudService;
+    const pollingConfig = { intervalSeconds: 300 } as unknown as Record<string, unknown>;
+
+    beforeEach(() => {
+      pollScheduler = {
+        scheduleTrigger: jest.fn<Promise<void>, unknown[]>().mockResolvedValue(undefined),
+        unscheduleTrigger: jest.fn<Promise<void>, unknown[]>().mockResolvedValue(undefined),
+      };
+      scheduledService = new TriggerCrudService(
+        triggers as unknown as Repository<Trigger>,
+        triggersRead as unknown as Repository<Trigger>,
+        flowsRead as unknown as Repository<Flow>,
+        secretRefsService as unknown as SecretRefService,
+        events as unknown as KFEventEmitterV2,
+        dataSource as unknown as DataSource,
+        pollScheduler as unknown as TriggerPollScheduler,
+      );
+    });
+
+    it('update() (re)schedules the poll job for an ENABLED polling trigger with its id/org/config', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ kind: TriggerKindENUM.POLLING, enabled: true, config: pollingConfig }));
+
+      await scheduledService.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
+
+      expect(pollScheduler.scheduleTrigger).toHaveBeenCalledTimes(1);
+      expect(pollScheduler.scheduleTrigger).toHaveBeenCalledWith(expect.objectContaining({ triggerId: TRIGGER_ID, organizationId: ORG_ID, config: pollingConfig }));
+      expect(pollScheduler.unscheduleTrigger).not.toHaveBeenCalled();
+    });
+
+    it('update() unschedules the poll job when a polling trigger is disabled', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ kind: TriggerKindENUM.POLLING, enabled: true, config: pollingConfig }));
+
+      await scheduledService.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: false }, ACTOR_ID);
+
+      expect(pollScheduler.unscheduleTrigger).toHaveBeenCalledWith(TRIGGER_ID);
+      expect(pollScheduler.scheduleTrigger).not.toHaveBeenCalled();
+    });
+
+    it('softDelete() unschedules the poll job for a polling trigger', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ kind: TriggerKindENUM.POLLING, config: pollingConfig }));
+
+      await scheduledService.softDelete(ORG_ID, FLOW_ID, TRIGGER_ID, ACTOR_ID);
+
+      expect(pollScheduler.unscheduleTrigger).toHaveBeenCalledWith(TRIGGER_ID);
+    });
+
+    it('a WEBHOOK trigger never touches the poll scheduler (kind-gated)', async () => {
+      triggers.findOne.mockResolvedValue(makeRow({ kind: TriggerKindENUM.WEBHOOK, enabled: true }));
+
+      await scheduledService.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
+
+      expect(pollScheduler.scheduleTrigger).not.toHaveBeenCalled();
+      expect(pollScheduler.unscheduleTrigger).not.toHaveBeenCalled();
     });
   });
 

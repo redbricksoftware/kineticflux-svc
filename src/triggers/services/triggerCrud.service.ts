@@ -666,12 +666,23 @@ export class TriggerCrudService {
       }
     }
 
-    await this.events.sendMessage('trigger.updated', {
-      triggerId: saved.triggerId,
-      organizationId,
-      flowId,
-      actorUserId,
-    });
+    // Post-commit emit: the trigger row (and any rotated SecretRef) is already
+    // durably committed above. KFEventEmitterV2.sendMessage runs its
+    // EventEmitter2 listeners SYNCHRONOUSLY, so a throwing listener would
+    // otherwise surface as a failed PATCH even though the mutation persisted —
+    // and a client retrying a rotation on that 5xx would mint a SECOND secret
+    // and orphan the one it just rotated to. Degrade like the sibling
+    // secretRefs.softDelete calls above: warn and continue, never rethrow.
+    try {
+      await this.events.sendMessage('trigger.updated', {
+        triggerId: saved.triggerId,
+        organizationId,
+        flowId,
+        actorUserId,
+      });
+    } catch (err) {
+      this.logger.warn(`Failed to emit trigger.updated event for trigger ${saved.triggerId}: ${(err as Error).message}`);
+    }
 
     // Sync POLLING trigger schedule when enabled state changes.
     if (saved.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
@@ -822,12 +833,20 @@ export class TriggerCrudService {
       vendor: cfg.vendor,
     });
 
-    await this.events.sendMessage('trigger.signing_secret_set', {
-      triggerId: saved.triggerId,
-      organizationId,
-      flowId,
-      actorUserId,
-    });
+    // Post-commit emit: the vendor secret is already durably stored. A throwing
+    // synchronous listener must not surface as a 5xx that provokes the operator
+    // to re-supply (which would mint another SecretRef). Warn and continue, same
+    // degrade pattern as the sibling secretRefs.softDelete call above.
+    try {
+      await this.events.sendMessage('trigger.signing_secret_set', {
+        triggerId: saved.triggerId,
+        organizationId,
+        flowId,
+        actorUserId,
+      });
+    } catch (err) {
+      this.logger.warn(`Failed to emit trigger.signing_secret_set event for trigger ${saved.triggerId}: ${(err as Error).message}`);
+    }
   }
 
   /**
@@ -888,12 +907,20 @@ export class TriggerCrudService {
       });
     }
 
-    await this.events.sendMessage('trigger.deleted', {
-      triggerId,
-      organizationId,
-      flowId,
-      actorUserId,
-    });
+    // Post-commit emit: the row is already soft-deleted in the committed tx. A
+    // throwing synchronous listener must not turn a durable delete into a 5xx
+    // (a retry would just re-run the delete). Warn and continue, same degrade
+    // pattern as the sibling secretRefs.softDelete calls elsewhere in this file.
+    try {
+      await this.events.sendMessage('trigger.deleted', {
+        triggerId,
+        organizationId,
+        flowId,
+        actorUserId,
+      });
+    } catch (err) {
+      this.logger.warn(`Failed to emit trigger.deleted event for trigger ${triggerId}: ${(err as Error).message}`);
+    }
   }
 
   /**
