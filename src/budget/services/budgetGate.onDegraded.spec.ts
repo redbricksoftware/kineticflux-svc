@@ -441,6 +441,70 @@ describe('BudgetGate onDegraded posture (SVC-SEC-054 ruling #18)', () => {
   });
 
   /**
+   * budget-2 — the RESERVE leg's own enforcement fail-CLOSED path.
+   *
+   * `reserveCredits` catches a failure of the token-svc reserve round-trip and
+   * routes it through `recordDegraded('credit_reserve', …, onDegraded)`, which
+   * under `'deny'` THROWS `BudgetGateUnavailableException` and counts
+   * op='credit_reserve' gate='enforcement' on the fail-CLOSED series. This is a
+   * real production path — `reserveCreditsForPlatformCost(…, 'deny')` from the
+   * assist / diagnosis platform-funded admission turns, when the peg succeeds but
+   * the reserve leg times out or errors.
+   *
+   * It had no coverage: the CALL_SITES table above degrades the PEG leg
+   * (op='credit_peg') for its two `reserveCreditsForPlatformCost` rows, and
+   * `creditReservation.spec` exercises the reserve leg only under `'allow'`. So
+   * the reserve leg's fail-closed throw + `credit_reserve` classification could
+   * regress (op relabelled to `credit_peg`, or the throw swallowed) with every
+   * suite still green. These pin it, and — the load-bearing part — the
+   * platform-cost case supplies a HEALTHY peg so control actually reaches the
+   * reserve leg rather than re-covering the peg leg.
+   */
+  describe('the credit_reserve leg degrading under deny (budget-2)', () => {
+    it('reserveCredits DENIES and counts op=credit_reserve (enforcement, error) when the reserve round-trip errors', async () => {
+      const { gate, tokenSvc, failClosed, failOpen } = await makeGate();
+      tokenSvc.reserveCredits.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      await expect(gate.reserveCredits(ORG, '60000000', 'deny')).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+
+      // The op label is the whole point: it must be the RESERVE leg, on the
+      // ENFORCEMENT (not settlement) side of the fail-CLOSED counter.
+      expect(failClosed).toEqual([{ op: 'credit_reserve', gate: 'enforcement', reason: 'error' }]);
+      expect(failOpen).toEqual([]);
+    });
+
+    it('reserveCredits DENIES on a TIMEOUT of the reserve round-trip too (reason=timeout)', async () => {
+      jest.useFakeTimers();
+      const { gate, tokenSvc, failClosed } = await makeGate();
+      tokenSvc.reserveCredits.mockReturnValue(new Promise(() => {})); // never settles
+
+      const pending = gate.reserveCredits(ORG, '60000000', 'deny');
+      const assertion = expect(pending).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+      await jest.advanceTimersByTimeAsync(2_000);
+      await assertion;
+
+      expect(failClosed).toEqual([{ op: 'credit_reserve', gate: 'enforcement', reason: 'timeout' }]);
+    });
+
+    it('reserveCreditsForPlatformCost — peg SUCCEEDS, reserve fails — is classified as credit_reserve, NOT credit_peg', async () => {
+      const { gate, tokenSvc, failClosed, failOpen } = await makeGate();
+      // A HEALTHY peg, so control passes the peg leg and actually reaches the
+      // reserve leg — this is what makes the test cover the RESERVE gap rather
+      // than re-covering the peg degradation the CALL_SITES rows already assert.
+      tokenSvc.getCreditPeg.mockResolvedValue({ creditValueMicroCents: '1000000' });
+      tokenSvc.reserveCredits.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      await expect(gate.reserveCreditsForPlatformCost(ORG, '250', 'deny')).rejects.toBeInstanceOf(BudgetGateUnavailableException);
+
+      // Both legs ran; the degradation is the reserve leg's, not the peg's.
+      expect(tokenSvc.getCreditPeg).toHaveBeenCalled();
+      expect(tokenSvc.reserveCredits).toHaveBeenCalled();
+      expect(failClosed).toEqual([{ op: 'credit_reserve', gate: 'enforcement', reason: 'error' }]);
+      expect(failOpen).toEqual([]);
+    });
+  });
+
+  /**
    * NEGATIVE CONTROL.
    *
    * The call is deliberately made through an ERASED signature rather than the
