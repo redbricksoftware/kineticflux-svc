@@ -26,6 +26,15 @@ export const CONNECTOR_HOST_NOT_ALLOWED = 'CONNECTOR_HOST_NOT_ALLOWED';
 export const INVALID_CONNECTOR_HOST_LABEL = 'INVALID_CONNECTOR_HOST_LABEL';
 
 /**
+ * Machine-readable discriminator for a Datadog `site` value that is not one of
+ * the domains Datadog actually operates. Distinct from CONNECTOR_HOST_NOT_ALLOWED
+ * because the fault is that the tenant typed a site outside the closed allowlist,
+ * not that the target resolves private — the UI can tell the user to pick a real
+ * Datadog site.
+ */
+export const INVALID_DATADOG_SITE = 'INVALID_DATADOG_SITE';
+
+/**
  * The single user-facing message for an ssrf-constraint rejection. Says what was
  * actually wrong (the target host) instead of implicating the credential values.
  */
@@ -67,6 +76,26 @@ const CONNECTOR_SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
  * to pin, so this format anchor is the only dial-time protection there is.
  */
 const AZURE_ACCOUNT_NAME_RE = /^[a-z0-9]{3,24}$/;
+
+/**
+ * The Datadog `site` values Datadog actually operates. `site` is a full domain
+ * (e.g. `datadoghq.com`), not a bare DNS label, so the constructed-host label
+ * check does not apply — the runner gates it on this CLOSED allowlist and then
+ * dials `https://api.${site}`.
+ *
+ * Byte-identical to runner's `DATADOG_ALLOWED_SITES`
+ * (`src/connectors/datadog/_shared.ts`, used by `assertDatadogSite`). The two
+ * must agree exactly: a stricter svc set rejects a site the runner would dial, a
+ * looser one leaves the host-injection gap this allowlist exists to close.
+ */
+const DATADOG_ALLOWED_SITES = new Set([
+  'datadoghq.com',
+  'datadoghq.eu',
+  'us3.datadoghq.com',
+  'us5.datadoghq.com',
+  'ap1.datadoghq.com',
+  'ddog-gov.com',
+]);
 
 /**
  * True when `err` is shared-dto's PRE-DNS "the string does not parse as a URL"
@@ -361,6 +390,39 @@ export class CredentialSsrfGuardService {
   }
 
   /**
+   * Guard the Datadog `site` credential. The runner (datadog/_shared.ts
+   * `assertDatadogSite`) gates the tenant-supplied `site` on a CLOSED allowlist
+   * and then dials `https://api.${site}`. svc mirrors both halves:
+   *   1. reject any `site` outside DATADOG_ALLOWED_SITES (byte-identical to the
+   *      runner's set) — `site` is a full domain, not a bare label, so the
+   *      constructed-host DNS-label rule does not apply and this allowlist is the
+   *      format anchor; and
+   *   2. DNS-guard the ACTUAL dialled host `api.${site}` — NOT the bare `site`,
+   *      which nobody dials (the prior guard validated a host that never egresses).
+   *
+   * Reads exactly ONE key (`site`), preserving the one-key-per-case invariant the
+   * both-orderings dispatch in `guardEgress` depends on.
+   *
+   * The allowlist throw sits AFTER the switch-level isDeployedEnv gate (line ~474),
+   * so it relaxes in dev/test alongside the onelogin/workable format throws — same
+   * policy as the constructed-host format checks.
+   */
+  private async enforceDatadogSiteSsrfGuard(site: unknown): Promise<void> {
+    if (typeof site !== 'string' || !site) return;
+    const normalised = site.toLowerCase();
+    if (!DATADOG_ALLOWED_SITES.has(normalised)) {
+      throw new BadRequestException({
+        code: INVALID_DATADOG_SITE,
+        message: `site must be a recognised Datadog site (${[...DATADOG_ALLOWED_SITES].join(', ')}).`,
+        errors: [{ property: 'site', constraints: { allowlist: 'site must be a recognised Datadog site' } }],
+      });
+    }
+    // DNS is case-insensitive; normalise the dialled host to match the runner's
+    // `https://api.${site.toLowerCase()}`.
+    await this.enforceHostSsrfGuard(`api.${normalised}`, 'Datadog');
+  }
+
+  /**
    * Public entry point to the schema-driven SSRF guard, for callers OUTSIDE
    * this service that forward user-supplied connector fields to a server-side
    * fetch/socket (today: the vendor-level credential-test controller, which
@@ -606,10 +668,13 @@ export class CredentialSsrfGuardService {
       case 'activecampaign':
         await this.enforceUrlSsrfGuard(credsJson.accountUrl, 'accountUrl', 'ActiveCampaign');
         break;
-      // datadog: tenant supplies a site hostname (e.g. datadoghq.com, datadoghq.eu).
-      // Runner builds https://api.${site} — validate the bare site host.
+      // datadog: tenant supplies a site domain (e.g. datadoghq.com, datadoghq.eu).
+      // Runner gates `site` on a CLOSED allowlist (assertDatadogSite) and dials
+      // https://api.${site}. svc mirrors BOTH: allowlist the site, then DNS-guard
+      // the actual dialled host api.${site} — NOT the bare site nobody dials. Reads
+      // exactly ONE key (site).
       case 'datadog':
-        await this.enforceHostSsrfGuard(credsJson.site, 'Datadog');
+        await this.enforceDatadogSiteSsrfGuard(credsJson.site);
         break;
       // The constructed-host vendors below all interpolate ONE tenant-supplied
       // label into a fixed vendor suffix, so they all go through
@@ -662,39 +727,29 @@ export class CredentialSsrfGuardService {
           await this.enforceUrlSsrfGuard(normalised, 'url', 'LDAP');
         }
         break;
+      // onelogin: runner builds https://${subdomain}.onelogin.com.
+      // The subdomain is tenant-supplied; the testInstance path reaches this guard
+      // BEFORE the DTO @Matches pass, so an unvalidated value like `evil.com#`
+      // would concatenate to `evil.com#.onelogin.com`, which `new URL` parses as
+      // host `evil.com` (the `.onelogin.com` suffix demoted to a fragment) —
+      // silently bypassing the *.onelogin.com trust anchor (onelogin-secrev P1).
+      // Routes through the SAME enforceConstructedHostSsrfGuard as the six vendors
+      // above, so the label rule is CONNECTOR_SUBDOMAIN_RE — byte-identical to the
+      // runner's assertConnectorSubdomain (single-char allowed, bounded ≤63, no
+      // trailing hyphen), the guard the runner actually dials through. The prior
+      // bespoke regex was STRICTER on single-char (rejected a label the runner
+      // accepts) and produced a bespoke code with no errors[] array.
       case 'onelogin':
-        // subdomain is tenant-supplied (e.g. `acme` for acme.onelogin.com).
-        // Validate the subdomain FORMAT before building the host. The testInstance
-        // path reaches this guard before the DTO @Matches pass runs, so an
-        // unvalidated value like `evil.com#` would concatenate to
-        // `evil.com#.onelogin.com`, which `new URL` parses as host `evil.com`
-        // (the `.onelogin.com` suffix becomes a fragment) — silently bypassing the
-        // *.onelogin.com trust anchor (onelogin-secrev P1). Regex mirrors the DTO
-        // @Matches + runner ONELOGIN_SUBDOMAIN_RE.
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]{2}$/i.test(credsJson.subdomain)) {
-            throw new BadRequestException({
-              code: 'INVALID_ONELOGIN_SUBDOMAIN',
-              message: 'OneLogin subdomain must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).',
-            });
-          }
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.onelogin.com`, 'OneLogin');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.subdomain, 'subdomain', '.onelogin.com', 'OneLogin');
         break;
-      // workable: tenant supplies a subdomain → https://${subdomain}.workable.com.
-      // Validate the subdomain FORMAT first (reject #, /, :, dots that allow
-      // host-injection e.g. `169.254.169.254#` → host parses as 169.254.169.254).
-      // Then guard the fully-qualified constructed host. Mirrors the onelogin pattern.
+      // workable: runner builds https://${subdomain}.workable.com.
+      // Same canonical helper as onelogin/the six vendors above. The prior bespoke
+      // regex `/^[a-z0-9][a-z0-9-]*$/i` was LOOSER than the runner — it accepted a
+      // TRAILING hyphen and had NO length bound — so svc could persist a subdomain
+      // the runner's assertConnectorSubdomain would reject at dial time. The
+      // canonical CONNECTOR_SUBDOMAIN_RE closes that gap.
       case 'workable':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          if (!/^[a-z0-9][a-z0-9-]*$/i.test(credsJson.subdomain)) {
-            throw new BadRequestException({
-              code: 'INVALID_WORKABLE_SUBDOMAIN',
-              message: 'Workable subdomain must contain only letters, numbers, and hyphens.',
-            });
-          }
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.workable.com`, 'Workable');
-        }
+        await this.enforceConstructedHostSsrfGuard(credsJson.subdomain, 'subdomain', '.workable.com', 'Workable');
         break;
       // sqs: queueUrl is a full tenant-supplied URL used by the AWS SDK to derive
       // the request host and region. @IsPublicUrl is string-only (no DNS resolution);

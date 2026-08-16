@@ -3403,7 +3403,11 @@ describe('ConnectorInstanceService', () => {
       assertPublicUrlAsync.mockReset();
       assertPublicUrlAsync.mockResolvedValue(undefined);
 
-      await expect(svc.testInstance(ORG_A, INSTANCE_ID, { subdomain: 'evil.com#' })).rejects.toMatchObject({ response: { code: 'INVALID_ONELOGIN_SUBDOMAIN' } });
+      // ssrf-1: onelogin now routes through the canonical enforceConstructedHostSsrfGuard,
+      // so the format rejection carries the shared INVALID_CONNECTOR_HOST_LABEL code
+      // (the six other constructed-host vendors already produce it) instead of the
+      // removed bespoke INVALID_ONELOGIN_SUBDOMAIN.
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, { subdomain: 'evil.com#' })).rejects.toMatchObject({ response: { code: 'INVALID_CONNECTOR_HOST_LABEL' } });
       expect(validateAndRunSpy).not.toHaveBeenCalled();
       expect(assertPublicUrlAsync).not.toHaveBeenCalled();
       validateAndRunSpy.mockRestore();
@@ -4611,9 +4615,13 @@ describe('schema-registered host/URL SSRF dispatcher (egress gate)', () => {
     await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('activecampaign', { accountUrl: 'https://10.0.0.1/', apiKey: 'k' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects a datadog site that resolves to a private address (host case)', async () => {
+  it('rejects an allowlisted datadog site whose api.${site} resolves to a private address (host case)', async () => {
+    // ssrf-2: datadog now gates `site` on a closed allowlist and DNS-guards
+    // api.${site}. Use a REAL allowlisted site so the DNS layer (assertPublicUrlAsync)
+    // is what rejects here — the OFF-allowlist rejection path (e.g. 169.254.169.254)
+    // is covered in the realResolver spec.
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('datadog', { site: '169.254.169.254', apiKey: 'k', appKey: 'ak' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('datadog', { site: 'us3.datadoghq.com', apiKey: 'k', appKey: 'ak' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a freshdesk subdomain that constructs a privately-resolving host', async () => {
@@ -4731,7 +4739,12 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
     { vendor: 'okta', field: 'domain', priv: '10.0.0.1', pub: 'acme.okta.com' },
     { vendor: 'databricks', field: 'host', priv: '10.0.0.1', pub: 'dbc.cloud.databricks.com' },
     { vendor: 'canvas', field: 'domain', priv: '10.0.0.1', pub: 'school.instructure.com' },
-    { vendor: 'datadog', field: 'site', priv: '169.254.169.254', pub: 'datadoghq.com' },
+    // ssrf-2: datadog now allowlists `site` and DNS-guards api.${site}. Both priv
+    // and pub are REAL allowlisted sites so this shared table still exercises the
+    // DNS-guard layer (an allowlisted site whose api.${site} resolves private is
+    // rejected via assertPublicUrlAsync). The allowlist-rejection path (a site OFF
+    // the allowlist, incl. 169.254.169.254) is covered in the realResolver spec.
+    { vendor: 'datadog', field: 'site', priv: 'us3.datadoghq.com', pub: 'datadoghq.com' },
     { vendor: 'sftp', field: 'host', priv: '10.0.0.1', pub: 'sftp.public.example' },
     { vendor: 'postgres', field: 'host', priv: '10.0.0.1', pub: 'pg.public.example' },
     { vendor: 'mysql', field: 'host', priv: '10.0.0.1', pub: 'mysql.public.example' },

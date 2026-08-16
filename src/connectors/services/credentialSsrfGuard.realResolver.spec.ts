@@ -191,6 +191,11 @@ describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () 
       ['chargebee', 'site', (l) => `${l}.chargebee.com`],
       ['maxio', 'subdomain', (l) => `${l}.chargify.com`],
       ['wufoo', 'subdomain', (l) => `${l}.wufoo.com`],
+      // ssrf-1: workable + onelogin route through the SAME canonical helper as the
+      // six vendors above (was a bespoke, looser inline regex). Driving them through
+      // this shared battery proves an injection label is rejected on the REAL path.
+      ['workable', 'subdomain', (l) => `${l}.workable.com`],
+      ['onelogin', 'subdomain', (l) => `${l}.onelogin.com`],
       ['zendesk', 'subdomain', (l) => `${l}.zendesk.com`],
       ['azure-blob', 'accountName', (l) => `${l}.blob.core.windows.net`],
     ];
@@ -240,6 +245,90 @@ describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () 
 
     it('leaves an absent label to the schema validator', async () => {
       await expect(service.enforceSchemaRegisteredUrlSsrfGuard('freshdesk', { apiKey: 'k' })).resolves.toBeUndefined();
+      expect(lookupMock).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── ssrf-1: onelogin & workable use the CANONICAL subdomain rule ─────────
+  // These are the cases the OLD bespoke inline regexes got wrong: workable's
+  // `/^[a-z0-9][a-z0-9-]*$/i` accepted a TRAILING hyphen and had NO length bound;
+  // onelogin's `…|^[a-z0-9]{2}$` rejected a SINGLE-char label the runner's
+  // `assertConnectorSubdomain` (SUBDOMAIN_RE) accepts. Mirroring the runner
+  // byte-for-byte means: trailing-hyphen + over-length REJECTED, single-char
+  // ACCEPTED, for BOTH vendors.
+  describe('ssrf-1 — onelogin/workable mirror runner assertConnectorSubdomain byte-for-byte', () => {
+    const CANON: Array<[vendor: string, host: (l: string) => string]> = [
+      ['onelogin', (l) => `${l}.onelogin.com`],
+      ['workable', (l) => `${l}.workable.com`],
+    ];
+
+    it.each(CANON)('%s rejects a TRAILING-hyphen label (canonical rule, looser bespoke regex accepted it)', async (vendor) => {
+      // A public resolution would MASK a format miss — the format check, not DNS,
+      // must reject this.
+      lookupMock.mockResolvedValue([{ address: '93.184.216.10', family: 4 }]);
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { subdomain: 'acme-' }).catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ code: 'INVALID_CONNECTOR_HOST_LABEL' });
+      expect(lookupMock).not.toHaveBeenCalled();
+    });
+
+    it.each(CANON)('%s rejects an OVER-LENGTH label > 63 chars (canonical rule bounds length)', async (vendor) => {
+      lookupMock.mockResolvedValue([{ address: '93.184.216.10', family: 4 }]);
+      const tooLong = 'a'.repeat(64);
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { subdomain: tooLong }).catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ code: 'INVALID_CONNECTOR_HOST_LABEL' });
+      expect(lookupMock).not.toHaveBeenCalled();
+    });
+
+    it.each(CANON)('%s ACCEPTS a single-char label (runner assertConnectorSubdomain accepts it — svc must not be stricter)', async (vendor, host) => {
+      lookupMock.mockImplementation((hostname: string) => (hostname === host('a') ? Promise.resolve([{ address: '93.184.216.10', family: 4 }]) : Promise.reject(enotfound(hostname))));
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { subdomain: 'a' })).resolves.toBeUndefined();
+      // Proves the label reached the DNS-resolving guard on the CONSTRUCTED host.
+      expect(lookupMock).toHaveBeenCalledWith(host('a'), expect.anything());
+    });
+
+    it.each(CANON)('%s guards the FULLY-QUALIFIED constructed host, rejecting a well-formed label that resolves private', async (vendor) => {
+      lookupMock.mockResolvedValue([{ address: '10.1.2.3', family: 4 }]);
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { subdomain: 'acme-corp1' }).catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ code: 'CONNECTOR_HOST_NOT_ALLOWED' });
+    });
+  });
+
+  // ─── ssrf-2: datadog gates `site` on the allowlist, dials api.${site} ─────
+  // The runner (datadog/_shared.ts assertDatadogSite) gates the tenant-supplied
+  // `site` on a CLOSED allowlist and then builds https://api.${site}. svc must
+  // mirror BOTH: reject a site off the allowlist, and DNS-guard `api.${site}` —
+  // NOT the bare `site` (which nobody dials).
+  describe('ssrf-2 — datadog site allowlist + api.${site} dial mirror the runner', () => {
+    it.each(['evil.example.com', 'evil.example.com#', 'datadoghq.com.evil.com', 'notdatadog.com', 'localhost', '169.254.169.254'])('rejects a site off the allowlist: %j (no DNS query issued)', async (site) => {
+      lookupMock.mockResolvedValue([{ address: '93.184.216.10', family: 4 }]);
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('datadog', { site }).catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ code: 'INVALID_DATADOG_SITE' });
+      // Allowlist reject is decided by the string alone — the guard never dials.
+      expect(lookupMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com', 'us5.datadoghq.com', 'ap1.datadoghq.com', 'ddog-gov.com'])('accepts an allowlisted site %j and guards api.${site}', async (site) => {
+      lookupMock.mockImplementation((hostname: string) => (hostname === `api.${site}` ? Promise.resolve([{ address: '93.184.216.10', family: 4 }]) : Promise.reject(enotfound(hostname))));
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('datadog', { site })).resolves.toBeUndefined();
+      // The DIALLED host is api.${site}, NOT the bare site.
+      expect(lookupMock).toHaveBeenCalledWith(`api.${site}`, expect.anything());
+    });
+
+    it('accepts an allowlisted site case-insensitively (DNS is case-insensitive) and dials the normalised api host', async () => {
+      lookupMock.mockImplementation((hostname: string) => (hostname === 'api.datadoghq.com' ? Promise.resolve([{ address: '93.184.216.10', family: 4 }]) : Promise.reject(enotfound(hostname))));
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('datadog', { site: 'DataDogHQ.CoM' })).resolves.toBeUndefined();
+      expect(lookupMock).toHaveBeenCalledWith('api.datadoghq.com', expect.anything());
+    });
+
+    it('rejects an allowlisted site whose api.${site} resolves to a private address', async () => {
+      lookupMock.mockResolvedValue([{ address: '169.254.169.254', family: 4 }]);
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('datadog', { site: 'datadoghq.com' }).catch((e: unknown) => e);
+      expect(responseBody(err)).toMatchObject({ code: 'CONNECTOR_HOST_NOT_ALLOWED' });
+      expect(lookupMock).toHaveBeenCalledWith('api.datadoghq.com', expect.anything());
+    });
+
+    it('leaves an absent site to the schema validator', async () => {
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('datadog', { apiKey: 'k' })).resolves.toBeUndefined();
       expect(lookupMock).not.toHaveBeenCalled();
     });
   });
