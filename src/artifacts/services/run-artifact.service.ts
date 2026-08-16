@@ -256,6 +256,23 @@ export class RunArtifactService {
       };
     });
 
+    // runart-4: collapse WITHIN-BATCH duplicates (rows sharing one dedupeKey)
+    // down to the first occurrence BEFORE the existence check below. There is
+    // no unique index on (flowRunId,vertexId,checksum,filename) — it cannot
+    // exist on this RANGE-partitioned table — so the existence filter only
+    // knows rows ALREADY in the DB. Two identical-key records in the SAME batch
+    // both survive that filter, are both save()d as distinct rows, and the emit
+    // loop fires artifact.created twice for one logical artifact — breaking the
+    // PATTERN-IDEMPOTENT contract. De-duping here means both the save and the
+    // emit see exactly one row per key. First-wins preserves input ordering.
+    const seenBatchKeys = new Set<string>();
+    const dedupedRows = rows.filter((r) => {
+      const key = dedupeKey(r);
+      if (seenBatchKeys.has(key)) return false;
+      seenBatchKeys.add(key);
+      return true;
+    });
+
     // PATTERN-IDEMPOTENT: runner retries must be idempotent — the same artifact
     // batch POSTed twice must not produce duplicate rows.
     //
@@ -285,10 +302,10 @@ export class RunArtifactService {
     //
     // The old vertexId='run' bypass is gone: those rows are rejected outright
     // at the top of this method (F4), so every row here goes through dedup.
-    let newRows = rows;
-    if (rows.length > 0) {
+    let newRows = dedupedRows;
+    if (dedupedRows.length > 0) {
       const existing = await this.artifactWrite.find({
-        where: rows.map((r) => ({
+        where: dedupedRows.map((r) => ({
           flowRunId: r.flowRunId as string,
           vertexId: r.vertexId as string,
           checksum: r.checksum as string,
@@ -298,7 +315,7 @@ export class RunArtifactService {
         select: { flowRunId: true, vertexId: true, checksum: true, filename: true },
       });
       const existingKeys = new Set(existing.map(dedupeKey));
-      newRows = rows.filter((r) => !existingKeys.has(dedupeKey(r)));
+      newRows = dedupedRows.filter((r) => !existingKeys.has(dedupeKey(r)));
     }
 
     if (newRows.length > 0) {
@@ -307,8 +324,9 @@ export class RunArtifactService {
 
     // Re-read rows to get stable PKs (upsert may return GeneratedValues in
     // non-deterministic order for large batches; re-query is authoritative).
+    // Keyed off the de-duped set — one where-clause per unique dedupeKey.
     const saved = await this.artifactWrite.find({
-      where: rows.map((r) => ({
+      where: dedupedRows.map((r) => ({
         flowRunId: r.flowRunId as string,
         vertexId: r.vertexId as string,
         checksum: r.checksum as string,
@@ -866,11 +884,27 @@ export class RunArtifactService {
     return await qb.andWhere('a.vertexId = :vertexId', { vertexId: input.vertexId }).andWhere('a.checksum = :checksum', { checksum: input.checksum }).andWhere('a.filename = :filename', { filename: input.filename }).getOne();
   }
 
+  /**
+   * runart-2: FAIL-CLOSED on a malformed retention value.
+   *
+   * This value feeds a DESTRUCTIVE delete sweep (SFTP/LOCAL_FS passive-metadata
+   * pruning in {@link sweepExpired}). The previous `Number()` + silent fallback
+   * failed OPEN: a typo like `"30 days"` → `NaN` → silently 365, keeping passive
+   * metadata far longer than the operator intended (a retention/compliance
+   * miss). We reuse `requirePosIntEnv` — the same fail-closed helper that guards
+   * the lock/statement timeouts above — so a present-but-malformed value THROWS
+   * rather than being quietly ignored. An ABSENT value still falls back to the
+   * 365-day default (a deliberate default, not a typo).
+   *
+   * Timing note: kept as a per-sweep METHOD (evaluated at sweep time) rather
+   * than a module-level const. The lock timeouts are module-level because they
+   * are boot-time constants; this is read once per cron sweep, and keeping it a
+   * method lets the sweep — the destructive operation itself — refuse to run on
+   * bad config, and keeps the value test-controllable via `process.env` at call
+   * time (a module-level const would read env at import and crash every spec
+   * that imports this file if the value were ever malformed).
+   */
   private passiveRetentionDays(): number {
-    const raw = process.env['ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS'];
-    if (!raw) return DEFAULT_PASSIVE_RETENTION_DAYS;
-    const n = Number(raw);
-    if (!Number.isFinite(n) || n <= 0) return DEFAULT_PASSIVE_RETENTION_DAYS;
-    return Math.trunc(n);
+    return requirePosIntEnv('ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS', process.env['ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS'], DEFAULT_PASSIVE_RETENTION_DAYS);
   }
 }

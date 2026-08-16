@@ -264,6 +264,53 @@ describe('RunArtifactService', () => {
     });
 
     // -----------------------------------------------------------------------
+    // runart-4 — WITHIN-batch duplicates. The existence filter only knows rows
+    // already in the DB; two identical-key records in ONE batch both survive it,
+    // both get saved (no unique index arbitrates on the RANGE-partitioned
+    // table), and the emit loop fires artifact.created twice for one logical
+    // artifact. They must be collapsed to one BEFORE the save + emit.
+    // -----------------------------------------------------------------------
+
+    it('collapses within-batch duplicate records to ONE saved row and ONE artifact.created emit (runart-4 — PATTERN-IDEMPOTENT)', async () => {
+      // Model the DB honestly: every row handed to save() becomes a DISTINCT
+      // persisted row (no unique index), and the re-read returns exactly those.
+      // So if the batch dedup regresses, save sees 2 and the re-read yields 2 →
+      // 2 emits — which is precisely the bug.
+      let persisted: RunArtifact[] = [];
+      writeRepo.save.mockImplementation((toSave) => {
+        persisted = (toSave as RunArtifact[]).map((r, i) => ({ ...r, runArtifactId: `saved-${i}` }));
+        return Promise.resolve(persisted);
+      });
+      writeRepo.find
+        .mockResolvedValueOnce([]) // existence check: nothing pre-exists
+        .mockImplementationOnce(() => Promise.resolve(persisted)); // re-read = what was persisted
+
+      // Two records sharing (flowRunId, vertexId='v1', checksum='abc', filename='out.csv').
+      await service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto()]);
+
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      const [savedRows] = writeRepo.save.mock.calls[0] as [RunArtifact[]];
+      expect(savedRows).toHaveLength(1);
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      expect(events.emit).toHaveBeenCalledWith('artifact.created', expect.objectContaining({ organizationId: ORG_A }));
+    });
+
+    it('persists and emits EVERY record when a batch has all-distinct dedupeKeys (runart-4 negative control)', async () => {
+      let persisted: RunArtifact[] = [];
+      writeRepo.save.mockImplementation((toSave) => {
+        persisted = (toSave as RunArtifact[]).map((r, i) => ({ ...r, runArtifactId: `saved-${i}` }));
+        return Promise.resolve(persisted);
+      });
+      writeRepo.find.mockResolvedValueOnce([]).mockImplementationOnce(() => Promise.resolve(persisted));
+
+      await service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto({ vertexId: 'v2', checksum: 'def', filename: 'other.csv' })]);
+
+      const [savedRows] = writeRepo.save.mock.calls[0] as [RunArtifact[]];
+      expect(savedRows).toHaveLength(2);
+      expect(events.emit).toHaveBeenCalledTimes(2);
+    });
+
+    // -----------------------------------------------------------------------
     // F4 — vertexId='run' is reserved by spec §7.3 for svc-side run-scoped
     // artifacts (createInternal's step-trace sentinel). Accepting it from the
     // runner/agent ingress path bypassed dedup entirely AND let a caller
@@ -927,6 +974,55 @@ describe('RunArtifactService', () => {
       const sftp = sweepQueries.find((q) => q.params.kind === DestinationKindENUM.SFTP) as SweepQuery;
       expect(sftp.predicates.some((p) => p.includes('"createdAt" <'))).toBe(true);
       expect(sftp.params.passiveCutoff).toBeInstanceOf(Date);
+    });
+
+    // -----------------------------------------------------------------------
+    // runart-2 — passive-metadata retention must FAIL CLOSED on malformed
+    // config. This value feeds a DESTRUCTIVE delete; a silent 365-day default on
+    // a typo (e.g. "30 days" → NaN) keeps passive metadata far longer than
+    // intended — a retention/compliance miss. Reuses the file's fail-closed
+    // requirePosIntEnv posture (same as the lock/statement timeouts).
+    // -----------------------------------------------------------------------
+    describe('passive retention config (runart-2 — fail-closed)', () => {
+      const ENV_KEY = 'ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS';
+      let original: string | undefined;
+      beforeEach(() => {
+        original = process.env[ENV_KEY];
+      });
+      afterEach(() => {
+        if (original === undefined) delete process.env[ENV_KEY];
+        else process.env[ENV_KEY] = original;
+      });
+
+      it('THROWS instead of silently defaulting to 365 when the retention value is malformed', async () => {
+        process.env[ENV_KEY] = '30 days';
+        await expect(service.sweepExpired()).rejects.toThrow(/ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS/);
+      });
+
+      it('THROWS on a non-positive retention value', async () => {
+        process.env[ENV_KEY] = '0';
+        await expect(service.sweepExpired()).rejects.toThrow(/ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS/);
+      });
+
+      it('uses a valid configured retention value for the passive cutoff', async () => {
+        process.env[ENV_KEY] = '30';
+        const lower = Date.now() - 30 * 24 * 60 * 60 * 1000;
+        await service.sweepExpired();
+        const upper = Date.now() - 30 * 24 * 60 * 60 * 1000;
+        const sftp = sweepQueries.find((q) => q.params.kind === DestinationKindENUM.SFTP) as SweepQuery;
+        const cutoff = (sftp.params.passiveCutoff as Date).getTime();
+        expect(cutoff).toBeGreaterThanOrEqual(lower - 1000);
+        expect(cutoff).toBeLessThanOrEqual(upper + 1000);
+      });
+
+      it('falls back to the 365-day default when the retention value is unset', async () => {
+        delete process.env[ENV_KEY];
+        const expected = Date.now() - 365 * 24 * 60 * 60 * 1000;
+        await service.sweepExpired();
+        const sftp = sweepQueries.find((q) => q.params.kind === DestinationKindENUM.SFTP) as SweepQuery;
+        const cutoff = (sftp.params.passiveCutoff as Date).getTime();
+        expect(Math.abs(cutoff - expected)).toBeLessThan(5000);
+      });
     });
 
     // -----------------------------------------------------------------------
