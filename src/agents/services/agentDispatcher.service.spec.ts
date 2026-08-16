@@ -1,4 +1,5 @@
 // svc/src/agents/services/agentDispatcher.service.spec.ts
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
@@ -1307,6 +1308,54 @@ describe('AgentDispatcherService', () => {
 
       expect(pgClient.handlers.get('error')).toHaveLength(1);
       expect(() => pgClient.emit('error', new Error('boom during destroy'))).not.toThrow();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // agdisp-3 — previously-uncovered defensive branches
+  // ---------------------------------------------------------------------------
+
+  describe('startListener / disposeListenerClient defensive branches (agdisp-3)', () => {
+    it('warns and starts no listener when the TypeORM driver exposes no pg pool', async () => {
+      // PostgresDriver holds the live pg.Pool on `.master`; a non-Postgres or
+      // not-yet-connected driver has none. startListener must warn and bail
+      // rather than dereference `undefined` (which the outer catch would then
+      // mislabel as a connection failure and schedule a reconnect for).
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const noPoolModule = await Test.createTestingModule({
+          providers: [
+            AgentDispatcherService,
+            { provide: getRepositoryToken(FlowRun), useValue: flowRunsWrite },
+            { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunsRead },
+            { provide: getDataSourceToken(), useValue: { driver: { master: undefined } } },
+            { provide: KFEventEmitterV2, useValue: events },
+            { provide: SseSlotAccountingService, useValue: sseSlots },
+          ],
+        }).compile();
+        const noPoolSvc = noPoolModule.get(AgentDispatcherService);
+
+        await expect(noPoolSvc.onModuleInit()).resolves.toBeUndefined();
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('no pg pool'));
+
+        noPoolSvc.onModuleDestroy();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('disposeListenerClient swallows an error from removeAllListeners/release', () => {
+      // A client already torn down may throw from the emitter API or a double
+      // release; module destroy must not propagate it. onModuleDestroy routes the
+      // live pgClient through disposeListenerClient.
+      pgClient.removeAllListeners.mockImplementation(() => {
+        throw new Error('emitter gone');
+      });
+      pgClient.release.mockImplementation(() => {
+        throw new Error('already released');
+      });
+
+      expect(() => svc.onModuleDestroy()).not.toThrow();
     });
   });
 
