@@ -2003,24 +2003,72 @@ describe('WebhookIngressService — replay guard (MED-3)', () => {
     expect(replay.flowRunId).toBe('run-2');
   });
 
-  it('records the suppression in the delivery log so a replay is visible to operators', async () => {
+  // whi-2: a replay-within-window that RETURNS the prior run (202) is a DUPLICATE,
+  // not a rejection. The old code wrote a REPLAY_WINDOW_EXPIRED row AND emitted
+  // `webhook.rejected` before answering 202 — but inboundRollup.probe.ts counts
+  // every non-ACCEPTED/non-CHALLENGE row as "rejected", so a delivery the sender
+  // saw as 202-ACCEPTED was miscounted as a rejection. It must now behave exactly
+  // like the sibling DB-claim-loss duplicate path: no rejection row, no event.
+  it('a replay that returns the prior run (202) is a duplicate, not a rejection — no REPLAY_WINDOW_EXPIRED row, no webhook.rejected event', async () => {
     const { delivery } = makeClaimTable();
-    const { svc, rows } = makeReplaySvc({ delivery });
+    const { svc, rows, events } = makeReplaySvc({ delivery });
 
-    await ingressRun(svc, baseArgs);
+    const first = await ingressRun(svc, baseArgs);
     ageClaimsPastDedupWindow(rows);
-    await ingressRun(svc, baseArgs);
+    const replay = await ingressRun(svc, baseArgs);
 
-    expect(delivery.record).toHaveBeenCalledWith(
-      expect.objectContaining({
-        result: WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED,
-        status: 409,
-        triggerId: 'trigger-1',
-        organizationId: 'org-1',
-      }),
-    );
-    const replayRow = (delivery.record.mock.calls as unknown as Array<[{ result: WebhookDeliveryResultENUM; errorMessage: string | null }]>).find((call) => call[0].result === WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED);
-    expect(replayRow?.[0].errorMessage).toContain('replay guard');
+    // The sender got a 202 pointing at the ORIGINAL run, not a new one and not a 401.
+    expect(replay.flowRunId).toBe(first.flowRunId);
+    expect(replay.flowRunId).toBe('run-1');
+
+    // No rejection-counted row for the suppressed replay (inboundRollup would
+    // otherwise tally it as a rejection).
+    const recordedResults = (delivery.record.mock.calls as unknown as Array<[{ result: WebhookDeliveryResultENUM }]>).map((c) => c[0].result);
+    expect(recordedResults).not.toContain(WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED);
+
+    // No `webhook.rejected` event for a 202-accepted duplicate.
+    const rejectedEvents = (events.sendMessage.mock.calls as unknown as Array<[string, unknown]>).filter(([name]) => name === 'webhook.rejected');
+    expect(rejectedEvents).toHaveLength(0);
+  });
+
+  // whi-2 consistency: the sibling DB-claim-loss duplicate (a re-delivery WITHIN
+  // the dedup window, so the Redis guard says FIRST_SEEN but the DB claim is lost)
+  // ALSO returns 202 with no rejection row and no event. The two in-window
+  // duplicate-suppression paths must behave identically for events/metrics.
+  it('the DB-claim-loss duplicate path matches the replay path — 202, no rejection row, no webhook.rejected event', async () => {
+    const { delivery } = makeClaimTable();
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc, events } = makeReplaySvc({ delivery, enqueue: enqueueMock, replayGuard: alwaysFirstSeen() });
+
+    const first = await ingressRun(svc, baseArgs);
+    const dup = await ingressRun(svc, baseArgs); // loses the DB claim inside the window
+
+    expect(dup.flowRunId).toBe(first.flowRunId);
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    const recordedResults = (delivery.record.mock.calls as unknown as Array<[{ result: WebhookDeliveryResultENUM }]>).map((c) => c[0].result);
+    expect(recordedResults).not.toContain(WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED);
+    const rejectedEvents = (events.sendMessage.mock.calls as unknown as Array<[string, unknown]>).filter(([name]) => name === 'webhook.rejected');
+    expect(rejectedEvents).toHaveLength(0);
+  });
+
+  // Negative control for whi-2: a GENUINE signature reject (non-202) still writes
+  // its row AND emits `webhook.rejected`, so the change dropped the row/event ONLY
+  // for the 202-accepted duplicate — not for real rejections.
+  it('a genuine signature reject still records the row AND emits webhook.rejected', async () => {
+    const { delivery } = makeClaimTable();
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-shopify', vaultPath: 'kf/data/x' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('shopify-app-client-secret') },
+      signatures: { verify: jest.fn().mockReturnValue({ ok: false, reason: 'SIGNATURE_INVALID' }) },
+      delivery,
+      events,
+    });
+
+    await expect(ingressRun(svc, baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.SIGNATURE_INVALID }));
+    expect(events.sendMessage).toHaveBeenCalledWith('webhook.rejected', expect.objectContaining({ result: WebhookDeliveryResultENUM.SIGNATURE_INVALID }));
   });
 
   it('a DIFFERENT body from the same trigger is a different identity and still runs', async () => {

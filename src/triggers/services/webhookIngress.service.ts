@@ -773,33 +773,28 @@ export class WebhookIngressService {
         triggerId: trigger.triggerId,
         org_id: trigger.organizationId,
       });
-      // REPLAY_WINDOW_EXPIRED is the closest existing member of the Postgres
-      // `webhook_deliveries_result_enum`, and `errorMessage` carries the precise
-      // reason. A dedicated member would need a shared-dto change plus an
-      // `ALTER TYPE … ADD VALUE` migration; noted as a follow-up rather than
-      // taken here. The logged status is 409 (the operator-truthful "duplicate")
-      // even when the HTTP answer below is the friendly 202 — the same
-      // log-status/HTTP-status split every other reject on this route uses.
-      await this.recordReject({
-        organizationId: trigger.organizationId,
-        triggerId: trigger.triggerId,
-        flowId: trigger.flowId,
-        result: WebhookDeliveryResultENUM.REPLAY_WINDOW_EXPIRED,
-        status: 409,
-        startedAt,
-        sigHeaderRaw,
-        bodyHash,
-        sourceIp: args.sourceIp,
-        userAgent: args.userAgent,
-        errorMessage: 'Duplicate delivery identity suppressed by the replay guard.',
-      });
-      // Answered exactly like an in-window duplicate: the prior run's 202 when
-      // it is known, 409 while the winner is still in flight. Deliberately NOT a
-      // 401 — no run is enqueued either way, so the security property is already
-      // held, and a sustained non-2xx to a retrying vendor gets the customer's
-      // subscription auto-disabled at the vendor (Shopify removes a webhook
-      // after 8 consecutive failures). Suppressing the run is the control;
-      // punishing the sender is not.
+      // whi-2: a replay-within-window is answered EXACTLY like an in-window
+      // duplicate — the prior run's 202 when it is known, 409 while the winner is
+      // still in flight (via `duplicateDeliveryResult`). A 202 pointing at the
+      // prior run is a DUPLICATE, not a rejection, so — like the sibling
+      // DB-claim-loss path below (`if (!claim.won)`) — this writes NO
+      // `webhook_deliveries` reject row and emits NO `webhook.rejected` event.
+      //
+      // The old code called `recordReject` here (REPLAY_WINDOW_EXPIRED row +
+      // `webhook.rejected` event) BEFORE answering 202: but
+      // `inboundRollup.probe.ts` counts every non-ACCEPTED/non-CHALLENGE row as a
+      // rejection, so a delivery the sender saw as 202-ACCEPTED was miscounted as
+      // a rejection, and the two duplicate-suppression paths disagreed. The
+      // suppression stays observable via `KFMetrics.webhookReplaySuppressed` and
+      // the WARN above — signals that measure "a replay was suppressed", NOT a
+      // request rejection. (A dedicated audited-duplicate enum member would need a
+      // shared-dto change + `ALTER TYPE … ADD VALUE` migration; out of scope here.)
+      //
+      // Deliberately NOT a 401 — no run is enqueued either way, so the security
+      // property is already held, and a sustained non-2xx to a retrying vendor
+      // gets the customer's subscription auto-disabled at the vendor (Shopify
+      // removes a webhook after 8 consecutive failures). Suppressing the run is
+      // the control; punishing the sender is not.
       return await this.duplicateDeliveryResult(trigger, bodyHash, replay.prior ? { flowRunId: replay.prior.flowRunId, receivedAt: replay.prior.enqueuedAt } : null);
     }
     // Held only on the FIRST_SEEN path; null when Redis degraded, which makes
