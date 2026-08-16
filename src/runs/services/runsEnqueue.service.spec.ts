@@ -195,6 +195,9 @@ describe('RunsEnqueueService', () => {
   // to return errors — exercising the enqueue-time + kickoffWithinTransaction
   // artifact backstops (roulette F1) and the F2 guard-ordering assertions.
   const artifactValidationMock = { validateForSave: jest.fn(), validateForEnqueue: jest.fn() };
+  // Hoisted (runsenq-3) so the call-order test can assert the S3 offload runs
+  // BEFORE dataSource.transaction opens. Default: pass the payload through unchanged.
+  const payloadOffloadMock = { maybeOffload: jest.fn((_: string, __: string, ___: string, payload: unknown) => Promise.resolve(payload)) };
 
   // DataSource mock: transaction() just calls the callback with a minimal em.
   // Individual tests can override `mockTransactionEm` before calling enqueue().
@@ -228,6 +231,8 @@ describe('RunsEnqueueService', () => {
     artifactValidationMock.validateForSave.mockResolvedValue({ errors: [], warnings: [] });
     artifactValidationMock.validateForEnqueue.mockReset();
     artifactValidationMock.validateForEnqueue.mockResolvedValue({ errors: [] });
+    payloadOffloadMock.maybeOffload.mockReset();
+    payloadOffloadMock.maybeOffload.mockImplementation((_: string, __: string, ___: string, payload: unknown) => Promise.resolve(payload));
 
     // Default transaction em — proxies save/create with flowRunId='fr-1'.
     // The kickoffWithinTransaction tests override this with their own em.
@@ -284,7 +289,7 @@ describe('RunsEnqueueService', () => {
         { provide: BudgetGate, useValue: budgetGateMock },
         { provide: ArtifactValidationService, useValue: artifactValidationMock },
         { provide: getDataSourceToken(), useValue: mockDataSource },
-        { provide: PayloadOffloadService, useValue: { maybeOffload: jest.fn((_, __, ___, payload: unknown) => Promise.resolve(payload)) } },
+        { provide: PayloadOffloadService, useValue: payloadOffloadMock },
       ],
     }).compile();
 
@@ -789,6 +794,45 @@ describe('RunsEnqueueService', () => {
       const run = await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' });
 
       expect(run.flowRunId).toBe('fr-1');
+    });
+  });
+
+  // runsenq-3: the S3 input offload (a network PUT, up to 15s) must run BEFORE the
+  // DB transaction opens, so it never extends a FOR-UPDATE lock hold / holds a
+  // pooled connection across the round-trip. invocationCallOrder is a global
+  // monotonic counter across all mocks, so comparing maybeOffload's order to
+  // transaction's proves which ran first. (Mutation check: dropping the pre-computed
+  // `prepared` arg from a call site pushes the offload back inside the transaction
+  // callback, flipping the order and turning that path's test RED.)
+  describe('input offload runs before the DB transaction (runsenq-3)', () => {
+    it('enqueue offloads inputs BEFORE opening the transaction', async () => {
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
+
+      expect(payloadOffloadMock.maybeOffload).toHaveBeenCalledTimes(1);
+      expect(mockDataSource.transaction).toHaveBeenCalledTimes(1);
+      const offloadOrder = payloadOffloadMock.maybeOffload.mock.invocationCallOrder[0];
+      const txOrder = mockDataSource.transaction.mock.invocationCallOrder[0];
+      expect(offloadOrder).toBeLessThan(txOrder);
+    });
+
+    it('enqueuePartial offloads before opening the transaction', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+
+      await service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' });
+
+      const offloadOrder = payloadOffloadMock.maybeOffload.mock.invocationCallOrder[0];
+      const txOrder = mockDataSource.transaction.mock.invocationCallOrder[0];
+      expect(offloadOrder).toBeLessThan(txOrder);
+    });
+
+    it('enqueueSingleVertex offloads before opening the transaction', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+
+      await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A', inputs: { value: 'hi' } });
+
+      const offloadOrder = payloadOffloadMock.maybeOffload.mock.invocationCallOrder[0];
+      const txOrder = mockDataSource.transaction.mock.invocationCallOrder[0];
+      expect(offloadOrder).toBeLessThan(txOrder);
     });
   });
 

@@ -251,6 +251,19 @@ export interface KickoffTransactionInput {
   autoRetry?: boolean;
 }
 
+/**
+ * Pre-computed run payload (runsenq-3): the per-enqueue nonce plus the
+ * (possibly S3-offloaded) inputs to persist. Produced by prepareRunPayload()
+ * BEFORE a transaction opens so the S3 PUT never runs inside dataSource.transaction
+ * — where it would extend a FOR-UPDATE lock hold (schedule-poller path) or hold a
+ * pooled DB connection across a network round-trip. The nonce is the S3 object key
+ * AND the row's enqueueNonce, so the two must be minted together here.
+ */
+interface PreparedRunPayload {
+  enqueueNonce: string;
+  inputsToStore: object;
+}
+
 @Injectable()
 export class RunsEnqueueService {
   private readonly log = new Logger(RunsEnqueueService.name);
@@ -447,29 +460,39 @@ export class RunsEnqueueService {
     const tier = input.priorityTier ?? org.runsPriorityTier;
     const maxRetries = input.maxRetries ?? 3;
 
+    // Offload BEFORE the transaction opens (runsenq-3) so the S3 PUT does not hold
+    // a pooled DB connection across a network round-trip. Guards + budget above
+    // have already passed, so an offloaded payload here always corresponds to a run
+    // we intend to persist.
+    const prepared = await this.prepareRunPayload(input.organizationId, inputsForRun);
+
     // Persist inside a transaction, then enqueue + emit post-commit so a
     // rollback never leaks a queued job pointing at a non-existent run row.
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
-      this.kickoffWithinTransaction(em, {
-        organizationId: input.organizationId,
-        flowId: input.flowId,
-        triggeredBy: input.triggeredBy,
-        triggerId: input.triggerId ?? null,
-        actorUserId: input.actorUserId,
-        parentFlowRunId: input.parentFlowRunId,
-        inputs: inputsForRun,
-        priorityTier: tier,
-        maxRetries,
-        timeoutSeconds: input.timeoutSeconds,
-        flowSnapshot: version.data, // frozen at enqueue time from resolved version
-        flowVersionId: targetVersionId,
-        executionTargetAgentId: flow.executionTargetAgentId,
-        sessionId: input.sessionId ?? null,
-        principalId: input.principalId ?? null,
-        mcpServerId: input.mcpServerId ?? null,
-        rootFlowRunId: input.rootFlowRunId ?? null,
-        autoRetry: input.autoRetry,
-      }),
+      this.kickoffWithinTransaction(
+        em,
+        {
+          organizationId: input.organizationId,
+          flowId: input.flowId,
+          triggeredBy: input.triggeredBy,
+          triggerId: input.triggerId ?? null,
+          actorUserId: input.actorUserId,
+          parentFlowRunId: input.parentFlowRunId,
+          inputs: inputsForRun,
+          priorityTier: tier,
+          maxRetries,
+          timeoutSeconds: input.timeoutSeconds,
+          flowSnapshot: version.data, // frozen at enqueue time from resolved version
+          flowVersionId: targetVersionId,
+          executionTargetAgentId: flow.executionTargetAgentId,
+          sessionId: input.sessionId ?? null,
+          principalId: input.principalId ?? null,
+          mcpServerId: input.mcpServerId ?? null,
+          rootFlowRunId: input.rootFlowRunId ?? null,
+          autoRetry: input.autoRetry,
+        },
+        prepared,
+      ),
     );
 
     await this.enqueueRun(queueDescriptor);
@@ -506,7 +529,7 @@ export class RunsEnqueueService {
    * opens its own transaction to atomically create ephemeral Flow + FlowVersion
    * + FlowRun, then calls enqueueRun() post-commit.
    */
-  async kickoffWithinTransaction(em: EntityManager, input: KickoffTransactionInput): Promise<{ run: FlowRun; queueDescriptor: QueueDescriptor }> {
+  async kickoffWithinTransaction(em: EntityManager, input: KickoffTransactionInput, prepared?: PreparedRunPayload): Promise<{ run: FlowRun; queueDescriptor: QueueDescriptor }> {
     // KF-tier / on-prem guardrail (backstop): enqueue()/enqueuePartial() already
     // reject before opening a transaction, but this is the single choke point
     // EVERY run-creation path funnels through — TemplateTestRunService.kickoff()
@@ -539,12 +562,17 @@ export class RunsEnqueueService {
       });
     }
 
-    const enqueueNonce = randomUUID();
-
-    // Offload large inputs to S3 when configured, storing a $ref marker in the jsonb column.
-    // maybeOffload (M18) serializes the payload once for both the threshold check and the
-    // upload, and returns the payload unchanged when below threshold or offload is disabled.
-    const inputsToStore: object = await this.payloadOffload.maybeOffload(input.organizationId, enqueueNonce, 'inputs', input.inputs ?? {});
+    // Offload timing (runsenq-3): the S3 PUT (up to a 15s timeout) must run BEFORE
+    // the transaction opens so it never extends a FOR-UPDATE lock hold / holds a
+    // pooled DB connection across the network round-trip. enqueue()/enqueuePartial()
+    // pass a `prepared` payload computed by prepareRunPayload() pre-transaction.
+    // Direct callers that reach this chokepoint INSIDE their own transaction
+    // (schedule poller, TemplateTestRunService) and do not pre-prepare fall back to
+    // an inline offload — unchanged from before, and a no-op for their small
+    // payloads (a schedule tick carries only a timestamp + timezone). maybeOffload
+    // (M18) returns the payload unchanged when below threshold / disabled, so the
+    // normal path is behavior-identical; only the PUT's timing moves.
+    const { enqueueNonce, inputsToStore } = prepared ?? (await this.prepareRunPayload(input.organizationId, input.inputs));
 
     const run = await em.save(
       FlowRun,
@@ -585,6 +613,21 @@ export class RunsEnqueueService {
     };
 
     return { run, queueDescriptor };
+  }
+
+  /**
+   * Mint the per-enqueue nonce and offload large inputs to S3 (storing a $ref
+   * marker in place of the payload), OUTSIDE any DB transaction (runsenq-3).
+   * maybeOffload (M18) serializes the payload once for both the threshold check
+   * and the upload and returns it unchanged when below threshold or when offload
+   * is disabled — so the common (small-payload) path is a cheap no-op and only the
+   * timing of any actual S3 PUT changes. The returned nonce keys both the S3 object
+   * and the FlowRun row's enqueueNonce, so it is generated here alongside the offload.
+   */
+  private async prepareRunPayload(organizationId: string, inputs: object | undefined): Promise<PreparedRunPayload> {
+    const enqueueNonce = randomUUID();
+    const inputsToStore: object = await this.payloadOffload.maybeOffload(organizationId, enqueueNonce, 'inputs', inputs ?? {});
+    return { enqueueNonce, inputsToStore };
   }
 
   /**
@@ -676,29 +719,39 @@ export class RunsEnqueueService {
       }
     }
 
+    // Offload BEFORE the transaction opens (runsenq-3), consistent with enqueue().
+    // A partial run seeds from prior outputs, not caller inputs, so this payload is
+    // empty and the offload is a no-op — but keeping the same pre-transaction shape
+    // avoids ever growing an in-transaction S3 PUT here later.
+    const prepared = await this.prepareRunPayload(input.organizationId, {});
+
     // Route through the shared transaction helper so the FlowRun commit and the
     // queue.add happen in the same atomic pattern as enqueue(): the row is never
     // committed without a subsequent queue.add attempt, and the boot-time
     // reconciler handles the case where queue.add fails post-commit.
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
-      this.kickoffWithinTransaction(em, {
-        organizationId: input.organizationId,
-        flowId: input.flowId,
-        triggeredBy: RunTriggerENUM.MANUAL_UI,
-        triggerId: null,
-        actorUserId: input.actorUserId,
-        parentFlowRunId: parentFlowRunId ?? undefined,
-        inputs: {},
-        priorityTier: tier,
-        maxRetries,
-        timeoutSeconds: input.timeoutSeconds,
-        flowSnapshot: graphData,
-        flowVersionId: targetVersionId,
-        executionTargetAgentId: flow.executionTargetAgentId ?? null,
-        kind: FlowRunKindENUM.PARTIAL,
-        targetVertexId: input.targetVertexId,
-        seedOutputs,
-      }),
+      this.kickoffWithinTransaction(
+        em,
+        {
+          organizationId: input.organizationId,
+          flowId: input.flowId,
+          triggeredBy: RunTriggerENUM.MANUAL_UI,
+          triggerId: null,
+          actorUserId: input.actorUserId,
+          parentFlowRunId: parentFlowRunId ?? undefined,
+          inputs: {},
+          priorityTier: tier,
+          maxRetries,
+          timeoutSeconds: input.timeoutSeconds,
+          flowSnapshot: graphData,
+          flowVersionId: targetVersionId,
+          executionTargetAgentId: flow.executionTargetAgentId ?? null,
+          kind: FlowRunKindENUM.PARTIAL,
+          targetVertexId: input.targetVertexId,
+          seedOutputs,
+        },
+        prepared,
+      ),
     );
 
     await this.enqueueRun(queueDescriptor);
@@ -826,30 +879,39 @@ export class RunsEnqueueService {
     // token-svc round-trip (roulette F2).
     await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
+    // Offload BEFORE the transaction opens (runsenq-3), consistent with enqueue().
+    // A single-vertex test seeds from caller-supplied inputs, which can be large.
+    const singleVertexInputs = { [input.vertexId]: input.inputs ?? {} };
+    const prepared = await this.prepareRunPayload(input.organizationId, singleVertexInputs);
+
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
-      this.kickoffWithinTransaction(em, {
-        organizationId: input.organizationId,
-        flowId: input.flowId,
-        triggeredBy: RunTriggerENUM.MANUAL_UI,
-        triggerId: null,
-        actorUserId: input.actorUserId,
-        // Vertex-keyed, matching every other seeded-root path (webhook / schedule /
-        // FlowInputTrigger): the engine's root-vertex branch looks the seed up
-        // strictly as `rootInputs[vertex.id]`.
-        inputs: { [input.vertexId]: input.inputs ?? {} },
-        priorityTier: input.priorityTier ?? org.runsPriorityTier,
-        // A test execution gets exactly ONE attempt. The caller is a human
-        // blocking on a synchronous HTTP response, so a silent retry would only
-        // burn their deadline (and re-fire any side effect the component has).
-        maxRetries: 0,
-        autoRetry: false,
-        timeoutSeconds: input.timeoutSeconds,
-        flowSnapshot: singleVertexGraph,
-        flowVersionId: targetVersionId,
-        executionTargetAgentId: flow.executionTargetAgentId ?? null,
-        kind: FlowRunKindENUM.SINGLE_VERTEX,
-        targetVertexId: input.vertexId,
-      }),
+      this.kickoffWithinTransaction(
+        em,
+        {
+          organizationId: input.organizationId,
+          flowId: input.flowId,
+          triggeredBy: RunTriggerENUM.MANUAL_UI,
+          triggerId: null,
+          actorUserId: input.actorUserId,
+          // Vertex-keyed, matching every other seeded-root path (webhook / schedule /
+          // FlowInputTrigger): the engine's root-vertex branch looks the seed up
+          // strictly as `rootInputs[vertex.id]`.
+          inputs: singleVertexInputs,
+          priorityTier: input.priorityTier ?? org.runsPriorityTier,
+          // A test execution gets exactly ONE attempt. The caller is a human
+          // blocking on a synchronous HTTP response, so a silent retry would only
+          // burn their deadline (and re-fire any side effect the component has).
+          maxRetries: 0,
+          autoRetry: false,
+          timeoutSeconds: input.timeoutSeconds,
+          flowSnapshot: singleVertexGraph,
+          flowVersionId: targetVersionId,
+          executionTargetAgentId: flow.executionTargetAgentId ?? null,
+          kind: FlowRunKindENUM.SINGLE_VERTEX,
+          targetVertexId: input.vertexId,
+        },
+        prepared,
+      ),
     );
 
     await this.enqueueRun(queueDescriptor);
