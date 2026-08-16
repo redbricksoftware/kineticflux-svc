@@ -508,6 +508,45 @@ describe('VaultEventBusService', () => {
       jest.advanceTimersByTime(RETENTION_MS * 2);
       expect(res.write).not.toHaveBeenCalled();
     });
+
+    // The test above shuts down with a LIVE subscriber, so `slot.reapTimer` is
+    // null and the `if (slot.reapTimer) clearTimeout(...)` branch in
+    // onApplicationShutdown never runs. This one ARMS a pending reap (subscribe
+    // then unsubscribe, WITHOUT letting the retention window elapse) and asserts
+    // shutdown cancels it — otherwise a dangling setTimeout survives teardown and
+    // keeps the process' timer alive past graceful shutdown.
+    it('cancels a PENDING reap timer on shutdown so no timer survives teardown', async () => {
+      const res = makeMockRes();
+      svc.subscribe('org-A', res as unknown as Response);
+      // Last subscriber leaves → arms the SLOT_RETENTION_MS reap, but we do NOT
+      // advance time, so the reap is still pending when shutdown runs.
+      svc.unsubscribe('org-A', res as unknown as Response);
+
+      // Precondition (keeps the assertions below non-vacuous): the reap really is
+      // armed. If arming ever broke, this capture would be null/undefined and the
+      // cleared-vs-not-cleared distinction would be untestable.
+      const slot = (svc as unknown as { slots: Map<string, { reapTimer: NodeJS.Timeout | null }> }).slots.get('org-A');
+      expect(slot?.reapTimer).not.toBeNull();
+      const reapTimer = slot?.reapTimer;
+      expect(jest.getTimerCount()).toBe(1); // exactly the pending reap, heartbeat already cleared
+
+      const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
+      await svc.onApplicationShutdown();
+
+      // Branch under test: the pending reap timer is cleared …
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(reapTimer);
+      // … so no timer leaks past shutdown (mutation-verified: dropping the clear
+      // in the service leaves this at 1 and reds the test).
+      expect(jest.getTimerCount()).toBe(0);
+
+      // Steady state after teardown: the channel is released and stays released
+      // even once the (now-cancelled) window would have elapsed.
+      expect(hub.activeChannels()).toEqual([]);
+      jest.advanceTimersByTime(RETENTION_MS * 2);
+      expect(hub.activeChannels()).toEqual([]);
+
+      clearTimeoutSpy.mockRestore();
+    });
   });
 
   // -------------------------------------------------------------------------
