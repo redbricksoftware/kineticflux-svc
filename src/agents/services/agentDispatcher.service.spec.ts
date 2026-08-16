@@ -1103,6 +1103,32 @@ describe('AgentDispatcherService', () => {
       expect(flowRunsRead.findOne).not.toHaveBeenCalled();
     });
 
+    // agdisp-2: a terminal for a run this pod never dispatched holds no local
+    // slot, so resolveAgentForRun's read-replica findOne + releaseSlot would both
+    // no-op. Skip the wasted read (up to SWEEP_BATCH_LIMIT/tick in a mass
+    // offline-sweep). reconcileInFlight remains the cross-pod backstop.
+    it('skips the resolveAgentForRun read for a run this pod never dispatched (no local slot)', async () => {
+      const res = makeRes();
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
+      // No dispatch — this pod holds no slot keyed on run-none.
+      await svc.onRunTerminal({ flowRunId: 'run-none', organizationId: 'org-1' });
+      expect(flowRunsRead.findOne).not.toHaveBeenCalled();
+    });
+
+    it('still resolves + releases for a run this pod DID dispatch (has local slot)', async () => {
+      const res = makeRes();
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response); // max 1
+      expect(svc.dispatchToAgent('agent-1', 'run-a')).toBe(true); // claims the only slot
+      expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(false); // at capacity
+
+      flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: 'agent-1' });
+      await svc.onRunTerminal({ flowRunId: 'run-a', organizationId: 'org-1' });
+
+      // The read still happens (org-scoped resolution) AND the slot is freed.
+      expect(flowRunsRead.findOne).toHaveBeenCalled();
+      expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(true);
+    });
+
     it('releases the slot on run.retrying so retries do not leak capacity', async () => {
       const res = makeRes();
       await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
@@ -1116,6 +1142,12 @@ describe('AgentDispatcherService', () => {
     });
 
     it('does not throw out of the handler when the read fails', async () => {
+      // Give run-a a local slot so the agdisp-2 short-circuit does NOT fire and
+      // the read is genuinely reached — otherwise this asserts nothing about the
+      // findOne-rejects path.
+      const res = makeRes();
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
+      svc.dispatchToAgent('agent-1', 'run-a');
       flowRunsRead.findOne.mockRejectedValueOnce(new Error('db down'));
       await expect(svc.onRunTerminal({ flowRunId: 'run-a', organizationId: 'org-1' })).resolves.toBeUndefined();
     });

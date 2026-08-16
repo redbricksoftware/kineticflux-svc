@@ -919,8 +919,29 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   @OnEvent('run.cancelled')
   @OnEvent('run.timed_out')
   async onRunTerminal(payload: { flowRunId?: string; organizationId?: string }): Promise<void> {
+    // agdisp-2: a run this pod never dispatched to holds no local slot, so the
+    // resolveAgentForRun read-replica findOne and the subsequent releaseSlot
+    // would both no-op. The offline sweep emits run.failed for up to
+    // SWEEP_BATCH_LIMIT (200) such never-dispatched QUEUED runs per tick in a
+    // mass outage — that many pointless reads. Slot accounting is keyed on
+    // flowRunId, so a direct local-slot check short-circuits before the read.
+    // reconcileInFlight stays the backstop for any slot that does exist.
+    if (!payload.flowRunId || !this.hasLocalSlotForRun(payload.flowRunId)) return;
     const agentId = await this.resolveAgentForRun(payload.flowRunId, payload.organizationId);
-    if (agentId && payload.flowRunId) this.releaseSlot(agentId, payload.flowRunId);
+    if (agentId) this.releaseSlot(agentId, payload.flowRunId);
+  }
+
+  /**
+   * Does THIS pod hold an in-flight slot for `flowRunId` on any agent? The slot
+   * maps are keyed agentId → inFlight(flowRunId), so a run this pod dispatched is
+   * findable without touching the DB. Used to skip the resolve+release read for
+   * terminals of runs this pod never handled (agdisp-2).
+   */
+  private hasLocalSlotForRun(flowRunId: string): boolean {
+    for (const slot of this.slots.values()) {
+      if (slot.inFlight.has(flowRunId)) return true;
+    }
+    return false;
   }
 
   /**
