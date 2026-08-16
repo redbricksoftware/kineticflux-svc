@@ -501,9 +501,16 @@ export class AgentRuntimeService {
 
     // Write terminal status. Normalize result/error before persisting to enforce
     // depth/key-count/size bounds (svc-01-F7: an agent can POST arbitrary payloads).
-    const rawResult = dto.result && typeof dto.result === 'object' && !Array.isArray(dto.result) ? (dto.result as Record<string, unknown>) : null;
+    // agentruntime-1-1: apply the cap to ANY object-typed value, arrays INCLUDED.
+    // @IsObject() + ValidationPipe reject arrays at the DTO layer today, but this
+    // normalizeMeta pass is the defense-in-depth for a bypassed/weakened DTO layer
+    // — an array (or a deeply-nested array) must not fall through to a raw,
+    // UNBOUNDED persist. normalizeMeta bounds arrays too: Object.keys(arr).length
+    // is the element count (key cap), objectDepth recurses arrays (depth cap), and
+    // JSON.stringify covers the byte cap.
+    const rawResult = typeof dto.result === 'object' && dto.result !== null ? (dto.result as Record<string, unknown>) : null;
     const normalizedResult = rawResult ? normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : ((dto.result as object) ?? null);
-    const rawError = dto.error && typeof dto.error === 'object' && !Array.isArray(dto.error) ? (dto.error as unknown as Record<string, unknown>) : null;
+    const rawError = typeof dto.error === 'object' && dto.error !== null ? (dto.error as unknown as Record<string, unknown>) : null;
     const normalizedError = rawError ? normalizeMeta(rawError, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : (dto.error ?? null);
 
     // SVC-BUG-001: the idempotency check above (line ~267) reads from the READ
@@ -724,13 +731,32 @@ export class AgentRuntimeService {
     // depth) is still detected. False positives (non-connector UUIDs) are
     // acceptable — the gate is an allow-list and the check in resolveCredentials
     // verifies org ownership of each id before use.
+    //
+    // agentruntime-1-3: the gate's documented invariant (above) is that a real
+    // connector reference can NEVER be missed. A tight depth cap (was 8) breaks
+    // that invariant — a connectorInstanceId nested 9+ levels under data would be
+    // dropped and resolveCredentials would false-403 a legitimately-referenced
+    // instance mid-run (an availability failure). The run-pinned graph is
+    // org-authored (not agent-controlled), so raise the cap WELL beyond any
+    // realistic authored-graph depth while keeping termination bounded against a
+    // pathological/cyclic payload via BOTH a visited-set (cycles) and a
+    // total-node budget (fan-out).
+    const MAX_SCAN_DEPTH = 64;
+    const MAX_SCAN_NODES = 100_000;
+    const seen = new WeakSet<object>();
+    let scanned = 0;
     function collectUuids(value: unknown, depth: number): void {
-      if (depth > 8) return; // guard against pathological graph shapes
+      if (depth > MAX_SCAN_DEPTH) return;
+      if (scanned++ > MAX_SCAN_NODES) return; // total-work budget guarantees termination
       if (typeof value === 'string' && uuidPattern.test(value)) {
         ids.add(value);
       } else if (Array.isArray(value)) {
+        if (seen.has(value)) return; // cycle guard
+        seen.add(value);
         for (const item of value) collectUuids(item, depth + 1);
       } else if (value !== null && typeof value === 'object') {
+        if (seen.has(value)) return; // cycle guard
+        seen.add(value);
         for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
           // Skip componentId — that is the component type identifier, not a
           // connector instance reference.
@@ -845,9 +871,15 @@ function normalizeMeta(meta: Record<string, unknown>, maxDepth: number, maxKeys:
     return { _truncated: true, _reason: 'too_deep', _depth: depth };
   }
 
+  // agentruntime-1-2: measure the serialized size in REAL UTF-8 bytes, not
+  // UTF-16 code units. `String.prototype.length` counts code units, so a
+  // multibyte payload (CJK/emoji) exceeds a byte-named cap by ~2-3× before this
+  // check trips. TextEncoder().encode(...).length gives the true byte count —
+  // consistent with truncateString above.
   const raw = JSON.stringify(meta);
-  if (raw.length > maxBytes) {
-    return { _truncated: true, _reason: 'too_large', _originalBytes: raw.length };
+  const rawBytes = new TextEncoder().encode(raw).length;
+  if (rawBytes > maxBytes) {
+    return { _truncated: true, _reason: 'too_large', _originalBytes: rawBytes };
   }
 
   return meta;

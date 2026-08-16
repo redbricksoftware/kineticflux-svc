@@ -669,6 +669,37 @@ describe('AgentRuntimeService', () => {
       expect(terminalSetPatch().error).toEqual(error);
     });
 
+    // -----------------------------------------------------------------------
+    // agentruntime-1-1: an ARRAY (or any object-typed) terminal result must be
+    // run through the same depth/key/size caps as a plain object. @IsObject() +
+    // ValidationPipe reject arrays today, but this normalizeMeta pass is the
+    // defense-in-depth for a bypassed/weakened DTO layer — an oversized array
+    // must NOT skip the caps and land UNBOUNDED in FlowRun.result.
+    // -----------------------------------------------------------------------
+    it('agentruntime-1-1: an oversized ARRAY terminal result is bounded by the size cap (not persisted raw)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      // A one-element array whose single string element pushes the JSON well over
+      // MAX_RESULT_BYTES (64KB). Under the old `!Array.isArray` gate this array
+      // bypassed normalizeMeta and was written verbatim.
+      const hugeArray: RunTerminalDto['result'] = ['x'.repeat(70 * 1024)];
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: hugeArray });
+
+      expect(terminalSetPatch().result).toEqual({ _truncated: true, _reason: 'too_large', _originalBytes: expect.any(Number) as unknown });
+      // Bounding must NOT block completion.
+      expect(events.emit).toHaveBeenCalledWith('run.completed', expect.objectContaining({ status: RunStatusENUM.SUCCEEDED }));
+    });
+
+    it('agentruntime-1-1: a too-wide ARRAY terminal result (>200 elements) is bounded by the key-count cap', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      // 201 elements → Object.keys(array).length = 201 > MAX_RESULT_KEYS (200).
+      const wideArray: RunTerminalDto['result'] = Array.from({ length: 201 }, (_, i) => i);
+
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.SUCCEEDED, result: wideArray });
+
+      expect(terminalSetPatch().result).toMatchObject({ _truncated: true, _reason: 'too_many_keys' });
+    });
+
     it('rejects CANCELLED — agents may not self-report cancellation (server-initiated only)', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
       const cancelledDto = { status: RunStatusENUM.CANCELLED } as RunTerminalDto;
@@ -931,6 +962,35 @@ describe('AgentRuntimeService', () => {
       expect(result.authType).toBe('S3_ACCESS_KEY');
     });
 
+    it('agentruntime-1-3: collects a connectorInstanceId nested deeper than the old depth-8 cap (invariant: false negatives impossible)', async () => {
+      // The gate documents an invariant that a real connector reference can NEVER
+      // be missed. The old collectUuids stopped at depth>8, so a reference nested
+      // ~10 levels under node.data was silently dropped → resolveCredentials
+      // false-403'd a legitimately-referenced instance mid-run. Build data.config
+      // nested ~10 `level` wrappers with the id at the bottom (well past depth 8,
+      // well under the raised cap).
+      let nested: Record<string, unknown> = { connectorInstanceId: CONNECTOR_ID };
+      for (let i = 0; i < 10; i++) nested = { level: nested };
+      dsManager.findOne.mockResolvedValue({
+        data: { nodes: [{ id: 'node-0', type: 'component', data: { componentId: 'some.component', config: nested } }], edges: [] },
+      });
+
+      const result = await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+    });
+
+    it('agentruntime-1-3: terminates on a cyclic graph payload (does not overflow the stack) and still resolves', async () => {
+      // A pathological/cyclic payload must still terminate. Build a node.data with
+      // a self-reference AND a legitimate connector id; the scan must halt (via the
+      // visited-set / node budget) and still find the id.
+      const cyclic: Record<string, unknown> = { componentId: 'some.component', connectorInstance: CONNECTOR_ID };
+      cyclic.self = cyclic;
+      dsManager.findOne.mockResolvedValue({ data: { nodes: [{ id: 'node-0', type: 'component', data: cyclic }], edges: [] } });
+
+      const result = await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+    });
+
     it('SVC-BUG-003: run-reference gate scans the run-pinned flowSnapshot, not the flow live version', async () => {
       const otherId = '22222222-2222-2222-2222-222222222222';
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(CONNECTOR_ID) as unknown as FlowRun['flowSnapshot'] }));
@@ -1023,6 +1083,27 @@ describe('AgentRuntimeService', () => {
       const call = streamRedis.xadd.mock.calls[0] as string[];
       const payload = JSON.parse(call[call.length - 1]) as { meta?: { _truncated?: boolean; _reason?: string } };
       expect(payload.meta?._truncated).toBe(true);
+    });
+
+    it('agentruntime-1-2: enforces the byte cap in UTF-8 bytes, not UTF-16 code units (multibyte payload)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      // 2000 CJK chars: JSON.stringify(...).length (UTF-16 code units) ≈ 2011,
+      // comfortably UNDER MAX_LOG_META_BYTES (4096) — so the old `.length` check
+      // waved it through. But each char is 3 UTF-8 bytes → ≈ 6011 real bytes,
+      // OVER the byte-named cap. It must now be rejected as too_large.
+      const multibyteMeta = { blob: '中'.repeat(2000) };
+      const utf16Len = JSON.stringify(multibyteMeta).length;
+      const utf8Bytes = new TextEncoder().encode(JSON.stringify(multibyteMeta)).length;
+      expect(utf16Len).toBeLessThanOrEqual(4096); // fixture precondition: under cap by UTF-16
+      expect(utf8Bytes).toBeGreaterThan(4096); // fixture precondition: over cap by UTF-8
+
+      await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: 'ok', meta: multibyteMeta }]);
+      await new Promise((r) => setImmediate(r));
+
+      const call = streamRedis.xadd.mock.calls[0] as string[];
+      const payload = JSON.parse(call[call.length - 1]) as { meta?: { _truncated?: boolean; _reason?: string } };
+      expect(payload.meta?._truncated).toBe(true);
+      expect(payload.meta?._reason).toBe('too_large');
     });
 
     it('replaces meta with sentinel when key count exceeds 50 (LOW-2 shallow guard)', async () => {
