@@ -12,6 +12,7 @@ import { ArtifactValidationService } from '../../artifacts/services/artifact-val
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
@@ -794,6 +795,43 @@ describe('RunsEnqueueService', () => {
       const run = await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' });
 
       expect(run.flowRunId).toBe('fr-1');
+    });
+  });
+
+  // slack-1: a POST-commit enqueueRun failure (Redis blip / restart race after the
+  // FlowRun row committed) must be surfaced as a PostCommitEnqueueError carrying the
+  // committed flowRunId — NOT the raw error, and NOT swallowed into a success. The
+  // typed error is what lets a webhook ingress holding a dedup claim distinguish
+  // "run committed, don't release the claim" from a pre-commit failure. Non-vacuous:
+  // dropping the try/catch wrap lets the raw queue error escape, so the instanceof
+  // assertion goes red.
+  describe('post-commit enqueueRun failure surfaces PostCommitEnqueueError (slack-1)', () => {
+    it('throws PostCommitEnqueueError carrying the committed flowRunId when queue.add rejects post-commit', async () => {
+      queues['runs-default'].add.mockRejectedValueOnce(new Error('redis down'));
+
+      const err = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+
+      expect(err).toBeInstanceOf(PostCommitEnqueueError);
+      expect((err as PostCommitEnqueueError).flowRunId).toBe('fr-1');
+      // The run WAS committed, so the post-commit event emit must not have masked it.
+      expect((err as PostCommitEnqueueError).cause).toBeInstanceOf(Error);
+    });
+
+    it('does NOT throw PostCommitEnqueueError for a PRE-commit failure (org not found, before any row is created)', async () => {
+      orgReadRepo.findOne.mockResolvedValueOnce(null);
+
+      const err = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+
+      expect(err).toBeInstanceOf(NotFoundException);
+      expect(err).not.toBeInstanceOf(PostCommitEnqueueError);
+      // No row committed → queue.add never reached.
+      expect(queues['runs-default'].add).not.toHaveBeenCalled();
     });
   });
 

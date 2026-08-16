@@ -9,6 +9,7 @@ import type { Relation } from 'typeorm';
 import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
@@ -1134,6 +1135,91 @@ describe('SlackEventsTriggerController', () => {
   // SVC-BUG-301 — concurrent redelivery of the same event_id
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // slack-2 — the events branch fires only on real event_callback envelopes
+  // -------------------------------------------------------------------------
+  describe('non-event_callback envelopes on the events branch (slack-2)', () => {
+    beforeEach(() => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+    });
+
+    it('answers 200 and does NOT enqueue for a signed app_rate_limited envelope', async () => {
+      // A signed app_rate_limited envelope carries no `event` and no `event_id`
+      // (so no dedup), and under the default accept-all filter used to start a
+      // spurious run. It must be dropped with a 200 instead.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventTypes: [] } }));
+      const body = JSON.stringify({ type: 'app_rate_limited', team_id: 'T001', minute_rate_limited: 1518467820 });
+      const ts = freshTimestamp();
+
+      await expect(controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts)).resolves.toBeUndefined();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('answers 200 and does NOT enqueue for any other signed non-event_callback envelope', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventTypes: [] } }));
+      const body = JSON.stringify({ type: 'some_future_envelope', team_id: 'T001' });
+      const ts = freshTimestamp();
+
+      await expect(controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts)).resolves.toBeUndefined();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('a real event_callback still enqueues (the guard does not over-reject)', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventTypes: [] } }));
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-ec', status: 'QUEUED', enqueuedAt: new Date() });
+      const body = messageEventBody();
+      const ts = freshTimestamp();
+
+      await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // slack-4 — the Slack-trigger discriminator identifies Slack up front
+  // -------------------------------------------------------------------------
+  describe('Slack-trigger discriminator (slack-4)', () => {
+    beforeEach(() => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+    });
+
+    it('rejects an ADP-shaped array-config trigger (eventTypes:[] but vendor!=slack) as not-a-Slack-trigger (401), before resolving any secret', async () => {
+      // buildConnectorWebhookExtraConfig writes eventTypes:[] for EVERY connector
+      // webhook trigger, so the old Array.isArray(eventTypes) gate let an ADP row
+      // through to be rejected only later at HMAC. The vendor discriminator now
+      // identifies it as not-a-Slack-trigger up front — a uniform 401 at the gate.
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { vendor: 'adp', eventTypes: [] } }));
+      const body = messageEventBody();
+      const ts = freshTimestamp();
+
+      await expect(controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts)).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      // Rejected at the gate, BEFORE the signing-secret resolve — so this is the
+      // discriminator, not an incidental HMAC mismatch.
+      expect(secrets.resolve).not.toHaveBeenCalled();
+    });
+
+    it('accepts a real Slack trigger identified by vendor==="slack"', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { vendor: 'slack', eventTypes: [] } }));
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-v', status: 'QUEUED', enqueuedAt: new Date() });
+      const body = messageEventBody();
+      const ts = freshTimestamp();
+
+      await expect(controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts)).resolves.toBeUndefined();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts a real Slack trigger identified by the Slack componentId', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'slack.slack_events_trigger', eventTypes: [] } }));
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-c', status: 'QUEUED', enqueuedAt: new Date() });
+      const body = messageEventBody();
+      const ts = freshTimestamp();
+
+      await expect(controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts)).resolves.toBeUndefined();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('SVC-BUG-301 — dedup is an atomic claim, not check-then-act', () => {
     /**
      * Stateful stand-in for `slack_processed_events` that enforces the real
@@ -1478,6 +1564,60 @@ describe('SlackEventsTriggerController', () => {
         // One takeover → exactly one additional enqueue (the parked first
         // delivery never got past its own).
         expect(runs.enqueue).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // slack-1 — a POST-commit enqueue failure must NOT release the claim
+    // -----------------------------------------------------------------------
+    describe('post-commit enqueue failure confirms rather than releases the claim (slack-1)', () => {
+      // The failure mode this closes: RunsEnqueueService.enqueue commits the
+      // FlowRun row, THEN calls queue.add post-commit; a Redis blip there rethrows
+      // as PostCommitEnqueueError with the run already durably committed. Releasing
+      // the claim + 5xx-ing (the correct move for a PRE-commit throw — see the
+      // "releases the claim when enqueue FAILS" tests above) then let Slack's retry
+      // re-claim and create a SECOND run, while the boot reconciler independently
+      // re-enqueued the first — the exact duplicate the claim machinery prevents.
+      // Non-vacuous: reverting the catch to always release+rethrow makes deliver()
+      // reject instead of resolving, so the resolves.toBeUndefined() assertions go
+      // red. Contrast the pre-commit tests above (retry re-enqueues → 2 calls).
+      it('chat branch: a Slack RETRY after a post-commit failure does NOT create a second run', async () => {
+        triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+        const body = chatBody();
+
+        runs.enqueue.mockRejectedValueOnce(new PostCommitEnqueueError('run-committed', new Error('redis down')));
+        // Run is durably committed → the delivery is answered 200 (not 5xx).
+        await expect(deliver(body)).resolves.toBeUndefined();
+
+        // The claim was CONFIRMED, not released: the row survives with enqueuedAt set.
+        const claim = table.rows.get(`${TRIGGER_ID}|Ev_RACE_001`);
+        expect(claim).toBeDefined();
+        expect(claim?.enqueuedAt).toEqual(expect.any(Number));
+
+        // Slack's retry now dedups to a genuine duplicate (200) and does NOT call
+        // enqueue again — enqueue was invoked exactly once across both deliveries.
+        await expect(deliver(body)).resolves.toBeUndefined();
+        expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('event branch: a Slack RETRY after a post-commit failure does NOT create a second run', async () => {
+        triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+        const body = JSON.stringify({
+          type: 'event_callback',
+          team_id: 'T001',
+          event_id: 'Ev_PC_001',
+          event: { type: 'message', user: 'U001', channel: 'C001', ts: '1234567890.000001', text: 'hello' },
+        });
+
+        runs.enqueue.mockRejectedValueOnce(new PostCommitEnqueueError('run-committed', new Error('redis down')));
+        await expect(deliver(body)).resolves.toBeUndefined();
+
+        const claim = table.rows.get(`${TRIGGER_ID}|Ev_PC_001`);
+        expect(claim).toBeDefined();
+        expect(claim?.enqueuedAt).toEqual(expect.any(Number));
+
+        await expect(deliver(body)).resolves.toBeUndefined();
+        expect(runs.enqueue).toHaveBeenCalledTimes(1);
       });
     });
   });

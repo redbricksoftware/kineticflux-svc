@@ -14,6 +14,7 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 import { deriveFlowInputSchema } from '../../flows/services/flowInterfaceSchema.util.js';
@@ -495,7 +496,21 @@ export class RunsEnqueueService {
       ),
     );
 
-    await this.enqueueRun(queueDescriptor);
+    // slack-1: the FlowRun row committed above; the queue hand-off is post-commit.
+    // If it fails (Redis blip / restart race) the row is durable and the boot-time
+    // reconciler (RunsReconcilerService.reconcileStaleQueuedRuns) is the guaranteed
+    // backstop that re-enqueues it — so do NOT let a raw throw here be read as "no
+    // run was created". Signal it DISTINCTLY, carrying the committed flowRunId, so a
+    // webhook ingress holding a dedup claim CONFIRMS the claim rather than releasing
+    // it: releasing would let a delivery retry create a SECOND run while the
+    // reconciler independently re-runs the first (double execution / double spend).
+    // Non-webhook callers that don't catch this still get the same 500 as before.
+    try {
+      await this.enqueueRun(queueDescriptor);
+    } catch (err) {
+      this.log.warn(`enqueueRun failed post-commit flowRunId=${run.flowRunId} (run committed; boot reconciler will re-enqueue): ${(err as Error).message}`);
+      throw new PostCommitEnqueueError(run.flowRunId, err as Error);
+    }
 
     // svc-32-F2: treat the post-commit event emit as best-effort.  The BullMQ job
     // has already been enqueued and the FlowRun row committed — both are durable.

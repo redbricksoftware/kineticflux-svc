@@ -7,6 +7,7 @@ import type { Request } from 'express';
 import { DataSource, Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { timingSafeEqual, createHmac } from 'node:crypto';
 import { deriveSlackChatSession, normalizeSessionKeyStrategy, shouldDropSlackEvent } from './slack-chat-session.js';
@@ -97,6 +98,14 @@ interface SlackTriggerConfig {
  * reroutable from outside.
  */
 const SLACK_CHAT_TRIGGER_COMPONENT_ID = 'slack.slack_chat_trigger';
+
+/**
+ * The events trigger's manifest component id, as TriggerSyncService stamps it into
+ * `Trigger.config.componentId`. One of the two positive discriminators the ingress
+ * gate uses to decide a delivery actually targets a Slack trigger (slack-4) rather
+ * than another connector's array-config trigger that merely resembles one.
+ */
+const SLACK_EVENTS_TRIGGER_COMPONENT_ID = 'slack.slack_events_trigger';
 
 /**
  * Does this already-signature-verified delivery match the trigger's configured
@@ -294,10 +303,36 @@ export class SlackEventsTriggerController {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
-    // Slack triggers are identified by having a config.eventTypes field (array,
-    // possibly empty). A generic KF webhook trigger does not carry this field.
+    // slack-4: a delivery reaching this Slack-only route must belong to a Slack
+    // trigger. `vendor` is the authoritative discriminator —
+    // `buildConnectorWebhookSignatureConfig` stamps it onto EVERY connector webhook
+    // trigger's config and it is reconciled on every flow save
+    // (`CONNECTOR_MANAGED_SIGNATURE_KEYS`), so a real Slack row carries
+    // vendor==='slack' while another connector's trigger carries its own vendor.
+    // `componentId` is the chat branch's authority and is present on modern rows.
+    // The OLD gate keyed only on `Array.isArray(eventTypes)`, but
+    // `buildConnectorWebhookExtraConfig` writes `eventTypes:[]` for EVERY connector
+    // webhook trigger (ADP included) — so a non-Slack array-config trigger passed
+    // this gate and was rejected only later, incidentally, at the HMAC step. Now it
+    // is cleanly identified up front and answered with the SAME uniform 401 as every
+    // other pre-verification reject (no enumeration oracle).
     const cfg = trigger.config as SlackTriggerConfig;
-    if (!Array.isArray(cfg?.['eventTypes'])) {
+    const cfgVendor = cfg?.['vendor'];
+    const gateComponentId = cfg?.['componentId'];
+    const isSlackTrigger =
+      cfgVendor === 'slack' ||
+      gateComponentId === SLACK_EVENTS_TRIGGER_COMPONENT_ID ||
+      gateComponentId === SLACK_CHAT_TRIGGER_COMPONENT_ID ||
+      // Legacy chat rows predate both tags: no componentId, a Slack-chat-specific
+      // `sessionKeyStrategy` string (no other connector authors that key), so this
+      // cannot admit a foreign vendor.
+      (gateComponentId == null && typeof cfg?.['sessionKeyStrategy'] === 'string') ||
+      // Back-compat for an untagged Slack row carrying ONLY the eventTypes array and
+      // NO vendor tag. Every connector webhook trigger stamps a vendor, so this
+      // admits only legacy/untagged Slack rows — never another vendor's array-config
+      // trigger, which always declares its own (non-slack) vendor.
+      (typeof cfgVendor !== 'string' && Array.isArray(cfg?.['eventTypes']));
+    if (!isSlackTrigger) {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -506,8 +541,23 @@ export class SlackEventsTriggerController {
           },
         });
       } catch (err) {
-        // Compensate: a claim we hold for a run that was never created would
-        // strand the message (SVC-BUG-302's failure mode).
+        // slack-1: WHERE the enqueue failed decides whether to release the claim.
+        if (err instanceof PostCommitEnqueueError) {
+          // The FlowRun IS durably committed — only the post-commit queue hand-off
+          // failed, and the boot-time reconciler (reconcileStaleQueuedRuns) is the
+          // guaranteed backstop that re-enqueues it. Releasing the claim here would
+          // let Slack's retry create a SECOND run for the same event_id (double
+          // LLM/credit spend) while the reconciler independently re-runs the first.
+          // So CONFIRM the claim instead (a run exists) and answer 200; Slack's
+          // retry then dedups to DUPLICATE_ENQUEUED rather than re-claiming.
+          if (eventId) await this.confirmSlackEventEnqueued(triggerId, eventId);
+          await this.stampLastTriggeredAt(trigger);
+          this.logger.warn(`Slack trigger ${triggerId}: run ${err.flowRunId} committed but post-commit enqueue failed — claim confirmed, boot reconciler will re-enqueue; NOT releasing (a release would let a retry duplicate the run)`);
+          return undefined;
+        }
+        // PRE-commit failure: a claim we hold for a run that was NEVER created would
+        // strand the message (SVC-BUG-302's failure mode). Release it so Slack's
+        // retry can re-claim and create the run.
         if (eventId) await this.releaseSlackEvent(triggerId, eventId);
         throw err;
       }
@@ -517,6 +567,17 @@ export class SlackEventsTriggerController {
       if (eventId) await this.confirmSlackEventEnqueued(triggerId, eventId);
       await this.stampLastTriggeredAt(trigger);
 
+      return undefined;
+    }
+
+    // slack-2: only genuine event deliveries start runs on the events branch. Slack
+    // also POSTs OTHER signed envelopes to this same URL — most notably
+    // `app_rate_limited` — which carry no `event` (so no type to filter on) and no
+    // `event_id` (so no dedup claim), and would otherwise start a spurious run under
+    // the default accept-all filter. `url_verification` is already handled above and
+    // the chat branch is already gated by `shouldDropSlackEvent`'s type check; the
+    // events branch needs its own guard. Non-`event_callback` → 200, no run.
+    if (p['type'] !== 'event_callback') {
       return undefined;
     }
 
@@ -555,6 +616,17 @@ export class SlackEventsTriggerController {
         },
       });
     } catch (err) {
+      // slack-1: same pre-commit / post-commit split as the chat branch above.
+      if (err instanceof PostCommitEnqueueError) {
+        // Run committed; only the post-commit queue hand-off failed. Confirm the
+        // claim (not release) so a Slack retry dedups instead of creating a second
+        // run, and let the boot reconciler re-enqueue the committed run.
+        if (eventBranchEventId) await this.confirmSlackEventEnqueued(triggerId, eventBranchEventId);
+        await this.stampLastTriggeredAt(trigger);
+        this.logger.warn(`Slack trigger ${triggerId}: run ${err.flowRunId} committed but post-commit enqueue failed — claim confirmed, boot reconciler will re-enqueue; NOT releasing (a release would let a retry duplicate the run)`);
+        return undefined;
+      }
+      // PRE-commit failure: the run was never created. Release so Slack's retry can.
       if (eventBranchEventId) await this.releaseSlackEvent(triggerId, eventBranchEventId);
       throw err;
     }
@@ -621,8 +693,12 @@ export class SlackEventsTriggerController {
    *
    * The ordering this replaces was deliberate (svc-15-F1: insert-first risked
    * losing the message when `enqueue()` threw) — that property is preserved by
-   * {@link releaseSlackEvent}, which compensates the claim on the failure path
-   * instead of never taking it.
+   * {@link releaseSlackEvent}, which compensates the claim on the PRE-commit
+   * failure path (the run was never created) instead of never taking it. A
+   * POST-commit failure ({@link PostCommitEnqueueError}) does the opposite —
+   * slack-1: the run IS committed, so the claim is CONFIRMED, not released, and
+   * the boot reconciler re-enqueues it; releasing there would let a retry create
+   * a duplicate run.
    *
    * The PK is (triggerId, eventId) so each trigger dedupes its own deliveries
    * independently — two triggers in the same workspace receiving the same Slack
@@ -719,8 +795,14 @@ export class SlackEventsTriggerController {
   }
 
   /**
-   * Compensating release for a claim whose enqueue failed, so Slack's retry of
-   * the same `event_id` is processed rather than silently swallowed.
+   * Compensating release for a claim whose enqueue failed BEFORE the FlowRun row
+   * was committed (slack-1: a PRE-commit failure — the run was never created), so
+   * Slack's retry re-claims and creates it rather than being silently swallowed.
+   *
+   * A POST-commit failure ({@link PostCommitEnqueueError}) deliberately does NOT
+   * reach here: the run IS durably committed and the boot reconciler is its
+   * backstop, so the caller CONFIRMS the claim ({@link confirmSlackEventEnqueued})
+   * instead — releasing there would let Slack's retry create a duplicate run.
    *
    * Best-effort: a failed DELETE is logged, not thrown — the caller is already
    * unwinding with the enqueue's own error, which is the more useful one to
