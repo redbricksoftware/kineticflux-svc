@@ -92,7 +92,25 @@ export type ResolvedConnectorCredentialsEnvelope =
   // a SCHEMA-DRIVEN, arbitrary-keyed record of the vendor's credential fields
   // (was `{ apiKey }`, which dropped every other field of a multi-field vendor).
   // The runner's pass-through resolver forwards `creds` verbatim.
-  | { authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedApiKeyCredentials }
+  //
+  // envelope-1-2 (type-safety): `vendor?: undefined` is the DISCRIMINANT that
+  // keeps the vendor-specific API_KEY arms below (jobvite/trello/copper/…/zoho/
+  // yotpo) compiler-enforced. Because `ResolvedApiKeyCredentials` is the wide
+  // `Record<string, unknown>` (SVC-BUG-319 — deliberately un-narrowed here),
+  // WITHOUT this an object carrying a real `vendor: 'jobvite'` literal + a
+  // WRONG creds shape would still be structurally assignable to THIS generic
+  // arm (extra `vendor` allowed, any record accepted) and silently bypass its
+  // dedicated arm's shape check. Requiring `vendor` to be absent/undefined here
+  // forces every vendor-tagged object onto its vendor-specific arm, so a
+  // materialiser returning the wrong `Resolved<Vendor>Credentials` is now a
+  // COMPILE error rather than runtime-registry-precedence-only. This adds an
+  // orthogonal discriminant ONLY — it does NOT re-narrow the widened record, so
+  // SVC-BUG-319 stays intact. (Only the generic API_KEY arm needs this: it is
+  // the sole vendorless arm whose authType is ALSO claimed by vendor arms.
+  // BEARER/BASIC/NONE/OAUTH2_CLIENT_CREDENTIALS have NO vendorless arm — every
+  // member carrying them already pins `vendor: 'generic_http'|'mcp'` — so they
+  // are not subject to this subsumption and need no analogous guard.)
+  | { authType: ConnectorAuthTypeENUM.API_KEY; vendor?: undefined; creds: ResolvedApiKeyCredentials }
   // Jobvite: two-field API_KEY (apiKey + apiSecret) — both password-typed,
   // both stored in Vault. Vendor-specific arm intercepts before the generic
   // API_KEY arm so apiSecret is not silently dropped.
