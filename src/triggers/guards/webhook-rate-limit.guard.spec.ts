@@ -1,7 +1,9 @@
 import { ExecutionContext, HttpException } from '@nestjs/common';
 import type { Redis } from 'ioredis';
-import { WebhookRateLimitGuard, WEBHOOK_RATE_LIMIT_PER_MIN, WEBHOOK_IP_RATE_LIMIT_PER_MIN } from './webhook-rate-limit.guard.js';
+import { WebhookRateLimitGuard, WEBHOOK_RATE_LIMIT_PER_MIN, WEBHOOK_IP_RATE_LIMIT_PER_MIN, IN_PROCESS_MAP_MAX, bucketKeyForIp } from './webhook-rate-limit.guard.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+
+const WINDOW_MS = 60_000; // fixed window (WINDOW_SECONDS * 1000); mirrors the guard.
 
 function makeCtx(triggerId: string, ip = '203.0.113.7'): ExecutionContext {
   const req = { params: { triggerId }, ip };
@@ -13,6 +15,17 @@ function makeCtx(triggerId: string, ip = '203.0.113.7'): ExecutionContext {
 /** Distinguish the two eval calls by Redis key: IP key (`kf:wh:ip:`) vs trigger key. */
 function isIpKey(key: unknown): boolean {
   return typeof key === 'string' && key.startsWith('kf:wh:ip:');
+}
+
+/** Typed accessor for the private in-process fallback maps + increment methods. */
+interface GuardInternals {
+  inProcessWindows: Map<string, { count: number; windowStart: number }>;
+  inProcessIpWindows: Map<string, { count: number; windowStart: number }>;
+  inProcessIncrement(triggerId: string, now?: number): number;
+  inProcessIpIncrement(bucket: string, now?: number): number;
+}
+function internals(g: WebhookRateLimitGuard): GuardInternals {
+  return g as unknown as GuardInternals;
 }
 
 describe('WebhookRateLimitGuard', () => {
@@ -88,12 +101,6 @@ describe('WebhookRateLimitGuard', () => {
       expect(redis.eval).toHaveBeenCalledWith(expect.stringContaining('INCR'), 1, 'kf:wh:ip:198.51.100.42:rl', '60');
     });
 
-    it('fails CLOSED (429) on a Redis error during the IP check — the abuse layer must not degrade', async () => {
-      // IP check errors → must throw 429 (NOT fall through to the trigger layer).
-      redis.eval.mockImplementation((_lua: string, _n: number, key: string) => (isIpKey(key) ? Promise.reject(new Error('redis down')) : Promise.resolve(1)));
-      await expect(guard.canActivate(makeCtx('t1'))).rejects.toBeInstanceOf(HttpException);
-    });
-
     it('checks the IP layer BEFORE the trigger layer (flood is rejected without touching the trigger counter)', async () => {
       // IP over cap → reject; the trigger eval must never run.
       redis.eval.mockImplementation((_lua: string, _n: number, key: string) => {
@@ -107,7 +114,146 @@ describe('WebhookRateLimitGuard', () => {
     });
   });
 
-  describe('fail-open / fail-closed observability metrics (svc-flows-runs-12 / -4)', () => {
+  // webhookratel-1-1: the IP layer used to fail CLOSED (429) on ANY Redis error,
+  // which — because it runs FIRST — hard-429'd every legitimate webhook during a
+  // Redis outage and made the per-trigger fallback dead code. It now degrades to a
+  // coarse in-process per-replica counter, mirroring the per-trigger layer.
+  describe('per-IP degraded fallback on a Redis outage (webhookratel-1-1)', () => {
+    function stageFullOutage(): void {
+      // BOTH the IP eval and the trigger eval reject → full Redis outage.
+      redis.eval.mockImplementation(() => Promise.reject(new Error('redis down')));
+    }
+
+    it('degrades (does NOT hard-429) on a Redis error during the IP check for a single request', async () => {
+      // IP check errors; trigger check resolves fine → must still pass (degraded).
+      redis.eval.mockImplementation((_lua: string, _n: number, key: string) => (isIpKey(key) ? Promise.reject(new Error('redis down')) : Promise.resolve(1)));
+      await expect(guard.canActivate(makeCtx('t1'))).resolves.toBe(true);
+    });
+
+    it('does NOT 429 a legitimate webhook during a FULL Redis outage (both layers degrade)', async () => {
+      stageFullOutage();
+      await expect(guard.canActivate(makeCtx('t1', '203.0.113.99'))).resolves.toBe(true);
+    });
+
+    it('STILL caps per-IP abuse via the in-process fallback during a full Redis outage', async () => {
+      stageFullOutage();
+      const ip = '203.0.113.50';
+      // Distinct triggerIds so the per-trigger cap (60) never fires first — only
+      // the per-IP cap (300) governs. The Nth+1 request from the same IP is 429'd.
+      for (let i = 0; i < WEBHOOK_IP_RATE_LIMIT_PER_MIN; i++) {
+        await expect(guard.canActivate(makeCtx(`t-${i}`, ip))).resolves.toBe(true);
+      }
+      await expect(guard.canActivate(makeCtx('t-final', ip))).rejects.toBeInstanceOf(HttpException);
+    });
+
+    it('increments webhookIpRlRedisError (degraded metric) on the IP-path Redis error', async () => {
+      const spy = jest.spyOn(KFMetrics.webhookIpRlRedisError, 'add').mockImplementation(() => undefined);
+      redis.eval.mockImplementation((_lua: string, _n: number, key: string) => (isIpKey(key) ? Promise.reject(new Error('redis down')) : Promise.resolve(1)));
+      await expect(guard.canActivate(makeCtx('t1'))).resolves.toBe(true);
+      expect(spy).toHaveBeenCalledWith(1);
+      spy.mockRestore();
+    });
+  });
+
+  // webhookratel-1-2: keying the per-IP bucket on the FULL IPv6 address lets one
+  // client rotate through its /64 (2^64 addresses) for a fresh bucket per request.
+  describe('IPv6 /64 bucket normalization (webhookratel-1-2)', () => {
+    it('collapses two IPv6 addresses in the SAME /64 to the same bucket key', () => {
+      const a = bucketKeyForIp('2001:db8:1:2:aaaa:bbbb:cccc:dddd');
+      const b = bucketKeyForIp('2001:db8:1:2:1111:2222:3333:4444');
+      expect(a).toBe(b);
+      expect(a).toBe('2001:db8:1:2:0:0:0:0'); // pinned /64 network form
+    });
+
+    it('keeps two IPv6 addresses in DIFFERENT /64s in different buckets', () => {
+      expect(bucketKeyForIp('2001:db8:1:2::1')).not.toBe(bucketKeyForIp('2001:db8:1:3::1'));
+    });
+
+    it('leaves an IPv4 address unchanged', () => {
+      expect(bucketKeyForIp('198.51.100.42')).toBe('198.51.100.42');
+    });
+
+    it('normalizes an IPv4-mapped IPv6 address to its IPv4 form', () => {
+      expect(bucketKeyForIp('::ffff:198.51.100.42')).toBe('198.51.100.42');
+    });
+
+    it('passes an unparseable value through unchanged (the "unknown" sentinel)', () => {
+      expect(bucketKeyForIp('unknown')).toBe('unknown');
+    });
+
+    it('keys the Redis IP bucket by the /64 for an IPv6 client (guard integration)', async () => {
+      stage(1, 1);
+      await guard.canActivate(makeCtx('t1', '2001:db8:1:2:dead:beef:0:1'));
+      expect(redis.eval).toHaveBeenCalledWith(expect.stringContaining('INCR'), 1, 'kf:wh:ip:2001:db8:1:2:0:0:0:0:rl', '60');
+    });
+  });
+
+  // webhookratel-1-3 / 1-4: the in-process fallback maps' DoS defences (map-max
+  // reject, window-expiry reset) and the expired-window sweep had zero coverage.
+  describe('in-process fallback window + map-size defences (webhookratel-1-3/1-4)', () => {
+    it('resets the count when the prior window has expired (injectable now) — per-trigger map', () => {
+      const g = internals(guard);
+      const t0 = 1_000_000;
+      expect(g.inProcessIncrement('t-win', t0)).toBe(1);
+      expect(g.inProcessIncrement('t-win', t0 + 1_000)).toBe(2); // same window → increments
+      expect(g.inProcessIncrement('t-win', t0 + WINDOW_MS)).toBe(1); // window elapsed → reset to 1
+    });
+
+    it('resets the count when the prior window has expired (injectable now) — per-IP map', () => {
+      const g = internals(guard);
+      const t0 = 2_000_000;
+      expect(g.inProcessIpIncrement('ip-win', t0)).toBe(1);
+      expect(g.inProcessIpIncrement('ip-win', t0 + WINDOW_MS)).toBe(1); // reset
+    });
+
+    it('rejects a NEW triggerId (cap+1) once the per-trigger map is full of ACTIVE windows', () => {
+      const g = internals(guard);
+      const now = 5_000_000;
+      for (let i = 0; i < IN_PROCESS_MAP_MAX; i++) {
+        g.inProcessWindows.set(`t-fill-${i}`, { count: 1, windowStart: now });
+      }
+      expect(g.inProcessWindows.size).toBe(IN_PROCESS_MAP_MAX);
+      // Genuinely new key with the map full of live windows → conservative reject.
+      expect(g.inProcessIncrement('t-new', now)).toBe(WEBHOOK_RATE_LIMIT_PER_MIN + 1);
+      expect(g.inProcessWindows.size).toBe(IN_PROCESS_MAP_MAX); // did NOT grow
+    });
+
+    it('rejects a NEW IP bucket (cap+1) once the per-IP map is full of ACTIVE windows', () => {
+      const g = internals(guard);
+      const now = 5_000_000;
+      for (let i = 0; i < IN_PROCESS_MAP_MAX; i++) {
+        g.inProcessIpWindows.set(`ip-fill-${i}`, { count: 1, windowStart: now });
+      }
+      expect(g.inProcessIpIncrement('ip-new', now)).toBe(WEBHOOK_IP_RATE_LIMIT_PER_MIN + 1);
+      expect(g.inProcessIpWindows.size).toBe(IN_PROCESS_MAP_MAX);
+    });
+
+    it('SWEEPS expired windows before the full-map reject, admitting a new key (webhookratel-1-4)', () => {
+      const g = internals(guard);
+      const past = 1_000;
+      // Fill the map to MAX with EXPIRED windows (stale outage residue).
+      for (let i = 0; i < IN_PROCESS_MAP_MAX; i++) {
+        g.inProcessWindows.set(`t-stale-${i}`, { count: 1, windowStart: past });
+      }
+      const now = past + WINDOW_MS + 1; // every stored window has elapsed
+      // Without the sweep this new key would be locked out (cap+1). With it, it's admitted.
+      expect(g.inProcessIncrement('t-fresh', now)).toBe(1);
+      expect(g.inProcessWindows.size).toBeLessThan(IN_PROCESS_MAP_MAX); // stale entries reclaimed
+    });
+
+    it('SWEEPS expired windows before the full-map reject — per-IP map (webhookratel-1-4)', () => {
+      const g = internals(guard);
+      const past = 1_000;
+      for (let i = 0; i < IN_PROCESS_MAP_MAX; i++) {
+        g.inProcessIpWindows.set(`ip-stale-${i}`, { count: 1, windowStart: past });
+      }
+      const now = past + WINDOW_MS + 1;
+      expect(g.inProcessIpIncrement('ip-fresh', now)).toBe(1);
+      expect(g.inProcessIpWindows.size).toBeLessThan(IN_PROCESS_MAP_MAX);
+    });
+  });
+
+  describe('fail-open / degraded observability metrics (svc-flows-runs-12 / -4)', () => {
     it('increments webhookRlFailOpen when the per-trigger Redis check errors (fail-open path)', async () => {
       const spy = jest.spyOn(KFMetrics.webhookRlFailOpen, 'add').mockImplementation(() => undefined);
       redis.eval.mockImplementation((_lua: string, _n: number, key: string) => (isIpKey(key) ? Promise.resolve(1) : Promise.reject(new Error('redis down'))));
@@ -116,10 +262,10 @@ describe('WebhookRateLimitGuard', () => {
       spy.mockRestore();
     });
 
-    it('increments webhookIpRlRedisError and fails closed when the IP Redis check errors', async () => {
+    it('increments webhookIpRlRedisError and DEGRADES (does not fail closed) when the IP Redis check errors', async () => {
       const spy = jest.spyOn(KFMetrics.webhookIpRlRedisError, 'add').mockImplementation(() => undefined);
       redis.eval.mockImplementation((_lua: string, _n: number, key: string) => (isIpKey(key) ? Promise.reject(new Error('redis down')) : Promise.resolve(1)));
-      await expect(guard.canActivate(makeCtx('t1'))).rejects.toBeInstanceOf(HttpException);
+      await expect(guard.canActivate(makeCtx('t1'))).resolves.toBe(true);
       expect(spy).toHaveBeenCalledWith(1);
       spy.mockRestore();
     });
@@ -127,6 +273,14 @@ describe('WebhookRateLimitGuard', () => {
     it('increments webhookIpRlExceeded when the IP cap is exceeded', async () => {
       const spy = jest.spyOn(KFMetrics.webhookIpRlExceeded, 'add').mockImplementation(() => undefined);
       stage(WEBHOOK_IP_RATE_LIMIT_PER_MIN + 1, 1);
+      await expect(guard.canActivate(makeCtx('t1'))).rejects.toBeInstanceOf(HttpException);
+      expect(spy).toHaveBeenCalledWith(1);
+      spy.mockRestore();
+    });
+
+    it('increments webhookTriggerRlExceeded when the per-trigger cap is exceeded (webhookratel-1-5)', async () => {
+      const spy = jest.spyOn(KFMetrics.webhookTriggerRlExceeded, 'add').mockImplementation(() => undefined);
+      stage(1, WEBHOOK_RATE_LIMIT_PER_MIN + 1);
       await expect(guard.canActivate(makeCtx('t1'))).rejects.toBeInstanceOf(HttpException);
       expect(spy).toHaveBeenCalledWith(1);
       spy.mockRestore();

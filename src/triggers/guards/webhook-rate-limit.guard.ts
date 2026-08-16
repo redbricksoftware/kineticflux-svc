@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import ipaddr from 'ipaddr.js';
 import type { Redis } from 'ioredis';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
@@ -19,20 +20,23 @@ const WINDOW_SECONDS = 60;
 const WINDOW_MS = WINDOW_SECONDS * 1000;
 
 /**
- * Maximum number of distinct triggerId entries kept in the in-process fallback
- * Map during a Redis outage (svc-35-F3 / XC-dos-limits-F7).
+ * Maximum number of distinct keys kept in EITHER in-process fallback Map (the
+ * per-trigger map and the per-IP map) during a Redis outage (svc-35-F3 /
+ * XC-dos-limits-F7).
  *
- * Without this cap a sustained outage combined with a flood of distinct
- * triggerId path params grows the Map without bound, turning a Redis blip into
- * a slow memory-leak vector on svc pods.  Once the Map reaches IN_PROCESS_MAX
- * entries any NEW triggerId key is rejected with 429 (conservative) — only
- * triggerIds that already have an active window are counted against their real
- * window.  Existing windows continue to be evicted lazily as usual.
+ * Without this cap a sustained outage combined with a flood of distinct keys
+ * (triggerId path params, or source IPs / IPv6 /64 prefixes) grows a Map without
+ * bound, turning a Redis blip into a slow memory-leak vector on svc pods. When a
+ * Map is at IN_PROCESS_MAP_MAX and a genuinely NEW key arrives, we first sweep
+ * expired windows (webhookratel-1-4 — a stale window must not lock out a new key)
+ * and, only if the Map is STILL full of ACTIVE windows, reject that new key
+ * conservatively (return cap+1 → 429). Keys with an active window are always
+ * counted against their real window.
  *
- * 10 000 entries × ~128 bytes/entry ≈ 1.3 MB worst-case — a trivial bound
- * for the svc pod heap.
+ * 10 000 entries × ~128 bytes/entry ≈ 1.3 MB worst-case per Map (≈2.6 MB across
+ * both) — a trivial bound for the svc pod heap.
  */
-const IN_PROCESS_MAP_MAX = requirePosIntEnv('WEBHOOK_RL_INPROCESS_MAP_MAX', process.env.WEBHOOK_RL_INPROCESS_MAP_MAX, 10_000);
+export const IN_PROCESS_MAP_MAX = requirePosIntEnv('WEBHOOK_RL_INPROCESS_MAP_MAX', process.env.WEBHOOK_RL_INPROCESS_MAP_MAX, 10_000);
 
 interface InProcessWindow {
   count: number;
@@ -40,48 +44,95 @@ interface InProcessWindow {
 }
 
 /**
- * Per-trigger Redis INCR+EXPIRE rate limiter for the unauthenticated webhook
- * ingress endpoint (POST /webhooks/:flowId/:triggerId).
+ * Normalize a client IP into the token used for its per-IP rate-limit bucket.
+ *
+ * IPv6 cap-bypass defence (webhookratel-1-2): a single IPv6 client is typically
+ * delegated a whole /64 (2^64 addresses), so keying the bucket on the FULL
+ * address lets one client rotate through its own prefix for a fresh 300/min
+ * bucket per request — no cap at all. We collapse a real IPv6 address to its /64
+ * network prefix (the top 4 of 8 hextets, low 4 zeroed) so the entire prefix
+ * shares ONE cap.
+ *
+ * IPv4 is keyed by its full address (a single IPv4 host is one address). An
+ * IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is normalized to that IPv4 form so
+ * it is treated identically to the bare IPv4. An unparseable value (e.g. Express
+ * handing back `undefined` → the 'unknown' sentinel) is passed through unchanged
+ * so it still shares a single conservative bucket rather than throwing.
+ */
+export function bucketKeyForIp(ip: string): string {
+  let addr: ReturnType<typeof ipaddr.parse>;
+  try {
+    addr = ipaddr.parse(ip);
+  } catch {
+    // Not a parseable IP (empty string, the 'unknown' sentinel, malformed) —
+    // key by the raw value so it still shares a single bounded bucket.
+    return ip;
+  }
+  if (addr.kind() === 'ipv4') {
+    return addr.toNormalizedString();
+  }
+  const v6 = addr as InstanceType<typeof ipaddr.IPv6>;
+  if (v6.isIPv4MappedAddress()) {
+    return v6.toIPv4Address().toNormalizedString();
+  }
+  // Real IPv6 → collapse to the /64 network prefix so a client cannot rotate
+  // through its /64 for a fresh bucket per request.
+  const [h0, h1, h2, h3] = v6.parts;
+  return new ipaddr.IPv6([h0, h1, h2, h3, 0, 0, 0, 0]).toNormalizedString();
+}
+
+/**
+ * Per-trigger AND per-source-IP Redis INCR+EXPIRE rate limiter for the
+ * unauthenticated webhook ingress endpoint (POST /webhooks/:flowId/:triggerId).
  *
  * Decision: inline INCR+EXPIRE in svc rather than reusing runner/src/worker/rateLimit.ts.
  * That module is purpose-built for the connector rate-limit catalog (vendor + limitName +
  * Lua sliding-window scripts) and requires a CatalogReader — overkill for a simple
  * per-trigger HTTP counter.
  *
- * Degraded-mode policy (svc-auth-rbac-9 / THEME-FAILOPEN-RL): a Redis blip must
- * never turn webhooks into a hard outage, but it must ALSO not silently remove
- * the only per-trigger flood cap. On a Redis error we:
- *   1. emit the `kf.webhook_rate_limit.redis_failopen_total` metric (so a
- *      sustained outage is visible in dashboards / alertable), and
- *   2. fall back to a short-TTL IN-PROCESS counter that still enforces the cap
- *      per replica. This is per-replica (not cluster-global) and resets on pod
- *      restart — an acceptable degraded mode that keeps a coarse flood cap.
+ * Two layers guard every request:
+ *   - Layer 1 — per-source-IP: a coarse abuse cap (default 300/min via
+ *     WEBHOOK_IP_RATE_LIMIT_PER_MIN) that bounds how hard a single source can
+ *     hammer the endpoint across MANY (flowId, triggerId) pairs — each bad
+ *     request still costs a DB trigger lookup + graph scan + (for signed
+ *     triggers) a Vault read before the 401, so the per-trigger cap alone leaves
+ *     an unauthenticated amplification vector. Checked first so a flood is
+ *     rejected before we even touch the per-trigger counter.
+ *   - Layer 2 — per-trigger: the functional cap (default 60 req/min/triggerId
+ *     via WEBHOOK_RATE_LIMIT_PER_MIN).
  *
- * The per-trigger cap defaults to 60 req/min/triggerId (WEBHOOK_RATE_LIMIT_PER_MIN).
+ * Degraded-mode policy (svc-auth-rbac-9 / svc-flows-runs-4 / THEME-FAILOPEN-RL):
+ * a Redis blip must never turn webhooks into a hard outage, but it must ALSO not
+ * silently remove the abuse/flood caps. BOTH layers therefore degrade the SAME
+ * way on a Redis error — they do NOT fail closed (429) and they do NOT fail wide
+ * open. Instead each falls back to a short-TTL IN-PROCESS counter that still
+ * enforces its cap per replica, and emits a metric so a sustained outage is
+ * visible/alertable:
+ *   - Layer 1 (per-IP): on a Redis error, emit `webhookIpRlRedisError` and fall
+ *     back to the in-process per-IP counter. This preserves a MEANINGFUL coarse
+ *     abuse ceiling (still 300/min/IP/replica) without hard-429-ing every
+ *     legitimate webhook — the earlier fail-CLOSED behaviour negated the
+ *     top-level "never a hard outage" promise and made Layer 2's fallback dead
+ *     code, since a full Redis outage 429'd here first (webhookratel-1-1).
+ *   - Layer 2 (per-trigger): on a Redis error, emit `webhookRlFailOpen` and fall
+ *     back to the in-process per-trigger counter.
  *
- * Per-source-IP layer (svc-flows-runs-4 / THEME-FAILOPEN-RL): in ADDITION to the
- * per-trigger functional limit, a coarse per-source-IP cap (default 300/min via
- * WEBHOOK_IP_RATE_LIMIT_PER_MIN) bounds how hard a single source can hammer the
- * endpoint across MANY (flowId, triggerId) pairs — each bad request still costs a
- * DB trigger lookup + graph scan + (for signed triggers) a Vault read before the
- * 401, so the per-trigger cap alone leaves an unauthenticated amplification vector.
- *
- * The two layers have DIFFERENT degraded-mode policies on a Redis error:
- *   - per-trigger (functional): fail-OPEN → degrade to the in-process counter
- *     (a Redis blip must never hard-outage webhooks).
- *   - per-IP (abuse-prevention): fail-CLOSED → 429. This layer exists precisely to
- *     stop a flood; allowing it through during a Redis blip would remove the only
- *     abuse cap in exactly the window an attacker would exploit. We emit a metric so
- *     a sustained Redis outage is alertable rather than silent.
+ * The in-process fallback is per-replica (not cluster-global) and resets on pod
+ * restart — an acceptable degraded mode that keeps a coarse cap. Both maps are
+ * hard-bounded at IN_PROCESS_MAP_MAX (with an expired-window sweep before any
+ * new-key reject) so the outage itself cannot be turned into a memory-leak DoS.
  */
 @Injectable()
 export class WebhookRateLimitGuard implements CanActivate {
   private readonly logger = new Logger(WebhookRateLimitGuard.name);
 
-  // Per-replica fallback used only while Redis is unavailable. Evicted lazily
-  // (a stale window is reset on the next access) so the map stays bounded to the
-  // set of triggerIds seen within the current window.
+  // Per-replica fallback used only while Redis is unavailable. Entries persist
+  // until either their key is re-accessed (its window is reset in place) or the
+  // Map fills and a sweep reclaims expired windows (see incrementInProcessWindow);
+  // the Map is hard-bounded at IN_PROCESS_MAP_MAX regardless.
   private readonly inProcessWindows = new Map<string, InProcessWindow>();
+  // Sibling of inProcessWindows for the per-IP layer's Redis-error fallback.
+  private readonly inProcessIpWindows = new Map<string, InProcessWindow>();
 
   constructor(@Inject(IB_REDIS_CLIENT) private readonly redis: Redis) {}
 
@@ -95,11 +146,11 @@ export class WebhookRateLimitGuard implements CanActivate {
       throw new HttpException({ error: 'bad_request' }, HttpStatus.BAD_REQUEST);
     }
 
-    // Layer 1 — per-source-IP abuse cap (fail-CLOSED). Checked first so a flood
-    // from one source is rejected before we even touch the per-trigger counter.
+    // Layer 1 — per-source-IP abuse cap. Checked first so a flood from one source
+    // is rejected before we even touch the per-trigger counter.
     await this.enforceIpLimit(req.ip ?? 'unknown');
 
-    // Layer 2 — per-trigger functional cap (fail-OPEN → in-process fallback).
+    // Layer 2 — per-trigger functional cap.
     const key = `kf:wh:${triggerId}:rl`;
     let count: number;
     try {
@@ -118,29 +169,32 @@ export class WebhookRateLimitGuard implements CanActivate {
       count = this.inProcessIncrement(triggerId);
     }
     if (count > WEBHOOK_RATE_LIMIT_PER_MIN) {
+      KFMetrics.webhookTriggerRlExceeded.add(1);
       throw new HttpException({ error: 'too_many_requests' }, HttpStatus.TOO_MANY_REQUESTS);
     }
     return true;
   }
 
   /**
-   * Per-source-IP token bucket. Fails CLOSED (429) on a Redis error — this is the
-   * abuse-prevention layer, not the functional one. Throws on cap-exceeded or
-   * Redis error; returns void on pass.
+   * Per-source-IP token bucket. On a Redis error it degrades to a COARSE
+   * in-process per-replica counter (mirroring the per-trigger fallback) rather
+   * than failing closed — a Redis blip must never turn webhooks into a hard
+   * outage, and the in-process cap still enforces a meaningful abuse ceiling.
+   * Throws 429 on cap-exceeded (Redis OR in-process); returns void on pass.
    */
   private async enforceIpLimit(ip: string): Promise<void> {
-    const ipKey = `kf:wh:ip:${ip}:rl`;
+    const bucket = bucketKeyForIp(ip);
+    const ipKey = `kf:wh:ip:${bucket}:rl`;
     let ipCount: number;
     try {
       const result = await this.redis.eval(INCR_EXPIRE_LUA, 1, ipKey, String(WINDOW_SECONDS));
       ipCount = result as number;
     } catch (err) {
-      // Fail CLOSED: the IP cap is the abuse barrier. Removing it during a Redis
-      // blip would expose the unauthenticated amplification vector. Emit a metric
-      // so a sustained outage is alertable.
+      // Degrade to the in-process per-IP counter. Emit a metric so a sustained
+      // outage is alertable; the coarse per-replica cap still bounds abuse.
       KFMetrics.webhookIpRlRedisError.add(1);
-      this.logger.warn(`webhook IP rate limit redis error — failing closed (429): ${(err as Error).message}`);
-      throw new HttpException({ error: 'too_many_requests' }, HttpStatus.TOO_MANY_REQUESTS);
+      this.logger.warn(`webhook IP rate limit redis error — falling back to in-process counter: ${(err as Error).message}`);
+      ipCount = this.inProcessIpIncrement(bucket);
     }
     if (ipCount > WEBHOOK_IP_RATE_LIMIT_PER_MIN) {
       KFMetrics.webhookIpRlExceeded.add(1);
@@ -149,29 +203,59 @@ export class WebhookRateLimitGuard implements CanActivate {
   }
 
   /**
-   * Increment and return the per-replica count for this trigger in the current
-   * fixed window. Starts a fresh window when none exists or the prior one has
-   * expired. Used only on the Redis-error fallback path.
-   *
-   * Bounded-size defence (svc-35-F3 / XC-dos-limits-F7): if the Map already
-   * holds IN_PROCESS_MAP_MAX distinct trigger windows and this triggerId has NO
-   * active window, reject conservatively (return cap+1) rather than letting the
-   * Map grow without bound.  This prevents a Redis-outage + spray-of-distinct-
-   * triggerIds from leaking unbounded memory on svc pods.
+   * Per-trigger Redis-error fallback counter. See incrementInProcessWindow.
    */
   private inProcessIncrement(triggerId: string, now: number = Date.now()): number {
-    const existing = this.inProcessWindows.get(triggerId);
-    if (!existing || now - existing.windowStart >= WINDOW_MS) {
-      // New or expired entry — check the map size cap before inserting.
-      if (!existing && this.inProcessWindows.size >= IN_PROCESS_MAP_MAX) {
-        // Map is full and this is a genuinely new triggerId.  Reject conservatively.
-        return WEBHOOK_RATE_LIMIT_PER_MIN + 1;
-      }
-      this.inProcessWindows.set(triggerId, { count: 1, windowStart: now });
-      return 1;
+    return this.incrementInProcessWindow(this.inProcessWindows, triggerId, WEBHOOK_RATE_LIMIT_PER_MIN, now);
+  }
+
+  /**
+   * Per-IP Redis-error fallback counter. See incrementInProcessWindow.
+   */
+  private inProcessIpIncrement(bucket: string, now: number = Date.now()): number {
+    return this.incrementInProcessWindow(this.inProcessIpWindows, bucket, WEBHOOK_IP_RATE_LIMIT_PER_MIN, now);
+  }
+
+  /**
+   * Increment and return the per-replica count for `key` in the current fixed
+   * window. Starts a fresh window when none exists or the prior one has expired.
+   * Used only on the Redis-error fallback path.
+   *
+   * Bounded-size defence (svc-35-F3 / XC-dos-limits-F7): if the Map already holds
+   * IN_PROCESS_MAP_MAX distinct windows and `key` has NO active window, first
+   * sweep expired windows (webhookratel-1-4 — reclaim stale entries so a sustained
+   * outage with a churn of distinct keys does not lock out every new key). Only if
+   * the Map is STILL full of ACTIVE windows do we reject conservatively (return
+   * cap+1) rather than letting the Map grow without bound. This prevents a
+   * Redis-outage + spray-of-distinct-keys from leaking unbounded memory on svc pods.
+   */
+  private incrementInProcessWindow(windows: Map<string, InProcessWindow>, key: string, cap: number, now: number): number {
+    const existing = windows.get(key);
+    if (existing && now - existing.windowStart < WINDOW_MS) {
+      existing.count += 1;
+      return existing.count;
     }
-    existing.count += 1;
-    return existing.count;
+    if (!existing && windows.size >= IN_PROCESS_MAP_MAX) {
+      // Map is full and this is a genuinely new key. Reclaim expired windows
+      // before rejecting — a stale window must not lock out a live request.
+      this.sweepExpiredWindows(windows, now);
+      if (windows.size >= IN_PROCESS_MAP_MAX) {
+        // Still full of ACTIVE windows → a genuine flood. Reject conservatively.
+        return cap + 1;
+      }
+    }
+    // New key, or an existing-but-expired window: (re)start the window in place.
+    windows.set(key, { count: 1, windowStart: now });
+    return 1;
+  }
+
+  /** Delete every window whose fixed window has already elapsed. */
+  private sweepExpiredWindows(windows: Map<string, InProcessWindow>, now: number): void {
+    for (const [key, window] of windows) {
+      if (now - window.windowStart >= WINDOW_MS) {
+        windows.delete(key);
+      }
+    }
   }
 }
 

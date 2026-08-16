@@ -26,13 +26,25 @@ export const KFMetrics = {
     description: 'Webhook rate-limit guard Redis failures that fell back to the in-process counter',
   }),
   // Per-source-IP webhook ingress cap (svc-flows-runs-4). The IP layer is the
-  // abuse-prevention layer (vs the per-trigger functional layer): it fails CLOSED
-  // (429) on a Redis error rather than degrading. Both counters are alertable.
+  // coarse abuse-prevention layer (vs the per-trigger functional layer). This
+  // fires whenever the per-IP cap is exceeded, whether the count came from Redis
+  // or, during a Redis outage, from the in-process per-replica fallback counter.
   webhookIpRlExceeded: meter.createCounter('kf.webhook_rate_limit.ip_exceeded_total', {
     description: 'Webhook ingress requests rejected (429) for exceeding the per-source-IP cap',
   }),
+  // Per-source-IP layer Redis errors. Since webhookratel-1-1 the IP layer degrades
+  // to a coarse in-process per-replica counter on a Redis error (it no longer
+  // fails closed → 429; a Redis blip must never hard-outage webhooks), so this is
+  // the per-IP sibling of `webhookRlFailOpen`: a sustained rate means Redis is
+  // down for the ingress guard and the per-IP cap has degraded to per-replica.
   webhookIpRlRedisError: meter.createCounter('kf.webhook_rate_limit.ip_redis_error_total', {
-    description: 'Webhook per-IP rate-limit Redis errors (fail-closed → 429); a sustained rate means Redis is down for the ingress guard',
+    description: 'Webhook per-IP rate-limit Redis errors that fell back to the in-process per-replica counter; a sustained rate means Redis is down for the ingress guard',
+  }),
+  // Per-trigger functional cap (svc-flows-runs-12). Sibling of webhookIpRlExceeded
+  // for the per-trigger layer (webhookratel-1-5): fires whenever the per-trigger
+  // cap is exceeded, whether the count came from Redis or the in-process fallback.
+  webhookTriggerRlExceeded: meter.createCounter('kf.webhook_rate_limit.trigger_exceeded_total', {
+    description: 'Webhook ingress requests rejected (429) for exceeding the per-trigger cap',
   }),
   // Cross-vendor inbound-webhook replay guard (MED-3). `suppressed` counts
   // signature-verified deliveries whose identity was already seen inside the
