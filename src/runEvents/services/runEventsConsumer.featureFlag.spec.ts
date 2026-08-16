@@ -241,6 +241,25 @@ describe('COST_TRACKING_ENABLED — connector usage branch', () => {
     expect(tokenSvcClient.recordConnectorUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ connectorSlug: 'github', orgId: 'org-123' }));
   });
 
+  /**
+   * rec-4: the connector branch is gated on the same terminal-event set as the
+   * LLM/dropped branches. The runner only emits connectorApiCalls on terminal
+   * vertex events today, so metering off ANY event carrying them was a latent
+   * hazard rather than a live bug — this proves the gate is in place. Cost
+   * tracking is left at its default-on so the TYPE gate is what is under test,
+   * not the flag.
+   */
+  it('does NOT forward connector calls carried on a NON-terminal event.type', async () => {
+    delete process.env.COST_TRACKING_ENABLED;
+    const { consumer, tokenSvcClient } = makeConnectorConsumer();
+
+    const nonTerminal = { ...(CONNECTOR_EVENT as unknown as Record<string, unknown>), type: 'vertex-started', category: 'lifecycle' } as unknown as RunEvent;
+    const [id, fields] = makeEntry(nonTerminal);
+    await consumer.processEntry(id, fields);
+
+    expect(tokenSvcClient.recordConnectorUsageAdmin).not.toHaveBeenCalled();
+  });
+
   it('is gated in lockstep with the LLM branch on one event carrying both', async () => {
     process.env.COST_TRACKING_ENABLED = 'false';
     const { consumer, tokenSvcClient } = makeConnectorConsumer();

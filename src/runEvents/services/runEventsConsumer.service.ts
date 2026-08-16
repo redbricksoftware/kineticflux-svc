@@ -122,22 +122,39 @@ export interface BillingIdentity {
  * unrecognized providerSource — for a billing identity svc cannot independently
  * verify, failing toward "we don't charge" is the only safe direction.
  *
- * An ABSENT pair is left absent and is NOT a degradation: that is an existing,
- * legal wire shape (a BYO client omits both), and this validates present values
- * rather than tightening what the runner must send.
+ * An ABSENT pair is left absent for a NON-KF_TIER source (a BYO client legally
+ * omits both). A KF_TIER source is different: token-svc prices the charge from
+ * the pair and hard-400s a KF_TIER record missing either field, so a KF_TIER
+ * wire without BOTH is waived to BYO rather than forwarded (see below).
  */
 export function resolveBillingIdentity(wire: { providerSource?: string; tierKey?: string; tierVersion?: string }): BillingIdentity {
   const waived: BillingIdentity = { providerSource: ProviderSourceENUM.BYO, tierKey: null, tierVersion: null, degraded: true };
 
-  const tierKeyOk = wire.tierKey === undefined || (typeof wire.tierKey === 'string' && TIER_KEY_VALUES.has(wire.tierKey));
-  const tierVersionOk = wire.tierVersion === undefined || (typeof wire.tierVersion === 'string' && wire.tierVersion.length > 0 && wire.tierVersion.length <= MAX_TIER_VERSION_LENGTH);
-  if (!tierKeyOk || !tierVersionOk) return waived;
+  // A tier value that is PRESENT but fails validation is unusable — waive the
+  // whole identity (same direction as an unverifiable providerSource). Absence is
+  // NOT a validation failure here; whether an absent field is permissible depends
+  // on the billing source and is decided below.
+  const tierKeyPresentInvalid = wire.tierKey !== undefined && !(typeof wire.tierKey === 'string' && TIER_KEY_VALUES.has(wire.tierKey));
+  const tierVersionPresentInvalid = wire.tierVersion !== undefined && !(typeof wire.tierVersion === 'string' && wire.tierVersion.length > 0 && wire.tierVersion.length <= MAX_TIER_VERSION_LENGTH);
+  if (tierKeyPresentInvalid || tierVersionPresentInvalid) return waived;
 
   // SVC-DIAG-16: an explicit allowlist of the only value the runner can
   // legitimately produce. PLATFORM/PLATFORM_COST_CENTER are svc-originated and
   // consume credits at actual cost, so honoring either off the wire would let a
   // runner bug bill an org for spend its own BYO key already paid for.
-  const providerSource = wire.providerSource === ProviderSourceENUM.KF_TIER ? ProviderSourceENUM.KF_TIER : ProviderSourceENUM.BYO;
+  const isKfTier = wire.providerSource === ProviderSourceENUM.KF_TIER;
+
+  // KF_TIER is the ONLY source token-svc prices from the tier pair, and it
+  // hard-400s a KF_TIER usage record missing either field ("KF_TIER usage
+  // requires both tierKey and tierVersion" — token-svc usage.service.ts). Since
+  // ROULETTE-2B a 400 parks a durable reject record whose replay re-submits the
+  // same tier-less body and 400s forever — the usage unbillable AND the record
+  // unclearable, the exact outcome this function exists to prevent. So a KF_TIER
+  // wire missing EITHER field is waived to BYO, not forwarded. The `=== undefined`
+  // allowance is safe only for non-KF_TIER sources, which waive to BYO regardless.
+  if (isKfTier && (wire.tierKey === undefined || wire.tierVersion === undefined)) return waived;
+
+  const providerSource = isKfTier ? ProviderSourceENUM.KF_TIER : ProviderSourceENUM.BYO;
   return {
     providerSource,
     tierKey: (wire.tierKey ?? null) as TierKeyENUM | null,
@@ -401,8 +418,12 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         // connector metering, and its spec (§10 of
         // 2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md)
         // only ever described the LLM branch, so there was no rationale to keep.
+        // Also gated on the SAME terminal-event set as the LLM/dropped branches:
+        // the runner only emits connectorApiCalls on terminal vertex events today,
+        // so metering off any event carrying them was a latent hazard, not a live
+        // one — this closes it consistently with the two sibling branches.
         const connectorEvent = event as RunEvent & { connectorApiCalls?: ConnectorApiCallWireDTO[] };
-        if (connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0 && this.isCostTrackingEnabled()) {
+        if ((event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0 && this.isCostTrackingEnabled()) {
           const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
           if (orgId) {
             await this.resolveConnectorUsage(connectorEvent.connectorApiCalls, orgId, event.runId);
@@ -448,15 +469,22 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         }
 
         // On run-finished: flush content-block events to S3 JSONL artifact.
-        // Flush failure is non-fatal — log and continue so the run-finished ACK
-        // still happens. Idempotency guard inside flushIfPresent handles replays.
+        // The ENTIRE block is non-fatal so the run-finished ACK still happens —
+        // orgId resolution, flowId resolution, AND the flush itself all
+        // log-and-continue. getOrganizationId/resolveFlowId previously sat OUTSIDE
+        // this handling, so a DB error in either threw to processEntry's catch,
+        // skipped the ACK, and let the reaper eventually dead-letter a run-finished
+        // event — stranding it, with the flush it was trying to protect never
+        // performed. Idempotency guard inside flushIfPresent handles replays.
         if (event.type === 'run-finished') {
-          const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
-          if (orgId) {
-            const flowId = await this.stepTraceFlush.resolveFlowId(orgId, event.runId);
-            await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '').catch((err) => {
-              this.logger.warn(`step-trace flush failed for run ${event.runId}: ${(err as Error).message}`);
-            });
+          try {
+            const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+            if (orgId) {
+              const flowId = await this.stepTraceFlush.resolveFlowId(orgId, event.runId);
+              await this.stepTraceFlush.flushIfPresent(event.runId, orgId, flowId ?? '');
+            }
+          } catch (err) {
+            this.logger.warn(`step-trace flush failed for run ${event.runId}: ${(err as Error).message}`);
           }
         }
 
@@ -800,17 +828,39 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   }
 
   /**
-   * Write one exhausted entry to the DLQ and ACK it away.
+   * Write one exhausted entry to the DLQ and ACK it away, ATOMICALLY.
    *
    * `fields` comes from the caller's successful XCLAIM rather than a fresh
    * XRANGE: the claim is what proves we are the only pod dead-lettering this
    * entry, so re-reading the payload separately would just add a round trip and
    * a window in which the entry could be trimmed between the two calls.
+   *
+   * The XADD-to-DLQ and the XACK go in ONE MULTI/EXEC. Done sequentially — XADD,
+   * then a best-effort `ack()` that SWALLOWS its own error — a connection dropped
+   * AFTER the XADD but BEFORE the XACK left the entry on the PEL while a DLQ record
+   * already existed. The next reaper sweep re-claimed it (still over budget) and
+   * dead-lettered it AGAIN: a duplicate DLQ record. A manual replay re-injects a
+   * DLQ record onto the run-events stream, where it earns a FRESH stream id and
+   * therefore a fresh usage idempotency key (the consumer derives the key from the
+   * live stream id, not from `origStreamId`), so the duplicate bills the usage
+   * twice. Wrapping both in MULTI means Redis applies them together or not at all:
+   * a partial failure leaves the entry pending for one clean retry instead of
+   * minting a duplicate. `origStreamId` is still stamped for traceability.
    */
   private async deadLetter(id: string, fields: string[]): Promise<void> {
     try {
-      await this.redis.xadd(RUN_EVENTS_DLQ_STREAM_KEY, '*', ...fields, 'origStreamId', id);
-      await this.ack(id);
+      const results = await this.redis
+        .multi()
+        .xadd(RUN_EVENTS_DLQ_STREAM_KEY, '*', ...fields, 'origStreamId', id)
+        .xack(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, id)
+        .exec();
+      // exec() resolves null only on a WATCH abort (we never WATCH) and otherwise
+      // an array of [err, reply] pairs. Surface any of them so a failed XADD/XACK
+      // is retried by the next sweep rather than logged as a false success.
+      if (results === null) throw new Error('DLQ MULTI aborted');
+      for (const [cmdErr] of results) {
+        if (cmdErr) throw cmdErr;
+      }
       this.logger.error(`dead-lettered entry ${id} after ${MAX_REAPER_RETRIES} retries`);
     } catch (err) {
       this.logger.error(`dead-letter failed for ${id}: ${(err as Error).message}`);

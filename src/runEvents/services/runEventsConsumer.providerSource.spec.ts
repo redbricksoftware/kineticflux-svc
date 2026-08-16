@@ -216,13 +216,49 @@ describe('RunEventsConsumerService — tier identity is validated, not cast (F7)
     expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
   });
 
-  it('leaves an absent tier identity absent — a BYO record simply omits both', async () => {
+  /**
+   * rec-1: a KF_TIER wire missing its tier pair is WAIVED, not forwarded.
+   *
+   * token-svc prices a KF_TIER charge from the pair and hard-400s a KF_TIER usage
+   * record missing either field ("KF_TIER usage requires both tierKey and
+   * tierVersion"). Since ROULETTE-2B a 400 parks a durable reject record whose
+   * replay re-submits the same tier-less body and 400s forever — unbillable AND
+   * unclearable, the exact outcome resolveBillingIdentity exists to prevent. The
+   * absent-pair allowance is safe only for a NON-KF_TIER source (see the BYO case
+   * below), which waives to BYO regardless.
+   */
+  it('waives a KF_TIER record that omits BOTH tier fields — token-svc would 400 it into an unclearable reject', async () => {
     const { posted, persisted } = await ingest({ providerSource: 'KF_TIER' });
 
-    // Preserved on purpose: an absent pair is an existing, legal wire shape and
-    // this change is about present-but-unverifiable values, not about tightening
-    // what the runner must send.
-    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.KF_TIER);
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(posted?.['tierKey']).toBeUndefined();
+    expect(posted?.['tierVersion']).toBeUndefined();
+    expect(persisted?.providerSource).toBe(ProviderSourceENUM.BYO);
+    expect(persisted?.tierKey).toBeNull();
+  });
+
+  it('waives a KF_TIER record missing ONLY tierVersion', async () => {
+    const { posted } = await ingest({ providerSource: 'KF_TIER', tierKey: 'FOCUS' });
+
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(posted?.['tierKey']).toBeUndefined();
+    expect(posted?.['tierVersion']).toBeUndefined();
+  });
+
+  it('waives a KF_TIER record missing ONLY tierKey', async () => {
+    const { posted } = await ingest({ providerSource: 'KF_TIER', tierVersion: '1.0' });
+
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
+    expect(posted?.['tierKey']).toBeUndefined();
+    expect(posted?.['tierVersion']).toBeUndefined();
+  });
+
+  it('leaves an absent tier identity absent for a BYO record — a BYO client omits both', async () => {
+    // The absent-pair allowance survives for a non-KF_TIER source: a BYO wire
+    // legitimately carries neither field and is NOT degraded by their absence.
+    const { posted, persisted } = await ingest({ providerSource: 'BYO' });
+
+    expect(posted?.['providerSource']).toBe(ProviderSourceENUM.BYO);
     expect(posted?.['tierKey']).toBeUndefined();
     expect(persisted?.tierKey).toBeNull();
   });

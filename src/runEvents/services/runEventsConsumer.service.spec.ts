@@ -30,7 +30,7 @@ function makeRedis(
     xadd: jest.Mock;
   }> = {},
 ) {
-  return {
+  const redis = {
     xgroup: overrides.xgroup ?? jest.fn().mockResolvedValue('OK'),
     xreadgroup: overrides.xreadgroup ?? jest.fn().mockResolvedValue(null),
     xack: overrides.xack ?? jest.fn().mockResolvedValue(1),
@@ -41,6 +41,29 @@ function makeRedis(
     xrange: overrides.xrange ?? jest.fn().mockResolvedValue([]),
     xadd: overrides.xadd ?? jest.fn().mockResolvedValue('1-0'),
   };
+  // deadLetter writes the DLQ record and ACKs the original in ONE MULTI/EXEC.
+  // Model it by delegating each queued command to the SAME xadd/xack mocks (so
+  // existing `toHaveBeenCalledWith` assertions still hold) and applying them on exec.
+  (redis as unknown as { multi: jest.Mock }).multi = jest.fn(() => {
+    const ops: Array<() => Promise<unknown>> = [];
+    const chain = {
+      xadd: (...args: unknown[]) => {
+        ops.push(() => (redis.xadd as (...a: unknown[]) => Promise<unknown>)(...args));
+        return chain;
+      },
+      xack: (...args: unknown[]) => {
+        ops.push(() => (redis.xack as (...a: unknown[]) => Promise<unknown>)(...args));
+        return chain;
+      },
+      exec: async () => {
+        const out: Array<[unknown, unknown]> = [];
+        for (const op of ops) out.push([null, await op()]);
+        return out;
+      },
+    };
+    return chain;
+  });
+  return redis;
 }
 
 function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromEvent: jest.Mock; getSnapshotCache?: jest.Mock }) {
@@ -178,6 +201,59 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
     expect(stepTraceFlush.resolveFlowId).toHaveBeenCalledWith('org-1', 'r1');
     expect(stepTraceFlush.flushIfPresent).toHaveBeenCalledWith('r1', 'org-1', 'flow-1');
     // The terminal ACK must still happen even if flush is a no-op
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '5000000000000-0');
+  });
+
+  /**
+   * rec-3: flush trouble on run-finished is documented non-fatal so the ACK still
+   * happens — but getOrganizationId and resolveFlowId used to sit OUTSIDE that
+   * handling, so a DB error in either threw to processEntry's catch, SKIPPED the
+   * ACK, and let the reaper eventually dead-letter the run-finished event (with the
+   * flush it was protecting never performed). Both now sit under the same non-fatal
+   * try/catch as the flush.
+   */
+  it('still ACKs a run-finished entry when getOrganizationId throws (rec-3)', async () => {
+    const redis = makeRedis();
+    const snapshotCache = { getOrganizationId: jest.fn().mockRejectedValue(new Error('read-replica lag')) };
+    const results = { upsertFromEvent: jest.fn().mockResolvedValue(false), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
+    const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue('flow-1') };
+    const svc = new RunEventsConsumerService(
+      redis as unknown as Redis,
+      results as unknown as FlowRunVertexResultService,
+      { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
+      { recordUsageAdmin: jest.fn() } as unknown as TokenSvcClientService,
+      stepTraceFlush as unknown as StepTraceFlushService,
+      { insertMany: jest.fn().mockResolvedValue(0) } as unknown as DroppedLlmUsageService,
+      { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue,
+    );
+
+    const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' });
+    await svc.processEntry('5000000000000-0', ['event', eventJson]);
+
+    // The flush is skipped (org never resolved) but the entry is NOT stranded.
+    expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '5000000000000-0');
+  });
+
+  it('still ACKs a run-finished entry when resolveFlowId throws (rec-3)', async () => {
+    const redis = makeRedis();
+    const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1') };
+    const results = { upsertFromEvent: jest.fn().mockResolvedValue(false), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
+    const stepTraceFlush = { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockRejectedValue(new Error('flow lookup down')) };
+    const svc = new RunEventsConsumerService(
+      redis as unknown as Redis,
+      results as unknown as FlowRunVertexResultService,
+      { lookup: jest.fn().mockReturnValue(null) } as unknown as PricingCacheService,
+      { recordUsageAdmin: jest.fn() } as unknown as TokenSvcClientService,
+      stepTraceFlush as unknown as StepTraceFlushService,
+      { insertMany: jest.fn().mockResolvedValue(0) } as unknown as DroppedLlmUsageService,
+      { add: jest.fn().mockResolvedValue(undefined) } as unknown as Queue,
+    );
+
+    const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' });
+    await svc.processEntry('5000000000000-0', ['event', eventJson]);
+
+    expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
     expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '5000000000000-0');
   });
 

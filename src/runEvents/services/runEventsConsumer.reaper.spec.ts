@@ -108,6 +108,29 @@ function makeFakePel(pel: Map<string, PelEntry>) {
       return Promise.resolve(claimed);
     }),
   };
+  // deadLetter writes the DLQ record and ACKs the original in ONE MULTI/EXEC.
+  // Model it faithfully by delegating each queued command to the SAME xadd/xack
+  // mocks (so the existing call- and `dlq`-assertions still hold) and applying
+  // them together on exec.
+  (redis as unknown as { multi: jest.Mock }).multi = jest.fn(() => {
+    const ops: Array<() => Promise<unknown>> = [];
+    const chain = {
+      xadd: (...args: unknown[]) => {
+        ops.push(() => (redis.xadd as (...a: unknown[]) => Promise<unknown>)(...args));
+        return chain;
+      },
+      xack: (...args: unknown[]) => {
+        ops.push(() => (redis.xack as (...a: unknown[]) => Promise<unknown>)(...args));
+        return chain;
+      },
+      exec: async () => {
+        const out: Array<[unknown, unknown]> = [];
+        for (const op of ops) out.push([null, await op()]);
+        return out;
+      },
+    };
+    return chain;
+  });
   return { redis, dlq, advanceIdle: (ms: number) => pel.forEach((e) => (e.idleMs += ms)) };
 }
 
@@ -241,6 +264,96 @@ describe('reaperSweep — retry budget comes from the PEL delivery counter (F1/F
 
     expect(withHashOps.hset).not.toHaveBeenCalled();
     expect(withHashOps.hget).not.toHaveBeenCalled();
+  });
+});
+
+describe('reaperSweep — dead-letter is atomic (rec-2)', () => {
+  /**
+   * deadLetter used to XADD the DLQ record and THEN best-effort `ack()` (which
+   * swallows its own XACK error). A connection dropped after the XADD but before
+   * the XACK therefore left a DLQ record on the stream AND the entry on the PEL,
+   * so the next sweep re-claimed it (still over budget) and dead-lettered it
+   * AGAIN. A manual replay re-injects a DLQ record onto the run-events stream,
+   * where it earns a fresh stream id and thus a fresh usage idempotency key — so a
+   * duplicate DLQ record bills the usage twice. A MULTI/EXEC applies both or
+   * neither, so the dropped attempt writes nothing and the retry writes exactly
+   * one record.
+   */
+  it('writes exactly ONE DLQ record when the first attempt is lost after the XADD', async () => {
+    const pel = new Map([['1-0', pelEntry({ deliveryCount: 4 })]]);
+    const dlq: unknown[][] = [];
+    // The first dead-letter round-trip is dropped, shared by both code shapes: the
+    // fixed path rejects `exec`; the pre-fix path (used during mutation-verify)
+    // resolves the XADD then rejects the swallowed XACK.
+    let dropNext = true;
+    const xadd = jest.fn((...args: unknown[]) => {
+      dlq.push(args);
+      return Promise.resolve('9-9');
+    });
+    const xack = jest.fn((_key: string, _group: string, id: string) => {
+      if (dropNext) {
+        dropNext = false;
+        return Promise.reject(new Error('xack dropped'));
+      }
+      pel.delete(id);
+      return Promise.resolve(1);
+    });
+    const redis = {
+      xgroup: jest.fn().mockResolvedValue('OK'),
+      xreadgroup: jest.fn(() => new Promise((resolve) => setTimeout(() => resolve(null), 1))),
+      xadd,
+      xack,
+      xrange: jest.fn().mockResolvedValue([]),
+      xpending: jest.fn(() => Promise.resolve([...pel.entries()].map(([id, e]) => [id, e.owner, e.idleMs, e.deliveryCount]))),
+      xclaim: jest.fn((_key: string, _group: string, _consumer: string, _minIdle: number, ...ids: string[]) => {
+        const claimed: [string, string[] | null][] = [];
+        for (const id of ids) {
+          const e = pel.get(id);
+          if (!e) continue;
+          e.deliveryCount += 1;
+          claimed.push([id, e.fields]);
+        }
+        return Promise.resolve(claimed);
+      }),
+      multi: jest.fn(),
+    };
+    redis.multi.mockImplementation(() => {
+      // Faithful MULTI: a dropped round-trip rejects `exec` and applies NEITHER
+      // command — there is no "XADD landed, XACK didn't" partial state.
+      if (dropNext) {
+        dropNext = false;
+        const stub: { xadd: () => typeof stub; xack: () => typeof stub; exec: () => Promise<never> } = {
+          xadd: () => stub,
+          xack: () => stub,
+          exec: () => Promise.reject(new Error('conn dropped')),
+        };
+        return stub;
+      }
+      const ops: Array<() => Promise<unknown>> = [];
+      const chain = {
+        xadd: (...a: unknown[]) => {
+          ops.push(() => xadd(...a));
+          return chain;
+        },
+        xack: (...a: unknown[]) => {
+          ops.push(() => (xack as (...args: unknown[]) => Promise<unknown>)(...a));
+          return chain;
+        },
+        exec: async () => {
+          const out: Array<[unknown, unknown]> = [];
+          for (const op of ops) out.push([null, await op()]);
+          return out;
+        },
+      };
+      return chain;
+    });
+
+    const svc = makeService(redis as unknown as { xack: jest.Mock }, jest.fn().mockRejectedValue(new Error('db down')));
+
+    await svc.reaperSweep(); // first dead-letter attempt is dropped
+    await svc.reaperSweep(); // clean retry
+
+    expect(dlq).toHaveLength(1);
   });
 });
 
