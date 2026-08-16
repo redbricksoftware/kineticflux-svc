@@ -1,4 +1,5 @@
 import { jest as jestEsm } from '@jest/globals';
+import { FindOperator } from 'typeorm';
 import type { DataSource, FindOneOptions, Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
 import { Flow, FlowDiagnosis, FlowRun, FlowRunKindENUM, FlowDiagnosisStatusENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
@@ -19,6 +20,11 @@ jestEsm.unstable_mockModule('./errorSignature.util.js', () => ({
   computeErrorSignature,
   normalizeErrorMessage: jest.fn((s: string) => s),
 }));
+
+// diag-1: spy on the pricing-miss recorder so the BYO arm can be asserted to NOT
+// fire the alertable `flow_diagnosis_estimate` miss at eligibility time.
+const recordPricingMiss = jest.fn();
+jestEsm.unstable_mockModule('../../cost/pricingMiss.js', () => ({ recordPricingMiss }));
 
 const { DiagnosisEligibilityService } = await import('./diagnosisEligibility.service.js');
 
@@ -114,6 +120,26 @@ function build() {
 }
 
 const PAYLOAD = { organizationId: ORG, flowRunId: RUN_ID };
+
+/**
+ * diag-3: evaluateSameErrorOrCooldown performs TWO reads — a signature-FILTERED
+ * lookup (gate 7 SAME_ERROR: any non-FAILED row for THIS signature) and a
+ * latest-row lookup (gate 8 COOLDOWN: newest row of any signature). The DB
+ * separates them by their SQL `where`; this stub honors `where.errorSignature` so
+ * a test states each arm independently instead of relying on call order. The
+ * signature arm models the SQL `status: Not(FAILED)` filter — pass `null` there to
+ * represent "only a FAILED (or no) same-signature row exists".
+ */
+function stubDedupe(
+  repo: { findOne: jest.Mock },
+  arms: { sameSignatureNonFailed?: Partial<FlowDiagnosis> | null; latest?: Partial<FlowDiagnosis> | null },
+): void {
+  repo.findOne.mockImplementation((query?: FindOneOptions<FlowDiagnosis>) => {
+    const where = query?.where as { errorSignature?: string } | undefined;
+    const row = where?.errorSignature !== undefined ? arms.sameSignatureNonFailed : arms.latest;
+    return Promise.resolve((row ?? null) as FlowDiagnosis | null);
+  });
+}
 
 describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   const prevEnv = process.env.AUTO_DIAGNOSIS_ENABLED;
@@ -278,10 +304,12 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
   it('gate 8 COOLDOWN: latest diagnosis younger than cooldown with a different signature', async () => {
     const { service, diagRead, diagWrite } = build();
-    diagRead.findOne.mockResolvedValueOnce({
-      errorSignature: 'SIG-OTHER',
-      standardFields: { createdDate: new Date(Date.now() - 30 * 60_000) }, // 30m ago (< 1h cooldown)
-    } as unknown as FlowDiagnosis);
+    // No prior diagnosis of THIS signature; the newest row (a different error) is
+    // inside the cooldown window.
+    stubDedupe(diagRead, {
+      sameSignatureNonFailed: null,
+      latest: { errorSignature: 'SIG-OTHER', standardFields: { createdDate: new Date(Date.now() - 30 * 60_000) } } as unknown as FlowDiagnosis, // 30m ago (< 1h cooldown)
+    });
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'COOLDOWN' });
     expect(diagWrite.save).not.toHaveBeenCalled();
@@ -302,12 +330,13 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   it('gate 7 SAME_ERROR: a FAILED latest diagnosis with an equal signature does NOT skip — re-diagnosis is allowed once the cooldown has elapsed', async () => {
     const { service, diagRead, diagWrite, events } = build();
     // A transient LLM/provider failure (or a boot-sweep ORPHANED row) left FAILED behind.
-    // It produced no diagnosis, so it must not dead-end this signature forever.
-    diagRead.findOne.mockResolvedValueOnce({
-      errorSignature: 'SIG-DEFAULT',
-      status: FlowDiagnosisStatusENUM.FAILED,
-      standardFields: { createdDate: new Date(Date.now() - 10 * 3600_000) }, // 10h ago (> 1h cooldown)
-    } as unknown as FlowDiagnosis);
+    // It produced no diagnosis, so it must not dead-end this signature forever: the
+    // SQL `status: Not(FAILED)` filter excludes it from the signature lookup (null),
+    // and it only bounds the retry via the cooldown arm.
+    stubDedupe(diagRead, {
+      sameSignatureNonFailed: null,
+      latest: { errorSignature: 'SIG-DEFAULT', status: FlowDiagnosisStatusENUM.FAILED, standardFields: { createdDate: new Date(Date.now() - 10 * 3600_000) } } as unknown as FlowDiagnosis, // 10h ago (> 1h cooldown)
+    });
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect('created' in res).toBe(true);
     expect(diagWrite.save).toHaveBeenCalledTimes(1);
@@ -316,11 +345,13 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
   it('gate 8 COOLDOWN: a FAILED latest diagnosis with an equal signature inside the window skips as COOLDOWN, not SAME_ERROR', async () => {
     const { service, diagRead, diagWrite } = build();
-    diagRead.findOne.mockResolvedValueOnce({
-      errorSignature: 'SIG-DEFAULT',
-      status: FlowDiagnosisStatusENUM.FAILED,
-      standardFields: { createdDate: new Date(Date.now() - 30 * 60_000) }, // 30m ago (< 1h cooldown)
-    } as unknown as FlowDiagnosis);
+    // The FAILED same-signature row is excluded from the signature lookup, so it
+    // cannot short-circuit to SAME_ERROR; being the newest row inside the window it
+    // bounds the retry as COOLDOWN.
+    stubDedupe(diagRead, {
+      sameSignatureNonFailed: null,
+      latest: { errorSignature: 'SIG-DEFAULT', status: FlowDiagnosisStatusENUM.FAILED, standardFields: { createdDate: new Date(Date.now() - 30 * 60_000) } } as unknown as FlowDiagnosis, // 30m ago (< 1h cooldown)
+    });
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'COOLDOWN' });
     expect(diagWrite.save).not.toHaveBeenCalled();
@@ -340,6 +371,42 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     }
   });
 
+  // ── diag-3: honor the documented "a known error is never re-diagnosed" intent ──
+  // The gate used to read only the SINGLE latest row, so a flow alternating between
+  // two failure modes had a previously-COMPLETED signature masked by an intervening
+  // diagnosis of the OTHER error and re-diagnosed once the cooldown elapsed.
+  it('gate 7 SAME_ERROR (diag-3): a previously-COMPLETED signature is not re-diagnosed even when an intervening different-error diagnosis is the newest row', async () => {
+    const { service, diagRead, diagWrite } = build();
+    // The signature-filtered lookup finds the older COMPLETED diagnosis of THIS
+    // error; the newest row (which the cooldown arm would otherwise read) is a fresh
+    // diagnosis of a DIFFERENT error that must NOT let this one fall through.
+    stubDedupe(diagRead, {
+      sameSignatureNonFailed: { errorSignature: 'SIG-DEFAULT', status: FlowDiagnosisStatusENUM.COMPLETED, standardFields: { createdDate: new Date(Date.now() - 10 * 3600_000) } } as unknown as FlowDiagnosis,
+      latest: { errorSignature: 'SIG-OTHER', status: FlowDiagnosisStatusENUM.COMPLETED, standardFields: { createdDate: new Date(Date.now() - 60_000) } } as unknown as FlowDiagnosis, // intervening, 1m ago (< cooldown)
+    });
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'SAME_ERROR' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 7 SAME_ERROR (diag-3): the lookup is signature-filtered and excludes FAILED rows in SQL', async () => {
+    const { service, diagRead } = build();
+    // Default build has no prior rows, so the flow proceeds — but the signature
+    // lookup query still ran, and its shape is what makes diag-3 correct.
+    await service.evaluateAndCreate(PAYLOAD);
+    // diagRead.findOne is an untyped mock, so type its recorded args for the assertion.
+    const calls = diagRead.findOne.mock.calls as ReadonlyArray<[FindOneOptions<FlowDiagnosis>?]>;
+    const sigCall = calls.find(([q]) => (q?.where as { errorSignature?: string } | undefined)?.errorSignature !== undefined);
+    expect(sigCall).toBeDefined();
+    if (!sigCall) throw new Error('the SAME_ERROR gate did not issue a signature-filtered lookup');
+    const where = sigCall[0]?.where as unknown as { errorSignature?: string; status?: unknown };
+    expect(where.errorSignature).toBe('SIG-DEFAULT');
+    // FAILED is excluded via TypeORM Not(FAILED) in the query, not a post-hoc JS check.
+    expect(where.status).toBeInstanceOf(FindOperator);
+    expect((where.status as FindOperator<unknown>).type).toBe('not');
+    expect((where.status as FindOperator<unknown>).value).toBe(FlowDiagnosisStatusENUM.FAILED);
+  });
+
   it('gate 9 ASSIST_NOT_CONFIGURED: resolveForOrg status !== OK', async () => {
     const { service, assistConfig, diagWrite } = build();
     assistConfig.resolveForOrg.mockResolvedValueOnce({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' } as never);
@@ -353,20 +420,40 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   // the whole burst. token-svc's reserve decrements atomically, so the Nth
   // concurrent caller sees the first N-1.
   describe('gate 11 BUDGET', () => {
-    it('sizes the estimate from the resolved model via the cost calculator', async () => {
+    // diag-1: the estimate feeds ONLY the platform (charged) arm. The org/default
+    // (BYO) arm calls assertCreditsAvailable and ignores it, so it must not price
+    // the model at eligibility time — dead work, and a spurious pricing-miss for an
+    // uncatalogued model.
+    it('org/default key: does NOT size an estimate — the read-only gate ignores it (diag-1)', async () => {
       const { service, cost, budget } = build();
       await service.evaluateAndCreate(PAYLOAD);
-      expect(cost.calculate).toHaveBeenCalledWith(expect.objectContaining({ modelId: MODEL_ID }));
-      // Org-key default resolver → the read-only gate, not a hold.
+      expect(cost.isKnownModel).not.toHaveBeenCalled();
+      expect(cost.calculate).not.toHaveBeenCalled();
+      expect(recordPricingMiss).not.toHaveBeenCalled();
       expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG, 'deny');
     });
 
-    it('does not price an uncatalogued model instead of blocking the diagnosis', async () => {
-      const { service, cost, budget } = build();
-      cost.isKnownModel.mockReturnValueOnce(false);
+    it.each(['org', 'user'] as const)('diag-1: a %s (BYO) source with an uncatalogued model does NOT price it or record a pricing-miss at eligibility time', async (source) => {
+      const { service, assistConfig, cost, budget } = build();
+      assistConfig.resolveForOrg.mockImplementation(() => Promise.resolve({ status: 'OK', modelId: MODEL_ID, source }));
+      cost.isKnownModel.mockReturnValue(false); // uncatalogued
       await service.evaluateAndCreate(PAYLOAD);
+      expect(cost.isKnownModel).not.toHaveBeenCalled();
       expect(cost.calculate).not.toHaveBeenCalled();
+      expect(recordPricingMiss).not.toHaveBeenCalled();
       expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG, 'deny');
+      expect(budget.reserveCreditsForPlatformCost).not.toHaveBeenCalled();
+    });
+
+    it('platform key: an uncatalogued model is priced as 0 (records the miss) and still reserves — never blocked (diag-1)', async () => {
+      const { service, assistConfig, cost, budget } = build();
+      assistConfig.resolveForOrg.mockImplementation(() => Promise.resolve({ status: 'OK', modelId: MODEL_ID, source: 'platform' }));
+      cost.isKnownModel.mockReturnValue(false);
+      await service.evaluateAndCreate(PAYLOAD);
+      expect(cost.isKnownModel).toHaveBeenCalledWith(MODEL_ID);
+      expect(cost.calculate).not.toHaveBeenCalled();
+      expect(recordPricingMiss).toHaveBeenCalledWith(expect.anything(), 'flow_diagnosis_estimate', MODEL_ID);
+      expect(budget.reserveCreditsForPlatformCost).toHaveBeenCalledWith(ORG, '0', 'deny');
     });
 
     it('skips BUDGET when the credit gate throws — and gives the concurrency slot back', async () => {

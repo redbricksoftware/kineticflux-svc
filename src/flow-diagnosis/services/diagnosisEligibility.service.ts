@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, Not, Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
 import { Flow, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, FlowRunKindENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -296,8 +296,11 @@ export class DiagnosisEligibilityService {
       // is also the cheapest possible failure: the run is already over, and the
       // next failing run re-evaluates.
       try {
-        const estimatedCostCents = this.estimateDiagnosisCostCents(assist.modelId);
-        await this.reserveCreditsFor(organizationId, assist.source, estimatedCostCents, lease);
+        // diag-1: pass the modelId, NOT a pre-computed estimate. The estimate is
+        // used ONLY on the platform arm, so computing it here fired a spurious
+        // estimate-time pricing-miss for an uncatalogued BYO model whose branch
+        // ignores the value. reserveCreditsFor now prices only when it will spend.
+        await this.reserveCreditsFor(organizationId, assist.source, assist.modelId, lease);
       } catch (err) {
         if (err instanceof BudgetGateUnavailableException) return { skipped: 'BUDGET_CHECK_UNAVAILABLE' };
         if (err instanceof BudgetExceededException) return { skipped: 'BUDGET' };
@@ -372,12 +375,18 @@ export class DiagnosisEligibilityService {
    * without a hold for a NON-degraded reason (bad peg, replayed key) — in that
    * case token-svc is healthy and the read-only gate gets a real verdict.
    */
-  private async reserveCreditsFor(organizationId: string, source: 'user' | 'org' | 'platform', estimatedCostCents: string, lease: DiagnosisLease): Promise<void> {
+  private async reserveCreditsFor(organizationId: string, source: 'user' | 'org' | 'platform', modelId: string, lease: DiagnosisLease): Promise<void> {
     if (source !== 'platform') {
       await this.budget.assertCreditsAvailable(organizationId, 'deny');
       return;
     }
 
+    // diag-1: price the diagnosis ONLY on the arm that spends. On the BYO
+    // (org/user) arm above we never reach here, so an uncatalogued BYO model no
+    // longer emits a spurious `flow_diagnosis_estimate` pricing-miss at
+    // eligibility time — the real BYO spend, and any genuine miss, are metered by
+    // the usage post after the fact.
+    const estimatedCostCents = this.estimateDiagnosisCostCents(modelId);
     const credit = await this.budget.reserveCreditsForPlatformCost(organizationId, estimatedCostCents, 'deny');
     lease.creditReservationId = credit.reservationId;
     if (!credit.reservationId) await this.budget.assertCreditsAvailable(organizationId, 'deny');
@@ -433,24 +442,35 @@ export class DiagnosisEligibilityService {
   }
 
   /**
-   * Gates 7-8. Returns 'SAME_ERROR' when the latest diagnosis for this (org, flow)
-   * carries the identical signature and actually is (or is becoming) a diagnosis —
-   * regardless of how old it is (a recurring identical failure that was already
-   * diagnosed is never re-diagnosed). Otherwise returns 'COOLDOWN' when that latest
-   * diagnosis is younger than the flow's cooldown window. `null` = clear.
+   * Gates 7-8, as two independent reads that honor the documented intent: a
+   * recurring identical failure that was already diagnosed is NEVER re-diagnosed,
+   * regardless of how old it is OR of other-error diagnoses that have since become
+   * the newest row for this (org, flow).
    *
-   * A FAILED latest row is deliberately excluded from the SAME_ERROR match: the
-   * single LLM attempt errored (or the boot sweep orphaned it), so no diagnosis was
-   * ever produced. Matching it would dead-end the signature permanently — one
+   * Gate 7 (SAME_ERROR) — a signature-FILTERED lookup: is there any non-FAILED
+   * FlowDiagnosis whose `errorSignature` equals THIS signature? A non-FAILED row
+   * means an actual diagnosis was produced (COMPLETED) or is in flight
+   * (PENDING/RUNNING). diag-3: this used to read only the SINGLE latest row (any
+   * signature), so a flow alternating between two failure modes had a
+   * previously-COMPLETED signature masked by an intervening diagnosis of the OTHER
+   * error and re-diagnosed once cooldown elapsed. Filtering by signature fixes that
+   * while bounding the scan to one row (`findOne` on the (org, flow, signature)
+   * predicate). FAILED is excluded IN SQL (`status: Not(FAILED)`): the single LLM
+   * attempt errored (or the boot sweep orphaned it), so no diagnosis was ever
+   * produced. Matching a FAILED row would dead-end the signature permanently — one
    * transient provider blip and this flow's identical failures could never be
    * diagnosed again, with the manual button hidden by that same FAILED row. FAILED
-   * instead falls through to COOLDOWN, which bounds the retry to one attempt per
-   * cooldown window. PENDING/RUNNING still match: those are the in-flight winner's
-   * own row, and the in-lock re-check below depends on that to elect one winner
-   * (cooldownHours is @IsIn([1,6,24]), never 0, but single-winner correctness must
-   * not rest on the cooldown arm).
+   * instead falls through to COOLDOWN below. PENDING/RUNNING are non-FAILED and so
+   * DO match: those are the in-flight winner's own row, and the in-lock re-check
+   * depends on that to elect one winner (cooldownHours is @IsIn([1,6,24]), never 0,
+   * but single-winner correctness must not rest on the cooldown arm).
    *
-   * `repo` selects which pool answers the read. The OUTER (pre-lock) check passes
+   * Gate 8 (COOLDOWN) — the latest row of ANY signature: when gate 7 is clear, the
+   * single most-recent diagnosis (including a FAILED same-signature one that fell
+   * through above) bounds how soon the flow may buy another. Younger than the
+   * cooldown window → COOLDOWN; else `null` = clear.
+   *
+   * `repo` selects which pool answers the reads. The OUTER (pre-lock) check passes
    * the read replica — it is a best-effort optimization, so replica lag there only
    * costs a wasted lock acquisition, never correctness. The IN-LOCK re-check passes
    * the WRITER (`diagWrite`): the winning insert commits on the writer, so a
@@ -459,12 +479,19 @@ export class DiagnosisEligibilityService {
    * (duplicate LLM call + flux-credit spend; flow_diagnoses has no @Unique backstop).
    */
   private async evaluateSameErrorOrCooldown(repo: Repository<FlowDiagnosis>, organizationId: string, flowId: string, signature: string, cooldownHours: number, nowMs: number): Promise<DiagnosisSkipReason | null> {
+    // Gate 7 — has THIS signature already been (or is it being) diagnosed?
+    const priorForSignature = await repo.findOne({
+      where: { organizationId, flowId, errorSignature: signature, status: Not(FlowDiagnosisStatusENUM.FAILED) },
+      order: { standardFields: { createdDate: 'DESC' } },
+    });
+    if (priorForSignature) return 'SAME_ERROR';
+
+    // Gate 8 — cooldown, keyed on the single newest diagnosis of any signature.
     const latest = await repo.findOne({
       where: { organizationId, flowId },
       order: { standardFields: { createdDate: 'DESC' } },
     });
     if (!latest) return null;
-    if (latest.errorSignature === signature && latest.status !== FlowDiagnosisStatusENUM.FAILED) return 'SAME_ERROR';
     const createdMs = latest.standardFields?.createdDate ? new Date(latest.standardFields.createdDate).getTime() : 0;
     if (createdMs > nowMs - cooldownHours * 3_600_000) return 'COOLDOWN';
     return null;
