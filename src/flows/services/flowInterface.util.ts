@@ -24,17 +24,33 @@ export const RESERVED_NAMES = new Set([
   'propertyIsEnumerable',
 ]);
 
-type InterfaceValidationError = {
-  code: 'FLOW_INTERFACE_INVALID_FIELD_NAME' | 'FLOW_INTERFACE_DUPLICATE_FIELD' | 'FLOW_INTERFACE_ENUM_MISSING_VALUES' | 'FLOW_INTERFACE_INVALID_FIELD_TYPE';
+/** name/duplicate/enum-missing all share this shape — rejected against a known field. */
+type FieldValidationError = {
+  code: 'FLOW_INTERFACE_INVALID_FIELD_NAME' | 'FLOW_INTERFACE_DUPLICATE_FIELD' | 'FLOW_INTERFACE_ENUM_MISSING_VALUES';
   nodeId: string;
   fieldName: string;
-  /** FLOW_INTERFACE_INVALID_FIELD_TYPE only — the rejected raw type, truncated (user/model-supplied). */
+};
+
+/** A rejected declared `type` additionally carries the raw value and the allowed vocabulary. */
+type FieldTypeValidationError = {
+  code: 'FLOW_INTERFACE_INVALID_FIELD_TYPE';
+  nodeId: string;
+  fieldName: string;
+  /** the rejected raw type, truncated (user/model-supplied). */
   value?: string;
-  /** FLOW_INTERFACE_INVALID_FIELD_TYPE only — the canonical types the caller may use instead. */
+  /** the canonical types the caller may use instead. */
   allowed?: string[];
 };
 
-/** Max chars of a rejected field-type value echoed back in a 422 — it is user/model-supplied. */
+/** computeFlowInterface's own multiple-triggers throw — no fieldName, it isn't a field error. */
+type MultipleTriggersValidationError = {
+  code: 'FLOW_INTERFACE_MULTIPLE_TRIGGERS';
+  nodeId: string;
+};
+
+type InterfaceValidationError = FieldValidationError | FieldTypeValidationError | MultipleTriggersValidationError;
+
+/** Max chars of a rejected field name or field-type value echoed back in a 422 — both are user/model-supplied. */
 const MAX_ERROR_VALUE_LEN = 100;
 const ALLOWED_FLOW_IO_TYPES: string[] = Object.values(FlowIoTypeENUM);
 
@@ -70,6 +86,11 @@ export function findFlowInputTriggerVertexId(graph: FlowGraph): string | null {
   return trigger ? trigger.id : null;
 }
 
+/** Safely stringify a hostile/non-string rejected field name for a 422 payload — mirrors shared-dto's safeFlowIoTypeString. */
+function safeFieldNameString(name: unknown): string {
+  return typeof name === 'string' ? name : Object.prototype.toString.call(name);
+}
+
 function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
   const arr = Array.isArray(raw) ? raw : [];
   const seen = new Set<string>();
@@ -77,10 +98,19 @@ function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
   const out: FlowIoFieldDTO[] = [];
   for (const item of arr) {
     const f = item as FlowIoFieldDTO;
-    if (!NAME_RE.test(f?.name ?? '') || RESERVED_NAMES.has(f?.name ?? '')) {
-      errors.push({ code: 'FLOW_INTERFACE_INVALID_FIELD_NAME', nodeId, fieldName: String(f?.name) });
-    } else if (seen.has(f.name)) {
-      errors.push({ code: 'FLOW_INTERFACE_DUPLICATE_FIELD', nodeId, fieldName: f.name });
+    // Validate the name is a STRING before any regex/coercion touches it. Mirrors the
+    // type path's hardening: a hostile non-stringifiable name (e.g. {toString:1,
+    // valueOf:2}) would otherwise throw INSIDE NAME_RE.test()/String() below — an
+    // uncaught TypeError outside this function's try/catch, i.e. a 500 instead of the
+    // documented 422. A boolean/number name would also coerce past NAME_RE
+    // ("true" matches) and get stored as a non-string `name`, later crashing
+    // hashInterface's a.name.localeCompare(b.name). The typeof guard short-circuits
+    // both before either regex or coercion runs.
+    const rawName: unknown = f?.name;
+    if (typeof rawName !== 'string' || !NAME_RE.test(rawName) || RESERVED_NAMES.has(rawName)) {
+      errors.push({ code: 'FLOW_INTERFACE_INVALID_FIELD_NAME', nodeId, fieldName: safeFieldNameString(rawName).slice(0, MAX_ERROR_VALUE_LEN) });
+    } else if (seen.has(rawName)) {
+      errors.push({ code: 'FLOW_INTERFACE_DUPLICATE_FIELD', nodeId, fieldName: rawName });
     } else {
       // Normalize the declared type into a FlowIoTypeENUM member so the STAMPED interface
       // carries the canonical (uppercase) value — never a lowercase/alias that later reads
@@ -88,23 +118,23 @@ function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
       // BEFORE the ENUM check so a lowercase 'enum' still reaches the enumValues validation.
       let normalizedType: FlowIoTypeENUM;
       try {
-        normalizedType = normalizeFlowIoType(f.type, f.name);
+        normalizedType = normalizeFlowIoType(f.type, rawName);
       } catch {
         errors.push({
           code: 'FLOW_INTERFACE_INVALID_FIELD_TYPE',
           nodeId,
-          fieldName: f.name,
+          fieldName: rawName,
           value: safeFlowIoTypeString(f.type).slice(0, MAX_ERROR_VALUE_LEN),
           allowed: ALLOWED_FLOW_IO_TYPES,
         });
         continue;
       }
       if (normalizedType === FlowIoTypeENUM.ENUM && (!Array.isArray(f.enumValues) || f.enumValues.length === 0 || !f.enumValues.every((v) => typeof v === 'string' && v.length > 0))) {
-        errors.push({ code: 'FLOW_INTERFACE_ENUM_MISSING_VALUES', nodeId, fieldName: f.name });
+        errors.push({ code: 'FLOW_INTERFACE_ENUM_MISSING_VALUES', nodeId, fieldName: rawName });
       } else {
-        seen.add(f.name);
+        seen.add(rawName);
         out.push({
-          name: f.name,
+          name: rawName,
           type: normalizedType,
           required: Boolean(f.required),
           ...(f.description !== undefined ? { description: f.description } : {}),
@@ -135,9 +165,10 @@ function hashInterface(inputs: FlowIoFieldDTO[], outputs: FlowIoFieldDTO[]): str
 export function computeFlowInterface(graph: FlowGraph): { interface: FlowInterfaceDTO; normalizedData: FlowGraph } {
   const triggers = graph.nodes.filter((n) => componentId(n) === FLOW_INPUT_TRIGGER_ID);
   if (triggers.length > 1) {
+    const errors: MultipleTriggersValidationError[] = triggers.slice(1).map((n) => ({ code: 'FLOW_INTERFACE_MULTIPLE_TRIGGERS', nodeId: n.id }));
     throw new UnprocessableEntityException({
       message: 'Flow interface invalid',
-      errors: triggers.slice(1).map((n) => ({ code: 'FLOW_INTERFACE_MULTIPLE_TRIGGERS', nodeId: n.id })),
+      errors,
     });
   }
   const trigger = triggers[0];

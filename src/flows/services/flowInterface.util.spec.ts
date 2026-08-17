@@ -301,6 +301,197 @@ describe('computeFlowInterface', () => {
     expect(retData.__fields).toEqual(r.interface.outputs);
   });
 
+  // --- roulette findings F1/F2/F3: name-field hardening mirrors the type path's ---
+
+  it('a hostile name object with non-callable toString/valueOf yields a clean 422, not an escaped TypeError (F1)', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [{ name: { toString: 1, valueOf: 2 } as never, type: 'STRING', required: true }],
+              __outputs: [],
+            },
+          },
+        ]),
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    expect(caught).not.toBeInstanceOf(TypeError);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ code: string; fieldName: string }> };
+    expect(response.errors[0].code).toBe('FLOW_INTERFACE_INVALID_FIELD_NAME');
+    expect(response.errors[0].fieldName).toBe('[object Object]');
+  });
+
+  it('a boolean name is rejected as FLOW_INTERFACE_INVALID_FIELD_NAME instead of coercing past NAME_RE (F3)', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: true as never, type: 'STRING', required: true }], __outputs: [] } }]));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ code: string; fieldName: string }> };
+    expect(response.errors[0].code).toBe('FLOW_INTERFACE_INVALID_FIELD_NAME');
+    // never reaches `out`/hashInterface as a non-string name
+    expect(response.errors[0].fieldName).not.toBe(true);
+  });
+
+  it('two boolean-named fields both reject as FLOW_INTERFACE_INVALID_FIELD_NAME rather than crashing hashInterface (F3)', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [
+                { name: true as never, type: 'STRING', required: true },
+                { name: false as never, type: 'STRING', required: true },
+              ],
+              __outputs: [],
+            },
+          },
+        ]),
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    expect(caught).not.toBeInstanceOf(TypeError);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ code: string }> };
+    expect(response.errors).toHaveLength(2);
+    expect(response.errors.every((e) => e.code === 'FLOW_INTERFACE_INVALID_FIELD_NAME')).toBe(true);
+  });
+
+  it('truncates an overlong rejected field name to 100 chars in the 422 payload, matching the type path (F2)', () => {
+    const invalidLongName = `1${'x'.repeat(249)}`; // starts with a digit -> always fails NAME_RE regardless of length
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: invalidLongName, type: 'STRING', required: true }], __outputs: [] } }]));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ fieldName: string }> };
+    expect(response.errors[0].fieldName).toHaveLength(100);
+    expect(response.errors[0].fieldName).toBe(invalidLongName.slice(0, 100));
+  });
+
+  // --- roulette finding F5: optional-field passthrough (description/default/enumValues) ---
+
+  it('passes description/default/enumValues through normalization into the FlowInterfaceDTO (F5)', () => {
+    const r = computeFlowInterface(
+      graph([
+        {
+          id: 't',
+          data: {
+            componentId: 'generic.flow_input_trigger',
+            __inputs: [{ name: 'mode', type: 'ENUM', required: true, description: 'the mode', default: 'a', enumValues: ['a', 'b'] }],
+            __outputs: [],
+          },
+        },
+      ]),
+    );
+    expect(r.interface.inputs[0]).toEqual({
+      name: 'mode',
+      type: FlowIoTypeENUM.ENUM,
+      required: true,
+      description: 'the mode',
+      default: 'a',
+      enumValues: ['a', 'b'],
+    });
+  });
+
+  it('description/default/enumValues participate in the interface hash — changing one changes the hash (F5)', () => {
+    const base = () =>
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [{ name: 'mode', type: 'ENUM', required: true, description: 'the mode', default: 'a', enumValues: ['a', 'b'] }],
+              __outputs: [],
+            },
+          },
+        ]),
+      );
+    const changedDescription = () =>
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [{ name: 'mode', type: 'ENUM', required: true, description: 'DIFFERENT', default: 'a', enumValues: ['a', 'b'] }],
+              __outputs: [],
+            },
+          },
+        ]),
+      );
+    const changedDefault = () =>
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [{ name: 'mode', type: 'ENUM', required: true, description: 'the mode', default: 'b', enumValues: ['a', 'b'] }],
+              __outputs: [],
+            },
+          },
+        ]),
+      );
+    const changedEnumValues = () =>
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [{ name: 'mode', type: 'ENUM', required: true, description: 'the mode', default: 'a', enumValues: ['a', 'c'] }],
+              __outputs: [],
+            },
+          },
+        ]),
+      );
+    const baseHash = base().interface.hash;
+    expect(changedDescription().interface.hash).not.toBe(baseHash);
+    expect(changedDefault().interface.hash).not.toBe(baseHash);
+    expect(changedEnumValues().interface.hash).not.toBe(baseHash);
+  });
+
+  it('passes a stray enumValues through on a non-ENUM type without validating it (current, intentional behavior) (F5)', () => {
+    // enumValues is only validated (FLOW_INTERFACE_ENUM_MISSING_VALUES) when normalizedType === ENUM.
+    // On a STRING field, a stray enumValues is copied through unchanged like description/default —
+    // this pins that as the CURRENT behavior, not a claim it's the only correct design.
+    const r = computeFlowInterface(
+      graph([
+        {
+          id: 't',
+          data: {
+            componentId: 'generic.flow_input_trigger',
+            __inputs: [{ name: 'x', type: 'STRING', required: true, enumValues: ['a', 'b'] }],
+            __outputs: [],
+          },
+        },
+      ]),
+    );
+    expect(r.interface.inputs[0]).toEqual({
+      name: 'x',
+      type: FlowIoTypeENUM.STRING,
+      required: true,
+      enumValues: ['a', 'b'],
+    });
+  });
+
   it('throws UnprocessableEntity with FLOW_INTERFACE_MULTIPLE_TRIGGERS when graph has two FlowInputTrigger nodes', () => {
     let caught: unknown;
     try {
