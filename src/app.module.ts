@@ -71,6 +71,7 @@ import { TiersModule } from './tiers/tiers.module.js';
 import { SharedModule } from './shared/shared.module.js';
 import { ThrottlerRedisStorage } from './shared/throttlerRedisStorage.js';
 import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, poolConnectionTimeoutMs, poolMax, poolMin } from './shared/config/dbPoolConfig.js';
+import { buildPgConnection } from './shared/config/dbConnection.js';
 
 // Re-export ENTITIES so existing code that imports from app.module.ts continues to work.
 export { ENTITIES } from './entities.js';
@@ -110,11 +111,7 @@ export { ENTITIES } from './entities.js';
     }),
     TypeOrmModule.forRoot({
       type: 'postgres',
-      host: process.env.DB_HOST ?? 'localhost',
-      port: Number(process.env.DB_PORT ?? 5432),
-      username: process.env.DB_USER ?? 'postgres',
-      password: process.env.DB_PASSWORD ?? 'postgres',
-      database: process.env.DB_NAME ?? 'kineticflux',
+      ...buildPgConnection('primary'),
       entities: ENTITIES,
       // Migrations are the single source of truth for schema in every
       // environment (local, test, staging, prod). We never use TypeORM
@@ -149,11 +146,7 @@ export { ENTITIES } from './entities.js';
       // a dedicated replica. A configured replica still wins when DB_READ_*
       // is set. In production, a PARTIAL DB_READ_* config (some vars set, some
       // not) is rejected by assertDbProductionConfig() at boot.
-      host: process.env.DB_READ_HOST ?? process.env.DB_HOST ?? 'localhost',
-      port: Number(process.env.DB_READ_PORT ?? process.env.DB_PORT ?? 5432),
-      username: process.env.DB_READ_USER ?? process.env.DB_USER ?? 'postgres',
-      password: process.env.DB_READ_PASSWORD ?? process.env.DB_PASSWORD ?? 'postgres',
-      database: process.env.DB_READ_NAME ?? process.env.DB_NAME ?? 'kineticflux',
+      ...buildPgConnection('read'),
       entities: ENTITIES,
       synchronize: false,
       logging: false,
@@ -184,11 +177,7 @@ export { ENTITIES } from './entities.js';
     TypeOrmModule.forRoot({
       name: 'health-primary',
       type: 'postgres',
-      host: process.env.DB_HOST ?? 'localhost',
-      port: Number(process.env.DB_PORT ?? 5432),
-      username: process.env.DB_USER ?? 'postgres',
-      password: process.env.DB_PASSWORD ?? 'postgres',
-      database: process.env.DB_NAME ?? 'kineticflux',
+      ...buildPgConnection('primary'),
       entities: [],
       synchronize: false,
       logging: false,
@@ -201,11 +190,7 @@ export { ENTITIES } from './entities.js';
     TypeOrmModule.forRoot({
       name: 'health-replica',
       type: 'postgres',
-      host: process.env.DB_READ_HOST ?? process.env.DB_HOST ?? 'localhost',
-      port: Number(process.env.DB_READ_PORT ?? process.env.DB_PORT ?? 5432),
-      username: process.env.DB_READ_USER ?? process.env.DB_USER ?? 'postgres',
-      password: process.env.DB_READ_PASSWORD ?? process.env.DB_PASSWORD ?? 'postgres',
-      database: process.env.DB_READ_NAME ?? process.env.DB_NAME ?? 'kineticflux',
+      ...buildPgConnection('read'),
       entities: [],
       synchronize: false,
       logging: false,
