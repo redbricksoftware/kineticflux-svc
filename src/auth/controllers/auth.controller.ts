@@ -1,12 +1,6 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiCookieAuth, ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-
-// SECURITY (audit C2): tight rate limit on credential-handling routes.
-// 10 requests / minute / IP across login, refresh, password-reset. The
-// global ThrottlerModule registration in AppModule ships a 300/min default
-// for everything else. This is IP-based; a per-username layer is a follow-up.
-const AUTH_THROTTLE = { default: { ttl: 60_000, limit: 10 } } as const;
 import type { CookieOptions, Request, Response } from 'express';
 import { ChangePasswordDTO, LoginDTO, LoginResponseDTO, PasswordResetConfirmDTO, PasswordResetRequestDTO, ProfileResponseDTO, UpdateProfileDTO, UserAccessResponseDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../decorators/user.decorator.js';
@@ -19,6 +13,13 @@ import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.gu
 import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
 import { AuthService, BuiltSession } from '../services/auth.service.js';
 import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy.js';
+
+// SECURITY (audit C2): tight rate limit on credential-handling routes.
+// 10 requests / minute / IP across login, refresh, change-password,
+// password-reset. The global ThrottlerModule registration in AppModule ships
+// a 300/min default for everything else. This is IP-based; a per-username
+// layer is a follow-up.
+const AUTH_THROTTLE = { default: { ttl: 60_000, limit: 10 } } as const;
 
 /**
  * True when the inbound request reached us over HTTPS. Trusts ONLY `req.secure`,
@@ -142,6 +143,7 @@ export class AuthController {
   @Post('change-password')
   @NoPermissionCheck()
   @AllowedDuringPasswordChange()
+  @Throttle(AUTH_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
