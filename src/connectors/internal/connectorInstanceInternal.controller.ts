@@ -1,4 +1,5 @@
 import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiExtraModels, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
 import { isUUID } from 'class-validator';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
@@ -100,6 +101,12 @@ class ResolvedCredentialsEnvelopeResponse {
 @ApiExtraModels(ResolvedS3CredentialsResponse, ResolvedSftpCredentialsResponse)
 @ApiUnauthorizedResponse({ description: 'Invalid or missing SVC_INTERNAL_TOKEN bearer.' })
 @UseGuards(InternalRunnerGuard)
+// RES-SVC-12: internal-plane calls are exempt from the global browser-sized
+// throttle. The shared secret + v2 HMAC + nonce-replay check IS the abuse
+// control here, and the ThrottlerGuard's limit is sized for browsers — so a
+// recovery storm of runner retries (exactly when svc most needs to accept
+// them) could be 429'd by a budget that was never meant to apply to them.
+@SkipThrottle()
 @Controller('internal/connector-instances')
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
 @Public()

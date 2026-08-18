@@ -1,4 +1,5 @@
 import { Body, Controller, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiOkResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -42,6 +43,12 @@ class ReconcileArtifactsResponse {
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Invalid or missing SVC_INTERNAL_TOKEN bearer.' })
 @UseGuards(InternalRunnerGuard)
+// RES-SVC-12: internal-plane calls are exempt from the global browser-sized
+// throttle. The shared secret + v2 HMAC + nonce-replay check IS the abuse
+// control here, and the ThrottlerGuard's limit is sized for browsers — so a
+// recovery storm of runner retries (exactly when svc most needs to accept
+// them) could be 429'd by a budget that was never meant to apply to them.
+@SkipThrottle()
 @Controller('internal/runs/:flowRunId/reconcile-artifacts')
 // Own auth (controller-scoped guard) — exempt from the global auth pipeline.
 @Public()

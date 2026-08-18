@@ -1,4 +1,12 @@
-import { CanActivate, ExecutionContext, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { CanActivate, ConflictException, ExecutionContext, Inject, Injectable, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+
+/**
+ * RES-SVC-12: how long a runner should wait before retrying an internal call
+ * that failed because svc is MISCONFIGURED (no SVC_INTERNAL_TOKEN). Long enough
+ * that a retry storm doesn't pile onto a rollout, short enough that work
+ * resumes promptly once the env var lands.
+ */
+const INTERNAL_MISCONFIG_RETRY_AFTER_SECONDS = 30;
 import { timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
@@ -50,8 +58,16 @@ export class InternalRunnerGuard implements CanActivate {
 
     const expectedToken = process.env['SVC_INTERNAL_TOKEN'];
     if (StringUtil.isUndefinedOrBlank(expectedToken)) {
-      this.logger.warn('SVC_INTERNAL_TOKEN is not configured — internal endpoint rejects all requests');
-      throw new UnauthorizedException('Internal endpoint not configured');
+      // RES-SVC-12: an unset SVC_INTERNAL_TOKEN is a SERVER misconfiguration,
+      // not a caller auth failure. As a 401 it was silent, permanent data loss:
+      // a runner correctly treats 401 as "my credential is wrong, stop trying"
+      // and abandons its work, so a config rollout that dropped the env var
+      // discarded every in-flight artifact upload and terminal status with no
+      // retry. 503 + Retry-After tells the runner to come back.
+      this.logger.error('SVC_INTERNAL_TOKEN is not configured — internal endpoints cannot authenticate any caller');
+      const err = new ServiceUnavailableException('Internal endpoint not configured');
+      Object.assign(err, { retryAfterSeconds: INTERNAL_MISCONFIG_RETRY_AFTER_SECONDS });
+      throw err;
     }
 
     const authHeader = request.headers['authorization'];
@@ -121,12 +137,19 @@ export class InternalRunnerGuard implements CanActivate {
     try {
       const set = await this.redis.set(nonceKey, '1', 'EX', INTERNAL_HMAC_MAX_AGE_SEC + 1, 'NX');
       if (set === null) {
-        // NX returned null → key already existed → duplicate nonce within window
+        // NX returned null → key already existed → duplicate nonce within window.
+        //
+        // RES-SVC-12: 409, not 401. A legitimate at-least-once retry that reuses
+        // its nonce is indistinguishable from an attack under a 401, and the
+        // runner reads 401 as permanent and abandons the work. A nonce replay
+        // discloses nothing an attacker doesn't already hold (they sent the
+        // nonce), so it need not carry the timing-oracle 401 posture — while a
+        // distinct code lets the caller re-sign and retry.
         this.logger.warn(`InternalRunnerGuard: replayed nonce from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
-        throw new UnauthorizedException('HMAC verification failed');
+        throw new ConflictException({ code: 'NONCE_REPLAYED', message: 'Request nonce already used — re-sign with a fresh nonce and retry.' });
       }
     } catch (err) {
-      if (err instanceof UnauthorizedException) throw err;
+      if (err instanceof UnauthorizedException || err instanceof ConflictException) throw err;
       // Redis unavailable — fail-open (log and continue)
       this.logger.warn('InternalRunnerGuard: nonce-store unavailable, skipping replay check', { message: (err as Error).message });
     }

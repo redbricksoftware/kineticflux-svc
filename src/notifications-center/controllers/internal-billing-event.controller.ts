@@ -1,4 +1,5 @@
 import { Body, Controller, Post, UseGuards } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
 import { NotifyInternalGuard } from '../guards/notify-internal.guard.js';
@@ -16,6 +17,12 @@ import { NotificationService, type EmitBillingEventResult } from '../services/no
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Invalid or missing NOTIFY_INTERNAL_TOKEN bearer / HMAC.' })
 @UseGuards(NotifyInternalGuard)
+// RES-SVC-12: internal-plane calls are exempt from the global browser-sized
+// throttle. The shared secret + v2 HMAC + nonce-replay check IS the abuse
+// control here, and the ThrottlerGuard's limit is sized for browsers — so a
+// recovery storm of runner retries (exactly when svc most needs to accept
+// them) could be 429'd by a budget that was never meant to apply to them.
+@SkipThrottle()
 @Controller('internal/notifications')
 @Public()
 export class InternalBillingEventController {

@@ -1,4 +1,5 @@
 import { Body, Controller, HttpCode, Inject, Logger, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -24,6 +25,12 @@ const TERMINAL_EMIT_TTL_MS = 24 * 60 * 60 * 1000;
  */
 @ApiTags('internal')
 @ApiBearerAuth()
+// RES-SVC-12: internal-plane calls are exempt from the global browser-sized
+// throttle. The shared secret + v2 HMAC + nonce-replay check IS the abuse
+// control here, and the ThrottlerGuard's limit is sized for browsers — so a
+// recovery storm of runner retries (exactly when svc most needs to accept
+// them) could be 429'd by a budget that was never meant to apply to them.
+@SkipThrottle()
 @Controller('internal/runs')
 @UseGuards(InternalRunnerGuard)
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
@@ -137,6 +144,21 @@ export class InternalRunTerminalController {
     }
 
     this.log.log(`terminal POST: flowRunId=${flowRunId} status=${body.status} → emit ${eventName}`);
-    await this.events.sendMessage(eventName, payload);
+    try {
+      await this.events.sendMessage(eventName, payload);
+    } catch (err) {
+      // RES-SVC-12: the marker is claimed BEFORE the emit, so an emit that
+      // throws (or a pod that dies mid-emit) used to leave the marker standing
+      // for its full TTL — the runner's retry then got a 204 and NO event was
+      // ever emitted. That is exactly the loss the fail-open-to-emit comment
+      // above claims to prevent, arriving by the other door. Releasing the
+      // marker makes the retry effective; a failed release is survivable
+      // (worst case a duplicate emit, which every consumer is idempotent to)
+      // and must not mask the original error.
+      await this.redis.del(markerKey).catch((delErr: unknown) => {
+        this.log.error(`terminal emit failed AND emit-once marker release failed — retries will be suppressed until TTL: flowRunId=${flowRunId} status=${body.status}: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
+      });
+      throw err;
+    }
   }
 }

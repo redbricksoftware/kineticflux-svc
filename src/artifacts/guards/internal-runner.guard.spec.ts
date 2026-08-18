@@ -1,5 +1,5 @@
 import { InternalRunnerGuard } from './internal-runner.guard.js';
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, type HttpException, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import { createHash, createHmac } from 'node:crypto';
 import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
@@ -130,9 +130,20 @@ describe('InternalRunnerGuard', () => {
     await expect(guard.canActivate(buildContext('wrong-token', { sig, ts, nonce: NONCE, sigVersion: '2' }))).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects when SVC_INTERNAL_TOKEN is not set', async () => {
+  /**
+   * RES-SVC-12: an unset SVC_INTERNAL_TOKEN is a SERVER misconfiguration, not a
+   * caller auth failure. As a 401 it meant silent, permanent data loss — a
+   * runner correctly reads 401 as "my credential is wrong, stop trying" and
+   * abandons its work, so a config rollout that dropped the env var discarded
+   * every in-flight artifact upload and terminal status with no retry.
+   */
+  it('rejects an unset SVC_INTERNAL_TOKEN as a retryable 503, not a permanent 401', async () => {
     delete process.env.SVC_INTERNAL_TOKEN;
-    await expect(guard.canActivate(buildValidContext())).rejects.toThrow(UnauthorizedException);
+    const caught = (await guard.canActivate(buildValidContext()).catch((e: unknown) => e)) as HttpException;
+    expect(caught).toBeInstanceOf(ServiceUnavailableException);
+    expect(caught).not.toBeInstanceOf(UnauthorizedException);
+    // The retry hint the global filter turns into a Retry-After header.
+    expect((caught as unknown as { retryAfterSeconds?: number }).retryAfterSeconds).toBeGreaterThan(0);
   });
 
   it('rejects when all HMAC headers are missing', async () => {
@@ -210,12 +221,23 @@ describe('InternalRunnerGuard', () => {
   });
 
   // XC-internal-channel-F2 / XC-jwt-cors-cookies-F3: nonce replay protection
-  it('rejects a request whose nonce was already consumed within the window', async () => {
+  /**
+   * RES-SVC-12: 409, not 401. A legitimate at-least-once retry that reuses its
+   * nonce was indistinguishable from an attack, and the runner reads 401 as
+   * permanent. A replay discloses nothing an attacker doesn't already hold —
+   * they sent the nonce — so it needn't carry the timing-oracle 401 posture,
+   * while a distinct code lets the caller re-sign and retry.
+   */
+  it('rejects a replayed nonce as a distinct 409 NONCE_REPLAYED, not a permanent 401', async () => {
     const nonce = makeNonce();
     const ctx1 = buildValidContext({ nonce });
     const ctx2 = buildValidContext({ nonce }); // same nonce, different request
     await expect(guard.canActivate(ctx1)).resolves.toBe(true);
-    await expect(guard.canActivate(ctx2)).rejects.toThrow(UnauthorizedException);
+
+    const caught = (await guard.canActivate(ctx2).catch((e: unknown) => e)) as HttpException;
+    expect(caught).toBeInstanceOf(ConflictException);
+    expect(caught).not.toBeInstanceOf(UnauthorizedException);
+    expect(caught.getResponse()).toMatchObject({ code: 'NONCE_REPLAYED' });
   });
 
   it('stores the nonce in Redis with NX and TTL = INTERNAL_HMAC_MAX_AGE_SEC + 1', async () => {

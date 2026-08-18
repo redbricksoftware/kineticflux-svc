@@ -1,4 +1,5 @@
 import { BadRequestException, Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InternalPlatformEventPostBodyDTO } from '@kineticflux/shared-dto/platform/internalPlatformEvent.dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
@@ -8,6 +9,12 @@ import { Public } from '../../auth/decorators/public.decorator.js';
 const FIVE_MIN_MS = 5 * 60_000;
 
 @ApiTags('platform-internal')
+// RES-SVC-12: internal-plane calls are exempt from the global browser-sized
+// throttle. The shared secret + v2 HMAC + nonce-replay check IS the abuse
+// control here, and the ThrottlerGuard's limit is sized for browsers — so a
+// recovery storm of runner retries (exactly when svc most needs to accept
+// them) could be 429'd by a budget that was never meant to apply to them.
+@SkipThrottle()
 @Controller('internal/platform-event')
 @UseGuards(InternalRunnerGuard)
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.

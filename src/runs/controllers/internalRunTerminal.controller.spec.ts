@@ -11,7 +11,7 @@ describe('InternalRunTerminalController', () => {
   let emitter: { sendMessage: jest.Mock };
   let runsRepo: { createQueryBuilder: jest.Mock };
   let qb: { comment: jest.Mock; leftJoinAndSelect: jest.Mock; where: jest.Mock; getOne: jest.Mock };
-  let redis: { set: jest.Mock };
+  let redis: { set: jest.Mock; del: jest.Mock };
 
   beforeEach(async () => {
     emitter = { sendMessage: jest.fn().mockResolvedValue(undefined) };
@@ -26,7 +26,7 @@ describe('InternalRunTerminalController', () => {
     };
     runsRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
     // Default: SET NX returns 'OK' (marker newly set — proceed with emit)
-    redis = { set: jest.fn().mockResolvedValue('OK') };
+    redis = { set: jest.fn().mockResolvedValue('OK'), del: jest.fn().mockResolvedValue(1) };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [InternalRunTerminalController],
@@ -240,6 +240,39 @@ describe('InternalRunTerminalController', () => {
       await controller.postTerminal(flowRunId, body('FAILED'));
 
       expect(emitter.sendMessage).not.toHaveBeenCalled();
+    });
+
+    /**
+     * RES-SVC-12: the marker is claimed BEFORE the emit, so an emit that threw
+     * (or a pod that died mid-emit) left the marker standing for its full TTL —
+     * the runner's retry then got a 204 and NO event was ever emitted. That is
+     * exactly the loss the fail-open-to-emit design claims to prevent, arriving
+     * by the other door.
+     */
+    it('releases the emit-once marker when the emit fails, so the runner retry is not swallowed', async () => {
+      qb.getOne.mockResolvedValueOnce(row());
+      emitter.sendMessage.mockRejectedValueOnce(new Error('event bus down'));
+
+      await expect(controller.postTerminal(flowRunId, body('FAILED'))).rejects.toThrow('event bus down');
+
+      expect(redis.del).toHaveBeenCalledWith(`kf:run-terminal-emitted:${flowRunId}:FAILED`);
+    });
+
+    it('does not mask the original emit error when the marker release also fails', async () => {
+      qb.getOne.mockResolvedValueOnce(row());
+      emitter.sendMessage.mockRejectedValueOnce(new Error('event bus down'));
+      redis.del.mockRejectedValueOnce(new Error('redis down'));
+
+      await expect(controller.postTerminal(flowRunId, body('FAILED'))).rejects.toThrow('event bus down');
+    });
+
+    it('does NOT release the marker on a successful emit — that is the whole point of it', async () => {
+      qb.getOne.mockResolvedValueOnce(row());
+
+      await controller.postTerminal(flowRunId, body('FAILED'));
+
+      expect(emitter.sendMessage).toHaveBeenCalledTimes(1);
+      expect(redis.del).not.toHaveBeenCalled();
     });
 
     it('returns 204 (resolves undefined) even on a duplicate POST', async () => {
