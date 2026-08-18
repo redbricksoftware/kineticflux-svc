@@ -174,7 +174,7 @@ jestEsm.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).hre
 // runs), silently loading the REAL fetchPinned.ts/shared-dto/network with no
 // mock applied — which is what let the buildProvider specs' real `dns.lookup`
 // calls through despite the mocks above appearing to cover them.
-const { AssistService, describeFlowPersistError, endsInterrogative, TURN_BUDGET_MS } = await import('./assist.service.js');
+const { ASSIST_STREAM_STALLED_CODE, AssistService, describeFlowPersistError, endsInterrogative, STREAM_IDLE_TIMEOUT_MS, TURN_BUDGET_MS } = await import('./assist.service.js');
 
 // Convenience type aliases for the private-interface constructor params that
 // are not exported from assist.service.ts. Using ConstructorParameters lets us
@@ -824,6 +824,34 @@ function abortingStream(sink: { close: () => void }, preYield?: unknown): AsyncI
   };
 }
 
+/**
+ * Simulates a provider that goes SILENT without closing: it yields whatever is
+ * passed, then waits forever. Only the abort signal the service hands the
+ * provider can wake it — which is the whole point, since an iterator suspended
+ * on a promise nobody will settle is exactly the hang the idle watchdog breaks.
+ */
+function stallingStream(preYield?: unknown): (params: unknown, opts: { signal: AbortSignal }) => AsyncIterable<unknown> {
+  return (_params: unknown, opts: { signal: AbortSignal }) => ({
+    async *[Symbol.asyncIterator]() {
+      if (preYield !== undefined) {
+        await Promise.resolve();
+        yield preYield;
+      }
+      await new Promise((_resolve, reject) => {
+        opts.signal.addEventListener(
+          'abort',
+          () => {
+            const e = new Error('Request was aborted.');
+            e.name = 'AbortError';
+            reject(e);
+          },
+          { once: true },
+        );
+      });
+    },
+  });
+}
+
 describe('AssistService — sendUserMessage', () => {
   let svc: AssistServiceType;
   let repos: ReturnType<typeof fakeRepoFactory>;
@@ -1031,6 +1059,47 @@ describe('AssistService — sendUserMessage', () => {
     await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).resolves.toBeUndefined();
 
     expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * RW-SVC. TURN_BUDGET_MS bounds a turn that is PROGRESSING. A provider that
+   * stalls without closing leaves the `for await` suspended with no wakeup, so
+   * the dispatch loop hangs, the assistant row stays a placeholder, and the
+   * browser holds a stream that never ends.
+   */
+  it('breaks a stalled provider stream with the idle watchdog instead of hanging the turn', async () => {
+    jest.useFakeTimers();
+    try {
+      const sink = fakeSink();
+      anthropicMock.messages.stream.mockImplementationOnce(stallingStream({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'thinking' } }));
+
+      const turn = svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+      const settled = turn.then(
+        () => 'resolved',
+        (e: unknown) => e,
+      );
+
+      // Open the stream and let its one event land; the watchdog re-arms on it.
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(STREAM_IDLE_TIMEOUT_MS + 1);
+
+      const outcome = await settled;
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toMatch(/stalled/i);
+      // Carries the client-safe code the controllers allowlist, so the browser
+      // is told the model stopped responding rather than a bare dispatch_error.
+      expect((outcome as { code?: string }).code).toBe(ASSIST_STREAM_STALLED_CODE);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('the idle gap is shorter than the whole-turn budget', () => {
+    // A gap longer than the budget could never fire — the turn would already be
+    // over — which would make the watchdog dead code rather than a bound.
+    expect(Number.isFinite(STREAM_IDLE_TIMEOUT_MS)).toBe(true);
+    expect(STREAM_IDLE_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(STREAM_IDLE_TIMEOUT_MS).toBeLessThan(TURN_BUDGET_MS);
   });
 
   it('carries a finite, positive per-turn wall-clock budget', () => {

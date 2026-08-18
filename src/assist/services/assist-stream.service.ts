@@ -1,11 +1,23 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { AssistStreamEvent, AssistToolNameENUM, AssistFormDescriptor, AssistFormSubmissionValues, FlowGraph } from '@kineticflux/shared-dto';
 import type { AssistConfirmationSubmission } from '@kineticflux/shared-dto';
+import { posIntEnv } from '../../shared/config/posIntEnv.js';
 
 export interface SseSink {
   emit: (event: AssistStreamEvent) => void;
   close: () => void;
 }
+
+/**
+ * Idle gap after which the sink writes a keep-alive comment frame.
+ *
+ * An Assist turn is legitimately quiet for long stretches — a tool call can run
+ * for minutes with nothing to stream — and any intermediary on the path (ALB,
+ * nginx, a corporate proxy) will cut a connection that has sent no bytes inside
+ * its idle window. Those windows are commonly 60s, so 25s leaves room for one
+ * lost beat before anything decides the stream is dead.
+ */
+export const SSE_HEARTBEAT_MS = posIntEnv(process.env.ASSIST_SSE_HEARTBEAT_MS, 25_000, 1_000);
 
 @Injectable()
 export class AssistStreamService {
@@ -65,18 +77,61 @@ export class AssistStreamService {
  * controller's req 'close' listener or by the normal dispatch-loop teardown),
  * any subsequent emit() calls become no-ops. This prevents
  * Cannot write after end rejections when the client disconnects mid-stream.
+ *
+ * KEEP-ALIVE: an idle stream gets a `: ping` comment frame every
+ * {@link SSE_HEARTBEAT_MS}. A comment is the right shape — `EventSource` drops
+ * it before dispatch, so it reaches no handler and can never be mistaken for an
+ * event; its only job is putting bytes on the wire so an intermediary's idle
+ * timer stays reset. The timer is re-armed after every real emit, so a busy
+ * stream never pays for a beat it doesn't need.
  */
 export function createSseSink(res: { write: (s: string) => void; end: () => void }): SseSink {
+  const logger = new Logger('AssistSseSink');
   let closed = false;
+  let beat: ReturnType<typeof setTimeout> | undefined;
+
+  const disarm = (): void => {
+    if (beat !== undefined) {
+      clearTimeout(beat);
+      beat = undefined;
+    }
+  };
+
+  const arm = (): void => {
+    if (closed) return;
+    beat = setTimeout(() => {
+      if (closed) return;
+      // A throw inside a timer callback has no caller to catch it: it would reach
+      // process-guards' uncaughtException handler and take the pod down. A dead
+      // socket is exactly when this write fails, so it is caught and the sink is
+      // marked closed rather than retried.
+      try {
+        res.write(': ping\n\n');
+      } catch (err) {
+        closed = true;
+        logger.debug(`SSE heartbeat write failed — treating stream as closed: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      arm();
+    }, SSE_HEARTBEAT_MS);
+    // Never hold the process open for a keep-alive.
+    beat.unref();
+  };
+
+  arm();
+
   return {
     emit(event: AssistStreamEvent): void {
       if (closed) return;
+      disarm();
       res.write(`event: ${event.type}\n`);
       res.write(`data: ${JSON.stringify(event)}\n\n`);
+      arm();
     },
     close(): void {
       if (closed) return;
       closed = true;
+      disarm();
       res.end();
     },
   };

@@ -8,14 +8,14 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
-import { AssistService } from '../services/assist.service.js';
+import { ASSIST_STREAM_STALLED_CODE, AssistService } from '../services/assist.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
 import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
 
 // Codes that are already part of the public Assist protocol and are safe to
 // forward to the browser verbatim. Everything else is mapped to 'dispatch_error'
 // so raw internal exception codes never leak to the client.
-const CLIENT_SAFE_CODES = new Set(['assist_disabled', 'assist_platform_not_configured', 'assist_org_not_configured', 'autonomy_cap_reached', 'budget_exceeded', 'rate_limited', 'tool_permission_denied', 'dispatch_error']);
+const CLIENT_SAFE_CODES = new Set(['assist_disabled', 'assist_platform_not_configured', 'assist_org_not_configured', 'autonomy_cap_reached', 'budget_exceeded', 'rate_limited', 'tool_permission_denied', 'dispatch_error', ASSIST_STREAM_STALLED_CODE]);
 
 @ApiTags('Assist')
 @ApiBearerAuth()

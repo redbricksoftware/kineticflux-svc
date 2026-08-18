@@ -181,6 +181,26 @@ const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per tur
  */
 export const TURN_BUDGET_MS = posIntEnv(process.env.ASSIST_TURN_BUDGET_MS, 10 * 60_000, 1_000);
 
+/**
+ * Longest gap the provider may leave between two stream events before the turn
+ * gives up on it.
+ *
+ * TURN_BUDGET_MS bounds a turn that is making progress; it does nothing for one
+ * that has stopped. A provider that stalls without closing the connection leaves
+ * `for await (… provider.streamTurn(…))` suspended with no wakeup, so the
+ * dispatch loop hangs, the assistant row stays a placeholder and the browser
+ * sees a stream that never ends — up to the full turn budget of nothing.
+ *
+ * This is a GAP, not a total: it re-arms on every event, so a long turn that
+ * keeps streaming is never cut. Two minutes of complete silence is well past any
+ * legitimate inter-event pause (providers emit pings and thinking events), and
+ * comfortably below the turn budget so a stall is reported as a stall.
+ */
+export const STREAM_IDLE_TIMEOUT_MS = posIntEnv(process.env.ASSIST_STREAM_IDLE_TIMEOUT_MS, 2 * 60_000, 1_000);
+
+/** Error code for a stalled provider stream. Client-safe — carries no provider detail. */
+export const ASSIST_STREAM_STALLED_CODE = 'assist_stream_stalled';
+
 // F5: fired at most once per dispatch when a flow-surface turn settles on a
 // prose question. Transient (never persisted) — steering only.
 const SETTLE_NUDGE_TEXT =
@@ -1093,6 +1113,24 @@ export class AssistService {
         let currentText = '';
         const toolUsesThisLoop: Array<{ id: string; name: string; input: unknown }> = [];
 
+        // Idle-gap watchdog. `turnSignal` bounds a turn that is progressing;
+        // this bounds one that has stopped. Re-armed after every event, so it
+        // only ever fires on genuine silence — and composed into the signal the
+        // provider gets, so aborting it actually tears the vendor stream down
+        // rather than just abandoning the iterator.
+        const idleCtrl = new AbortController();
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        const clearIdle = (): void => {
+          if (idleTimer !== undefined) {
+            clearTimeout(idleTimer);
+            idleTimer = undefined;
+          }
+        };
+        const armIdle = (): void => {
+          idleTimer = setTimeout(() => idleCtrl.abort(), STREAM_IDLE_TIMEOUT_MS);
+          idleTimer.unref();
+        };
+
         try {
           // RES-SVC-15: re-check BEFORE opening the next stream. Both aborts can
           // fire between iterations — a client disconnects while a tool runs, or
@@ -1111,26 +1149,43 @@ export class AssistService {
           // tool arguments internally and emits a COMPLETE tool-call event.
           // RES-SVC-15: `turnSignal`, not `abortCtrl.signal` — it already
           // INCLUDES the client-disconnect signal, and adds the turn deadline.
-          for await (const ev of provider.streamTurn(req, turnSignal)) {
-            if (ev.type === 'text-delta') {
-              currentText += ev.text;
-              this.stream.emitTextDelta(sink, assistantMsg.id, ev.text);
-            } else if (ev.type === 'tool-call') {
-              toolUsesThisLoop.push({ id: ev.id, name: ev.name, input: ev.input });
-              // Defense-in-depth (P0.1): a misbehaving model can put a raw
-              // secret-shaped string in a tool argument. Scrub those leaves before
-              // the value reaches the browser SSE channel; the REAL `input` stays
-              // in toolUsesThisLoop for dispatch.
-              this.stream.emitToolCall(sink, assistantMsg.id, ev.id, ev.name as AssistToolNameENUM, redactSecretsDeep(ev.input));
-            } else if (ev.type === 'usage') {
-              totalInputTokens += ev.usage.inputTokens;
-              totalOutputTokens += ev.usage.outputTokens;
-              totalCacheCreationTokens += ev.usage.cacheCreationTokens;
-              totalCacheReadTokens += ev.usage.cacheReadTokens;
+          armIdle();
+
+          try {
+            for await (const ev of provider.streamTurn(req, AbortSignal.any([turnSignal, idleCtrl.signal]))) {
+              clearIdle();
+              if (ev.type === 'text-delta') {
+                currentText += ev.text;
+                this.stream.emitTextDelta(sink, assistantMsg.id, ev.text);
+              } else if (ev.type === 'tool-call') {
+                toolUsesThisLoop.push({ id: ev.id, name: ev.name, input: ev.input });
+                // Defense-in-depth (P0.1): a misbehaving model can put a raw
+                // secret-shaped string in a tool argument. Scrub those leaves before
+                // the value reaches the browser SSE channel; the REAL `input` stays
+                // in toolUsesThisLoop for dispatch.
+                this.stream.emitToolCall(sink, assistantMsg.id, ev.id, ev.name as AssistToolNameENUM, redactSecretsDeep(ev.input));
+              } else if (ev.type === 'usage') {
+                totalInputTokens += ev.usage.inputTokens;
+                totalOutputTokens += ev.usage.outputTokens;
+                totalCacheCreationTokens += ev.usage.cacheCreationTokens;
+                totalCacheReadTokens += ev.usage.cacheReadTokens;
+              }
+              armIdle();
             }
+          } finally {
+            clearIdle();
           }
         } catch (e) {
-          const err = e instanceof Error ? e : new Error(String(e));
+          // A stall is reported as a stall, with a fixed message: the raw abort
+          // reads "This operation was aborted", which says nothing about which
+          // side gave up. Client-disconnect wins the tie — the client is gone, so
+          // whether the provider also went quiet is beside the point.
+          const err =
+            idleCtrl.signal.aborted && !abortCtrl.signal.aborted
+              ? Object.assign(new Error(`Assist provider stream stalled: no event for ${STREAM_IDLE_TIMEOUT_MS.toString()}ms`), { code: ASSIST_STREAM_STALLED_CODE })
+              : e instanceof Error
+                ? e
+                : new Error(String(e));
           if (abortCtrl.signal.aborted) {
             // Client disconnected mid-stream (W15 abort): sink.close fired
             // abortCtrl.abort, so the Anthropic stream rejected here. Without this

@@ -1,4 +1,4 @@
-import { AssistStreamService, SseSink, createSseSink } from './assist-stream.service.js';
+import { AssistStreamService, SSE_HEARTBEAT_MS, SseSink, createSseSink } from './assist-stream.service.js';
 import { AssistStreamEvent, AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 class FakeSink implements SseSink {
@@ -88,5 +88,88 @@ describe('createSseSink', () => {
     sink.emit({ type: 'done', messageId: 'msg-1' });
     expect(res.written.length).toBeGreaterThan(0);
     expect(res.written.join('')).toContain('done');
+  });
+
+  // ── Keep-alive heartbeat (RW-SVC) ──────────────────────────────────────────
+  //
+  // An Assist turn is legitimately quiet for minutes at a time while a tool
+  // runs, and any intermediary with a 60s idle window cuts a stream that has
+  // sent no bytes. Fake timers throughout — the real interval is 25s.
+
+  describe('keep-alive heartbeat', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('writes a comment frame after an idle gap, and keeps writing them', () => {
+      const res = fakeRes();
+      createSseSink(res);
+
+      jest.advanceTimersByTime(SSE_HEARTBEAT_MS + 1);
+      expect(res.written.join('')).toBe(': ping\n\n');
+
+      jest.advanceTimersByTime(SSE_HEARTBEAT_MS + 1);
+      expect(res.written.filter((w) => w.startsWith(':'))).toHaveLength(2);
+    });
+
+    it('writes a COMMENT, never an event — EventSource must not dispatch it', () => {
+      const res = fakeRes();
+      createSseSink(res);
+      jest.advanceTimersByTime(SSE_HEARTBEAT_MS + 1);
+
+      const frame = res.written.join('');
+      expect(frame.startsWith(':')).toBe(true);
+      expect(frame).not.toContain('event:');
+      expect(frame).not.toContain('data:');
+    });
+
+    it('does not beat while real events are flowing — each emit re-arms the timer', () => {
+      const res = fakeRes();
+      const sink = createSseSink(res);
+
+      // Emit just before every beat would have fired, three times over.
+      for (let i = 0; i < 3; i++) {
+        jest.advanceTimersByTime(SSE_HEARTBEAT_MS - 1);
+        sink.emit({ type: 'text-delta', messageId: 'msg-1', delta: 'x' });
+      }
+
+      expect(res.written.filter((w) => w.startsWith(':'))).toHaveLength(0);
+    });
+
+    it('stops beating once the sink is closed', () => {
+      const res = fakeRes();
+      const sink = createSseSink(res);
+      sink.close();
+
+      jest.advanceTimersByTime(SSE_HEARTBEAT_MS * 5);
+
+      expect(res.written.filter((w) => w.startsWith(':'))).toHaveLength(0);
+    });
+
+    it('a failed heartbeat write closes the sink instead of throwing out of the timer', () => {
+      // A throw inside a timer callback has no caller: it reaches
+      // process-guards' uncaughtException handler and exits the pod. A dead
+      // socket is precisely when this write fails.
+      let calls = 0;
+      const res = {
+        write: (_s: string) => {
+          calls++;
+          throw new Error('write after end');
+        },
+        end: () => {
+          /* no-op */
+        },
+      };
+      const sink = createSseSink(res);
+
+      expect(() => jest.advanceTimersByTime(SSE_HEARTBEAT_MS + 1)).not.toThrow();
+      // Marked closed: no further beats, and emits become no-ops.
+      jest.advanceTimersByTime(SSE_HEARTBEAT_MS * 5);
+      sink.emit({ type: 'done', messageId: 'msg-1' });
+      expect(calls).toBe(1);
+    });
   });
 });
