@@ -1,6 +1,7 @@
 // svc/src/platform/health/platformHealth.module.ts
 import { Inject, Module, OnApplicationShutdown } from '@nestjs/common';
-import { Redis } from 'ioredis';
+import type { Redis } from 'ioredis';
+import { makeRedisClient } from '../../shared/redisClientFactory.js';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
@@ -64,7 +65,7 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
       // bounding offline-queued commands here can't affect the request path.
       // See healthRedis.provider for the ioredis-source rationale (SVC-BUG-228).
       provide: REDIS_SVC_PROBE_TOKEN,
-      useFactory: (config: ConfigService) => new Redis(config.getOrThrow<string>('REDIS_URL'), { maxRetriesPerRequest: null, lazyConnect: false, commandTimeout: 3_000 }),
+      useFactory: (config: ConfigService) => makeRedisClient('REDIS_SVC_PROBE', config.getOrThrow<string>('REDIS_URL'), { maxRetriesPerRequest: null, lazyConnect: false, commandTimeout: 3_000 }),
       inject: [ConfigService],
     },
     {

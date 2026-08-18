@@ -1,6 +1,7 @@
 import { Inject, Module, OnApplicationShutdown } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Redis } from 'ioredis';
+import type { Redis } from 'ioredis';
+import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { ConnectorRateLimit } from '@kineticflux/shared-dto/rateLimits/ConnectorRateLimit.entity';
 import { AuthModule } from '../auth/auth.module.js';
 import { RATE_LIMITS_REDIS_CLIENT } from './rateLimits.constants.js';
@@ -26,19 +27,13 @@ class RateLimitsRedisShutdown implements OnApplicationShutdown {
     RateLimitsService,
     {
       provide: RATE_LIMITS_REDIS_CLIENT,
-      useFactory: (): Redis => {
-        const client = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+      // svc-30-F4: the 'error' listener (so a Redis error is never an unhandled
+      // EventEmitter event) now comes from the shared factory, sampled.
+      useFactory: (): Redis =>
+        makeRedisClient('RATE_LIMITS_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
           lazyConnect: false,
-        });
-        // svc-30-F4: log Redis errors so they never surface as unhandled EventEmitter 'error'.
-        client.on('error', (err: Error) => {
-          // Use console as the module has no NestJS logger injected at factory time.
-          // eslint-disable-next-line no-console -- see comment above: no logger injected at useFactory time.
-          console.warn('[RateLimitsModule] Redis client error', err.message);
-        });
-        return client;
-      },
+        }),
     },
     RateLimitsRedisShutdown,
   ],

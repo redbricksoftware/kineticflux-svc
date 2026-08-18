@@ -6,6 +6,7 @@ import { ThrottlerRedisStorage } from './throttlerRedisStorage.js';
 import { FANOUT_PUBLISH_REDIS_CLIENT, FANOUT_SUBSCRIBE_REDIS_CLIENT, fanoutRedisUrl } from './eventing/fanout.constants.js';
 import { RedisFanoutBus } from './eventing/redisFanoutBus.service.js';
 import { SseSlotAccountingService } from './sse/sseSlotAccounting.service.js';
+import { defaultRedisUrl, makeRedisClient } from './redisClientFactory.js';
 
 /**
  * Cross-cutting infra shared app-wide:
@@ -33,12 +34,9 @@ import { SseSlotAccountingService } from './sse/sseSlotAccounting.service.js';
  * `RedisFanoutBus.onApplicationShutdown` closes them.
  */
 function makeFanoutClient(label: string): Redis {
-  const client = new Redis(fanoutRedisUrl(), { maxRetriesPerRequest: null, lazyConnect: false });
-  client.on('error', (err: Error) => {
-    // eslint-disable-next-line no-console -- no NestJS logger injected at useFactory time (same as SHARED_REDIS_CLIENT above).
-    console.warn(`[SharedModule] ${label} error`, err.message);
-  });
-  return client;
+  // NO commandTimeout: the subscribe-side client sits in subscribe mode, where a
+  // deadline would cut a call that is behaving correctly.
+  return makeRedisClient(label, fanoutRedisUrl(), { maxRetriesPerRequest: null, lazyConnect: false });
 }
 
 /**
@@ -52,17 +50,13 @@ function makeFanoutClient(label: string): Redis {
  * ZREM), so the deadline can never cut a legitimately long-running call.
  */
 export function createSharedRedisClient(): Redis {
-  const client = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+  // svc-33-F3: the 'error' listener comes from the shared factory, so a Redis
+  // error never surfaces as an unhandled EventEmitter 'error' event.
+  return makeRedisClient('SHARED_REDIS_CLIENT', defaultRedisUrl(), {
     maxRetriesPerRequest: null,
     lazyConnect: false,
     commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
   });
-  // svc-33-F3: log errors so they never surface as unhandled EventEmitter 'error' events.
-  client.on('error', (err: Error) => {
-    // eslint-disable-next-line no-console -- no NestJS logger injected at useFactory time (same as RateLimitsModule's identical pattern).
-    console.warn('[SharedModule] SHARED_REDIS_CLIENT error', err.message);
-  });
-  return client;
 }
 
 /** svc-33-F3: close the shared ioredis client on graceful shutdown. */

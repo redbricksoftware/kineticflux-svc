@@ -1,7 +1,7 @@
 // svc/src/agents/agents.module.ts
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Redis } from 'ioredis';
+import { makeRedisClient, streamRedisUrl } from '../shared/redisClientFactory.js';
 import { Agent, FlowRun, Flow, FlowVersion } from '@kineticflux/shared-dto';
 import { AgentAuthService } from './services/agentAuth.service.js';
 import { AgentsService } from './services/agents.service.js';
@@ -33,7 +33,7 @@ import { PlatformSettingsModule } from '../platform-settings/platform-settings.m
       // single-Redis deployments work without extra configuration.
       provide: AGENT_STREAM_REDIS_CLIENT,
       useFactory: () =>
-        new Redis(process.env.STREAM_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379', {
+        makeRedisClient('AGENT_STREAM_REDIS_CLIENT', streamRedisUrl(), {
           maxRetriesPerRequest: null,
           lazyConnect: false,
         }),

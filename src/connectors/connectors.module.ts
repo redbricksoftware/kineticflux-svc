@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Redis } from 'ioredis';
+import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun, FlowVersion, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module.js';
@@ -185,7 +185,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>
-        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+        makeRedisClient('ConnectorsModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
           enableReadyCheck: false,
         }),

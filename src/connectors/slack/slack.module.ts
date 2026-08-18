@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Redis } from 'ioredis';
+import { defaultRedisUrl, makeRedisClient } from '../../shared/redisClientFactory.js';
 import { Trigger } from '@kineticflux/shared-dto';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module.js';
 import { RunsModule } from '../../runs/runs.module.js';
@@ -32,7 +32,7 @@ import { SlackProcessedEventsPruneScheduler } from './slack-processed-events-pru
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>
-        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+        makeRedisClient('SlackWebhookModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
           enableReadyCheck: false,
         }),

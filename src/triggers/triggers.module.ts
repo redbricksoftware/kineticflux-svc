@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
-import { Redis } from 'ioredis';
+import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { Flow, FlowRun, FlowVersion, Organization, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
@@ -105,7 +105,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>
-        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+        makeRedisClient('TriggersModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
           enableReadyCheck: false,
         }),

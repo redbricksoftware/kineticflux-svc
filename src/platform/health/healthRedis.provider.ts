@@ -1,6 +1,6 @@
 import type { FactoryProvider } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Redis } from 'ioredis';
+import { makeRedisClient } from '../../shared/redisClientFactory.js';
 
 export const HEALTH_REDIS_TOKEN = Symbol('HEALTH_REDIS');
 
@@ -29,7 +29,7 @@ export const healthRedisProvider: FactoryProvider = {
     // SHARED_REDIS_CLIENT, which carries only SET NX / GET / EVAL / MULTI / ZSET
     // ops — MUST set one (RES-SVC-1); without it their commands hang forever
     // instead of rejecting, which is the same bug this comment documents.
-    return new Redis(url, { maxRetriesPerRequest: null, lazyConnect: false, commandTimeout: 3_000 });
+    return makeRedisClient('HEALTH_REDIS', url, { maxRetriesPerRequest: null, lazyConnect: false, commandTimeout: 3_000 });
   },
   inject: [ConfigService],
 };

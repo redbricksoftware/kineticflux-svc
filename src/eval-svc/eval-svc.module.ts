@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { Redis } from 'ioredis';
+import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { EvalSvcProxyController } from './eval-svc-proxy.controller.js';
 import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
@@ -17,7 +17,7 @@ import { EVAL_SVC_REDIS_CLIENT } from './eval-svc.constants.js';
       // box; factory-provided Redis clients follow the same no-explicit-close
       // convention as runEvents.module (process exit closes the socket).
       provide: EVAL_SVC_REDIS_CLIENT,
-      useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
+      useFactory: () => makeRedisClient('EVAL_SVC_REDIS_CLIENT', defaultRedisUrl(), { maxRetriesPerRequest: null }),
     },
   ],
 })

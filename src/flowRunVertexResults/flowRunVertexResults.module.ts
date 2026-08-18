@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Redis } from 'ioredis';
+import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { FlowRun, FlowRunVertexResult, RoleMembership } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { TokenSvcModule } from '../token-svc/token-svc.module.js';
@@ -43,14 +43,14 @@ const ENTITIES = [FlowRunVertexResult, FlowRun, DroppedLlmUsageRecord, RoleMembe
       // RunEvents redis client is kept independent to avoid lifecycle
       // coupling.
       provide: VERTEX_RESULT_PRUNE_REDIS_TOKEN,
-      useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
+      useFactory: () => makeRedisClient('VERTEX_RESULT_PRUNE_REDIS', defaultRedisUrl(), { maxRetriesPerRequest: null }),
     },
     {
       // Dedicated Redis client for the payload purge cron's SETNX lock —
       // kept independent of the prune client to avoid lifecycle coupling
       // between the two cron schedules.
       provide: VERTEX_PAYLOAD_PURGE_REDIS_TOKEN,
-      useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
+      useFactory: () => makeRedisClient('VERTEX_PAYLOAD_PURGE_REDIS', defaultRedisUrl(), { maxRetriesPerRequest: null }),
     },
   ],
   exports: [FlowRunVertexResultService, DroppedLlmUsageService],

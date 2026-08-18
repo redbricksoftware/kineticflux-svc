@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
-import { Redis } from 'ioredis';
+import { defaultRedisUrl, makeRedisClient, streamRedisUrl } from '../shared/redisClientFactory.js';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
@@ -31,10 +31,11 @@ import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>
-        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+        makeRedisClient('RunEventsModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           // BullMQ-shared connections require this; the persistence consumer's
           // XREADGROUP loop also benefits from leaving retry/timeout to the
-          // application loop.
+          // application loop. No commandTimeout here for the same reason: this
+          // client issues BLOCKING reads.
           maxRetriesPerRequest: null,
         }),
     },
@@ -45,7 +46,7 @@ import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.
       // unaffected when STREAM_REDIS_URL is not configured.
       provide: STREAM_REDIS_CLIENT,
       useFactory: () =>
-        new Redis(process.env.STREAM_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379', {
+        makeRedisClient('STREAM_REDIS_CLIENT', streamRedisUrl(), {
           maxRetriesPerRequest: null,
           lazyConnect: false,
         }),
@@ -58,7 +59,7 @@ import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.
       // work out of the box.
       provide: PUBLISH_REDIS_CLIENT,
       useFactory: () =>
-        new Redis(process.env.STREAM_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379', {
+        makeRedisClient('PUBLISH_REDIS_CLIENT', streamRedisUrl(), {
           maxRetriesPerRequest: null,
           lazyConnect: false,
         }),
