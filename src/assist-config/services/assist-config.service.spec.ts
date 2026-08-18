@@ -42,7 +42,7 @@ jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
   SsrfPolicyError: MockSsrfPolicyError,
 }));
 
-const { AssistConfigService } = await import('./assist-config.service.js');
+const { AssistConfigService, OLLAMA_PROBE_TIMEOUT_MS } = await import('./assist-config.service.js');
 
 describe('AssistConfigService.validateModeTransition', () => {
   let svc: AssistConfigServiceType;
@@ -1262,7 +1262,7 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     );
   }
 
-  it('returns { models: [] } silently when fetchPinned rejects with SsrfPolicyError (private host)', async () => {
+  it('returns { models: [] } when fetchPinned rejects with SsrfPolicyError (private host)', async () => {
     // XC-injection-sandbox-F7: fetchPinned rejects on SSRF-blocked host — must
     // return { models: [] } without surfacing a 500 to the admin UI.
     fetchPinnedMock.mockRejectedValueOnce(new MockSsrfPolicyError('baseUrl: host not allowed'));
@@ -1270,6 +1270,39 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     const result = await svc.listOllamaModels('http://169.254.169.254:11434');
     expect(result).toEqual({ models: [] });
     expect(fetchPinnedMock).toHaveBeenCalledTimes(1);
+  });
+
+  // RES-SVC-9. The degrade stays; the SILENCE goes. A bare `catch {}` made an
+  // SSRF block, a DNS failure, a timeout and a garbage response all render as
+  // "this Ollama has no models installed", with nothing anywhere saying why.
+  it('WARNS when the probe fails instead of degrading silently, naming the host but not the path', async () => {
+    const svc = buildSvc();
+    const warn = jest.spyOn((svc as unknown as { logger: { warn: (m: string) => void } }).logger, 'warn').mockImplementation(() => undefined);
+    fetchPinnedMock.mockRejectedValueOnce(new MockSsrfPolicyError('baseUrl: host not allowed'));
+
+    const result = await svc.listOllamaModels('http://ollama.example.com:11434/some/path?token=shh');
+
+    expect(result).toEqual({ models: [] });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = warn.mock.calls[0][0];
+    expect(line).toContain('ollama.example.com:11434');
+    expect(line).toContain('host not allowed');
+    // The admin-supplied URL's path/query never reaches the log line.
+    expect(line).not.toContain('/some/path');
+    expect(line).not.toContain('shh');
+  });
+
+  it('bounds the probe with a 5s signal — far tighter than fetchPinned own 30s default', async () => {
+    const svc = buildSvc();
+    fetchPinnedMock.mockRejectedValueOnce(new MockSsrfPolicyError('host not allowed'));
+    jest.spyOn((svc as unknown as { logger: { warn: (m: string) => void } }).logger, 'warn').mockImplementation(() => undefined);
+
+    await svc.listOllamaModels('http://10.0.0.1:11434');
+
+    const init = fetchPinnedMock.mock.calls[0][1];
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.signal?.aborted).toBe(false);
+    expect(OLLAMA_PROBE_TIMEOUT_MS).toBe(5_000);
   });
 
   it('calls fetchPinned with the joined /api/tags URL (not the raw baseUrl)', async () => {

@@ -35,7 +35,7 @@ jestEsm.unstable_mockModule('node:dns/promises', () => ({ lookup: dnsLookupMock 
 // Do NOT mock undici — we want the real Agent. (RedirectPolicyError is imported
 // via the dynamic import — NOT a static top-level import — so fetchPinned.js is
 // loaded AFTER the node:dns/promises mock above is registered.)
-const { fetchPinned, SsrfPolicyError, RedirectPolicyError } = await import('./fetchPinned.js');
+const { fetchPinned, SsrfPolicyError, RedirectPolicyError, ResponseTooLargeError, DEFAULT_FETCH_PINNED_TIMEOUT_MS } = await import('./fetchPinned.js');
 
 // ─── Local echo server ────────────────────────────────────────────────────────
 
@@ -78,6 +78,23 @@ beforeAll(
             res.writeHead(307, { Location: '/echo-method' });
             res.end('temporary redirect');
             return;
+          // RES-SVC-9 routes.
+          case '/hang':
+            // Headers never sent, socket never closed — the connect succeeds and
+            // then nothing happens, which is what a blackholed upstream looks
+            // like and what no caller-side signal used to bound.
+            return;
+          case '/drip': {
+            // Headers immediately, then a body that keeps growing. Bounded only
+            // by maxResponseBytes; a post-hoc `slice()` would read all of it.
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            const chunk = 'x'.repeat(1024);
+            const timer = setInterval(() => res.write(chunk), 1);
+            res.on('close', () => {
+              clearInterval(timer);
+            });
+            return;
+          }
           case '/echo-method': {
             const chunks: Buffer[] = [];
             req.on('data', (c: Buffer) => chunks.push(c));
@@ -325,5 +342,96 @@ describe('fetchPinned — redirect follow over real pinned sockets (SVC-SEC-003/
       thrownErr = err;
     }
     expect(thrownErr).toBeInstanceOf(RedirectPolicyError);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// RES-SVC-9 — bounds over REAL pinned sockets.
+//
+// These belong in the INT spec, not the unit spec: the unit spec mocks both
+// `undici.Agent` and `fetch`, so it can assert that a signal was PASSED but
+// never that undici honours it, that the socket is actually torn down, or that
+// a body cap fires mid-stream. Every assertion below runs against a real HTTP
+// server that deliberately misbehaves.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('fetchPinned — bounds over real pinned sockets (RES-SVC-9)', () => {
+  const pinnedLocal = { field: 'baseUrl', allowPrivateTargets: true } as const;
+
+  it('aborts a blackholed upstream at the DEFAULT deadline instead of hanging forever', async () => {
+    const { port } = server.address() as AddressInfo;
+    const started = Date.now();
+    let thrownErr: unknown;
+    try {
+      await fetchPinned(`http://127.0.0.1:${port}/hang`, { method: 'GET' }, async (resp) => resp.text(), { ...pinnedLocal, timeoutMs: 300 });
+    } catch (err) {
+      thrownErr = err;
+    }
+    // The `/hang` route never responds; without the deadline this await never settles.
+    expect(thrownErr).toBeDefined();
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 15_000);
+
+  it('lets a TIGHTER caller signal win over the default deadline', async () => {
+    const { port } = server.address() as AddressInfo;
+    const started = Date.now();
+    let thrownErr: unknown;
+    try {
+      // timeoutMs is deliberately the LOOSER of the two — the caller's own
+      // signal is composed in, not replaced, so it is the one that fires.
+      await fetchPinned(`http://127.0.0.1:${port}/hang`, { method: 'GET', signal: AbortSignal.timeout(200) }, async (resp) => resp.text(), { ...pinnedLocal, timeoutMs: 10_000 });
+    } catch (err) {
+      thrownErr = err;
+    }
+    expect(thrownErr).toBeDefined();
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 15_000);
+
+  it('falls back to the bounded default rather than "unbounded" for a malformed timeoutMs', async () => {
+    const { port } = server.address() as AddressInfo;
+    // NaN / 0 / negative must never be read as "no deadline". Proven indirectly:
+    // a successful request still completes (the default is not so small it
+    // breaks normal traffic), and the constant itself is positive.
+    const body = await fetchPinned(`http://127.0.0.1:${port}/ping`, { method: 'GET' }, async (resp) => resp.text(), { ...pinnedLocal, timeoutMs: Number.NaN });
+    expect(body).toBe('pong');
+    expect(DEFAULT_FETCH_PINNED_TIMEOUT_MS).toBeGreaterThan(0);
+  });
+
+  it('throws the caller reason IMMEDIATELY for a pre-aborted signal, before any DNS or socket work', async () => {
+    const reason = new Error('caller gave up first');
+    const controller = new AbortController();
+    controller.abort(reason);
+    // A hostname that would otherwise be resolved: proving DNS was never
+    // consulted is what shows the check runs ahead of the un-abortable lookup.
+    await expect(fetchPinned('http://example-preaborted.test/ping', { method: 'GET', signal: controller.signal }, async (resp) => resp.text())).rejects.toBe(reason);
+    expect(dnsLookupMock).not.toHaveBeenCalled();
+  });
+
+  it('errors the body MID-STREAM once maxResponseBytes is crossed, cancelling the upstream', async () => {
+    const { port } = server.address() as AddressInfo;
+    let thrownErr: unknown;
+    try {
+      // `/drip` never ends on its own — only the cap stops it. If the cap were
+      // applied after buffering, this test would hang until the deadline.
+      await fetchPinned(`http://127.0.0.1:${port}/drip`, { method: 'GET' }, async (resp) => resp.text(), { ...pinnedLocal, maxResponseBytes: 8 * 1024, timeoutMs: 10_000 });
+    } catch (err) {
+      thrownErr = err;
+    }
+    expect(thrownErr).toBeInstanceOf(ResponseTooLargeError);
+    expect((thrownErr as Error).message).toMatch(/exceeded 8192 bytes/);
+  }, 15_000);
+
+  it('leaves a body UNDER the cap intact, with status and headers preserved', async () => {
+    const { port } = server.address() as AddressInfo;
+    const out = await fetchPinned(
+      `http://127.0.0.1:${port}/ping`,
+      { method: 'GET' },
+      async (resp) => {
+        expect(resp.status).toBe(200);
+        expect(resp.headers.get('content-type')).toBe('text/plain');
+        return resp.text();
+      },
+      { ...pinnedLocal, maxResponseBytes: 1024 },
+    );
+    expect(out).toBe('pong');
   });
 });

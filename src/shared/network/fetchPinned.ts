@@ -65,6 +65,37 @@ export class SsrfPolicyError extends Error {
   }
 }
 
+/**
+ * RES-SVC-9: overall wall-clock budget applied to EVERY `fetchPinned` call.
+ *
+ * `fetchPinned` used to forward `init` verbatim and impose no bound of its own,
+ * so a caller that forgot `signal` got an unbounded hang against a blackholed
+ * host — `listOllamaModels` was exactly that, reachable from two authenticated
+ * endpoints. Its sibling primitive `ssrfGuard.ssrfFetch` has always defaulted to
+ * 5s; the two disagreeing was the gap.
+ *
+ * 30s (not 5s) because the existing callers are OAuth token mints and webhook
+ * deliveries against arbitrary customer endpoints, and the ones that care
+ * already pass a tighter `init.signal` — which still wins, since the two are
+ * composed with `AbortSignal.any` and the FIRST to fire aborts the request.
+ * There is deliberately NO way to disable it: a malformed or non-positive
+ * `timeoutMs` falls back to this default rather than to "unbounded".
+ */
+export const DEFAULT_FETCH_PINNED_TIMEOUT_MS = 30_000;
+
+/**
+ * Thrown when a response body exceeds the caller's `maxResponseBytes`. The
+ * stream is errored MID-READ (and the upstream socket cancelled), so the bytes
+ * past the cap are never buffered — a post-hoc `slice()` on an
+ * already-materialized body would bound nothing.
+ */
+export class ResponseTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`Response body exceeded ${maxBytes.toString()} bytes`);
+    this.name = 'ResponseTooLargeError';
+  }
+}
+
 export interface FetchPinnedOptions {
   field?: string;
   /**
@@ -76,6 +107,49 @@ export interface FetchPinnedOptions {
    * checks are NOT relaxed. Defaults to false.
    */
   allowPrivateTargets?: boolean;
+  /**
+   * Overall budget for the WHOLE interaction — every redirect hop plus the
+   * `consume` body read — not a per-hop timeout. Defaults to
+   * {@link DEFAULT_FETCH_PINNED_TIMEOUT_MS}; a non-positive or malformed value
+   * falls back to it rather than removing the bound.
+   */
+  timeoutMs?: number;
+  /**
+   * Optional streaming cap on the response body handed to `consume`. When set,
+   * `consume` receives a `Response` whose body errors with
+   * {@link ResponseTooLargeError} the moment the cap is crossed, cancelling the
+   * upstream stream. Unset (the default) leaves the body untouched.
+   */
+  maxResponseBytes?: number;
+}
+
+/**
+ * Wrap `resp` so its body errors once `maxBytes` have been read, cancelling the
+ * source stream. Mirrors the cap in `components/services/ssrfGuard.ts`, but
+ * streaming rather than buffer-then-check so a hostile endpoint can never make
+ * svc materialize an unbounded body first.
+ */
+function capResponseBody(resp: Response, maxBytes: number): Response {
+  if (!resp.body) return resp;
+  let total = 0;
+  const capped = resp.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          // Errors the readable side (so `consume`'s .json()/.text() rejects)
+          // AND makes pipeThrough cancel the upstream socket.
+          controller.error(new ResponseTooLargeError(maxBytes));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  // Spread the headers into a plain entry list: `resp` comes from undici's own
+  // `fetch`, and handing its Headers instance to the global Response
+  // constructor relies on cross-instance brand checks we don't need to bet on.
+  return new Response(capped, { status: resp.status, statusText: resp.statusText, headers: [...resp.headers] });
 }
 
 /**
@@ -261,14 +335,33 @@ export function buildPinnedAgent(addresses: ReadonlyArray<{ address: string; fam
  * hop, so per-hop re-validation is never stricter than the initial request (local
  * Ollama redirects still work in dev; deployed envs stay strict on every hop).
  *
+ * BOUNDS (RES-SVC-9): every call carries an overall
+ * {@link DEFAULT_FETCH_PINNED_TIMEOUT_MS} deadline covering all hops AND the
+ * `consume` body read, composed with the caller's `init.signal` via
+ * `AbortSignal.any` (whichever fires first wins). An already-aborted
+ * `init.signal` throws its reason immediately, before the un-abortable DNS
+ * lookup. `options.maxResponseBytes` additionally caps the body mid-stream.
+ *
  * @throws {SsrfPolicyError} on any SSRF policy violation (before a socket opens),
  *   including a redirect hop that re-validates to a blocked target.
  * @throws {RedirectPolicyError} on an over-long follow chain, or a redirect seen
  *   under `redirect:'error'`.
  */
 export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume: (resp: Response) => Promise<T>, options: FetchPinnedOptions = {}): Promise<T> {
+  // FIRST line, ahead of everything: DNS resolution below is an un-abortable
+  // `dns.promises.lookup` on the libuv threadpool, and `AbortSignal.any` on an
+  // already-aborted signal would not stop it — a pre-aborted caller would still
+  // pay a full resolver timeout before anything noticed.
+  if (init.signal?.aborted) throw init.signal.reason;
+
   const field = options.field ?? 'url';
   const allowPrivateTargets = options.allowPrivateTargets ?? false;
+  const timeoutMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_FETCH_PINNED_TIMEOUT_MS;
+  const maxResponseBytes = options.maxResponseBytes;
+  // One deadline for the WHOLE interaction (all hops + the body read), composed
+  // with the caller's own signal so whichever fires first wins.
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
   // The caller's DECLARED redirect intent drives the manual loop below. The
   // undici-level redirect is forced to 'manual' unconditionally (see the hop
   // fetch) — this only decides what WE do with a 3xx.
@@ -299,6 +392,10 @@ export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume:
         headers: currentHeaders,
         body: currentBody,
         redirect: 'manual',
+        // RES-SVC-9: the composed deadline replaces the caller's raw signal —
+        // it already INCLUDES it (AbortSignal.any), so a caller-supplied
+        // tighter budget still aborts at its own moment.
+        signal,
         // undici dispatcher option is not yet in the standard fetch RequestInit type.
         dispatcher: agent,
       } as RequestInit & { dispatcher: Agent });
@@ -314,7 +411,7 @@ export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume:
       if (requestedRedirect === 'manual') {
         // Caller inspects the 3xx itself — do not follow.
         try {
-          return await consume(resp);
+          return await consume(maxResponseBytes === undefined ? resp : capResponseBody(resp, maxResponseBytes));
         } finally {
           void agent.close().catch(() => undefined);
         }
@@ -346,7 +443,7 @@ export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume:
     // Terminal (non-redirect) response — keep the Agent alive across consume; the
     // finally closes it only after the body has been read.
     try {
-      return await consume(resp);
+      return await consume(maxResponseBytes === undefined ? resp : capResponseBody(resp, maxResponseBytes));
     } finally {
       // Best-effort close AFTER the body has been consumed; do not let a teardown
       // error mask the real result/throw.

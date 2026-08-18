@@ -61,11 +61,12 @@ export class GenericHttpTokenService {
           },
           body: bodyParams.toString(),
           redirect: 'manual',
-          // SVC-PERF-007: fetchPinned forwards `init` verbatim and imposes no
-          // default timeout of its own — without this, a slow/hostile
-          // tokenUrl stalls credential resolution (and the run awaiting it)
-          // with no upper bound. Matches the pro-service webhook.service.ts
-          // / airtableOauth.service.ts convention for OAuth2 endpoint calls.
+          // SVC-PERF-007: a slow/hostile tokenUrl would otherwise stall
+          // credential resolution (and the run awaiting it). Kept explicit even
+          // though fetchPinned now carries its own default deadline (RES-SVC-9):
+          // this states the OAuth2-endpoint budget at the call site, matching the
+          // pro-service webhook.service.ts / airtableOauth.service.ts convention,
+          // and composes with fetchPinned's default rather than relying on it.
           signal: AbortSignal.timeout(30_000),
         },
         async (resp) => {

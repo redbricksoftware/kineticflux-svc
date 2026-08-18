@@ -30,6 +30,26 @@ import { AssistModelRegistryService } from './assist-model-registry.service.js';
 export type ResolvedAssistConfig =
   { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
 
+/**
+ * RES-SVC-9: wall-clock budget for the Ollama model-listing probe. Deliberately
+ * far below `fetchPinned`'s 30s default — this is an admin-facing picklist
+ * refresh whose target is a local or LAN Ollama in every supported deployment,
+ * and the request is held open by a PLATFORM_ADMIN's browser while it runs.
+ */
+export const OLLAMA_PROBE_TIMEOUT_MS = 5_000;
+
+/**
+ * Host (and port) of an admin-supplied URL, for log lines that must not echo a
+ * path, query string, or any userinfo the operator may have pasted in.
+ */
+function safeHostForLog(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).host || '<empty>';
+  } catch {
+    return '<unparseable>';
+  }
+}
+
 const MODE_RANK: Record<AssistModeENUM, number> = {
   [AssistModeENUM.DISABLED]: 0,
   [AssistModeENUM.ORG_KEY]: 1,
@@ -510,7 +530,16 @@ export class AssistConfigService {
       const url = new URL('/api/tags', baseUrl).toString();
       const data = await fetchPinned(
         url,
-        { redirect: 'manual' },
+        {
+          // RES-SVC-9: this probe is reachable from two authenticated endpoints
+          // and used to carry no signal at all — against a blackholed host it
+          // hung for the OS resolver + connect budget (~130s observed) with the
+          // admin's request held open. 5s is generous for a model listing that
+          // is a local/LAN round-trip in every supported deployment, and it is
+          // far tighter than fetchPinned's 30s default.
+          redirect: 'manual',
+          signal: AbortSignal.timeout(OLLAMA_PROBE_TIMEOUT_MS),
+        },
         async (res) => {
           if (!res.ok) return null;
           try {
@@ -528,9 +557,13 @@ export class AssistConfigService {
       );
       if (data === null) return { models: [] };
       return { models: (data.models ?? []).map((m) => m.name) };
-    } catch {
-      // Silently degrade — SSRF block, network error, non-JSON — return empty
-      // model list so the admin UI remains functional.
+    } catch (err) {
+      // Degrade to an empty model list so the admin UI stays functional — but
+      // SAY SO. This catch used to be a bare `catch {}`, which made an SSRF
+      // block, a DNS failure, a timeout and a garbage response indistinguishable
+      // from "this Ollama has no models installed": the picklist rendered empty
+      // and nothing anywhere recorded why.
+      this.logger.warn(`listOllamaModels: probe failed, degrading to an empty model list (baseUrl host=${safeHostForLog(baseUrl)}): ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
       return { models: [] };
     }
   }
