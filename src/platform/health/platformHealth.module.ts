@@ -27,6 +27,7 @@ import { PostgresReplicaProbe } from './probes/postgresReplica.probe.js';
 import { REDIS_SVC_PROBE_TOKEN, RedisSvcProbe } from './probes/redisSvc.probe.js';
 import { RedisHealthProbe } from './probes/redisHealth.probe.js';
 import { RunnerPoolProbe } from './probes/runnerPool.probe.js';
+import { ReaperProbe } from './probes/reaper.probe.js';
 import { SvcProbe } from './probes/svc.probe.js';
 import { TokenSvcDbProbe } from './probes/tokenSvcDb.probe.js';
 import { TokenSvcProbe } from './probes/tokenSvc.probe.js';
@@ -50,6 +51,7 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
     ConnectionPoolProbe,
     SvcProbe,
     RunnerPoolProbe,
+    ReaperProbe,
     TokenSvcProbe,
     EvalSvcProbe,
     VaultProbe,
@@ -74,6 +76,7 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
         pool: ConnectionPoolProbe,
         svc: SvcProbe,
         runner: RunnerPoolProbe,
+        reaper: ReaperProbe,
         token: TokenSvcProbe,
         evalSvc: EvalSvcProbe,
         vault: VaultProbe,
@@ -82,8 +85,8 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
         rSvc: RedisSvcProbe,
         rH: RedisHealthProbe,
         tDb: TokenSvcDbProbe,
-      ) => new HealthProbeRegistry([pool, svc, runner, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb]),
-      inject: [ConnectionPoolProbe, SvcProbe, RunnerPoolProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe, PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe],
+      ) => new HealthProbeRegistry([pool, svc, runner, reaper, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb]),
+      inject: [ConnectionPoolProbe, SvcProbe, RunnerPoolProbe, ReaperProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe, PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe],
     },
     HealthPollerService,
     ReadinessService,
