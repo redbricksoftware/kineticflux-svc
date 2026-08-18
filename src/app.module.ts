@@ -70,7 +70,7 @@ import { RateLimitsModule } from './rateLimits/rateLimits.module.js';
 import { TiersModule } from './tiers/tiers.module.js';
 import { SharedModule } from './shared/shared.module.js';
 import { ThrottlerRedisStorage } from './shared/throttlerRedisStorage.js';
-import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, poolConnectionTimeoutMs, poolMax, poolMin } from './shared/config/dbPoolConfig.js';
+import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, pgSessionExtra, poolConnectionTimeoutMs, poolMax, poolMin } from './shared/config/dbPoolConfig.js';
 import { buildPgConnection } from './shared/config/dbConnection.js';
 
 // Re-export ENTITIES so existing code that imports from app.module.ts continues to work.
@@ -126,6 +126,14 @@ export { ENTITIES } from './entities.js';
       // must commit before subsequent statements can reference the new enum value).
       // TypeORM's default 'all' mode rejects any migration that overrides this,
       // so we switch to 'each' to allow per-migration overrides.
+      //
+      // RES-SVC-8 NOTE FOR MIGRATION AUTHORS: migrations run on this pool, so
+      // they inherit its default `statement_timeout` (30s). A migration whose
+      // single statement can legitimately exceed that — a backfill, an index
+      // build over a large table — must lift the bound itself as its FIRST
+      // statement: `SELECT set_config('statement_timeout', '0', true)` inside
+      // the transaction, or a plain `SET statement_timeout = 0` when the
+      // migration sets `transaction = false`.
       migrationsTransactionMode: 'each',
       logging: false,
       // Writer pool: API writes + event-consumer writeback. Override with
@@ -134,6 +142,9 @@ export { ENTITIES } from './entities.js';
         min: poolMin(process.env.DB_POOL_MIN, 2),
         max: poolMax(process.env.DB_POOL_MAX, 10),
         connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
+        // RES-SVC-8: default server-side statement_timeout. Transaction-scoped
+        // overrides (SET LOCAL) still win locally.
+        ...pgSessionExtra(process.env.DB_STATEMENT_TIMEOUT_MS),
       },
     }),
     TypeOrmModule.forRoot({
@@ -157,6 +168,7 @@ export { ENTITIES } from './entities.js';
         min: poolMin(process.env.DB_READ_POOL_MIN ?? process.env.DB_POOL_MIN, 2),
         max: poolMax(process.env.DB_READ_POOL_MAX ?? process.env.DB_POOL_MAX, 10),
         connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_READ_POOL_CONNECTION_TIMEOUT_MS ?? process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
+        ...pgSessionExtra(process.env.DB_STATEMENT_TIMEOUT_MS),
       },
     }),
     // Health-probe pools (svc-qa-p2, follow-up to BUG-QA-5 / SVC-PERF-056):
@@ -174,6 +186,12 @@ export { ENTITIES } from './entities.js';
     // dependency. No entities: these DataSources are never used for
     // repositories, only for the probes' raw `pool.query('SELECT 1')` via
     // getMasterPool (pgProbeQueryTimeout.ts).
+    //
+    // Deliberately NOT given the app pools' `statement_timeout` (RES-SVC-8):
+    // the probes are bounded by pg's CLIENT-side `query_timeout`, which is the
+    // only bound that works against the blackhole failure they exist to detect
+    // (see pgProbeQueryTimeout.ts — a packet the server never receives never
+    // starts a server-side clock).
     TypeOrmModule.forRoot({
       name: 'health-primary',
       type: 'postgres',

@@ -2,7 +2,7 @@
 // `node --import ./dist/instrument.js` (see package.json). Under native ESM the
 // old in-file `initTracing()` call would run after all imports are hoisted and
 // evaluated — too late to instrument the libraries main.ts pulls in.
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { KFLogger } from '@kineticflux/logger';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -27,6 +27,7 @@ import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 import { installProcessGuards } from './process-guards.js';
 import { assertRecognizedNodeEnv } from './shared/config/assertRecognizedNodeEnv.js';
+import { describePoolBudget } from './shared/config/dbPoolConfig.js';
 
 /**
  * Refuse to boot in production OR staging if REDIS_URL appears to be
@@ -127,6 +128,14 @@ async function bootstrap() {
   const expressApp = app.getHttpAdapter().getInstance() as express.Application;
   expressApp.set('trust proxy', resolveTrustProxy(trustProxyRaw));
   logVaultAuthMethod();
+  // RES-SVC-8: print the per-replica Postgres connection budget once at boot.
+  // `max_connections` has to cover this figure × every svc replica, plus the
+  // runner workers — a total nothing else in the system states out loud.
+  const poolBudget = describePoolBudget();
+  new Logger('DbPool').log(
+    `connection budget per svc replica: writer max=${poolBudget.writerMax}, read max=${poolBudget.readMax}, health probes=${poolBudget.healthMax}, total=${poolBudget.totalPerReplica}; ` +
+      `statement_timeout=${poolBudget.statementTimeoutMs === 0 ? 'disabled' : `${poolBudget.statementTimeoutMs}ms`}`,
+  );
   // Dev-only: throw when tenant-scoped queries lack an organizationId predicate.
   // Wraps both DataSources (default writer + 'read' replica). Early-returns in
   // production for zero overhead.

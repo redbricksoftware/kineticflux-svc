@@ -1,4 +1,4 @@
-import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, poolConnectionTimeoutMs, poolMax, poolMin } from './dbPoolConfig.js';
+import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_STATEMENT_TIMEOUT_MS, describePoolBudget, pgSessionExtra, poolConnectionTimeoutMs, poolMax, poolMin, statementTimeoutMs } from './dbPoolConfig.js';
 
 /**
  * BUG-QA-5. `connectionTimeoutMillis` is the only thing standing between a
@@ -36,6 +36,78 @@ describe('poolConnectionTimeoutMs', () => {
 
   it('floors a fractional override rather than passing a float to pg', () => {
     expect(poolConnectionTimeoutMs('1500.9')).toBe(1500);
+  });
+});
+
+/**
+ * RES-SVC-8. The asymmetry is the point: a MALFORMED value must fall back to
+ * the bounded default, while an EXPLICIT `0` is the documented escape hatch for
+ * a pooler that can't take the `options` startup payload. Getting that backwards
+ * silently restores the unbounded behaviour this closes.
+ */
+describe('statementTimeoutMs', () => {
+  it('defaults to 30s when unset', () => {
+    expect(statementTimeoutMs(undefined)).toBe(DEFAULT_STATEMENT_TIMEOUT_MS);
+    expect(DEFAULT_STATEMENT_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it('honours a positive override', () => {
+    expect(statementTimeoutMs('5000')).toBe(5_000);
+  });
+
+  it('treats an explicit 0 as the deliberate opt-out', () => {
+    expect(statementTimeoutMs('0')).toBe(0);
+  });
+
+  it.each([
+    ['a typo', '30 seconds'],
+    ['an empty string', ''],
+    ['whitespace only', '   '],
+    ['a negative value', '-1'],
+  ])('falls back to the bounded default rather than 0 for %s', (_case, raw) => {
+    const result = statementTimeoutMs(raw);
+    expect(result).toBe(DEFAULT_STATEMENT_TIMEOUT_MS);
+    // The property that matters independent of the default's value.
+    expect(result).toBeGreaterThan(0);
+  });
+
+  it('floors a fractional override', () => {
+    expect(statementTimeoutMs('1500.9')).toBe(1500);
+  });
+});
+
+describe('pgSessionExtra', () => {
+  it('emits the libpq startup option pg forwards verbatim', () => {
+    expect(pgSessionExtra(undefined)).toEqual({ options: '-c statement_timeout=30000' });
+    expect(pgSessionExtra('7500')).toEqual({ options: '-c statement_timeout=7500' });
+  });
+
+  it('omits the key entirely when disabled, so no startup payload is sent at all', () => {
+    const extra = pgSessionExtra('0');
+    expect(extra).toEqual({});
+    expect('options' in extra).toBe(false);
+  });
+});
+
+describe('describePoolBudget', () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it('sums both app pools plus the two dedicated probe connections', () => {
+    delete process.env.DB_POOL_MAX;
+    delete process.env.DB_READ_POOL_MAX;
+    expect(describePoolBudget()).toEqual({ writerMax: 10, readMax: 10, healthMax: 2, totalPerReplica: 22, statementTimeoutMs: 30_000 });
+  });
+
+  it('reflects the read pool inheriting the writer knob (single-DB deployment)', () => {
+    process.env.DB_POOL_MAX = '25';
+    delete process.env.DB_READ_POOL_MAX;
+    const budget = describePoolBudget();
+    expect(budget.writerMax).toBe(25);
+    expect(budget.readMax).toBe(25);
+    expect(budget.totalPerReplica).toBe(52);
   });
 });
 

@@ -59,3 +59,80 @@ export function poolConnectionTimeoutMs(raw: string | undefined, fallback: numbe
   const n = Number(raw);
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
 }
+
+/**
+ * RES-SVC-8: server-side `statement_timeout` applied to every session opened by
+ * the app pools.
+ *
+ * `connectionTimeoutMillis` above bounds how long a caller waits to GET a
+ * connection; nothing bounded how long a query could hold one once it had it.
+ * Only three call sites set a statement timeout (the vertex-upsert transaction,
+ * the internal-artifact batch transaction, and the health probes' client-side
+ * `query_timeout`), leaving ~271 read-repo sites and every write path unbounded:
+ * one lock-blocked query pins 1 of 10 pool slots until Postgres decides
+ * otherwise, and ten of them take the pool down.
+ *
+ * 30s is deliberately generous — it is a backstop against a pathological query,
+ * not a latency SLO. Statement-scoped `SET LOCAL statement_timeout` inside a
+ * transaction still wins locally (Postgres applies the innermost setting), so
+ * the two existing tighter overrides are unaffected.
+ *
+ * `DB_STATEMENT_TIMEOUT_MS=0` is the explicit escape hatch — it restores
+ * Postgres' unbounded default by omitting the startup option entirely, which
+ * also matters for poolers (PgBouncer in transaction mode rejects some startup
+ * `options` payloads). A MALFORMED value falls back to the default rather than
+ * to 0, for the same reason as every helper above: the fallback must not be the
+ * unbounded direction.
+ */
+export const DEFAULT_STATEMENT_TIMEOUT_MS = 30_000;
+
+export function statementTimeoutMs(raw: string | undefined, fallback: number = DEFAULT_STATEMENT_TIMEOUT_MS): number {
+  const n = Number(raw);
+  // `raw === ''` would coerce to 0 and read as a deliberate opt-out; require a
+  // non-empty value so an empty env var behaves like an unset one.
+  if (raw === undefined || raw.trim() === '') return fallback;
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+/**
+ * Spreadable fragment for a DataSource's `extra` block, carrying the `options`
+ * startup parameter `pg` forwards verbatim in the connection packet
+ * (`pg/lib/connection-parameters.js:151`; TypeORM merges `extra` into the pool
+ * config at `PostgresDriver.js:1381`).
+ *
+ * Returns an EMPTY object when the timeout is disabled so the key is absent
+ * rather than `undefined` — a pooler that inspects the startup packet then sees
+ * no `options` payload at all.
+ */
+export function pgSessionExtra(raw: string | undefined): { options?: string } {
+  const ms = statementTimeoutMs(raw);
+  return ms > 0 ? { options: `-c statement_timeout=${ms}` } : {};
+}
+
+/**
+ * Effective per-replica connection budget, logged once at boot.
+ *
+ * `max: 10` × 2 app pools × N svc replicas + the runner workers has to fit
+ * inside Postgres' `max_connections`, and nothing in the system asserted — or
+ * even printed — that total. One line at boot makes the budget visible in the
+ * same place an operator is already looking when they size the database.
+ */
+export function describePoolBudget(): {
+  writerMax: number;
+  readMax: number;
+  healthMax: number;
+  totalPerReplica: number;
+  statementTimeoutMs: number;
+} {
+  const writerMax = poolMax(process.env.DB_POOL_MAX, 10);
+  const readMax = poolMax(process.env.DB_READ_POOL_MAX ?? process.env.DB_POOL_MAX, 10);
+  // Two dedicated 1-connection probe pools (health-primary, health-replica).
+  const healthMax = 2;
+  return {
+    writerMax,
+    readMax,
+    healthMax,
+    totalPerReplica: writerMax + readMax + healthMax,
+    statementTimeoutMs: statementTimeoutMs(process.env.DB_STATEMENT_TIMEOUT_MS),
+  };
+}
