@@ -7,7 +7,7 @@ import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum'
 import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
-import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT } from './agentRuntime.service.js';
+import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT, AGENT_ASSIGNED_RUNS_LIMIT } from './agentRuntime.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
@@ -89,7 +89,7 @@ const makeFlowVersion = (): FlowVersion =>
 describe('AgentRuntimeService', () => {
   let svc: AgentRuntimeService;
   let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock<Promise<{ affected: number }>, [unknown, unknown]>; createQueryBuilder: jest.Mock }>;
-  let flowRunsRead: jest.Mocked<{ findOne: jest.Mock<Promise<FlowRun | null>, [unknown]> }>;
+  let flowRunsRead: jest.Mocked<{ findOne: jest.Mock<Promise<FlowRun | null>, [unknown]>; find: jest.Mock<Promise<FlowRun[]>, [unknown]> }>;
   let flowsRead: jest.Mocked<{ findOne: jest.Mock<Promise<Flow | null>, [unknown]> }>;
   let dsManager: jest.Mocked<{ findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
   let qbMock: {
@@ -122,7 +122,10 @@ describe('AgentRuntimeService', () => {
       // The heartbeat CAS (F4) runs through the write repo's own query builder.
       createQueryBuilder: jest.fn().mockReturnValue(qbMock),
     };
-    flowRunsRead = { findOne: jest.fn<Promise<FlowRun | null>, [unknown]>() };
+    flowRunsRead = {
+      findOne: jest.fn<Promise<FlowRun | null>, [unknown]>(),
+      find: jest.fn<Promise<FlowRun[]>, [unknown]>().mockResolvedValue([]),
+    };
     flowsRead = { findOne: jest.fn<Promise<Flow | null>, [unknown]>() };
     dsManager = {
       findOne: jest.fn(),
@@ -155,6 +158,115 @@ describe('AgentRuntimeService', () => {
     }).compile();
 
     svc = module.get(AgentRuntimeService);
+  });
+
+  // -------------------------------------------------------------------------
+  // listAssignedRuns — reconnect reconciliation (RW-RECON)
+  // -------------------------------------------------------------------------
+
+  describe('listAssignedRuns', () => {
+    /** The single `find` criteria object the service built. */
+    const findCriteria = (): {
+      where: Array<Record<string, unknown>>;
+      select: Record<string, unknown>;
+      order: Record<string, unknown>;
+      take: number;
+    } => {
+      expect(flowRunsRead.find).toHaveBeenCalledTimes(1);
+      return flowRunsRead.find.mock.calls[0][0] as ReturnType<typeof findCriteria>;
+    };
+
+    it('returns the assigned runs in the list envelope', async () => {
+      flowRunsRead.find.mockResolvedValue([{ flowRunId: 'run-1' } as FlowRun, { flowRunId: 'run-2' } as FlowRun]);
+
+      const result = await svc.listAssignedRuns(agentCtx);
+
+      expect(result).toEqual({ items: [{ flowRunId: 'run-1' }, { flowRunId: 'run-2' }] });
+    });
+
+    it('returns an empty envelope — never a bare array — when nothing is assigned', async () => {
+      flowRunsRead.find.mockResolvedValue([]);
+
+      await expect(svc.listAssignedRuns(agentCtx)).resolves.toEqual({ items: [] });
+    });
+
+    it('scopes every where-arm to the bearer org AND this agent', async () => {
+      await svc.listAssignedRuns(agentCtx);
+
+      const { where } = findCriteria();
+      // Both arms, not just the first: an unscoped OR-arm leaks the whole
+      // platform's backlog to one agent, and TypeORM ORs the array.
+      expect(where.length).toBeGreaterThan(0);
+      for (const arm of where) {
+        expect(arm.organizationId).toBe('org-1');
+        expect(arm.executionTargetAgentId).toBe('agent-1');
+      }
+    });
+
+    it('never widens to another org or another agent', async () => {
+      const otherAgent: AgentContext = { ...agentCtx, agentId: 'agent-2', organizationId: 'org-2' };
+
+      await svc.listAssignedRuns(otherAgent);
+
+      // NEGATIVE CONTROL for the scoping case above: proves the predicate is
+      // read from the CONTEXT rather than hardcoded to the fixture's values.
+      for (const arm of findCriteria().where) {
+        expect(arm.organizationId).toBe('org-2');
+        expect(arm.executionTargetAgentId).toBe('agent-2');
+      }
+    });
+
+    it('lists only QUEUED (unacknowledged) runs', async () => {
+      await svc.listAssignedRuns(agentCtx);
+
+      for (const arm of findCriteria().where) {
+        expect(arm.status).toBe(RunStatusENUM.QUEUED);
+      }
+    });
+
+    it('covers both the never-retried and the retry-due arms', async () => {
+      await svc.listAssignedRuns(agentCtx);
+
+      const { where } = findCriteria();
+      // A NULL `retryAvailableAt` fails every SQL comparison operator, so a
+      // single `LessThanOrEqual` arm would return ONLY runs that had already
+      // failed once — i.e. silently drop every first-attempt run, which is most
+      // of them. Two arms is the fix; this pins it.
+      expect(where).toHaveLength(2);
+      const nullArm = where.find((arm) => (arm.retryAvailableAt as { type?: string })?.type === 'isNull');
+      const dueArm = where.find((arm) => (arm.retryAvailableAt as { type?: string })?.type === 'lessThanOrEqual');
+      expect(nullArm).toBeDefined();
+      expect(dueArm).toBeDefined();
+      expect((dueArm?.retryAvailableAt as { value?: unknown })?.value).toBeInstanceOf(Date);
+    });
+
+    it('selects only flowRunId, oldest-first, bounded by the batch cap', async () => {
+      await svc.listAssignedRuns(agentCtx);
+
+      const criteria = findCriteria();
+      expect(criteria.select).toEqual({ flowRunId: true });
+      expect(criteria.order).toEqual({ enqueuedAt: 'ASC' });
+      expect(criteria.take).toBe(AGENT_ASSIGNED_RUNS_LIMIT);
+    });
+
+    it('is read-only — no status write, no event emitted', async () => {
+      flowRunsRead.find.mockResolvedValue([{ flowRunId: 'run-1' } as FlowRun]);
+
+      await svc.listAssignedRuns(agentCtx);
+
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(flowRunsWrite.createQueryBuilder).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('is idempotent across repeated reconnects', async () => {
+      flowRunsRead.find.mockResolvedValue([{ flowRunId: 'run-1' } as FlowRun]);
+
+      const first = await svc.listAssignedRuns(agentCtx);
+      const second = await svc.listAssignedRuns(agentCtx);
+
+      expect(second).toEqual(first);
+    });
   });
 
   // -------------------------------------------------------------------------

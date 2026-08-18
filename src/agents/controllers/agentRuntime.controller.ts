@@ -1,6 +1,6 @@
 // svc/src/agents/controllers/agentRuntime.controller.ts
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse } from '@nestjs/swagger';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { AgentClaimStartDto, RunTerminalDto } from '@kineticflux/shared-dto';
@@ -95,6 +95,25 @@ export class AgentLogEntryDto implements AgentLogEntry {
   meta?: Record<string, unknown>;
 }
 
+/** One assigned-run entry — mirrors the `run-assigned` SSE frame's data payload. */
+class AssignedRunItem {
+  @ApiProperty({
+    description: 'FlowRun assigned to this agent and not yet claimed.',
+    type: String,
+    format: 'uuid',
+    example: '2b9a1f6e-3c4d-4e5f-8a9b-0c1d2e3f4a5b',
+  })
+  flowRunId!: string;
+}
+
+class AssignedRunsResponse {
+  @ApiProperty({
+    type: [AssignedRunItem],
+    description: 'Oldest-first, capped at 200. An agent past the cap gets the rest from the cloud dispatch sweep.',
+  })
+  items!: AssignedRunItem[];
+}
+
 class BatchLogBody {
   @ApiProperty({ type: [AgentLogEntryDto], description: 'Log entries to publish (max 100).' })
   @IsArray()
@@ -113,6 +132,33 @@ class BatchLogBody {
 @Public()
 export class AgentRuntimeController {
   constructor(private readonly runtime: AgentRuntimeService) {}
+
+  // ---------------------------------------------------------------------------
+  // RW-RECON: reconnect reconciliation
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Declared BEFORE the `:flowRunId`-prefixed routes. Nest matches in
+   * declaration order, and while no current sibling route would swallow a bare
+   * `assigned` segment (they all carry a second segment), a future
+   * `@Get(':flowRunId')` added above this line silently would.
+   */
+  @Get('assigned')
+  @ApiOperation({
+    summary: 'List runs assigned to this agent and not yet claimed',
+    description:
+      'Reconnect reconciliation. Dispatch is a push over SSE with no replay, so a `run-assigned` ' +
+      'frame written while the agent was disconnected is lost. The agent calls this on every SSE ' +
+      '`connected` (initial connect AND reconnect) and feeds each item through the same dispatch ' +
+      'path a live `run-assigned` event uses. Each item carries the identical payload shape that ' +
+      'SSE frame does. Read-only and idempotent — safe to call on every reconnect; a run the agent ' +
+      'already holds is dropped by its own in-flight de-dup. ' +
+      "Scoped to the bearer's agent id and organization; an agent can only ever see its own assignments.",
+  })
+  @ApiOkResponse({ type: AssignedRunsResponse, description: 'Unclaimed runs assigned to this agent.' })
+  listAssignedRuns(@Req() req: RequestWithAgent): Promise<AssignedRunsResponse> {
+    return this.runtime.listAssignedRuns(req.agent);
+  }
 
   @Get(':flowRunId/snapshot')
   @ApiOperation({ summary: 'Get run snapshot for execution' })

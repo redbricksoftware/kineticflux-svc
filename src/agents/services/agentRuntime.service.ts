@@ -1,7 +1,7 @@
 // svc/src/agents/services/agentRuntime.service.ts
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ConflictException, GoneException } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
+import { Repository, DataSource, IsNull, LessThanOrEqual } from 'typeorm';
 import type { Redis } from 'ioredis';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
@@ -34,8 +34,21 @@ import { RUN_EVENTS_STREAM_KEY } from '../../runEvents/runEvents.constants.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { requireRatioEnv } from '../../shared/config/requireRatioEnv.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
+import { buildRunAssignedPayload, type RunAssignedPayload } from './runAssigned.payload.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
+
+/**
+ * Cap on runs returned by one `GET /agent/runs/assigned` reconciliation call.
+ *
+ * Matches `AgentDispatcherService.SWEEP_BATCH_LIMIT` deliberately: this endpoint
+ * answers the same question the dispatch sweep asks, for one agent. An agent
+ * whose backlog exceeds the cap gets the oldest 200 now and the rest from the
+ * cloud sweep's next tick — the sweep remains the backstop, so a truncated list
+ * delays runs, it never loses them. No cursor: the runner does not page (it
+ * dispatches what it can hold and drops the rest at its own slot check anyway).
+ */
+export const AGENT_ASSIGNED_RUNS_LIMIT = 200;
 
 // Maximum number of artifact records the agent may submit in one batch (mirrors
 // the agent-side concurrency model; keeps the write bounded).
@@ -223,6 +236,72 @@ export class AgentRuntimeService {
       comment: '@cross-org: flow version data by FK ID — parent Flow already org-scoped',
     });
     return version?.data ?? null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // listAssignedRuns — reconnect reconciliation (RW-RECON)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Every run currently assigned to THIS agent that it has not yet acknowledged.
+   *
+   * WHY THIS EXISTS. Dispatch is a PUSH: `RunsEnqueueService` NOTIFYs
+   * `agent_run_pending` and `AgentDispatcherService.dispatchToAgent` writes a
+   * `run-assigned` frame down the agent's SSE stream. A frame written while the
+   * agent is disconnected is simply lost — SSE has no replay and svc keeps no
+   * per-agent outbox — so an agent that reconnects after an outage learns
+   * nothing about the runs it was handed meanwhile. Until now the only recovery
+   * was the 30 s dispatch sweep on the pod holding the new stream, which is why
+   * the runner's own "No slots available — discarding (sweeper will retry)"
+   * leans on a cloud sweeper. The agent asks for its own backlog on connect
+   * instead. (resilience audit 2026-08-18-runner §4 gap 15)
+   *
+   * WHAT COUNTS AS UNACKNOWLEDGED: `status = QUEUED`. Claiming a run is exactly
+   * the QUEUED→RUNNING CAS in {@link claimStart}, so QUEUED *is* the
+   * not-yet-acknowledged state and every other status is either terminal or
+   * already owned by someone. A RUNNING run is deliberately EXCLUDED: after an
+   * agent restart its local in-flight set is empty, so re-listing one would send
+   * the agent to `POST /start`, which answers 409 and drops it — noise, not
+   * recovery. Runs abandoned mid-execution are the stale-heartbeat reconciler's
+   * job, not this endpoint's.
+   *
+   * The `retryAvailableAt` predicate mirrors `sweepPendingRuns` exactly: a run
+   * backing off between retry attempts is assigned but NOT yet due, and handing
+   * it to the agent early would have it claim-and-run ahead of its own backoff.
+   *
+   * Read-only and idempotent — no CAS, no slot accounting, no status write. The
+   * agent may call it on every reconnect; the worst it can do is re-dispatch a
+   * run it already holds, which its own in-flight de-dup drops.
+   *
+   * Org-scoped by `agentCtx.organizationId` AND filtered to `agentCtx.agentId`,
+   * both from the verified session bearer — never from the request — so an agent
+   * can only ever enumerate its own assignments within its own org.
+   */
+  async listAssignedRuns(agentCtx: AgentContext): Promise<{ items: RunAssignedPayload[] }> {
+    const now = new Date();
+    const assignment = {
+      organizationId: agentCtx.organizationId,
+      executionTargetAgentId: agentCtx.agentId,
+      status: RunStatusENUM.QUEUED,
+    } as const;
+
+    const runs = await this.flowRunsRead.find({
+      // Two arms rather than one: TypeORM ORs an array of `where` objects, and
+      // `retryAvailableAt` is nullable — a never-retried run has NULL there, and
+      // NULL fails every comparison operator, so a lone `LessThanOrEqual(now)`
+      // would silently return only the runs that had already failed once.
+      where: [
+        { ...assignment, retryAvailableAt: IsNull() },
+        { ...assignment, retryAvailableAt: LessThanOrEqual(now) },
+      ],
+      select: { flowRunId: true },
+      // Oldest-first so a backlog past the cap drains fairly instead of starving
+      // whatever has waited longest (same ordering as sweepPendingRuns).
+      order: { enqueuedAt: 'ASC' },
+      take: AGENT_ASSIGNED_RUNS_LIMIT,
+    });
+
+    return { items: runs.map((run) => buildRunAssignedPayload(run.flowRunId)) };
   }
 
   // ---------------------------------------------------------------------------

@@ -12,6 +12,7 @@ import type { Pool, PoolClient, Notification } from 'pg';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentSseSlotsKey, SSE_SLOT_STALE_AFTER_MS } from '../../shared/sse/sseSlots.constants.js';
+import { buildRunAssignedPayload, RUN_ASSIGNED_EVENT } from './runAssigned.payload.js';
 
 // Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
 // typo yields NaN, silently disabling the LISTEN-reconnect sweep cadence.
@@ -349,6 +350,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
    * a second slot. The slot is claimed only AFTER the SSE write succeeds — a
    * write that throws never reached the agent, so charging capacity for it would
    * leak a slot.
+   *
+   * The frame body comes from {@link buildRunAssignedPayload} — the SAME builder
+   * `AgentRuntimeService.listAssignedRuns` uses for the reconnect-reconciliation
+   * endpoint, so the two ways an agent can learn about a run cannot drift
+   * (RW-RECON).
    */
   dispatchToAgent(agentId: string, flowRunId: string): boolean {
     const res = this.connections.get(agentId);
@@ -363,7 +369,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       return false;
     }
 
-    if (!this.writeSseEvent(res, 'run-assigned', { flowRunId })) {
+    if (!this.writeSseEvent(res, RUN_ASSIGNED_EVENT, buildRunAssignedPayload(flowRunId))) {
       this.logger.warn(`Dispatch of run ${flowRunId} to agent ${agentId} failed to write; slot not claimed`);
       return false;
     }
