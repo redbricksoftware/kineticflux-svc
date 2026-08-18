@@ -260,4 +260,18 @@ export const KFMetrics = {
   costPricingMiss: meter.createCounter('kf.cost.pricing_miss_total', {
     description: 'Cost estimates that fell back to $0 because the modelId is not in the pricing cache — by call site and model',
   }),
+  // RW-SVC — a SecretRef the MigrationSweeper has now failed to recover for
+  // longer than VAULT_MIGRATION_SWEEP_ABANDON_AFTER_MS (default 60 min, ~12
+  // attempts at the 5-minute tick). Incremented ONCE per row per stuck episode,
+  // not per attempt, so it counts rows needing a human — not retry volume.
+  //
+  // These rows are not merely slow: a `loop="rollback"` row is stuck MIGRATING,
+  // and every resolve of that secret 503s for as long as it stays there. The
+  // sweeper keeps retrying hourly, so a burst that decays on its own was a Vault
+  // outage healing itself; a count that stays flat is a row Vault will never
+  // recover on its own. `loop` is rollback | destroy — bounded, and the only
+  // attribute (secretRefId/orgId are unbounded and stay in the log line).
+  vaultMigrationSweepRetryBudgetExhausted: meter.createCounter('kf.vault_migration_sweep.retry_budget_exhausted_total', {
+    description: 'SecretRefs whose MigrationSweeper recovery exceeded its retry budget and dropped to the slow cadence — each one needs operator attention',
+  }),
 };

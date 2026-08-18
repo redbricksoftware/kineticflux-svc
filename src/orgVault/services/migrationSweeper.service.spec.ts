@@ -3,12 +3,23 @@ import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
-import { MigrationSweeperService } from './migrationSweeper.service.js';
+import { ABANDON_AFTER_MS, COLD_RETRY_INTERVAL_MS, MigrationSweeperService } from './migrationSweeper.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The audit timestamps are an EMBEDDED StandardFields column group, so a stuck
+ * row's age lives at `ref.standardFields.updatedDate` — not `ref.updatedAt`,
+ * which the entity has never had. (An earlier fixture asserted the latter; it
+ * type-checked only because the literal is cast to SecretRef, and nothing read
+ * it until the retry budget did.)
+ */
+function stuckSince(at: Date | undefined): SecretRef['standardFields'] {
+  return { updatedDate: at } as SecretRef['standardFields'];
+}
 
 function makeRef(overrides: Partial<SecretRef> = {}): SecretRef {
   return {
@@ -19,7 +30,7 @@ function makeRef(overrides: Partial<SecretRef> = {}): SecretRef {
     migrationState: SecretRefMigrationStateENUM.MIGRATING,
     kekVersion: 2,
     wrappedDek: 'wrapped-dek-value',
-    updatedAt: new Date(Date.now() - 5 * 60 * 1000), // 5 minutes ago — stale
+    standardFields: stuckSince(new Date(Date.now() - 5 * 60 * 1000)), // 5 minutes ago — stale
     ...overrides,
   } as SecretRef;
 }
@@ -117,7 +128,7 @@ describe('MigrationSweeperService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Case 1: WHERE clause — MIGRATING + updatedAt < cutoff
+  // Case 1: WHERE clause — MIGRATING + updatedDate < cutoff
   // -------------------------------------------------------------------------
 
   it('queries the read replica for MIGRATING rows with updatedDate before the 2-minute cutoff', async () => {
@@ -544,5 +555,183 @@ describe('MigrationSweeperService', () => {
     await expect(sweeper.sweep()).rejects.toThrow('db down');
 
     expect(leaderLock.release).toHaveBeenCalledWith('cron:orgvault-migration-sweeper');
+  });
+
+  // -------------------------------------------------------------------------
+  // Bounded retry budget (RW-SVC)
+  //
+  // Both sweep loops only write on SUCCESS, so a row that keeps failing keeps
+  // the updatedDate it got stuck with — row age IS the per-row attempt counter.
+  // Past ABANDON_AFTER_MS a row drops from the every-tick cadence to the
+  // COLD_RETRY_INTERVAL_MS cadence and is reported once for an operator.
+  //
+  // Time is advanced by stubbing Date.now (the service reads it once per sweep);
+  // `new Date(<number>)` for the cutoff and the fixture timestamps are unaffected.
+  // -------------------------------------------------------------------------
+
+  describe('bounded retry budget', () => {
+    let nowMs: number;
+    let nowSpy: jest.SpyInstance<number, []>;
+
+    beforeEach(() => {
+      nowMs = Date.now();
+      nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      // Every rollback attempt fails, exactly as it would during a Vault outage:
+      // the row keeps its updatedDate and comes back on the next tick.
+      vaultClient.kvReadVersion.mockRejectedValue(new Error('Vault unavailable'));
+      secretAccessLogWrite.save.mockResolvedValue({});
+    });
+
+    afterEach(() => {
+      nowSpy.mockRestore();
+    });
+
+    /** Arm the read repo so the rollback query returns `rollback` and the destroy query `destroy`. */
+    function armQueries(rollback: SecretRef[], destroy: SecretRef[] = []): void {
+      let call = 0;
+      secretRefRead.createQueryBuilder.mockImplementation(() => makeQueryBuilderMock(call++ % 2 === 0 ? rollback : destroy));
+    }
+
+    it('keeps retrying a stuck ref every tick while it is inside the budget', async () => {
+      // One minute inside the budget — still hot after three ticks.
+      const ref = makeRef({ standardFields: stuckSince(new Date(nowMs - (ABANDON_AFTER_MS - 60_000))) });
+      armQueries([ref]);
+
+      await sweeper.sweep();
+      await sweeper.sweep();
+      await sweeper.sweep();
+
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps a ref with no updatedDate on the full cadence rather than freezing it', async () => {
+      // Negative control for the vacuous-gate failure mode: `updatedDate` is
+      // optional on StandardFields, and reading a field the entity does not have
+      // yields undefined → NaN → "older than the budget" under a naive compare,
+      // silently parking EVERY row on the slow cadence. Missing age must mean
+      // "keep trying", never "give up".
+      const ref = makeRef({ standardFields: stuckSince(undefined) });
+      armQueries([ref]);
+
+      await sweeper.sweep();
+      nowMs += 5 * 60 * 1000;
+      await sweeper.sweep();
+
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(2);
+    });
+
+    it('drops a past-budget ref to the slow cadence instead of retrying it every tick', async () => {
+      const ref = makeRef({ standardFields: stuckSince(new Date(nowMs - (ABANDON_AFTER_MS + 60_000))) });
+      armQueries([ref]);
+
+      // First tick after the budget is exhausted still attempts once...
+      await sweeper.sweep();
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(1);
+
+      // ...and the next several ticks do not touch Vault at all.
+      for (let i = 0; i < 5; i++) {
+        nowMs += 5 * 60 * 1000;
+        await sweeper.sweep();
+      }
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(1);
+      // No attempt means no failure audit row either — the outage stops writing
+      // one row per ref per tick into secret_access_logs.
+      expect(secretAccessLogWrite.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries a past-budget ref again once the cold interval has elapsed', async () => {
+      const ref = makeRef({ standardFields: stuckSince(new Date(nowMs - (ABANDON_AFTER_MS + 60_000))) });
+      armQueries([ref]);
+
+      await sweeper.sweep();
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(1);
+
+      nowMs += COLD_RETRY_INTERVAL_MS - 1000;
+      await sweeper.sweep();
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(1);
+
+      nowMs += 2000; // now past the cold interval
+      await sweeper.sweep();
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports a past-budget ref to the operator exactly once, not once per tick', async () => {
+      const ref = makeRef({ standardFields: stuckSince(new Date(nowMs - (ABANDON_AFTER_MS + 60_000))) });
+      armQueries([ref]);
+      const errorSpy = jest.spyOn(sweeper['logger'], 'error').mockImplementation(() => undefined);
+
+      for (let i = 0; i < 4; i++) {
+        nowMs += 5 * 60 * 1000;
+        await sweeper.sweep();
+      }
+
+      const budgetErrors = errorSpy.mock.calls.filter((c) => String(c[0]).includes('retry budget exhausted'));
+      expect(budgetErrors).toHaveLength(1);
+      expect(String(budgetErrors[0][0])).toContain(ref.secretRefId);
+      errorSpy.mockRestore();
+    });
+
+    it('re-reports a ref that recovers and then gets stuck again', async () => {
+      const ref = makeRef({ standardFields: stuckSince(new Date(nowMs - (ABANDON_AFTER_MS + 60_000))) });
+      const errorSpy = jest.spyOn(sweeper['logger'], 'error').mockImplementation(() => undefined);
+
+      armQueries([ref]);
+      await sweeper.sweep();
+
+      // Ref recovered: the query no longer returns it, so its bookkeeping must
+      // be pruned rather than suppressing the alert forever.
+      armQueries([]);
+      nowMs += 5 * 60 * 1000;
+      await sweeper.sweep();
+
+      armQueries([ref]);
+      nowMs += 5 * 60 * 1000;
+      await sweeper.sweep();
+
+      const budgetErrors = errorSpy.mock.calls.filter((c) => String(c[0]).includes('retry budget exhausted'));
+      expect(budgetErrors).toHaveLength(2);
+      // Pruning also cleared the cold-cadence timestamp, so it is attempted again.
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(2);
+      errorSpy.mockRestore();
+    });
+
+    it('applies the same budget to the pending-plaintext-destroy loop', async () => {
+      const pendingRef = makeRef({
+        secretRefId: 'sr-destroy',
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        pendingKvDestroyVersion: 4,
+        standardFields: stuckSince(new Date(nowMs - (ABANDON_AFTER_MS + 60_000))),
+      });
+      armQueries([], [pendingRef]);
+      vaultClient.kvDestroyVersions.mockRejectedValue(new Error('Vault unavailable'));
+
+      await sweeper.sweep();
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledTimes(1);
+
+      for (let i = 0; i < 3; i++) {
+        nowMs += 5 * 60 * 1000;
+        await sweeper.sweep();
+      }
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledTimes(1);
+    });
+
+    it('budgets the two loops independently — a cold rollback ref does not mute a hot destroy ref', async () => {
+      const coldRollback = makeRef({ secretRefId: 'sr-cold', standardFields: stuckSince(new Date(nowMs - (ABANDON_AFTER_MS + 60_000))) });
+      const hotDestroy = makeRef({
+        secretRefId: 'sr-cold', // deliberately the SAME id: the key must be loop-scoped
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        pendingKvDestroyVersion: 4,
+        standardFields: stuckSince(new Date(nowMs - 5 * 60 * 1000)),
+      });
+      armQueries([coldRollback], [hotDestroy]);
+      vaultClient.kvDestroyVersions.mockRejectedValue(new Error('Vault unavailable'));
+
+      await sweeper.sweep();
+      nowMs += 5 * 60 * 1000;
+      await sweeper.sweep();
+
+      expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(1); // cold: deferred
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledTimes(2); // hot: every tick
+    });
   });
 });
