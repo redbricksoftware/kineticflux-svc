@@ -43,7 +43,7 @@ const CREATE_SCHEMA_SQL = `
     "organizationId"        uuid NOT NULL,
     "startedAt"             timestamptz,
     "finishedAt"            timestamptz,
-    "durationMs"            integer GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::int) STORED,
+    "durationMs"            bigint GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::bigint) STORED,
     "createdAt"             timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY ("flowRunVertexResultId", "createdAt")
   ) PARTITION BY RANGE ("createdAt");
@@ -177,7 +177,7 @@ describe('PartitionMaintenanceService self-heal (real Postgres)', () => {
     await ds.query(`INSERT INTO "flow_run_vertex_results" ("flowRunVertexResultId", "organizationId", "startedAt", "finishedAt", "createdAt") VALUES ($1, $2, $3, $4, $5)`, [trappedId, orgId, startedAt, finishedAt, createdAt]);
 
     // Precondition: it landed in the default and durationMs was computed there.
-    const before = await ds.query<Array<{ t: string; d: number }>>(`SELECT tableoid::regclass::text AS t, "durationMs" AS d FROM "flow_run_vertex_results" WHERE "flowRunVertexResultId" = $1`, [trappedId]);
+    const before = await ds.query<Array<{ t: string; d: number }>>(`SELECT tableoid::regclass::text AS t, "durationMs"::int AS d FROM "flow_run_vertex_results" WHERE "flowRunVertexResultId" = $1`, [trappedId]);
     expect(before[0].t).toBe('flow_run_vertex_results_default');
     expect(before[0].d).toBe(1500);
 
@@ -187,7 +187,7 @@ describe('PartitionMaintenanceService self-heal (real Postgres)', () => {
 
     // The monthly partition exists and the trapped row moved into it.
     expect(await ds.query(`SELECT to_regclass('public."flow_run_vertex_results_y2026m04"') AS reg`)).toEqual([{ reg: 'flow_run_vertex_results_y2026m04' }]);
-    const after = await ds.query<Array<{ t: string; d: number }>>(`SELECT tableoid::regclass::text AS t, "durationMs" AS d FROM "flow_run_vertex_results" WHERE "flowRunVertexResultId" = $1`, [trappedId]);
+    const after = await ds.query<Array<{ t: string; d: number }>>(`SELECT tableoid::regclass::text AS t, "durationMs"::int AS d FROM "flow_run_vertex_results" WHERE "flowRunVertexResultId" = $1`, [trappedId]);
     expect(after[0].t).toBe('flow_run_vertex_results_y2026m04');
     // durationMs survived the move — recomputed by Postgres in the destination.
     expect(after[0].d).toBe(1500);

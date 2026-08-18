@@ -60,7 +60,7 @@ const CREATE_SCHEMA_SQL = `
     "status"                flow_run_vertex_result_status_enum NOT NULL DEFAULT 'BUILDING',
     "startedAt"             timestamptz,
     "finishedAt"            timestamptz,
-    "durationMs"            integer GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::int) STORED,
+    "durationMs"            bigint GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::bigint) STORED,
     "inputSummary"          jsonb,
     "outputSummary"         jsonb,
     "error"                 jsonb,
@@ -124,7 +124,7 @@ interface RunRow {
 
 async function readVertexRow(ds: DataSource, flowRunId: string, vertexId: string): Promise<VertexRow | null> {
   const rows: VertexRow[] = await ds.query(
-    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion", "durationMs",
+    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion", "durationMs"::int,
             "modelSlug", "providerSlug", "providerSource", "recordCount"
      FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2`,
     [flowRunId, vertexId],

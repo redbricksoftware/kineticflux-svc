@@ -57,7 +57,7 @@ const CREATE_SCHEMA_SQL = `
     "status"                flow_run_vertex_result_status_enum NOT NULL DEFAULT 'BUILDING',
     "startedAt"             timestamptz,
     "finishedAt"            timestamptz,
-    "durationMs"            integer GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::int) STORED,
+    "durationMs"            bigint GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::bigint) STORED,
     "inputSummary"          jsonb,
     "outputSummary"         jsonb,
     "error"                 jsonb,

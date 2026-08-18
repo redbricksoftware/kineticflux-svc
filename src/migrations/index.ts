@@ -83,6 +83,7 @@ import { AddProServiceQuotesFlowActiveUniqueIndex1780570000000 } from './1780570
 import { AddSlackProcessedEventsEnqueuedAt1780580000000 } from './1780580000000-AddSlackProcessedEventsEnqueuedAt.js';
 import { AddRolesRoleEnumUniqueIndex1780590000000 } from './1780590000000-AddRolesRoleEnumUniqueIndex.js';
 import { TemplateBasedOnFkRestrict1780600000000 } from './1780600000000-TemplateBasedOnFkRestrict.js';
+import { WidenDurationMsToBigint1780610000000 } from './1780610000000-WidenDurationMsToBigint.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -176,4 +177,5 @@ export const MIGRATIONS = [
   AddSlackProcessedEventsEnqueuedAt1780580000000,
   AddRolesRoleEnumUniqueIndex1780590000000,
   TemplateBasedOnFkRestrict1780600000000,
+  WidenDurationMsToBigint1780610000000,
 ];

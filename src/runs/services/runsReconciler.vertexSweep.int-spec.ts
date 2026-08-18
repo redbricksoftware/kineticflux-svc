@@ -70,9 +70,10 @@ const CREATE_SCHEMA_SQL = `
     "status"         frvr_sweep_status_enum NOT NULL DEFAULT 'BUILDING',
     "startedAt"      timestamptz,
     "finishedAt"     timestamptz,
-    -- Real GENERATED STORED column (mirrors migration 1780235869000): the sweep
-    -- must never write it; Postgres errors if the UPDATE targets it.
-    "durationMs"     integer GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::int) STORED,
+    -- Real GENERATED STORED column (mirrors migration 1780235869000, widened
+    -- to bigint by 1780610000000-WidenDurationMsToBigint / RW-DURMS): the
+    -- sweep must never write it; Postgres errors if the UPDATE targets it.
+    "durationMs"     bigint GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::bigint) STORED,
     "error"          jsonb,
     "eventSeq"       bigint NOT NULL DEFAULT 0,
     "updatedAt"      timestamptz
@@ -85,7 +86,11 @@ interface VertexRow {
   flowRunVertexResultId: string;
   status: string;
   finishedAt: string | null;
-  durationMs: number | null;
+  // Raw pg driver returns bigint (oid 20) as a string, not a number — read as
+  // text explicitly (see getVertex) and parse with Number() where needed.
+  // durationMs values are always far below Number.MAX_SAFE_INTEGER (2^53 ms
+  // ≈ 285,616 years), so the round-trip is lossless.
+  durationMs: string | null;
   error: Record<string, unknown> | null;
   updatedAt: string | null;
 }
@@ -112,7 +117,7 @@ async function insertVertex(row: { flowRunId: string; vertexId?: string; organiz
 
 async function getVertex(id: string): Promise<VertexRow> {
   const rows: VertexRow[] = await ds.query(
-    `SELECT "flowRunVertexResultId","status"::text,"finishedAt","durationMs","error","updatedAt"
+    `SELECT "flowRunVertexResultId","status"::text,"finishedAt","durationMs"::text,"error","updatedAt"
        FROM "flow_run_vertex_results" WHERE "flowRunVertexResultId" = $1`,
     [id],
   );
@@ -170,9 +175,40 @@ describe('orphaned-vertex sweep (ORPHANED_VERTEX_ID_SUBQUERY against real Postgr
     expect(row.updatedAt).not.toBeNull();
     // durationMs (GENERATED) recomputed from the new finishedAt — proves the
     // sweep never wrote it directly (Postgres would have errored otherwise) and
-    // the column stays correct.
+    // the column stays correct. This gap is already > 24.855 days (int4's
+    // ~2.147B ms bound) whenever this suite runs more than ~25 days after the
+    // hardcoded startedAt above — the RW-DURMS overflow this file guards
+    // against — so this assertion alone is a live regression check, not just
+    // the dedicated bigint test below.
     expect(row.durationMs).not.toBeNull();
-    expect(row.durationMs).toBeGreaterThan(0);
+    expect(Number(row.durationMs)).toBeGreaterThan(0);
+  });
+
+  it('RW-DURMS: durationMs survives a span far beyond int4 range (>24.855 days / 2^31 ms) without overflowing', async () => {
+    // 45 days = 3,888,000,000 ms — comfortably past int4's 2,147,483,647 cap,
+    // deterministic (no reliance on wall-clock drift like the test above).
+    const runId = await insertRun('FAILED');
+    const startedAt = new Date('2026-01-01T00:00:00.000Z');
+    const finishedAt = new Date('2026-02-15T00:00:00.000Z'); // +45 days
+    const expectedDurationMs = finishedAt.getTime() - startedAt.getTime();
+    expect(expectedDurationMs).toBeGreaterThan(2 ** 31);
+
+    const vertexId = await insertVertex({ flowRunId: runId, status: 'BUILDING', startedAt, finishedAt: null });
+
+    // Directly set finishedAt first (bypassing the sweep) to prove the plain
+    // generated-column computation itself doesn't overflow at INSERT/UPDATE
+    // time, independent of the sweep's COALESCE path exercised above.
+    await ds.query(`UPDATE "flow_run_vertex_results" SET "finishedAt" = $2 WHERE "flowRunVertexResultId" = $1`, [vertexId, finishedAt]);
+    const direct = await getVertex(vertexId);
+    expect(Number(direct.durationMs)).toBe(expectedDurationMs);
+
+    // And through the sweep's own UPDATE (COALESCE leaves the existing
+    // finishedAt untouched, but the sweep still recomputes durationMs since
+    // it's a STORED generated column — the UPDATE must not error).
+    await runSweep();
+    const swept = await getVertex(vertexId);
+    expect(swept.status).toBe('CANCELLED');
+    expect(Number(swept.durationMs)).toBe(expectedDurationMs);
   });
 
   it('leaves a BUILDING row untouched when its parent run is still RUNNING (legit in-flight)', async () => {
