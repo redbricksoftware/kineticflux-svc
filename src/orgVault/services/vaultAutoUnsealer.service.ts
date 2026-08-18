@@ -5,6 +5,13 @@ import * as path from 'node:path';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 
 /**
+ * RES-SVC-13: bound for the two dev auto-unseal probes. This is a boot-time,
+ * best-effort local convenience — a Vault that does not answer promptly should
+ * cost the boot a few seconds, never the OS TCP timeout.
+ */
+const AUTO_UNSEAL_FETCH_TIMEOUT_MS = 3_000;
+
+/**
  * Dev-only auto-unsealer that runs at svc boot and POSTs the local Vault's
  * unseal key to `/v1/sys/unseal` so the developer never sees the sealed-state
  * loop. Closes the user-side half of bug #39 (the script-side half is
@@ -57,7 +64,11 @@ export class VaultAutoUnsealerService implements OnModuleInit {
     // -------- read seal status --------
     let sealStatus: { sealed?: boolean; initialized?: boolean };
     try {
-      const res = await fetch(`${vaultAddr}/v1/sys/seal-status`);
+      // RES-SVC-13: the only two Vault fetches in the codebase with no
+      // AbortSignal. This runs in a boot hook, so an unreachable-but-not-
+      // refusing Vault (a half-open socket) stalled BOOT until the OS TCP
+      // timeout — minutes — for what is a best-effort dev convenience.
+      const res = await fetch(`${vaultAddr}/v1/sys/seal-status`, { signal: AbortSignal.timeout(AUTO_UNSEAL_FETCH_TIMEOUT_MS) });
       if (!res.ok) {
         this.logger.warn(`Vault auto-unseal skipped — seal-status returned HTTP ${res.status}`);
         return;
@@ -99,6 +110,7 @@ export class VaultAutoUnsealerService implements OnModuleInit {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key }),
+        signal: AbortSignal.timeout(AUTO_UNSEAL_FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
         this.logger.warn(`Vault auto-unseal failed — POST /v1/sys/unseal returned HTTP ${res.status}`);

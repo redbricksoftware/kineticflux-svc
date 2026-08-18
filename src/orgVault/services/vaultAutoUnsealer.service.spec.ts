@@ -113,10 +113,14 @@ describe('VaultAutoUnsealerService', () => {
 
     await svc.onModuleInit();
 
-    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:8200/v1/sys/seal-status');
+    // RES-SVC-13: both probes now carry an AbortSignal — this runs in a boot
+    // hook, so a half-open socket to Vault used to stall BOOT for the OS TCP
+    // timeout.
+    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:8200/v1/sys/seal-status', expect.objectContaining({ signal: expect.anything() as unknown }));
     expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:8200/v1/sys/unseal',
       expect.objectContaining({
+        signal: expect.anything() as unknown,
         method: 'POST',
         body: JSON.stringify({ key: 'unseal-key-from-disk' }),
       }),

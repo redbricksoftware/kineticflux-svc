@@ -38,10 +38,36 @@ export interface AppRoleTokenProviderConfig {
   fetchTimeoutMs?: number;
 }
 
+/**
+ * RES-SVC-13: backoff schedule for a FAILED token renew. The renew is a
+ * re-login, and on failure the old code nulled the cached token and rescheduled
+ * NOTHING — so the provider sat dead until the next request happened to call
+ * `getToken()`, which then paid a synchronous login in the request path. Every
+ * in-flight caller stalled behind that one cold login, during exactly the Vault
+ * incident where the pod should have been quietly retrying in the background.
+ *
+ * Jittered so a fleet of pods whose leases expire together does not re-login in
+ * lockstep against a Vault that is already struggling.
+ */
+const RENEW_RETRY_BASE_MS = 1_000;
+const RENEW_RETRY_MAX_MS = 60_000;
+
 export class AppRoleTokenProvider implements VaultTokenProvider {
   private currentToken: string | null = null;
   private renewTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  /**
+   * RES-SVC-13: the in-flight login, shared by every concurrent caller.
+   *
+   * `getToken()` is called once per Vault operation, and a run resolving N
+   * secrets calls it N times. With a cold cache — boot, post-`forceRefresh`,
+   * after a failed renew — each of those started its OWN AppRole login, so a
+   * single burst produced N logins against Vault, N secret_id file reads, and N
+   * racing writes to `currentToken`. Single-flighting collapses them into one.
+   */
+  private inFlightLogin: Promise<string> | null = null;
+  /** Consecutive failed renews, for the backoff above. Reset on any success. */
+  private renewFailures = 0;
 
   constructor(private readonly config: AppRoleTokenProviderConfig) {
     if (!config.baseUrl) throw new Error('AppRoleTokenProvider: baseUrl required');
@@ -52,7 +78,7 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
   async getToken(): Promise<string> {
     if (this.stopped) throw new Error('AppRoleTokenProvider: stopped');
     if (this.currentToken) return this.currentToken;
-    return this.exchange();
+    return this.loginOnce();
   }
 
   async forceRefresh(): Promise<string> {
@@ -62,16 +88,35 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
       clearTimeout(this.renewTimer);
       this.renewTimer = null;
     }
-    return this.exchange();
+    // Deliberately does NOT join an in-flight login: the caller is telling us
+    // the token it just used was REJECTED, so a login that started before that
+    // rejection may well mint the same doomed token. Drop the shared promise and
+    // start a fresh exchange, which then becomes the one other callers join.
+    this.inFlightLogin = null;
+    return this.loginOnce();
   }
 
   stop(): Promise<void> {
     this.stopped = true;
+    this.inFlightLogin = null;
     if (this.renewTimer) {
       clearTimeout(this.renewTimer);
       this.renewTimer = null;
     }
     return Promise.resolve();
+  }
+
+  /**
+   * RES-SVC-13: single-flight wrapper around {@link exchange}. Concurrent
+   * callers share one login; the shared promise is cleared in `finally` on BOTH
+   * outcomes, so a failure never sticks a rejected promise to which every later
+   * caller would be permanently joined.
+   */
+  private loginOnce(): Promise<string> {
+    this.inFlightLogin ??= this.exchange().finally(() => {
+      this.inFlightLogin = null;
+    });
+    return this.inFlightLogin;
   }
 
   /**
@@ -125,12 +170,37 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
 
   private scheduleRenew(leaseDurationSec: number): void {
     if (this.stopped) return;
-    if (this.renewTimer) clearTimeout(this.renewTimer);
+    this.renewFailures = 0;
     const ms = Math.max(1000, Math.floor(leaseDurationSec * 1000 * 0.5));
+    this.armRenew(ms);
+  }
+
+  /**
+   * RES-SVC-13: a failed renew now RESCHEDULES with jittered exponential
+   * backoff instead of going silent. Previously it only nulled the cached token,
+   * leaving no background attempt at all — the provider stayed dead until some
+   * request paid a synchronous cold login in its own path.
+   */
+  private scheduleRenewRetry(): void {
+    if (this.stopped) return;
+    this.renewFailures += 1;
+    const backoff = Math.min(RENEW_RETRY_MAX_MS, RENEW_RETRY_BASE_MS * 2 ** (this.renewFailures - 1));
+    // Full jitter: a fleet whose leases expire together must not re-login in
+    // lockstep against an already-struggling Vault.
+    this.armRenew(Math.max(RENEW_RETRY_BASE_MS, Math.floor(backoff * (0.5 + Math.random() * 0.5))));
+  }
+
+  private armRenew(ms: number): void {
+    if (this.renewTimer) clearTimeout(this.renewTimer);
     this.renewTimer = setTimeout(() => {
-      void this.exchange().catch(() => {
-        // Renewal failed — clear cached token so the next getToken() retries.
+      // Route through loginOnce so a renew firing alongside a request burst
+      // still produces exactly one login.
+      void this.loginOnce().catch(() => {
+        // Clear the cached token so the next getToken() retries immediately,
+        // AND keep a background attempt armed so recovery does not depend on
+        // request traffic arriving.
         this.currentToken = null;
+        this.scheduleRenewRetry();
       });
     }, ms);
     // Don't keep Node alive on this timer.

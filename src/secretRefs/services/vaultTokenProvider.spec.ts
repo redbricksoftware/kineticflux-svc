@@ -150,3 +150,143 @@ describe('AppRoleTokenProvider', () => {
     }
   });
 });
+
+/**
+ * RES-SVC-13. `getToken()` runs once per Vault operation, so a run resolving N
+ * secrets calls it N times — and with a cold cache each of those started its
+ * own AppRole login. One burst produced N logins against Vault, N secret_id
+ * file reads, and N racing writes to the cached token, during exactly the
+ * cold-start or post-outage moment when Vault can least afford it.
+ */
+describe('AppRoleTokenProvider — single-flight login (RES-SVC-13)', () => {
+  const baseUrl = 'http://vault.example';
+  const roleId = 'role-uuid';
+  const secretIdFile = '/tmp/test-secret-id';
+  let fetchSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    fetchSpy = jest.spyOn(globalThis, 'fetch');
+    readFileMock.mockResolvedValue('secret-uuid');
+  });
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    readFileMock.mockReset();
+  });
+
+  it('collapses concurrent cold getToken() calls into ONE login', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    fetchSpy.mockImplementation(async () => {
+      await gate;
+      return { ok: true, status: 200, json: () => Promise.resolve({ auth: { client_token: 'hvs.shared', lease_duration: 3600 } }) };
+    });
+
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    const all = Promise.all([p.getToken(), p.getToken(), p.getToken(), p.getToken(), p.getToken()]);
+    release(undefined);
+
+    expect(await all).toEqual(['hvs.shared', 'hvs.shared', 'hvs.shared', 'hvs.shared', 'hvs.shared']);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    // The secret_id file read is per-login too — five reads per burst was the
+    // other half of the cost.
+    expect(readFileMock).toHaveBeenCalledTimes(1);
+    await p.stop();
+  });
+
+  it('does not wedge on a FAILED shared login — the next caller retries', async () => {
+    // The shared promise must be cleared on rejection too, or every later
+    // caller would be permanently joined to one dead login.
+    fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, text: () => Promise.resolve('sealed') });
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    await expect(p.getToken()).rejects.toThrow(/login failed \(503\)/);
+
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({ auth: { client_token: 'hvs.recovered', lease_duration: 3600 } }) });
+    await expect(p.getToken()).resolves.toBe('hvs.recovered');
+    await p.stop();
+  });
+
+  it('forceRefresh starts a NEW login rather than joining one already in flight', async () => {
+    // The caller is telling us the token it just used was REJECTED, so a login
+    // that began before that rejection may mint the same doomed token.
+    let release: (v: unknown) => void = () => undefined;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    let call = 0;
+    fetchSpy.mockImplementation(async () => {
+      call += 1;
+      if (call === 1) await gate;
+      return { ok: true, status: 200, json: () => Promise.resolve({ auth: { client_token: `hvs.login-${call.toString()}`, lease_duration: 3600 } }) };
+    });
+
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    const first = p.getToken();
+    const refreshed = p.forceRefresh();
+    release(undefined);
+
+    await first;
+    await expect(refreshed).resolves.toBe('hvs.login-2');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await p.stop();
+  });
+});
+
+/**
+ * RES-SVC-13. A failed renew used to null the cached token and reschedule
+ * NOTHING, so the provider went silent until some request paid a synchronous
+ * cold login in its own path — during the Vault incident where the pod should
+ * have been quietly retrying in the background.
+ */
+describe('AppRoleTokenProvider — renew retry backoff (RES-SVC-13)', () => {
+  const baseUrl = 'http://vault.example';
+  const roleId = 'role-uuid';
+  const secretIdFile = '/tmp/test-secret-id';
+  let fetchSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    fetchSpy = jest.spyOn(globalThis, 'fetch');
+    readFileMock.mockResolvedValue('secret-uuid');
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    fetchSpy.mockRestore();
+    readFileMock.mockReset();
+  });
+
+  it('keeps retrying in the background after a renew fails, and recovers without any request traffic', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({ auth: { client_token: 'hvs.first', lease_duration: 2 } }) });
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    expect(await p.getToken()).toBe('hvs.first');
+
+    // The renew fires at half the lease and fails — Vault is down.
+    fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, text: () => Promise.resolve('sealed') });
+    await jest.advanceTimersByTimeAsync(1_100);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // Nothing calls getToken(). The background retry must still fire on its own.
+    fetchSpy.mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve({ auth: { client_token: 'hvs.recovered', lease_duration: 3600 } }) });
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+    // Recovered from the background attempt, with no request having driven it.
+    expect(await p.getToken()).toBe('hvs.recovered');
+    await p.stop();
+  });
+
+  it('stop() halts the retry loop', async () => {
+    fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({ auth: { client_token: 'hvs.first', lease_duration: 2 } }) });
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    await p.getToken();
+
+    fetchSpy.mockResolvedValue({ ok: false, status: 503, text: () => Promise.resolve('sealed') });
+    await jest.advanceTimersByTimeAsync(1_100);
+    await p.stop();
+
+    const after = fetchSpy.mock.calls.length;
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(fetchSpy.mock.calls.length).toBe(after);
+  });
+});

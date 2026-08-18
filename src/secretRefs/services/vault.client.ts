@@ -695,9 +695,15 @@ export class VaultClient {
 
   private async execute<T>(path: string, ctx: AccessContext, action: SecretAccessActionENUM, op: (token: string) => Promise<{ kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number }>): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const token = await this.deps.tokenProvider.getToken();
       let result: { kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number };
       try {
+        // RES-SVC-13: `getToken()` moved INSIDE the audited try. It performs the
+        // AppRole login when the token cache is cold, so a Vault outage with a
+        // cold token threw from here — before any audit row was written — and
+        // the access attempt vanished entirely, defeating the SVC-SEC-012
+        // control this catch exists to enforce ("a failed access attempt must
+        // never vanish"). Same treatment, same re-throw of the original error.
+        const token = await this.deps.tokenProvider.getToken();
         result = await op(token);
       } catch (err) {
         // F2 / SVC-SEC-012: a transport-level failure throws out of `op` BEFORE any
@@ -728,7 +734,19 @@ export class VaultClient {
       }
       if (result.kind === 'auth-error') {
         if (attempt === 0) {
-          await this.deps.tokenProvider.forceRefresh();
+          // RES-SVC-13: the re-login on a 401/403 is another cold-login site
+          // that could throw un-audited. Record the auth failure first, then
+          // refresh — so a Vault outage during the retry leaves a trail either
+          // way, and a forceRefresh throw propagates with the row already
+          // written rather than instead of it.
+          try {
+            await this.deps.tokenProvider.forceRefresh();
+          } catch (err) {
+            const errorReason = this.classifyTransportFailure(err);
+            this.logger.warn(`Vault ${action} token refresh failed (${errorReason}) — recording failed access`);
+            await this.deps.recordAccess({ ...ctx, action: SecretAccessActionENUM.AUTH_FAILED, succeeded: false, errorReason, ts: new Date() });
+            throw err;
+          }
           continue;
         }
         await this.deps.recordAccess({

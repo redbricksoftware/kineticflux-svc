@@ -2047,8 +2047,16 @@ export class OrgVaultService {
           ttlSeconds: 60,
         });
         innerBlobBuf = await this.vaultClient.transitDecrypt(transitKeyName, wrappedDek, { childToken: childToken.clientToken });
-      } catch {
-        throw new ServiceUnavailableException('VAULT_UNREACHABLE');
+      } catch (err) {
+        // RES-SVC-13: was a bare `catch {}`. Every failure here — Vault down, a
+        // 403 from a mis-provisioned org policy, a malformed transit response —
+        // became the same opaque VAULT_UNREACHABLE with the original error
+        // discarded, so the one signal that told an operator WHICH of those it
+        // was never reached a log. The caller-facing 503 is unchanged (it is the
+        // right answer for the common case and callers depend on the code); the
+        // original error is now logged and attached as `cause`.
+        this.logger.error(`resolveSecretsForRun: transit decrypt failed for secretRef ${ref.secretRefId} org=${orgId}: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
+        throw new ServiceUnavailableException('VAULT_UNREACHABLE', { cause: err });
       }
 
       // Zeroize the DEK + intermediate plaintext buffers in a finally so they are
