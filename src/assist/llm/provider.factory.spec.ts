@@ -42,14 +42,14 @@ class FakeOpenAI {
 }
 jestEsm.unstable_mockModule('openai', () => ({ default: FakeOpenAI }));
 
-const { ProviderFactory, buildLlmProvider, apiKeyCredential } = await import('./provider.factory.js');
+const { ProviderFactory, buildLlmProvider, apiKeyCredential, LLM_CLIENT_MAX_RETRIES } = await import('./provider.factory.js');
 const { AnthropicProvider } = await import('./anthropic.provider.js');
 const { OpenAiProvider } = await import('./openai.provider.js');
 const { SsrfPolicyError } = await import('../../shared/network/fetchPinned.js');
 
 const apiKeyCred = (baseUrl: string | null = null): LlmCredential => ({ kind: 'api_key', apiKey: 'k', baseUrl });
 
-type SdkOpts = { apiKey?: string; baseURL?: string; fetch?: typeof fetch };
+type SdkOpts = { apiKey?: string; baseURL?: string; fetch?: typeof fetch; maxRetries?: number };
 
 /** The last options the mocked Anthropic client was constructed with. */
 function lastAnthropicOpts(): SdkOpts {
@@ -211,5 +211,36 @@ describe('buildLlmProvider — BYO Ollama baseUrl pinning (SVC-SEC-048)', () => 
     } finally {
       process.env.NODE_ENV = prev;
     }
+  });
+});
+
+/**
+ * RES-SVC-15. Both SDKs default `maxRetries` to 2 AND apply `timeout` per
+ * attempt, so the adapters' advertised per-call constants (90s stream, 60s
+ * complete, 120s diagnosis) were silently a third of the real worst case.
+ * Pinning the cap is what makes those numbers mean what they say.
+ */
+describe('LLM SDK client retry cap (RES-SVC-15)', () => {
+  it('pins maxRetries on the Anthropic client — with and without a BYO baseUrl', async () => {
+    await buildLlmProvider({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred(null) });
+    expect(lastAnthropicOpts().maxRetries).toBe(LLM_CLIENT_MAX_RETRIES);
+
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    await buildLlmProvider({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred('https://llm.example.com') });
+    const pinned = lastAnthropicOpts();
+    expect(pinned.maxRetries).toBe(LLM_CLIENT_MAX_RETRIES);
+    // The pin must survive alongside the retry cap — neither option displaces the other.
+    expect(typeof pinned.fetch).toBe('function');
+  });
+
+  it('pins maxRetries on the OpenAI client', async () => {
+    await buildLlmProvider({ provider: AssistProviderENUM.OPENAI, credential: apiKeyCred(null) });
+    expect(lastOpenAiOpts().maxRetries).toBe(LLM_CLIENT_MAX_RETRIES);
+  });
+
+  it('caps retries at a finite, small number — the point is a computable worst case', () => {
+    expect(Number.isInteger(LLM_CLIENT_MAX_RETRIES)).toBe(true);
+    expect(LLM_CLIENT_MAX_RETRIES).toBeLessThan(2); // strictly tighter than the SDK default
+    expect(LLM_CLIENT_MAX_RETRIES).toBeGreaterThanOrEqual(0);
   });
 });

@@ -174,7 +174,7 @@ jestEsm.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).hre
 // runs), silently loading the REAL fetchPinned.ts/shared-dto/network with no
 // mock applied — which is what let the buildProvider specs' real `dns.lookup`
 // calls through despite the mocks above appearing to cover them.
-const { AssistService, describeFlowPersistError, endsInterrogative } = await import('./assist.service.js');
+const { AssistService, describeFlowPersistError, endsInterrogative, TURN_BUDGET_MS } = await import('./assist.service.js');
 
 // Convenience type aliases for the private-interface constructor params that
 // are not exported from assist.service.ts. Using ConstructorParameters lets us
@@ -994,6 +994,52 @@ describe('AssistService — sendUserMessage', () => {
     await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).resolves.toBeUndefined();
     const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     expect(assistantMsgs).toHaveLength(0);
+  });
+
+  /**
+   * RES-SVC-15. The two tests above cover an abort that lands WHILE a stream is
+   * open — the stream itself rejects and the catch handles it. This covers the
+   * gap between iterations: the client goes away after a tool-call iteration
+   * finishes cleanly, so nothing is in flight to observe the abort. Without the
+   * top-of-loop re-check the loop opens a second provider stream and only
+   * notices once THAT one rejects — a whole wasted vendor call per turn, and the
+   * same blind spot the per-turn wall-clock budget relies on this check to close.
+   */
+  it('does NOT open another provider stream when the turn was aborted between dispatch iterations', async () => {
+    const sink = fakeSink();
+    anthropicMock.messages.stream
+      // Iteration 1: a tool call, then a CLEAN end of stream — and the client
+      // disconnects right as it closes, so no in-flight call ever rejects.
+      .mockReturnValueOnce({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-gap', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } };
+          yield { type: 'content_block_stop', index: 0 };
+          yield { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } };
+          sink.close();
+        },
+      })
+      // Iteration 2 must never be reached. If the guard regresses, this stream
+      // is consumed and the call count below goes to 2.
+      .mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'should never run' } },
+          { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+        ]),
+      );
+
+    await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).resolves.toBeUndefined();
+
+    expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries a finite, positive per-turn wall-clock budget', () => {
+    // The budget is what bounds a turn in TIME; MAX_DISPATCH_LOOPS only bounds
+    // it in iterations. A zero or non-finite value would silently restore the
+    // unbounded behaviour.
+    expect(Number.isFinite(TURN_BUDGET_MS)).toBe(true);
+    expect(TURN_BUDGET_MS).toBeGreaterThan(0);
+    expect(TURN_BUDGET_MS).toBe(10 * 60_000);
   });
 
   // SVC-SEC-136: the dispatch loop redacts tool-call args + tool results, but the model's

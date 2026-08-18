@@ -14,6 +14,25 @@ export interface ResolvedProviderConfig {
 }
 
 /**
+ * RES-SVC-15: explicit retry cap on both LLM SDK clients.
+ *
+ * Neither client set `maxRetries`, so both SDKs used their default of 2 — and
+ * in both SDKs `timeout` applies PER ATTEMPT, not to the whole call. The
+ * per-call constants the adapters advertise were therefore a third of the real
+ * worst case: `ANTHROPIC_COMPLETE_TIMEOUT_MS = 60_000` actually meant up to 3 ×
+ * 60s ≈ 180s of wall clock, and every Assist SSE request inherited that.
+ *
+ * 1 (i.e. two attempts total) rather than 0: LLM APIs return 429/529 under
+ * ordinary load and a single retry recovers most of them, which is worth one
+ * extra attempt's latency. The effective worst case per SDK call is now 2 ×
+ * the adapter's constant plus the SDK's backoff — 180s for a 90s stream, 120s
+ * for a 60s complete, 240s for the 120s diagnosis call. Those are per-CALL
+ * bounds; the per-TURN bound across the dispatch loop is `TURN_BUDGET_MS` in
+ * assist.service.ts, which is what actually caps an Assist request.
+ */
+export const LLM_CLIENT_MAX_RETRIES = 1;
+
+/**
  * Build an `api_key` credential (Anthropic / OpenAI / Ollama) from a resolved
  * key + optional baseUrl. Consumers derive the LlmCredential at the call boundary
  * (Phase 1/2); Phase 3 moves credential construction into the resolver once AWS
@@ -71,13 +90,13 @@ function pinnedEgressFetch(agent: Agent): typeof fetch {
  * `resolveAndValidatePinnedTarget` still resolves exactly once and pins even under the
  * carve-out, so DNS-rebinding is never reintroduced — dev only skips the blocklist.
  */
-async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, make: (opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch }) => T): Promise<T> {
+async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, make: (opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch; maxRetries: number }) => T): Promise<T> {
   if (!cred.baseUrl) {
-    return make({ apiKey: cred.apiKey });
+    return make({ apiKey: cred.apiKey, maxRetries: LLM_CLIENT_MAX_RETRIES });
   }
   const { url, addresses } = await resolveAndValidatePinnedTarget(cred.baseUrl, 'baseUrl', true);
   const agent = buildPinnedAgent(addresses);
-  return make({ apiKey: cred.apiKey, baseURL: url, fetch: pinnedEgressFetch(agent) });
+  return make({ apiKey: cred.apiKey, baseURL: url, fetch: pinnedEgressFetch(agent), maxRetries: LLM_CLIENT_MAX_RETRIES });
 }
 
 /**

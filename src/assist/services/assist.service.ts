@@ -64,6 +64,7 @@ import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
 // Value import (not type-only): flowInterface.util is a leaf helper — node:crypto +
 // @nestjs/common + shared-dto — so this adds no cycle back into the assist module.
 import { FLOW_IO_TYPE_VOCABULARY_HINT } from '../../flows/services/flowInterface.util.js';
+import { posIntEnv } from '../../shared/config/posIntEnv.js';
 
 /**
  * Normalize the optional `requiredPermissions` field on a tool definition
@@ -163,6 +164,22 @@ function buildFlowSaveRepairNote(e: unknown): string {
 }
 
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
+
+/**
+ * RES-SVC-15: server-side wall-clock ceiling on one Assist turn.
+ *
+ * `MAX_DISPATCH_LOOPS` bounds the turn in ITERATIONS, not in time — and each
+ * iteration is a 90s streaming call that the SDK may retry, so the loop's own
+ * cap permitted an Assist SSE request to hold a server socket for roughly an
+ * hour. The only thing that ever ended such a turn early was the CLIENT
+ * disconnecting; there was no server-initiated deadline at all.
+ *
+ * 10 minutes is deliberately generous — long autonomous fix loops are the whole
+ * point of a 16-iteration cap, and this is a backstop against a pathological
+ * turn, not a latency target. Override with `ASSIST_TURN_BUDGET_MS`; a
+ * malformed value falls back to the default rather than removing the bound.
+ */
+export const TURN_BUDGET_MS = posIntEnv(process.env.ASSIST_TURN_BUDGET_MS, 10 * 60_000, 1_000);
 
 // F5: fired at most once per dispatch when a flow-surface turn settles on a
 // prose question. Transient (never persisted) — steering only.
@@ -845,6 +862,13 @@ export class AssistService {
    */
   private async runTurn(params: RunTurnParams): Promise<void> {
     const { surface, conv, assistantMsg, blocks, provider, resolved, body, sink, abortCtrl, turnPerms, autonomyOverrides, orgId, actorUserId, flowId, workingFlowData, buildSystemPromptFor, onConfirmResumePersist, onSuspendPersist, onEndOfTurn } = params;
+    // RES-SVC-15: the signal threaded into every provider call for this turn —
+    // the caller's client-disconnect controller COMPOSED with a server-side
+    // wall-clock deadline, so whichever fires first ends the turn. `abortCtrl`
+    // stays the authority on "was this a client disconnect?" below; a turn that
+    // ends because of the budget deliberately does NOT take the silent
+    // disconnect path.
+    const turnSignal = AbortSignal.any([abortCtrl.signal, AbortSignal.timeout(TURN_BUDGET_MS)]);
     let allMsgs = params.allMsgs;
     let totalCacheCreationTokens = 0;
     let totalCacheReadTokens = 0;
@@ -1070,11 +1094,24 @@ export class AssistService {
         const toolUsesThisLoop: Array<{ id: string; name: string; input: unknown }> = [];
 
         try {
+          // RES-SVC-15: re-check BEFORE opening the next stream. Both aborts can
+          // fire between iterations — a client disconnects while a tool runs, or
+          // the turn budget expires — and without this the loop would open one
+          // more provider stream and only notice once that stream rejected. An
+          // already-aborted signal is not observed by an in-flight race, so the
+          // check has to be explicit and at the top.
+          if (turnSignal.aborted) {
+            throw abortCtrl.signal.aborted
+              ? new Error('Assist turn aborted: client disconnected')
+              : new Error(`Assist turn exceeded its ${TURN_BUDGET_MS.toString()}ms wall-clock budget at dispatch iteration ${loop.toString()} of ${MAX_DISPATCH_LOOPS.toString()}`);
+          }
           // Stream lifecycle (W15): the turn-level AbortController is threaded into
           // the provider so a client disconnect terminates the vendor stream
           // without exhausting tokens. The adapter accumulates + parses chunked
           // tool arguments internally and emits a COMPLETE tool-call event.
-          for await (const ev of provider.streamTurn(req, abortCtrl.signal)) {
+          // RES-SVC-15: `turnSignal`, not `abortCtrl.signal` — it already
+          // INCLUDES the client-disconnect signal, and adds the turn deadline.
+          for await (const ev of provider.streamTurn(req, turnSignal)) {
             if (ev.type === 'text-delta') {
               currentText += ev.text;
               this.stream.emitTextDelta(sink, assistantMsg.id, ev.text);
