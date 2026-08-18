@@ -1,6 +1,6 @@
 import { Global, Inject, Module, OnApplicationShutdown } from '@nestjs/common';
 import { Redis } from 'ioredis';
-import { SHARED_REDIS_CLIENT } from './shared.constants.js';
+import { SHARED_REDIS_CLIENT, SHARED_REDIS_COMMAND_TIMEOUT_MS } from './shared.constants.js';
 import { RedisLeaderLockService } from './redisLeaderLock.js';
 import { ThrottlerRedisStorage } from './throttlerRedisStorage.js';
 import { FANOUT_PUBLISH_REDIS_CLIENT, FANOUT_SUBSCRIBE_REDIS_CLIENT, fanoutRedisUrl } from './eventing/fanout.constants.js';
@@ -41,6 +41,30 @@ function makeFanoutClient(label: string): Redis {
   return client;
 }
 
+/**
+ * Builds `SHARED_REDIS_CLIENT`. Exported so its configuration can be asserted
+ * directly (`shared.module.spec.ts`) rather than through the whole module.
+ *
+ * `commandTimeout` is what makes a command REJECT instead of parking in the
+ * offline queue forever while Redis is unreachable — see
+ * `SHARED_REDIS_COMMAND_TIMEOUT_MS`. Every consumer of this client issues only
+ * non-blocking commands (SET NX / GET / EVAL / MULTI / ZADD / ZRANGEBYSCORE /
+ * ZREM), so the deadline can never cut a legitimately long-running call.
+ */
+export function createSharedRedisClient(): Redis {
+  const client = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+    maxRetriesPerRequest: null,
+    lazyConnect: false,
+    commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
+  });
+  // svc-33-F3: log errors so they never surface as unhandled EventEmitter 'error' events.
+  client.on('error', (err: Error) => {
+    // eslint-disable-next-line no-console -- no NestJS logger injected at useFactory time (same as RateLimitsModule's identical pattern).
+    console.warn('[SharedModule] SHARED_REDIS_CLIENT error', err.message);
+  });
+  return client;
+}
+
 /** svc-33-F3: close the shared ioredis client on graceful shutdown. */
 class SharedRedisShutdown implements OnApplicationShutdown {
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
@@ -58,18 +82,7 @@ class SharedRedisShutdown implements OnApplicationShutdown {
   providers: [
     {
       provide: SHARED_REDIS_CLIENT,
-      useFactory: (): Redis => {
-        const client = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
-          maxRetriesPerRequest: null,
-          lazyConnect: false,
-        });
-        // svc-33-F3: log errors so they never surface as unhandled EventEmitter 'error' events.
-        client.on('error', (err: Error) => {
-          // eslint-disable-next-line no-console -- no NestJS logger injected at useFactory time (same as RateLimitsModule's identical pattern).
-          console.warn('[SharedModule] SHARED_REDIS_CLIENT error', err.message);
-        });
-        return client;
-      },
+      useFactory: createSharedRedisClient,
     },
     {
       provide: FANOUT_PUBLISH_REDIS_CLIENT,

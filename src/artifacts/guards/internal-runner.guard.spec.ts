@@ -236,4 +236,15 @@ describe('InternalRunnerGuard', () => {
     // (shared secret + timestamp window) remain in force.
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
   });
+
+  it('fails open on the ioredis command-timeout rejection (RES-SVC-1)', async () => {
+    // This is the rejection SHARED_REDIS_CLIENT's `commandTimeout` produces
+    // during a Redis outage. Before RES-SVC-1 no rejection ever arrived — the
+    // command parked in the offline queue — so this catch was unreachable and
+    // every /internal/* request blocked here for the whole outage instead of
+    // failing open. Pinning the timeout shape keeps that linkage visible.
+    redisMock.set.mockRejectedValueOnce(new Error('Command timed out'));
+    const ctx = buildValidContext({ nonce: makeNonce() });
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+  });
 });
