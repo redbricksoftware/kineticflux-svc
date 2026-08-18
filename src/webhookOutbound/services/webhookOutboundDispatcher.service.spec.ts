@@ -135,10 +135,15 @@ describe('WebhookOutboundDispatcherService', () => {
       triggeredBy: 'WEBHOOK',
       error: { code: 'TIMEOUT', message: 'Timed out' },
     });
-    expect(jobOpts).toMatchObject({
-      attempts: 5,
-      backoff: { type: 'exponential', delay: 2000 },
-    });
+    // RES-SVC-11: the base delay is jittered per job so N run completions that
+    // fail together don't re-attempt in lockstep against a recovering receiver
+    // (BullMQ's 'exponential' has no jitter of its own). Assert the shape and
+    // the band, not an exact value.
+    const backoff = (jobOpts as { attempts: number; backoff: { type: string; delay: number } }).backoff;
+    expect(jobOpts).toMatchObject({ attempts: 5 });
+    expect(backoff.type).toBe('exponential');
+    expect(backoff.delay).toBeGreaterThanOrEqual(1500);
+    expect(backoff.delay).toBeLessThan(2500);
 
     // SECURITY (audit W10): the dispatched event must emit a sanitized URL
     // (origin+pathname only) — never the raw webhookUrl which may contain

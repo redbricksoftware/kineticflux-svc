@@ -1,4 +1,4 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM, WebhookDirectionENUM } from '@kineticflux/shared-dto';
@@ -10,9 +10,33 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { fetchPinned, SsrfPolicyError, RedirectPolicyError } from '../../shared/network/fetchPinned.js';
 import { WEBHOOK_DELIVERY_LIMITER_MAX, WEBHOOK_DELIVERY_LIMITER_DURATION_MS } from '../services/webhookOutboundRateLimit.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
+
+/**
+ * RES-SVC-11: how many delivery jobs this worker runs at once.
+ *
+ * The processor previously carried only a `limiter`, so `concurrency` fell back
+ * to BullMQ's default of 1 — strictly serial. One blackholed customer endpoint
+ * therefore stalled EVERY tenant's deliveries behind its 10s timeout × 5
+ * attempts, and the processor's own docblock named this as known and unfixed.
+ * The global limiter (50/sec) still bounds total throughput, so raising
+ * concurrency buys only the head-of-line fix, which is exactly what is wanted.
+ */
+const WEBHOOK_DELIVERY_CONCURRENCY = 8;
+
+/**
+ * RES-SVC-11: fraction of per-attempt failure warns actually logged.
+ *
+ * A dead endpoint on a busy org produces one warn per attempt per delivery, and
+ * a fleet-wide receiver outage turns that into the loudest thing in the log at
+ * exactly the moment the log matters. The ERROR row and the terminal
+ * `@OnWorkerEvent('failed')` line are unsampled — those are the records of
+ * record; only the repetitive per-attempt chatter is thinned.
+ */
+const ATTEMPT_WARN_SAMPLE_RATE = 0.1;
 
 /**
  * BullMQ processor for the `webhooks-delivery` queue.
@@ -56,7 +80,7 @@ const RESPONSE_BODY_CAP = 1024;
  * which bounds per-org fan-in at enqueue time rather than total worker
  * throughput at process time.
  */
-@Processor('webhooks-delivery', { limiter: { max: WEBHOOK_DELIVERY_LIMITER_MAX, duration: WEBHOOK_DELIVERY_LIMITER_DURATION_MS } })
+@Processor('webhooks-delivery', { concurrency: WEBHOOK_DELIVERY_CONCURRENCY, limiter: { max: WEBHOOK_DELIVERY_LIMITER_MAX, duration: WEBHOOK_DELIVERY_LIMITER_DURATION_MS } })
 @Injectable()
 export class WebhookDeliveryProcessor extends WorkerHost {
   private readonly log = new Logger(WebhookDeliveryProcessor.name);
@@ -65,6 +89,7 @@ export class WebhookDeliveryProcessor extends WorkerHost {
     @InjectRepository(WebhookDelivery)
     private readonly deliveryRepo: Repository<WebhookDelivery>,
     private readonly secretRefService: SecretRefService,
+    private readonly events: KFEventEmitterV2,
   ) {
     super();
   }
@@ -142,13 +167,21 @@ export class WebhookDeliveryProcessor extends WorkerHost {
         webhookUrl,
         { method: 'POST', headers, body: rawBody, signal, redirect: 'error' },
         async (resp) => {
+          // RES-SVC-11: `resp.text()` buffered the WHOLE body and only then
+          // sliced to 1KB — a hostile or misconfigured receiver could make svc
+          // materialize an unbounded response for a log field nobody reads past
+          // a kilobyte. maxResponseBytes below caps the stream itself, so the
+          // bytes past the cap are never read; a body that trips the cap yields
+          // no excerpt rather than an unbounded read.
           const responseBody = await resp
             .text()
             .then((t) => t.slice(0, RESPONSE_BODY_CAP))
             .catch(() => '');
           return { ok: resp.ok, status: resp.status, responseBody };
         },
-        { field: 'webhookUrl' },
+        // A little headroom over RESPONSE_BODY_CAP so a body just over 1KB still
+        // yields its excerpt rather than erroring the read.
+        { field: 'webhookUrl', maxResponseBytes: RESPONSE_BODY_CAP * 8 },
       );
     } catch (err) {
       if (err instanceof SsrfPolicyError) {
@@ -167,7 +200,7 @@ export class WebhookDeliveryProcessor extends WorkerHost {
       }
       // Transient network failure (DNS unreachable, connection reset, timeout):
       // retryable — keep BullMQ's backoff alive.
-      this.log.warn(`webhook delivery failed deliveryId=${deliveryId}: ${(err as Error).message}`);
+      this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${(err as Error).message}`);
       throw err;
     }
 
@@ -193,9 +226,56 @@ export class WebhookDeliveryProcessor extends WorkerHost {
 
     if (!outcome.ok) {
       const err = new Error(`Webhook returned ${outcome.status}`);
-      this.log.warn(`webhook delivery failed deliveryId=${deliveryId}: ${err.message}`);
+      this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${err.message}`);
       throw err; // BullMQ will retry
     }
+  }
+
+  /**
+   * RES-SVC-11: thin the repetitive per-attempt warns. The ERROR row and the
+   * terminal failure line are never sampled — those are the records of record.
+   */
+  private sampledAttemptWarn(message: string): void {
+    if (Math.random() < ATTEMPT_WARN_SAMPLE_RATE) this.log.warn(message);
+  }
+
+  /**
+   * RES-SVC-11: the final-attempt hook the delivery log was missing.
+   *
+   * The transient path throws so BullMQ retries, and writes NO
+   * `webhook_deliveries` row — so the customer-visible delivery log was blind to
+   * the most common failure there is, and when the last attempt gave up nothing
+   * recorded that either. The job simply vanished into `removeOnFail`. This
+   * fires only once the job is genuinely exhausted, writes the ERROR row, and
+   * emits a terminal event so a notification surface has something to hang off.
+   */
+  @OnWorkerEvent('failed')
+  onFailed(job: Job<WebhookDeliveryJobData> | undefined, err: Error): void {
+    if (!job) return;
+    // `UnrecoverableError` paths already wrote their own ERROR row before
+    // throwing; they arrive here with attemptsMade below the cap.
+    const maxAttempts = job.opts?.attempts ?? 1;
+    const exhausted = err instanceof UnrecoverableError || job.attemptsMade >= maxAttempts;
+    if (!exhausted) return;
+
+    const { organizationId, flowId, flowRunId } = job.data;
+    this.log.error(`webhook delivery permanently failed flow=${flowId} run=${flowRunId} attempts=${job.attemptsMade}: ${err.message}`);
+    // Fire-and-forget: this is an event-handler callback, so neither the row
+    // write nor the emit may throw out of it.
+    void (async () => {
+      if (!(err instanceof UnrecoverableError)) {
+        await this.recordError(organizationId, flowId, flowRunId, `delivery abandoned after ${job.attemptsMade.toString()} attempts: ${err.message}`);
+      }
+      await this.events.sendMessage('webhook.outbound.permanentlyFailed', {
+        organizationId,
+        flowId,
+        flowRunId,
+        attempts: job.attemptsMade,
+        reason: err.message.slice(0, RESPONSE_BODY_CAP),
+      });
+    })().catch((e: unknown) => {
+      this.log.error(`failed to finalize permanently-failed webhook delivery: ${e instanceof Error ? e.message : String(e)}`);
+    });
   }
 
   /**

@@ -47,6 +47,11 @@ jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
 
 const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.js');
 const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
+const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
+const { UnrecoverableError: UnrecoverableErrorCls } = await import('bullmq');
+
+// RES-SVC-11: the processor now emits a terminal `webhook.outbound.permanentlyFailed`.
+const mockEvents = { sendMessage: jest.fn(() => Promise.resolve(undefined)) };
 
 function makeJob(overrides: Partial<WebhookDeliveryJobData> = {}): Job<WebhookDeliveryJobData> {
   return {
@@ -100,7 +105,7 @@ describe('WebhookDeliveryProcessor', () => {
     pinned.fetchPinned.mockImplementation((_url, _init, consume) => consume({ ok: true, status: 202, text: () => Promise.resolve('') } as unknown as UndiciResponse));
 
     const module = await Test.createTestingModule({
-      providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo }, { provide: SecretRefServiceCls, useValue: mockSecretRefService }],
+      providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo }, { provide: SecretRefServiceCls, useValue: mockSecretRefService }, { provide: KFEventEmitterV2Cls, useValue: mockEvents }],
     }).compile();
     processor = module.get<WebhookDeliveryProcessorType>(WebhookDeliveryProcessor);
   });
@@ -109,7 +114,7 @@ describe('WebhookDeliveryProcessor', () => {
     await processor.process(makeJob());
     const [url, , , options] = pinned.fetchPinned.mock.calls[0] as unknown as [string, unknown, unknown, { field?: string }];
     expect(url).toBe('https://example.com/hook');
-    expect(options).toEqual({ field: 'webhookUrl' });
+    expect(options).toMatchObject({ field: 'webhookUrl' });
   });
 
   it("SVC-SEC-080: passes redirect:'error' so the delivery NEVER follows a redirect (belt-and-suspenders)", async () => {
@@ -213,5 +218,64 @@ describe('WebhookDeliveryProcessor', () => {
     const err = await processor.process(makeJob()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(UnrecoverableError);
+  });
+});
+
+/**
+ * RES-SVC-11. The transient path throws so BullMQ retries and writes NO
+ * `webhook_deliveries` row — so the customer-visible delivery log was blind to
+ * the most common failure there is, and when the last attempt gave up nothing
+ * recorded that either: the job vanished into `removeOnFail`.
+ */
+describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () => {
+  let processor: WebhookDeliveryProcessorType & { onFailed: (job: Job<WebhookDeliveryJobData> | undefined, err: Error) => void };
+  const repo = { save: jest.fn(() => Promise.resolve({})), create: jest.fn((v: Partial<WebhookDelivery>) => v) };
+  const secretRefs = { resolveSecretValue: jest.fn(() => Promise.resolve(null)) };
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    repo.save.mockResolvedValue({});
+    const module = await Test.createTestingModule({
+      providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: repo }, { provide: SecretRefServiceCls, useValue: secretRefs }, { provide: KFEventEmitterV2Cls, useValue: mockEvents }],
+    }).compile();
+    processor = module.get(WebhookDeliveryProcessor);
+  });
+
+  /** A minimal BullMQ job shape for the failed-event hook. */
+  function failedJob(attemptsMade: number, attempts = 5): Job<WebhookDeliveryJobData> {
+    return { ...makeJob(), attemptsMade, opts: { attempts } } as unknown as Job<WebhookDeliveryJobData>;
+  }
+
+  it('stays silent while retries remain — the job is not finished yet', async () => {
+    processor.onFailed(failedJob(2), new Error('ECONNRESET'));
+    await new Promise((r) => setImmediate(r));
+    expect(repo.save).not.toHaveBeenCalled();
+    expect(mockEvents.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('writes the ERROR row and emits a terminal event once attempts are exhausted', async () => {
+    processor.onFailed(failedJob(5), new Error('Webhook returned 503'));
+    await new Promise((r) => setImmediate(r));
+
+    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org1', flowId: 'f1', flowRunId: 'r1', result: 'ERROR' }));
+    expect(repo.save).toHaveBeenCalled();
+    expect(mockEvents.sendMessage).toHaveBeenCalledWith('webhook.outbound.permanentlyFailed', expect.objectContaining({ organizationId: 'org1', flowId: 'f1', flowRunId: 'r1', attempts: 5 }));
+  });
+
+  it('does not double-write the ERROR row for an UnrecoverableError, which already wrote its own', async () => {
+    processor.onFailed(failedJob(1), new UnrecoverableErrorCls('Webhook URL blocked by SSRF policy'));
+    await new Promise((r) => setImmediate(r));
+
+    expect(repo.save).not.toHaveBeenCalled();
+    // ...but the terminal event still fires — the delivery IS finished.
+    expect(mockEvents.sendMessage).toHaveBeenCalledWith('webhook.outbound.permanentlyFailed', expect.anything());
+  });
+
+  it('never throws out of the event-handler callback when the row write fails', async () => {
+    repo.save.mockRejectedValueOnce(new Error('db down'));
+    expect(() => {
+      processor.onFailed(failedJob(5), new Error('boom'));
+    }).not.toThrow();
+    await new Promise((r) => setImmediate(r));
   });
 });

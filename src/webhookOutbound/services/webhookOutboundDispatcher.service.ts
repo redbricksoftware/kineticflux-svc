@@ -173,7 +173,12 @@ export class WebhookOutboundDispatcherService {
     await this.queue.add('deliver', jobPayload, {
       jobId: deliveryId,
       attempts: 5,
-      backoff: { type: 'exponential', delay: 2000 },
+      // RES-SVC-11: jittered so N run completions that fail together do not
+      // re-attempt in lockstep against a receiver that is already recovering —
+      // a pure exponential schedule synchronises the herd instead of spreading
+      // it. BullMQ's built-in 'exponential' has no jitter, so the base delay
+      // carries it: same ~2s scale, randomised per job.
+      backoff: { type: 'exponential', delay: 1500 + Math.floor(Math.random() * 1000) },
       removeOnComplete: { age: 86400 },
       removeOnFail: { age: 604800 },
     });
