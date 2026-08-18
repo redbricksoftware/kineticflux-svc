@@ -92,7 +92,13 @@ type ReqObj = {
   write: (data: Buffer) => void;
   end: () => void;
   destroy: (err?: Error) => void;
+  // Real ClientRequest#setTimeout — mtlsRequest arms the connect-phase bound with
+  // it and disarms it (ms = 0) once response headers arrive.
+  setTimeout: (ms: number, cb?: () => void) => void;
 };
+
+/** Every `req.setTimeout(ms, cb)` the SUT made, newest last. Cleared per test. */
+const setTimeoutCalls: Array<{ ms: number; hasCb: boolean }> = [];
 
 /** Build a factory that simulates a single HTTPS response. */
 function makeHttpsMockImpl(statusCode: number, body: string | null, errorOnRequest?: Error) {
@@ -111,6 +117,9 @@ function makeHttpsMockImpl(statusCode: number, body: string | null, errorOnReque
     const reqObj: ReqObj = {
       on: (event: string, handler: (...args: unknown[]) => void) => {
         if (event === 'error') errCbs.push(handler);
+      },
+      setTimeout: (ms: number, cb?: () => void) => {
+        setTimeoutCalls.push({ ms, hasCb: cb !== undefined });
       },
       write: (_data: Buffer) => {
         /* no-op */
@@ -177,6 +186,9 @@ function makeChunkedHttpsMockImpl(statusCode: number, chunks: Buffer[]) {
       on: (event: string, handler: (...args: unknown[]) => void) => {
         if (event === 'error') errCbs.push(handler);
       },
+      setTimeout: (ms: number, cb?: () => void) => {
+        setTimeoutCalls.push({ ms, hasCb: cb !== undefined });
+      },
       write: (_data: Buffer) => {
         /* no-op */
       },
@@ -207,6 +219,41 @@ function makeChunkedHttpsMockImpl(statusCode: number, chunks: Buffer[]) {
     };
 
     return reqObj;
+  };
+}
+
+/**
+ * A request whose socket never connects: `end()` produces nothing at all, and
+ * `setTimeout(ms, cb)` invokes `cb` on the next tick so the connect-phase bound
+ * is exercised without waiting out its real duration. Models a blackholed host —
+ * the case the connect bound exists for, and the one a whole-request timeout
+ * alone answers 6x too slowly.
+ */
+function makeHangingHttpsMockImpl() {
+  return (_opts: unknown, _cb: RequestCb): ReqObj => {
+    const errCbs: ((...args: unknown[]) => void)[] = [];
+    return {
+      on: (event: string, handler: (...args: unknown[]) => void) => {
+        if (event === 'error') errCbs.push(handler);
+      },
+      setTimeout: (ms: number, cb?: () => void) => {
+        setTimeoutCalls.push({ ms, hasCb: cb !== undefined });
+        if (cb) setTimeout(cb, 0).unref();
+      },
+      write: (_data: Buffer) => {
+        /* no-op */
+      },
+      end: () => {
+        /* never responds — the socket never comes up */
+      },
+      destroy: (err?: Error) => {
+        if (err) {
+          setTimeout(() => {
+            for (const h of errCbs) h(err);
+          }, 0).unref();
+        }
+      },
+    };
   };
 }
 
@@ -265,7 +312,7 @@ jestEsm.unstable_mockModule('node:https', () => {
 });
 
 // Dynamic-import SUT after mocks are registered.
-const { AdpProxyService, assertSafePath, assertAllowedTokenUrl, ADP_TOKEN_EXPIRY_SAFETY_MS } = await import('./adpProxy.service.js');
+const { AdpProxyService, assertSafePath, assertAllowedTokenUrl, ADP_TOKEN_EXPIRY_SAFETY_MS, ADP_CHAIN_DEADLINE_MS, ADP_CONNECT_TIMEOUT_MS, ADP_REQUEST_TIMEOUT_MS, ADP_TOKEN_CACHE_MAX_ENTRIES, legTimeoutMs } = await import('./adpProxy.service.js');
 const { AdpProxyRequestDTO } = await import('./adpProxy.request.dto.js');
 
 // ─── Helper: build a service instance with arbitrary deps ─────────────────────
@@ -293,6 +340,7 @@ describe('AdpProxyService', () => {
   beforeEach(() => {
     // Reset the https.request mock between tests.
     requestMock.mockReset();
+    setTimeoutCalls.length = 0;
   });
 
   // ── Token mint + cache reuse ────────────────────────────────────────────────
@@ -634,6 +682,95 @@ describe('AdpProxyService', () => {
       expect(caught).toBeInstanceOf(BadRequestException);
       // The IdP's error_description is logged to ops only — never echoed to the runner.
       expect(caught!.message).not.toContain('client id 999');
+    });
+
+    // ── RW-SVC: whole-chain deadline, connect bound, bounded token cache ──────
+    //
+    // Each leg was bounded at 30s and nothing bounded the sum, so mint +
+    // resource + re-mint + retry could hold the runner's connection ~120s on a
+    // route it treats as one call. And nothing separated "the host never
+    // answered the handshake" from "the host is thinking", so a blackholed ADP
+    // cost a full leg budget to discover.
+
+    it('legTimeoutMs caps a fresh budget at the per-leg timeout', () => {
+      expect(legTimeoutMs(1_000_000 + ADP_CHAIN_DEADLINE_MS, 1_000_000)).toBe(ADP_REQUEST_TIMEOUT_MS);
+    });
+
+    it('legTimeoutMs shrinks the leg to whatever is left of the chain deadline', () => {
+      expect(legTimeoutMs(1_000_000 + 7_000, 1_000_000)).toBe(7_000);
+    });
+
+    it('legTimeoutMs refuses a leg once the deadline is spent', () => {
+      expect(() => legTimeoutMs(1_000_000, 1_000_000)).toThrow(/overall deadline/);
+      expect(() => legTimeoutMs(999_000, 1_000_000)).toThrow(/overall deadline/);
+    });
+
+    it('refuses the resource leg WITHOUT a network call once the chain deadline is spent', async () => {
+      let nowMs = 1_000_000;
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
+      try {
+        // The mint leg answers, but burns more than the whole chain budget doing
+        // it. The resource leg must then be refused outright rather than given a
+        // fresh 30s of its own — that stacking is the ~120s worst case.
+        requestMock.mockImplementationOnce((opts: unknown, cb: RequestCb) => {
+          nowMs += ADP_CHAIN_DEADLINE_MS + 1_000;
+          return makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))(opts, cb);
+        });
+
+        const svc = buildService(buildDeps());
+
+        await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(ServiceUnavailableException);
+        expect(requestMock).toHaveBeenCalledTimes(1);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('arms a connect bound below the per-leg timeout and disarms it when headers arrive', async () => {
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
+
+      await buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+
+      expect(ADP_CONNECT_TIMEOUT_MS).toBeLessThan(ADP_REQUEST_TIMEOUT_MS);
+      // Two legs: each arms the bound with a handler and disarms it (ms 0) on response.
+      expect(setTimeoutCalls.filter((c) => c.ms === ADP_CONNECT_TIMEOUT_MS && c.hasCb)).toHaveLength(2);
+      expect(setTimeoutCalls.filter((c) => c.ms === 0)).toHaveLength(2);
+    });
+
+    it('maps a connect-phase timeout to 503 instead of burning the whole leg budget', async () => {
+      requestMock.mockImplementationOnce(makeHangingHttpsMockImpl());
+
+      await expect(buildService(buildDeps()).executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('bounds the token cache: at the cap, the oldest live entry is evicted', async () => {
+      const svc = buildService(buildDeps());
+      // Fill to the cap with entries nowhere near expiry, so the expired-first
+      // sweep cannot make room and the FIFO evictor has to.
+      const farFuture = Date.now() + 24 * 60 * 60 * 1000;
+      for (let i = 0; i < ADP_TOKEN_CACHE_MAX_ENTRIES; i++) svc.tokenCache.set(`inst-${i}`, { token: `t${i}`, expiresAt: farFuture });
+
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-new', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
+      await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+
+      expect(svc.tokenCache.size).toBe(ADP_TOKEN_CACHE_MAX_ENTRIES);
+      expect(svc.tokenCache.has('inst-0')).toBe(false);
+      expect(svc.tokenCache.has(`inst-${ADP_TOKEN_CACHE_MAX_ENTRIES - 1}`)).toBe(true);
+      expect(svc.tokenCache.get(INSTANCE_ID)?.token).toBe('tok-new');
+    });
+
+    it('sweeps entries past the expiry safety margin before evicting live ones', async () => {
+      const svc = buildService(buildDeps());
+      const farFuture = Date.now() + 24 * 60 * 60 * 1000;
+      // One entry inside the safety margin (unusable) plus one healthy entry.
+      svc.tokenCache.set('stale', { token: 'stale-tok', expiresAt: Date.now() + 1_000 });
+      svc.tokenCache.set('healthy', { token: 'healthy-tok', expiresAt: farFuture });
+
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-new', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
+      await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+
+      expect(svc.tokenCache.has('stale')).toBe(false);
+      expect(svc.tokenCache.has('healthy')).toBe(true);
     });
 
     it('surfaces a resource-call transport error (ECONNRESET) as 503 ServiceUnavailableException', async () => {
