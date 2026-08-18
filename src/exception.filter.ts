@@ -8,6 +8,7 @@ import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailabl
 // Widened to `number` so it can be compared against `HttpException.getStatus()`,
 // which is a plain number and not the enum type.
 const SERVICE_UNAVAILABLE: number = HttpStatus.SERVICE_UNAVAILABLE;
+const TOO_MANY_REQUESTS: number = HttpStatus.TOO_MANY_REQUESTS;
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
@@ -81,10 +82,19 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       return;
     }
 
-    // Any 503 may carry its own retry hint by exposing `retryAfterSeconds`;
-    // honoured here so a new one never has to touch the response object.
-    if (status === SERVICE_UNAVAILABLE) {
-      const retryAfter = retryAfterSecondsOf(exception);
+    // Any 503 or 429 may carry its own retry hint by exposing
+    // `retryAfterSeconds`; honoured here so a new one never has to touch the
+    // response object.
+    //
+    // RES-SVC-14 widened this twice. 429 joined 503 because a rate-limit reply
+    // is exactly the case where a client most needs to be told how long to wait,
+    // and the downstream proxies now forward an upstream Retry-After rather than
+    // relabelling 429 as 502. And the hint is read from the exception's RESPONSE
+    // BODY as well as the instance: `new ServiceUnavailableException({ ...,
+    // retryAfterSeconds }, msg)` is the natural way to write one, and it puts
+    // the field on the body, where the instance-only lookup could never see it.
+    if (status === SERVICE_UNAVAILABLE || status === TOO_MANY_REQUESTS) {
+      const retryAfter = retryAfterSecondsOf(exception) ?? (exception instanceof HttpException ? retryAfterSecondsOf(exception.getResponse()) : undefined);
       if (retryAfter !== undefined) response.setHeader('Retry-After', String(retryAfter));
     }
 

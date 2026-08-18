@@ -32,6 +32,13 @@ import { evalSvcConfig } from './eval-svc.config.js';
 import { EVAL_SVC_REDIS_CLIENT, EVAL_SVC_SSE_ACTIVE_KEY, EVAL_SVC_SSE_ACTIVE_TTL_S } from './eval-svc.constants.js';
 
 /**
+ * RES-SVC-14: SSE comment-line heartbeat interval. Comfortably under the 60s
+ * idle timeout typical of load balancers and reverse proxies, and well under
+ * the 90s EventSource clients tend to tolerate.
+ */
+const SSE_HEARTBEAT_MS = 25_000;
+
+/**
  * Minimal Redis surface the SSE counter needs (ASMISC-6). Keeps the controller
  * decoupled from the full ioredis type and trivially mockable in unit tests.
  */
@@ -198,28 +205,36 @@ export class EvalSvcProxyController {
 
     const method = req.method.toUpperCase() as 'GET' | 'POST';
 
-    // Set SSE headers before piping — the client's EventSource needs them
-    // immediately to recognise this as a text/event-stream.
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no'); // Nginx: disable proxy buffering for SSE.
-    res.flushHeaders(); // Flush headers before the first event arrives.
-
     // ASMISC-18: forward identity via X-Kf-User-Id, not the raw Cookie header.
     const userId = (req as Request & { user?: { sub?: string } }).user?.sub;
 
+    // RES-SVC-14: headers are flushed AFTER the connect resolves, not before.
+    // Flushing `200 text/event-stream` first meant a connect failure threw
+    // BadGatewayException onto an already-committed response — the global filter
+    // then hit ERR_HTTP_HEADERS_SENT trying to write a 502, the browser saw an
+    // empty 200 stream, and EventSource treated the close as transient and
+    // hammered a dead service. Nothing between here and the connect writes to
+    // `res`, so deferring the flush costs nothing and turns that into a real 502.
     let upstream: Awaited<ReturnType<EvalSvcProxyService['forwardStream']>>;
     try {
       upstream = await this.proxy.forwardStream({ method, path, params, userId });
     } catch (err) {
-      // forwardStream threw (e.g. ECONNREFUSED) after we may have claimed a slot.
-      // Release it now only if INCR succeeded — cleanup is not registered yet.
+      // forwardStream threw (e.g. ECONNREFUSED, or the connect-phase timeout)
+      // after we may have claimed a slot. Release it now only if INCR
+      // succeeded — cleanup is not registered yet.
       if (slotClaimed) await this.releaseSlot();
       throw err;
     }
 
     this.logger.debug(`[SSE] proxy upstream connected path=${path} status=${upstream.status}`);
+
+    // Upstream is live: commit the SSE response headers. The client's
+    // EventSource needs them to recognise this as a text/event-stream.
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no'); // Nginx: disable proxy buffering for SSE.
+    res.flushHeaders();
 
     // If eval-svc returned a non-2xx for the SSE connect, surface it as an error frame.
     if (upstream.status >= 400) {
@@ -245,11 +260,22 @@ export class EvalSvcProxyController {
     // AND subsequently req.on('close'), driving the counter to −1.
     // svc-18-F4: only release the slot if we actually claimed one — a fail-open
     // INCR error means no slot was taken and DECR would drive the counter negative.
+    // RES-SVC-14: SSE comment-line heartbeat. A quiet eval run emits nothing for
+    // minutes at a time, and any intermediary with a 60s idle timeout (ALB,
+    // nginx, a corporate proxy) cuts the connection — which the browser then
+    // retries, so the symptom is a reconnect loop rather than an error. A `:`
+    // line is a comment per the SSE spec: EventSource ignores it entirely, so
+    // this cannot be confused with a real event by any client.
+    const heartbeatTimer = setInterval(() => {
+      if (!res.writableEnded) res.write(': ping\n\n');
+    }, SSE_HEARTBEAT_MS);
+
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
       clearTimeout(maxDurationTimer);
+      clearInterval(heartbeatTimer);
       // Fire-and-forget DECR; a failed release is reaped by the key TTL and must
       // not throw out of an event-listener callback.
       if (slotClaimed) void this.releaseSlot();
@@ -268,7 +294,14 @@ export class EvalSvcProxyController {
     stream.on('error', (err: Error) => {
       this.logger.warn('eval-svc SSE stream error', { path, message: err.message });
       cleanup();
-      if (!res.writableEnded) res.end();
+      // RES-SVC-14: tell the client the stream DIED rather than just ending it.
+      // A silent `res.end()` is indistinguishable from a completed run, so a
+      // half-finished eval rendered as finished. The connect-failure path above
+      // already emits this exact frame shape — this closes the mid-stream half.
+      if (!res.writableEnded) {
+        res.write(`event: error\ndata: ${JSON.stringify({ reason: 'upstream_stream_error' })}\n\n`);
+        res.end();
+      }
     });
 
     stream.on('end', () => {

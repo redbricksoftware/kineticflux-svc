@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException } from '@nestjs/common';
+import { ServiceUnavailableException } from '@nestjs/common';
 import type { AxiosInstance } from 'axios';
 import nock from 'nock';
 import { TokenSvcClientService, type ReserveCreditResponse } from './token-svc-client.service.js';
@@ -101,7 +101,7 @@ describe('TokenSvcClientService credit reservation lifecycle', () => {
 
     it('rethrows a token-svc 5xx as BadGatewayException', async () => {
       nock(baseUrl).post('/v1/admin/organizations/org-1/credit/reserve').reply(503, { message: 'down' });
-      await expect(svc.reserveCredits('org-1', '60000000')).rejects.toBeInstanceOf(BadGatewayException);
+      await expect(svc.reserveCredits('org-1', '60000000')).rejects.toBeInstanceOf(ServiceUnavailableException);
     });
   });
 

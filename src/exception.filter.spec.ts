@@ -410,10 +410,34 @@ describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
     expect(setHeader).not.toHaveBeenCalled();
   });
 
-  it('adds no Retry-After to a non-503, even when the exception declares one', () => {
+  // RES-SVC-14 widened the opt-in from 503-only to 503 + 429: a rate-limit reply
+  // is exactly where a client most needs to be told how long to wait, and the
+  // downstream proxies now forward an upstream Retry-After instead of
+  // relabelling 429 as 502.
+  it('honours a declared retryAfterSeconds on a 429', () => {
     const err = new HttpException('too many requests', HttpStatus.TOO_MANY_REQUESTS);
     Object.assign(err, { retryAfterSeconds: 30 });
     const { setHeader } = run(err);
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '30');
+  });
+
+  // The natural way to write one of these puts the hint on the RESPONSE BODY
+  // (`new ServiceUnavailableException({ ..., retryAfterSeconds }, msg)`), which
+  // the instance-only lookup could never see.
+  it('reads retryAfterSeconds out of the exception RESPONSE BODY, not just the instance', () => {
+    const { setHeader } = run(new HttpException({ message: 'upstream shedding load', retryAfterSeconds: 12 }, HttpStatus.SERVICE_UNAVAILABLE));
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '12');
+  });
+
+  it('adds no Retry-After to a status outside the 503/429 opt-in, even when one is declared', () => {
+    const err = new HttpException('gone', HttpStatus.GONE);
+    Object.assign(err, { retryAfterSeconds: 30 });
+    const { setHeader } = run(err);
+    expect(setHeader).not.toHaveBeenCalled();
+  });
+
+  it('adds no Retry-After to a 429 that does not declare one', () => {
+    const { setHeader } = run(new HttpException('too many requests', HttpStatus.TOO_MANY_REQUESTS));
     expect(setHeader).not.toHaveBeenCalled();
   });
 });

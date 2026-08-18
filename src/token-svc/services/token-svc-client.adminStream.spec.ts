@@ -71,11 +71,12 @@ describe('TokenSvcClientService.adminStream — non-2xx upstream', () => {
       // The whole point: the filter formats this with JSON.stringify. A live
       // IncomingMessage in here throws "Converting circular structure to JSON".
       expect(() => JSON.stringify(detail)).not.toThrow();
+      // RES-SVC-14: `upstreamPath` no longer reaches the caller — the org-scoped
+      // path (UUIDs and all) stays in the log line instead.
       expect(detail).toEqual({
         code: 'export_not_found',
         message: 'no such export',
         upstreamStatus: 404,
-        upstreamPath: '/v1/admin/organizations/org-1/exports/exp-1.csv',
       });
       expect((err as HttpException).message).toBe('no such export');
     });
@@ -108,7 +109,11 @@ describe('TokenSvcClientService.adminStream — non-2xx upstream', () => {
 
       expect(err).toBeInstanceOf(BadGatewayException);
       expect(() => JSON.stringify(err.getResponse())).not.toThrow();
-      expect(err.getResponse()).toEqual({ upstreamStatus: 500, upstreamPath: '/v1/admin/organizations/org-1/exports/exp-1.csv' });
+      // RES-SVC-14: `message` moved INSIDE the detail (Nest drops the
+      // description when the first ctor arg is an object) and `upstreamPath`
+      // came out. The stack — the thing PATTERN-5XXSTRIP exists for — is still
+      // absent.
+      expect(err.getResponse()).toEqual({ upstreamStatus: 500, message: 'boom' });
     });
 
     it('releases the keep-alive socket instead of pinning it on the unread error body', async () => {

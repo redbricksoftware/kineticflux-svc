@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException, BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import nock from 'nock';
 import { TokenSvcClientService } from './token-svc-client.service.js';
 
@@ -59,7 +59,7 @@ describe('TokenSvcClientService.resolveTierRouting / resolveModelCapabilities', 
 
   it('still rethrows a non-404 error (e.g. 5xx) instead of swallowing it', async () => {
     nock(baseUrl).get('/v1/tier-routing/FOCUS/resolve').reply(503, { message: 'down' });
-    await expect(svc.resolveTierRouting('FOCUS')).rejects.toBeInstanceOf(BadGatewayException);
+    await expect(svc.resolveTierRouting('FOCUS')).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('resolveModelCapabilities GETs /v1/catalog/models/capabilities with provider + modelSlug query params', async () => {

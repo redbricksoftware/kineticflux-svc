@@ -1,8 +1,25 @@
-import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  GatewayTimeoutException,
+  HttpException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+  RequestTimeoutException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { TOO_MANY_REQUESTS } from '../shared/http/upstreamRetry.js';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { evalSvcConfig } from './eval-svc.config.js';
+import { gatewayDetail, parseRetryAfterSeconds } from '../shared/http/upstreamRetry.js';
 
 @Injectable()
 export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
@@ -10,6 +27,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
   private readonly baseURL: string;
   private readonly internalToken: string;
   private readonly timeoutMs: number;
+  private readonly connectTimeoutMs: number;
   private readonly client: AxiosInstance;
 
   constructor() {
@@ -17,6 +35,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
     this.baseURL = cfg.baseURL;
     this.internalToken = cfg.internalToken;
     this.timeoutMs = cfg.timeoutMs;
+    this.connectTimeoutMs = cfg.connectTimeoutMs;
 
     // No global timeout — SSE streams are long-lived. Per-call timeout is applied
     // in forward() for JSON requests. forwardStream() explicitly sets timeout: 0.
@@ -72,6 +91,18 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    */
   async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string | string[]>; body?: unknown; userId?: string }): Promise<AxiosResponse<IncomingMessage>> {
     const { method, path, params, body, userId } = opts;
+    // RES-SVC-14: `timeout: 0` (below) is correct for the BODY — an SSE stream
+    // lives for the run's duration — but it left the CONNECT phase unbounded
+    // too, so a blackholed eval-svc hung this await forever and the browser's
+    // EventSource sat on an open, silent socket. Bound only the connect: axios
+    // resolves the stream promise when response HEADERS arrive, so clearing the
+    // timer in `finally` is exactly "cleared on response-start". A real
+    // AbortController rather than `AbortSignal.timeout` for that reason — the
+    // latter cannot be cancelled and would later kill the live stream.
+    const connectCtrl = new AbortController();
+    const connectTimer = setTimeout(() => {
+      connectCtrl.abort();
+    }, this.connectTimeoutMs);
     try {
       return await this.client.request<IncomingMessage>({
         method,
@@ -80,6 +111,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
         data: body,
         headers: this.internalHeaders(userId),
         responseType: 'stream',
+        signal: connectCtrl.signal,
         // No timeout for streaming endpoints — connection lives for the run duration.
         timeout: 0,
         // For streams we want axios to resolve regardless of status so the caller
@@ -88,6 +120,8 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
       });
     } catch (err) {
       throw this.toHttp(err, path);
+    } finally {
+      clearTimeout(connectTimer);
     }
   }
 
@@ -105,33 +139,50 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
 
   private toHttp(err: unknown, path: string): HttpException {
     if (err instanceof AxiosError) {
-      if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
-        this.logger.warn(`eval-svc timeout on ${path}`);
-        return new GatewayTimeoutException({ upstreamPath: path }, 'eval-svc timeout');
+      // RES-SVC-14: ERR_CANCELED is how axios surfaces the forwardStream
+      // connect-phase abort. It is a timeout by any other name, so it maps to
+      // 504 rather than falling through to the generic 502.
+      if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT' || err.code === 'ERR_CANCELED') {
+        this.logger.warn(`eval-svc timeout on ${path} (${err.code ?? 'unknown'})`);
+        return new GatewayTimeoutException(gatewayDetail('eval-svc timed out'), 'eval-svc timeout');
       }
       if (err.response) return this.fromUpstream(err.response, path);
       this.logger.warn(`eval-svc network error on ${path}: ${err.message}`);
-      return new BadGatewayException({ upstreamPath: path }, 'eval-svc unreachable');
+      return new BadGatewayException(gatewayDetail('eval-svc is unreachable'), 'eval-svc unreachable');
     }
     this.logger.error(err);
-    return new BadGatewayException({ upstreamPath: path }, 'eval-svc unreachable');
+    return new BadGatewayException(gatewayDetail('eval-svc is unreachable'), 'eval-svc unreachable');
   }
 
   private fromUpstream(res: AxiosResponse, path: string): HttpException {
     const body = (res.data ?? {}) as { code?: string; message?: string };
-    const message = body.message ?? `eval-svc ${res.status} on ${path}`;
+    // RES-SVC-14: the fallback message no longer interpolates `path`. Together
+    // with dropping `upstreamPath` from the detail below, that keeps org-scoped
+    // paths (and the UUIDs in them) out of caller-facing bodies — the filter's
+    // UUID redaction only runs in production-like envs, so this cannot rely on
+    // it. The path stays in the log lines, where it is actually useful.
+    const message = body.message ?? `eval-svc returned ${res.status.toString()}`;
+    const retryAfterSeconds = parseRetryAfterSeconds(res.headers);
 
     if (res.status >= 500) {
       // L1: Do not surface eval-svc internal body on 5xx — it may contain stack
       // traces or internal paths. Surface only the metadata callers need for
       // diagnostics; keep the raw body server-side in logs.
       this.logger.error('eval-svc 5xx', { upstreamStatus: res.status, upstreamPath: path, body });
-      const detail = { upstreamStatus: res.status, upstreamPath: path };
-      return new BadGatewayException(detail, message);
+      // RES-SVC-14: 503 is a load-shedding signal, not an "eval-svc is broken"
+      // signal — collapsing it into 502 (the old `>= 500` catch-all) destroyed
+      // both the distinction and any Retry-After the upstream sent. Nest drops
+      // the description when the first constructor arg is an object, so
+      // `message` has to live INSIDE the detail or the UI reads nothing on
+      // exactly the failure users most need explained.
+      if (res.status === 503) {
+        return new ServiceUnavailableException({ ...gatewayDetail(message), upstreamStatus: res.status, ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) }, message);
+      }
+      return new BadGatewayException({ ...gatewayDetail(message), upstreamStatus: res.status }, message);
     }
 
     // 4xx: surface full body — these are legitimate validation errors the caller needs.
-    const detail = { ...body, upstreamStatus: res.status, upstreamPath: path };
+    const detail = { ...body, upstreamStatus: res.status };
     switch (res.status) {
       case 400:
         return new BadRequestException(detail, message);
@@ -141,10 +192,19 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
         return new ForbiddenException(detail, message);
       case 404:
         return new NotFoundException(detail, message);
+      case 408:
+        // RES-SVC-14: upstream said the REQUEST timed out — a caller-actionable
+        // 408, not a gateway failure.
+        return new RequestTimeoutException(detail, message);
       case 409:
         return new ConflictException(detail, message);
+      case TOO_MANY_REQUESTS:
+        // RES-SVC-14: pass the rate-limit signal (and its Retry-After) through
+        // instead of relabelling it 502 — a client that sees 502 retries
+        // immediately and makes the overload worse.
+        return new HttpException({ ...detail, ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) }, TOO_MANY_REQUESTS);
       default:
-        return new BadGatewayException(detail, message);
+        return new BadGatewayException({ ...gatewayDetail(message), upstreamStatus: res.status }, message);
     }
   }
 }

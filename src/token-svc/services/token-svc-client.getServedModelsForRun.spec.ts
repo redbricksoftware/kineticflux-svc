@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException } from '@nestjs/common';
+import { ServiceUnavailableException } from '@nestjs/common';
 import nock from 'nock';
 import { TokenSvcClientService } from './token-svc-client.service.js';
 
@@ -51,6 +51,6 @@ describe('TokenSvcClientService.getServedModelsForRun', () => {
 
   it('rethrows a non-404 error (e.g. 5xx) instead of swallowing it', async () => {
     nock(baseUrl).get(`/v1/admin/organizations/${orgId}/usage/flow-runs/${flowRunId}/served-models`).reply(503, { message: 'down' });
-    await expect(svc.getServedModelsForRun(orgId, flowRunId)).rejects.toBeInstanceOf(BadGatewayException);
+    await expect(svc.getServedModelsForRun(orgId, flowRunId)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 });

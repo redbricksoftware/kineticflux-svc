@@ -11,7 +11,7 @@
  * Sibling of `flow-diagnosis/services/diagnosisUsageBody.contract.spec.ts`.
  */
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException, BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import nock from 'nock';
@@ -135,7 +135,7 @@ describe('TokenSvcClientService.recordFlowComputeAdmin', () => {
   it('maps a 5xx to a retryable BadGatewayException', async () => {
     nock(baseUrl).post('/v1/admin/flow-compute').reply(503, { message: 'down' });
     const err = await svc.recordFlowComputeAdmin(flowComputeBody() as unknown as PostAdminFlowComputeDTO).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(BadGatewayException);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
     expect(isPermanentTokenSvcError(err)).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException } from '@nestjs/common';
+import { ServiceUnavailableException } from '@nestjs/common';
 import nock from 'nock';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { TokenSvcClientService, type RecordUsageAdminResponse } from './token-svc-client.service.js';
@@ -84,7 +84,7 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
         inputTokens: '1',
         outputTokens: '1',
       }),
-    ).rejects.toBeInstanceOf(BadGatewayException);
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   // R1: the billing decision only takes effect if it survives serialization. The

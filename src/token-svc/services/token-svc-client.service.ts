@@ -10,6 +10,8 @@ import {
   Logger,
   NotFoundException,
   OnModuleDestroy,
+  RequestTimeoutException,
+  ServiceUnavailableException,
   UnauthorizedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -18,6 +20,7 @@ import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
+import { gatewayDetail, parseRetryAfterSeconds, TOO_MANY_REQUESTS } from '../../shared/http/upstreamRetry.js';
 import type { CreditPegCurrentDTO, PostAdminUsageWithHoldsDTO } from '../dto/index.js';
 import type { FlowComputeEventDTO, PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/flowCompute.dto';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
@@ -199,6 +202,23 @@ const ERROR_BODY_DRAIN_MS = 2_000;
  * mapping in `toHttp` and the 2s error-body drain deadline.
  */
 const DEFAULT_TOKEN_SVC_TIMEOUT_MS = 10_000;
+
+/**
+ * RES-SVC-14: bounds for the two CSV export streams.
+ *
+ * axios's `timeout` stops applying once response HEADERS arrive, so a stalled
+ * upstream mid-CSV held three things open indefinitely — the browser's
+ * connection, an svc socket, and a keep-alive socket to token-svc — with no
+ * error anywhere. IDLE bounds the gap between chunks (a large export is slow
+ * but never silent for 30s); MAX_DURATION bounds the whole transfer so a
+ * pathologically slow trickle can't hold the trio open forever either.
+ *
+ * Both destroy the upstream Readable, which both CSV controllers already treat
+ * as an upstream error: 502 while headers are still retractable, an abrupt
+ * destroy (truncated body) once they are on the wire.
+ */
+const CSV_STREAM_IDLE_TIMEOUT_MS = 30_000;
+const CSV_STREAM_MAX_DURATION_MS = 10 * 60_000;
 
 /**
  * A Readable arrives as `response.data` on the `responseType: 'stream'` route.
@@ -481,7 +501,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
 
   async adminStream(path: string, params?: Record<string, unknown>): Promise<AxiosResponse<Readable>> {
     try {
-      return await this.client.request<Readable>({
+      const res = await this.client.request<Readable>({
         method: 'GET',
         url: path,
         params,
@@ -489,8 +509,39 @@ export class TokenSvcClientService implements OnModuleDestroy {
         responseType: 'stream',
         validateStatus: (status) => status >= 200 && status < 300,
       });
+      this.armCsvStreamWatchdogs(res.data, path);
+      return res;
     } catch (err) {
       throw await this.toHttpFromStream(err, path);
+    }
+  }
+
+  /**
+   * RES-SVC-14: bound a CSV response body that axios's request timeout no
+   * longer covers (it stops applying once headers arrive). Destroying the
+   * Readable is the signal both CSV controllers already handle via their
+   * existing `'error'` listeners, so no controller change is needed.
+   */
+  private armCsvStreamWatchdogs(stream: Readable, path: string): void {
+    const maxDuration = setTimeout(() => {
+      this.logger.warn(`token-svc CSV stream exceeded ${CSV_STREAM_MAX_DURATION_MS.toString()}ms on ${path} — destroying`);
+      stream.destroy(new Error('token-svc CSV stream exceeded its maximum duration'));
+    }, CSV_STREAM_MAX_DURATION_MS);
+    // Don't hold the event loop open on a stream that outlives its request.
+    maxDuration.unref();
+    stream.once('close', () => {
+      clearTimeout(maxDuration);
+    });
+
+    // `setTimeout` exists on http.IncomingMessage (it arms the underlying
+    // socket), not on Readable generally — duck-type so a mocked stream in a
+    // unit spec simply skips the idle arm instead of throwing.
+    const withTimeout = stream as Readable & { setTimeout?: (ms: number, cb: () => void) => unknown };
+    if (typeof withTimeout.setTimeout === 'function') {
+      withTimeout.setTimeout(CSV_STREAM_IDLE_TIMEOUT_MS, () => {
+        this.logger.warn(`token-svc CSV stream idle for ${CSV_STREAM_IDLE_TIMEOUT_MS.toString()}ms on ${path} — destroying`);
+        stream.destroy(new Error('token-svc CSV stream idle timeout'));
+      });
     }
   }
 
@@ -508,7 +559,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
   private async toHttpFromStream(err: unknown, path: string): Promise<HttpException> {
     if (err instanceof AxiosError && err.response && isNodeReadable(err.response.data)) {
       const body = await this.readErrorBody(err.response.data);
-      return this.fromUpstream({ status: err.response.status, data: body }, path);
+      return this.fromUpstream({ status: err.response.status, data: body, headers: err.response.headers }, path);
     }
     return this.toHttp(err, path);
   }
@@ -587,21 +638,33 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * AxiosResponse. `plainBody` is the second line of defence: nothing
    * unspreadable can reach the detail even if a future caller passes one.
    */
-  private fromUpstream(res: { status: number; data?: unknown }, path: string): HttpException {
+  private fromUpstream(res: { status: number; data?: unknown; headers?: unknown }, path: string): HttpException {
     const body = plainBody(res.data);
-    const message = body.message ?? `token-svc ${res.status} on ${path}`;
+    // RES-SVC-14: the fallback message no longer interpolates `path`, and
+    // `upstreamPath` is gone from every caller-facing detail below. Those paths
+    // are org-scoped and carry UUIDs, and the exception filter's UUID redaction
+    // runs only in production-like envs — so this cannot lean on it. The path
+    // stays in the log lines, which is where it is useful anyway.
+    const message = body.message ?? `token-svc returned ${res.status.toString()}`;
+    const retryAfterSeconds = parseRetryAfterSeconds(res.headers);
 
     if (res.status >= 500) {
       // W11 (PATTERN-5XXSTRIP): Do not surface token-svc internal body on 5xx —
       // it may contain stack traces or internal paths. Log it server-side and
       // return only the metadata callers need for diagnostics.
       this.logger.error('token-svc 5xx', { upstreamStatus: res.status, upstreamPath: path, body });
-      const detail = { upstreamStatus: res.status, upstreamPath: path };
-      return new BadGatewayException(detail, message);
+      // RES-SVC-14: 503 is load-shedding, not "token-svc is broken" — the old
+      // `>= 500` catch-all relabelled it 502 and dropped any Retry-After. Nest
+      // drops the description when the first constructor arg is an object, so
+      // `message` has to ride INSIDE the detail to reach a UI at all.
+      if (res.status === 503) {
+        return new ServiceUnavailableException({ ...gatewayDetail(message), upstreamStatus: res.status, ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) }, message);
+      }
+      return new BadGatewayException({ ...gatewayDetail(message), upstreamStatus: res.status }, message);
     }
 
     // 4xx: surface full body — these are legitimate validation errors the caller needs.
-    const detail = { ...body, upstreamStatus: res.status, upstreamPath: path };
+    const detail = { ...body, upstreamStatus: res.status };
     switch (res.status) {
       case 400:
         return new BadRequestException(detail, message);
@@ -611,8 +674,17 @@ export class TokenSvcClientService implements OnModuleDestroy {
         return new ForbiddenException(detail, message);
       case 404:
         return new NotFoundException(detail, message);
+      case 408:
+        // RES-SVC-14: upstream timed the REQUEST out — caller-actionable, not a
+        // gateway failure.
+        return new RequestTimeoutException(detail, message);
       case 409:
         return new ConflictException(detail, message);
+      case TOO_MANY_REQUESTS:
+        // RES-SVC-14: preserve the rate-limit signal and its Retry-After. Under
+        // the old default arm this became a 502, which callers retry
+        // immediately — making the overload worse.
+        return new HttpException({ ...detail, ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) }, TOO_MANY_REQUESTS);
       case 422:
         // ROULETTE-2B-FU(c): 422 is in tokenSvcErrorClass's PERMANENT_4XX set
         // (well-formed body, uncatalogued content — resubmitting it can never
@@ -622,19 +694,19 @@ export class TokenSvcClientService implements OnModuleDestroy {
         // full-body `detail` shape as the 400 arm.
         return new UnprocessableEntityException(detail, message);
       default:
-        return new BadGatewayException(detail, message);
+        return new BadGatewayException({ ...gatewayDetail(message), upstreamStatus: res.status }, message);
     }
   }
 
   private toHttp(err: unknown, path: string): HttpException {
     if (err instanceof AxiosError) {
-      if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
-        this.logger.warn(`token-svc timeout on ${path}`);
-        return new GatewayTimeoutException({ upstreamPath: path }, 'token-svc timeout');
+      if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT' || err.code === 'ERR_CANCELED') {
+        this.logger.warn(`token-svc timeout on ${path} (${err.code ?? 'unknown'})`);
+        return new GatewayTimeoutException(gatewayDetail('token-svc timed out'), 'token-svc timeout');
       }
       if (err.response) return this.fromUpstream(err.response, path);
       this.logger.warn(`token-svc network error on ${path}: ${err.message}`);
-      return new BadGatewayException({ upstreamPath: path }, 'token-svc unreachable');
+      return new BadGatewayException(gatewayDetail('token-svc is unreachable'), 'token-svc unreachable');
     }
     this.logger.error(err);
     return new InternalServerErrorException();

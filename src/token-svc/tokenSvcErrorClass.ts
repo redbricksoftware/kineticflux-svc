@@ -2,7 +2,9 @@ import { HttpException } from '@nestjs/common';
 
 // The token-svc client (`fromUpstream` in token-svc-client.service.ts) maps
 // upstream 4xx to a narrow, fixed set of NestJS HttpException subclasses:
-// 400, 401, 403, 404, 409 (everything else upstream throws as 502). Of that
+// 400, 401, 403, 404, 408, 409, 422, 429 (everything else upstream throws as
+// 502, except 503 which throws as 503 — RES-SVC-14 stopped collapsing
+// load-shedding and rate-limit signals into 502). Of that
 // set, ONLY 400 (malformed submission) and 422 (well-formed-but-uncatalogued,
 // e.g. an unrecognized model) are PERMANENT — resubmitting the exact same
 // body can never succeed, so these go straight to a durable reject record

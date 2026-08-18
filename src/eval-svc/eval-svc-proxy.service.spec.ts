@@ -9,7 +9,19 @@
  *   forwardStream() sets validateStatus: () => true per-call so the controller
  *   can inspect upstream.status and emit a well-formed SSE error frame.
  */
-import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, HttpException, type Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  GatewayTimeoutException,
+  HttpException,
+  type Logger,
+  NotFoundException,
+  RequestTimeoutException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import nock from 'nock';
 import { AxiosError, type InternalAxiosRequestConfig, AxiosResponse } from 'axios';
 import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
@@ -143,7 +155,11 @@ describe('EvalSvcProxyService', () => {
       [404, NotFoundException],
       [409, ConflictException],
       [500, BadGatewayException],
-      [503, BadGatewayException],
+      // RES-SVC-14: 503 is a load-shedding signal, not "eval-svc is broken".
+      // Under the old `>= 500` catch-all it became a 502, which destroyed both
+      // the distinction and any Retry-After the upstream sent.
+      [503, ServiceUnavailableException],
+      [408, RequestTimeoutException],
     ];
 
     for (const [status, ExceptionClass] of cases) {
@@ -176,11 +192,17 @@ describe('EvalSvcProxyService', () => {
 
       const result = internals(svc).fromUpstream(fakeResponse, '/judge');
       const response = result.getResponse() as Record<string, unknown>;
-      // detail should only contain upstreamStatus and upstreamPath
       expect(response['upstreamStatus']).toBe(500);
-      expect(response['upstreamPath']).toBe('/judge');
       expect(response['stack']).toBeUndefined();
       expect(response['internalPath']).toBeUndefined();
+      // RES-SVC-14: `message` moved INSIDE the detail — Nest drops the
+      // description when the first constructor arg is an object, so a UI
+      // reading err.message rendered nothing on exactly the failures users most
+      // need explained.
+      expect(response['message']).toBe('internal error');
+      // ...and `upstreamPath` came OUT. Those paths are org-scoped and carry
+      // UUIDs, and the filter's UUID redaction is production-like-only.
+      expect(response['upstreamPath']).toBeUndefined();
     });
 
     it('includes full body for 4xx (validation errors)', () => {
@@ -288,5 +310,66 @@ describe('EvalSvcProxyService', () => {
 
       await expect(fastSvc.forward({ method: 'GET', path: '/slow' })).rejects.toBeInstanceOf(GatewayTimeoutException);
     });
+  });
+});
+
+/**
+ * RES-SVC-14. `timeout: 0` on the SSE route is correct for the BODY (an SSE
+ * stream lives for the run's duration) but it also left the CONNECT unbounded:
+ * a blackholed eval-svc hung `forwardStream` forever and the browser's
+ * EventSource sat on an open, silent socket with nothing to time it out.
+ */
+describe('EvalSvcProxyService — forwardStream connect-phase timeout (RES-SVC-14)', () => {
+  const baseUrl = 'http://eval-svc-connect.test';
+
+  beforeAll(() => {
+    nock.disableNetConnect();
+  });
+  afterAll(() => {
+    nock.enableNetConnect();
+    nock.cleanAll();
+  });
+
+  beforeEach(() => {
+    process.env.EVAL_SVC_BASE_URL = baseUrl;
+    process.env.EVAL_INTERNAL_TOKEN = 'tok';
+  });
+
+  afterEach(() => {
+    delete process.env.EVAL_SVC_BASE_URL;
+    delete process.env.EVAL_INTERNAL_TOKEN;
+    delete process.env.EVAL_SVC_CONNECT_TIMEOUT_MS;
+    nock.cleanAll();
+  });
+
+  it('gives up on a connect that never produces response headers, as a 504', async () => {
+    process.env.EVAL_SVC_CONNECT_TIMEOUT_MS = '60';
+    const svc = new EvalSvcProxyService();
+    // Headers never arrive within the budget — the exact shape of a blackholed upstream.
+    nock(baseUrl).get('/runs/abc/events').delayConnection(5_000).reply(200, 'data: hi\n\n');
+
+    const started = Date.now();
+    const caught = (await svc.forwardStream({ method: 'GET', path: '/runs/abc/events' }).catch((e: unknown) => e)) as HttpException;
+
+    expect(caught).toBeInstanceOf(GatewayTimeoutException);
+    expect(Date.now() - started).toBeLessThan(4_000);
+  });
+
+  it('does NOT kill a stream once headers have arrived — the budget covers the connect only', async () => {
+    // The whole reason this uses an AbortController rather than
+    // AbortSignal.timeout: the latter cannot be cancelled, so it would later
+    // tear down a perfectly healthy long-lived SSE body.
+    process.env.EVAL_SVC_CONNECT_TIMEOUT_MS = '60';
+    const svc = new EvalSvcProxyService();
+    nock(baseUrl).get('/runs/abc/events').reply(200, 'data: first\n\n');
+
+    const res = await svc.forwardStream({ method: 'GET', path: '/runs/abc/events' });
+    expect(res.status).toBe(200);
+
+    // Well past the connect budget, the body is still readable.
+    await new Promise((r) => setTimeout(r, 200));
+    const chunks: Buffer[] = [];
+    for await (const chunk of res.data) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    expect(Buffer.concat(chunks).toString()).toContain('data: first');
   });
 });

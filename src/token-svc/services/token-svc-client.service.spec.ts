@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException, ForbiddenException, GatewayTimeoutException, InternalServerErrorException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadGatewayException, ForbiddenException, GatewayTimeoutException, HttpException, InternalServerErrorException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import type { AxiosInstance } from 'axios';
 import nock from 'nock';
 import * as http from 'node:http';
@@ -84,7 +84,10 @@ describe('TokenSvcClientService', () => {
     expect(caught).toBeInstanceOf(UnprocessableEntityException);
     expect(isPermanentTokenSvcError(caught)).toBe(true);
     // Full upstream body surfaced, same shape as the 400 arm.
-    expect((caught as UnprocessableEntityException).getResponse()).toMatchObject({ code: 'MODEL_NOT_CATALOGUED', upstreamStatus: 422, upstreamPath: '/v1/admin/usage' });
+    expect((caught as UnprocessableEntityException).getResponse()).toMatchObject({ code: 'MODEL_NOT_CATALOGUED', upstreamStatus: 422 });
+    // RES-SVC-14: upstreamPath is gone from caller-facing bodies — org-scoped
+    // paths carry UUIDs and the filter's UUID redaction is production-like-only.
+    expect((caught as UnprocessableEntityException).getResponse()).not.toHaveProperty('upstreamPath');
     expect((caught as UnprocessableEntityException).message).toBe('unknown model');
   });
 
@@ -103,12 +106,16 @@ describe('TokenSvcClientService', () => {
         caught = err as BadGatewayException;
       }
       expect(caught).toBeInstanceOf(BadGatewayException);
-      const response = caught!.getResponse() as { upstreamStatus: number; upstreamPath: string; message?: string; stack?: string };
-      // Only metadata — no stack/message from upstream body.
+      const response = caught!.getResponse() as { upstreamStatus: number; upstreamPath?: string; message?: string; stack?: string };
       expect(response.upstreamStatus).toBe(500);
-      expect(response.upstreamPath).toBe('/v1/admin/orgs');
+      // The invariant that matters: the upstream's INTERNALS never leak.
       expect(response.stack).toBeUndefined();
-      expect((response as Record<string, unknown>).message).toBeUndefined();
+      // RES-SVC-14: `upstreamPath` no longer reaches the caller (it is logged
+      // instead), and `message` now DOES — carried inside the detail because
+      // Nest drops the description when the first ctor arg is an object, so a
+      // UI reading err.message previously rendered nothing on a 502.
+      expect(response.upstreamPath).toBeUndefined();
+      expect(response.message).toBe('internal details');
     });
 
     it('does not strip body for 4xx — upstream validation errors should reach callers', async () => {
@@ -129,16 +136,38 @@ describe('TokenSvcClientService', () => {
       // fromUpstream when status >= 400. For 5xx axios throws directly because
       // validateStatus only covers 2xx–4xx.
       nock(baseUrl).post('/v1/admin/usage').reply(503, { message: 'service overloaded', internal: 'detail' });
-      let caught: BadGatewayException | undefined;
+      let caught: unknown;
       try {
         await svc.adminPost('/v1/admin/usage', {});
       } catch (err) {
-        caught = err as BadGatewayException;
+        caught = err;
       }
-      expect(caught).toBeInstanceOf(BadGatewayException);
-      const response = caught!.getResponse() as Record<string, unknown>;
+      // RES-SVC-14: a 503 is load-shedding, not "token-svc is broken" — it no
+      // longer collapses into the 502 catch-all.
+      expect(caught).toBeInstanceOf(ServiceUnavailableException);
+      const response = (caught as ServiceUnavailableException).getResponse() as Record<string, unknown>;
       expect(response.upstreamStatus).toBe(503);
       expect(response.internal).toBeUndefined();
+      // The retry classification consumers actually key on must be unchanged by
+      // the new status — 503 stays transient/retryable.
+      expect(isPermanentTokenSvcError(caught)).toBe(false);
+    });
+
+    it('forwards an upstream Retry-After on a 503 so the filter can emit the header', async () => {
+      nock(baseUrl).post('/v1/admin/usage').reply(503, { message: 'shedding' }, { 'Retry-After': '17' });
+      const caught = (await svc.adminPost('/v1/admin/usage', {}).catch((e: unknown) => e)) as ServiceUnavailableException;
+      expect(caught).toBeInstanceOf(ServiceUnavailableException);
+      expect(caught.getResponse()).toMatchObject({ retryAfterSeconds: 17 });
+    });
+
+    it('passes a 429 through as 429 with its Retry-After, instead of relabelling it 502', async () => {
+      // Under the old default arm this became a BadGateway, which callers retry
+      // immediately — making the overload worse.
+      nock(baseUrl).post('/v1/admin/usage').reply(429, { message: 'slow down' }, { 'Retry-After': '5' });
+      const caught = (await svc.adminPost('/v1/admin/usage', {}).catch((e: unknown) => e)) as HttpException;
+      expect(caught.getStatus()).toBe(429);
+      expect(caught.getResponse()).toMatchObject({ retryAfterSeconds: 5 });
+      expect(isPermanentTokenSvcError(caught)).toBe(false);
     });
   });
 

@@ -6,7 +6,7 @@
  * L2 audit logging, and that the PLATFORM_ADMIN permission decorator is applied.
  */
 import { Test, TestingModule } from '@nestjs/testing';
-import { Logger } from '@nestjs/common';
+import { BadGatewayException, Logger } from '@nestjs/common';
 import { Readable } from 'node:stream';
 import { Reflector } from '@nestjs/core';
 import type { Request, Response } from 'express';
@@ -333,6 +333,101 @@ describe('EvalSvcProxyController', () => {
     await controller.proxyAll(req, res);
 
     expect(res.write).toHaveBeenCalledWith(expect.stringContaining('"status":503'));
+    expect(res.end).toHaveBeenCalled();
+  });
+
+  // ─── RES-SVC-14: SSE stream hardening ─────────────────────────────────
+
+  /**
+   * The bug this closes: flushing `200 text/event-stream` BEFORE the connect
+   * meant a connect failure threw BadGatewayException onto an already-committed
+   * response. The global filter then hit ERR_HTTP_HEADERS_SENT trying to write
+   * a 502, the browser saw an empty 200 stream, and EventSource — which treats
+   * a closed stream as transient — hammered a dead service.
+   */
+  it('does NOT commit SSE headers when the upstream connect fails, so the 502 can actually be written', async () => {
+    proxyService.forwardStream.mockRejectedValue(new BadGatewayException({ message: 'eval-svc is unreachable' }, 'eval-svc unreachable'));
+
+    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
+    const res = makeRes();
+
+    await expect(controller.proxyAll(req, res)).rejects.toMatchObject({ status: 502 });
+
+    expect(res.flushHeaders).not.toHaveBeenCalled();
+    expect(res.setHeader).not.toHaveBeenCalledWith('Content-Type', 'text/event-stream');
+  });
+
+  it('commits the SSE headers only AFTER the upstream connect resolves', async () => {
+    const order: string[] = [];
+    const fakeStream = makeFakeStream();
+    proxyService.forwardStream.mockImplementation(async () => {
+      order.push('connect');
+      await Promise.resolve();
+      return { status: 200, data: fakeStream, headers: {} };
+    });
+
+    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
+    const res = makeRes();
+    res.flushHeaders.mockImplementation(() => {
+      order.push('flushHeaders');
+    });
+
+    await controller.proxyAll(req, res);
+
+    expect(order).toEqual(['connect', 'flushHeaders']);
+  });
+
+  /**
+   * A quiet eval run emits nothing for minutes; any intermediary with a 60s
+   * idle timeout cuts the connection, and the browser's retry turns that into a
+   * reconnect loop rather than a visible error.
+   */
+  it('writes an SSE comment heartbeat while the stream is open, and stops on cleanup', async () => {
+    jest.useFakeTimers();
+    const fakeStream = makeFakeStream();
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
+
+    const listeners: Record<string, () => void> = {};
+    const req = makeReq({
+      method: 'GET',
+      path: '/admin/eval-svc/runs/abc-123/events',
+      on: jest.fn((event: string, cb: () => void) => {
+        listeners[event] = cb;
+      }),
+    });
+    const res = makeRes();
+
+    await controller.proxyAll(req, res);
+
+    jest.advanceTimersByTime(60_000);
+    const pings = (res.write.mock.calls as unknown[][]).filter((c) => c[0] === ': ping\n\n');
+    expect(pings.length).toBeGreaterThanOrEqual(2);
+
+    // Client disconnects — the interval must be cleared, not left ticking.
+    const before = res.write.mock.calls.length;
+    listeners['close']?.();
+    jest.advanceTimersByTime(120_000);
+    expect(res.write.mock.calls.length).toBe(before);
+  });
+
+  /**
+   * A silent `res.end()` on a dead upstream is indistinguishable from a
+   * completed run, so a half-finished eval rendered as finished.
+   */
+  it('emits an error frame — not a silent end — when the upstream stream dies mid-flight', async () => {
+    const fakeStream = makeFakeStream();
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
+
+    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/runs/abc-123/events', on: jest.fn() });
+    const res = makeRes();
+
+    await controller.proxyAll(req, res);
+    res.write.mockClear();
+
+    fakeStream.emit('error', new Error('upstream socket reset'));
+
+    expect(res.write).toHaveBeenCalledWith(expect.stringContaining('event: error'));
+    expect(res.write).toHaveBeenCalledWith(expect.stringContaining('upstream_stream_error'));
     expect(res.end).toHaveBeenCalled();
   });
 
