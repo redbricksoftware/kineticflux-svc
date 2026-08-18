@@ -16,8 +16,9 @@ const LOCK_NAME = 'health:poller-leader';
 // cadence to ~20s). A crashed leader's key lapses after 30s and a peer takes over.
 const LOCK_TTL_MS = 30_000;
 const PROBE_TIMEOUT_MS = 5_000;
-// Bound the leader-lock round-trip itself so a Redis blip on the SHARED client
-// (which we deliberately do NOT reconfigure) can't hang the tick (R5).
+// Bound the leader-lock round-trip so a Redis blip can't hang the tick (R5).
+// Belt-and-braces since RES-SVC-1: the SHARED client now carries a 2s
+// commandTimeout, so in practice its own rejection arrives first.
 const LOCK_RACE_TIMEOUT_MS = 3_000;
 
 @Injectable()
@@ -49,8 +50,7 @@ export class HealthPollerService implements OnApplicationShutdown {
     // Sticky leader: the holder renews the lock each tick (acquireOrRenew) and
     // keeps leadership; peers see false and skip. Treat a Redis rejection OR a
     // >3s round-trip the same as "not leader" — skip this tick without an
-    // unhandled rejection (R5; SHARED client config is left untouched, so this
-    // per-call race is the only bound). (R5) Pre-aborted-signal note: withTimeout
+    // unhandled rejection (R5). Pre-aborted-signal note: withTimeout
     // is setTimeout-based with no AbortSignal, so no synchronous abort check is
     // needed here; if a signal is ever threaded, check signal.aborted first.
     const won = await withTimeout(this.leaderLock.acquireOrRenew(LOCK_NAME, LOCK_TTL_MS), LOCK_RACE_TIMEOUT_MS, () => false).catch(() => false);

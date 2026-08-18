@@ -17,6 +17,7 @@ import { HealthSseBroadcasterService } from './services/healthSseBroadcaster.ser
 import { HealthStateService } from './services/healthState.service.js';
 import { HealthTransitionWriterService } from './services/healthTransitionWriter.service.js';
 import { PlatformHealthReadService } from './services/platformHealthRead.service.js';
+import { ReadinessService } from './services/readiness.service.js';
 import { HealthProbeRegistry } from './probes/healthProbeRegistry.js';
 import { ConnectionPoolProbe } from './probes/connectionPool.probe.js';
 import { EvalSvcProbe } from './probes/evalSvc.probe.js';
@@ -84,7 +85,10 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
       inject: [ConnectionPoolProbe, SvcProbe, RunnerPoolProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe, PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe],
     },
     HealthPollerService,
+    ReadinessService,
   ],
+  // AppController's readiness probe is the only consumer outside this module.
+  exports: [ReadinessService],
 })
 export class PlatformHealthModule implements OnApplicationShutdown {
   constructor(
