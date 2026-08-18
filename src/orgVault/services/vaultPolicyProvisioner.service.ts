@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 
 /**
  * Name of the ACL policy svc attaches to every per-request child token it
@@ -47,10 +47,20 @@ path "transit/rewrap/org-kek-*" {
  * `vault-deployment.md` §9.4 — closes bug #33.
  *
  * Runs on `OnApplicationBootstrap` so it lands AFTER Nest finishes wiring
- * the DI graph but BEFORE the HTTP server accepts traffic. Failures throw,
- * which crashes svc fast — preferable to silently serving requests against
- * a Vault that doesn't know about the policy and will 403 every per-request
- * decrypt at runtime.
+ * the DI graph but BEFORE the HTTP server accepts traffic.
+ *
+ * Failure handling splits by cause (RES-SVC-6):
+ *
+ *  - **Vault unreachable** (timeout / connection refused / 5xx) — log and
+ *    CONTINUE. Crashing here meant svc could not be rolled or scaled at all
+ *    during a Vault outage, taking down auth, flow CRUD, run history and SSE,
+ *    none of which need Vault. The policy is re-provisioned on the next boot,
+ *    and until then only per-request decrypts fail — which they would anyway
+ *    while Vault is down.
+ *  - **Vault answered with a denial** (403, or any other 4xx) — RETHROW and
+ *    crash. That is a real misconfiguration (wrong AppRole, missing
+ *    capability), it will not fix itself, and serving traffic against a Vault
+ *    that will 403 every per-request decrypt is worse than failing loudly.
  *
  * Idempotent by construction: `VaultClient.writePolicy()` uses PUT, which
  * unconditionally replaces the policy body. Re-running on every boot costs
@@ -69,6 +79,12 @@ export class VaultPolicyProvisionerService implements OnApplicationBootstrap {
       await this.vaultClient.writePolicy(SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY);
       this.logger.log(`Provisioned Vault ACL policy "${SVC_ORG_VAULT_DECRYPT_POLICY}" (wildcard form)`);
     } catch (err) {
+      if (err instanceof VaultUnavailableException) {
+        this.logger.warn(
+          `event=vault_policy_provision_skipped — Vault is unreachable, continuing boot without provisioning "${SVC_ORG_VAULT_DECRYPT_POLICY}"; ` + `per-request decrypts will fail until Vault returns, and the next boot re-provisions: ${err.message}`,
+        );
+        return;
+      }
       this.logger.error(`Failed to provision Vault ACL policy "${SVC_ORG_VAULT_DECRYPT_POLICY}": ${(err as Error).message}`);
       throw err;
     }

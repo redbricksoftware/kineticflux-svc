@@ -2,7 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Not, Repository } from 'typeorm';
 import { OrganizationVault, OrgVaultStatusENUM } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 
 /**
  * Boot-time reconciler that detects "stranded" vault rows — rows in
@@ -24,11 +24,12 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
  * cascade (`meta/processes/runbooks/vault-dev-reinit.md`).
  *
  * Runs AFTER `VaultPolicyProvisionerService` in `OnApplicationBootstrap`
- * order. If Vault is unreachable, the policy provisioner already crashes
- * boot — so reaching this code means Vault is reachable. We still wrap the
- * LIST call in a try/catch and log-and-throw on failure for parity with the
- * policy provisioner: fail-fast is safer than serving traffic against an
- * un-reconciled state.
+ * order, and splits failure the same way it does (RES-SVC-6): an unreachable
+ * Vault logs and CONTINUES — svc must stay rollable during a Vault outage, and
+ * an un-run reconcile only delays marking rows STRANDED, which the next boot
+ * does. Anything else (a 4xx from Vault, a DB failure) still throws: those are
+ * real misconfigurations, and fail-fast beats serving traffic against a state
+ * we could not verify.
  *
  * Failure mode handled gracefully: an empty Transit mount (404 from
  * `transitListKeys()`) returns `[]` rather than throwing. The reconciler
@@ -56,6 +57,10 @@ export class OrgVaultReconcilerService implements OnApplicationBootstrap {
         this.logger.warn(`Vault reconcile marked ${result.stranded} of ${result.scanned} vault row(s) STRANDED — ` + `their Transit keys are missing from Vault. Operator must run vault-dev-reinit.md cascade.`);
       }
     } catch (err) {
+      if (err instanceof VaultUnavailableException) {
+        this.logger.warn(`event=vault_reconcile_skipped — Vault is unreachable, continuing boot without reconciling stranded vault rows; the next boot retries: ${err.message}`);
+        return;
+      }
       this.logger.error(`Vault reconcile failed: ${(err as Error).message}`);
       throw err;
     }

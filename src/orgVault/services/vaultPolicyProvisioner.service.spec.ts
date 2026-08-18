@@ -1,5 +1,6 @@
+import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY, VaultPolicyProvisionerService } from './vaultPolicyProvisioner.service.js';
 
 describe('VaultPolicyProvisionerService', () => {
@@ -42,8 +43,30 @@ describe('VaultPolicyProvisionerService', () => {
     }
   });
 
-  it('crashes svc boot if Vault write fails — better than serving traffic against an unprovisioned Vault', async () => {
-    vaultClient.writePolicy.mockRejectedValueOnce(new Error('Vault writePolicy(svc-org-vault-decrypt) failed (503)'));
-    await expect(svc.onApplicationBootstrap()).rejects.toThrow(/Vault writePolicy.*503/);
+  // RES-SVC-6: the two failure causes are NOT the same. An unreachable Vault is
+  // transient and must not make svc un-rollable; a denial is a misconfiguration
+  // that will not fix itself.
+  it('crashes svc boot when Vault DENIES the write (403) — a real misconfiguration', async () => {
+    // statusFailure() maps a 4xx to a 500-class error: Vault answered, and the
+    // answer was "no". Retrying the boot cannot change that.
+    vaultClient.writePolicy.mockRejectedValueOnce(new InternalServerErrorException('Vault writePolicy(svc-org-vault-decrypt) failed (403)'));
+    await expect(svc.onApplicationBootstrap()).rejects.toThrow(/Vault writePolicy.*403/);
+  });
+
+  it('crashes svc boot on any other unexpected failure', async () => {
+    vaultClient.writePolicy.mockRejectedValueOnce(new Error('boom'));
+    await expect(svc.onApplicationBootstrap()).rejects.toThrow('boom');
+  });
+
+  it('continues boot when Vault is UNREACHABLE, logging instead of crash-looping', async () => {
+    // Before this, a Vault outage meant svc pods could not be rolled or scaled
+    // at all — taking down auth, flow CRUD, run history and SSE, none of which
+    // need Vault.
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    vaultClient.writePolicy.mockRejectedValueOnce(new VaultUnavailableException('Vault writePolicy could not reach Vault: ECONNREFUSED', 0));
+
+    await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('event=vault_policy_provision_skipped'));
+    warn.mockRestore();
   });
 });

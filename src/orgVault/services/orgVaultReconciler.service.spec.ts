@@ -1,7 +1,8 @@
+import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { OrganizationVault, OrgVaultStatusENUM } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { OrgVaultReconcilerService } from './orgVaultReconciler.service.js';
 
 interface VaultRow {
@@ -99,11 +100,30 @@ describe('OrgVaultReconcilerService', () => {
     expect(JSON.stringify(statusFilter)).not.toContain('STRANDED');
   });
 
-  it('crashes svc boot if the Transit LIST call fails — parity with VaultPolicyProvisioner', async () => {
+  // RES-SVC-6: parity with VaultPolicyProvisioner, on BOTH branches.
+  it('crashes svc boot when the Transit LIST call is DENIED (403) — a real misconfiguration', async () => {
     read.find.mockResolvedValue([row()]);
-    vaultClient.transitListKeys.mockRejectedValue(new Error('Vault transitListKeys failed (503)'));
+    vaultClient.transitListKeys.mockRejectedValue(new InternalServerErrorException('Vault transitListKeys failed (403)'));
 
-    await expect(svc.onApplicationBootstrap()).rejects.toThrow(/transitListKeys.*503/);
+    await expect(svc.onApplicationBootstrap()).rejects.toThrow(/transitListKeys.*403/);
+  });
+
+  it('crashes svc boot when the DB read fails — an un-verifiable state, not an outage', async () => {
+    read.find.mockRejectedValue(new Error('relation "organization_vaults" does not exist'));
+
+    await expect(svc.onApplicationBootstrap()).rejects.toThrow(/organization_vaults/);
+  });
+
+  it('continues boot when Vault is UNREACHABLE — reconciling can wait, rolling pods cannot', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    read.find.mockResolvedValue([row()]);
+    vaultClient.transitListKeys.mockRejectedValue(new VaultUnavailableException('Vault transitListKeys could not reach Vault: ECONNREFUSED', 0));
+
+    await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('event=vault_reconcile_skipped'));
+    // Critically: nothing was marked STRANDED off an unverified read.
+    expect(write.update).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('onApplicationBootstrap is a thin wrapper around reconcile() — happy path', async () => {
