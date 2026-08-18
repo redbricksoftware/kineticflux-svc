@@ -421,6 +421,37 @@ export class VaultClient {
     if (!res.ok) throw this.statusFailure('transitRotateKey', res.status);
   }
 
+  /**
+   * Read the Transit key's CURRENT `latest_version`.
+   *
+   * Vault is the authority on the KEK version, not `organization_vaults`. Every
+   * rotation path used to derive the new version as `orgVault.kekVersion + 1`
+   * without ever asking Vault, which is only true while the two are in step —
+   * exactly what a rotation that failed part-way breaks. Reading the real value
+   * is what lets a retry recognise a rotation Vault already applied instead of
+   * rotating a second time (RW-SVC; see OrgVaultService.applyTransitRotation).
+   *
+   * Throws (like every sibling here) rather than returning a sentinel: a caller
+   * that cannot learn the true version must not proceed to guess one.
+   */
+  async transitReadLatestVersion(keyName: string): Promise<number> {
+    const res = await this.serviceTokenFetch(
+      `${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}`,
+      (token) => ({
+        method: 'GET',
+        headers: { 'X-Vault-Token': token },
+      }),
+      'transitReadLatestVersion',
+    );
+    if (!res.ok) throw this.statusFailure('transitReadLatestVersion', res.status);
+    const data = this.assertObject(this.assertObject(await res.json(), 'transitReadLatestVersion', 'root').data, 'transitReadLatestVersion', 'data');
+    const latest = this.assertNumber(data.latest_version, 'transitReadLatestVersion', 'data.latest_version');
+    if (!Number.isInteger(latest) || latest < 1) {
+      throw new InternalServerErrorException('Vault transitReadLatestVersion returned a malformed response (expected a positive integer at data.latest_version)');
+    }
+    return latest;
+  }
+
   async transitConfigKey(keyName: string, opts: { minDecryptionVersion?: number }): Promise<void> {
     // Validate the optional field BEFORE the request: `JSON.stringify` drops an
     // `undefined` value, so an absent minDecryptionVersion would POST `{}` — which

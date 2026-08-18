@@ -810,6 +810,146 @@ describe('OrgVaultService', () => {
     });
 
     // -----------------------------------------------------------------------
+    // RW-SVC: rotation is idempotent under retry.
+    //
+    // The old shape was `transitRotateKey(); const v = orgVault.kekVersion + 1;
+    // persist(v)` — it applied to Vault before recording the intent and never
+    // asked Vault what version it was on. A retry after a part-way failure
+    // therefore computed the SAME target while Vault bumped a SECOND time.
+    // -----------------------------------------------------------------------
+    describe('rotation idempotency', () => {
+      /** Install a stateful Transit fake starting at `start` (rotate bumps, read returns). */
+      function setTransitVersion(start: number): void {
+        let version = start;
+        h.vaultClient.transitRotateKey.mockImplementation(() => {
+          version++;
+          return Promise.resolve(undefined);
+        });
+        h.vaultClient.transitReadLatestVersion.mockImplementation(() => Promise.resolve(version));
+      }
+
+      function pendingVersionsWritten(): unknown[] {
+        const calls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
+        return calls.map(([, data]) => data.pendingKekVersion).filter((v) => v !== undefined);
+      }
+
+      it('persists the pending version BEFORE touching Vault, so a crash in that window leaves a resumable marker', async () => {
+        const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+        h.repos.secretRefRead.find.mockResolvedValue([]);
+        h.repos.secretRefWrite.find.mockResolvedValue([]);
+
+        const order: string[] = [];
+        h.repos.orgVaultWrite.update.mockImplementation((_where: unknown, data: unknown) => {
+          if ((data as Record<string, unknown>).pendingKekVersion !== undefined) order.push('persist-pending');
+          return Promise.resolve({ affected: 1, raw: [], generatedMaps: [] });
+        });
+        let version = 1;
+        h.vaultClient.transitRotateKey.mockImplementation(() => {
+          order.push('vault-rotate');
+          version++;
+          return Promise.resolve(undefined);
+        });
+        h.vaultClient.transitReadLatestVersion.mockImplementation(() => Promise.resolve(version));
+
+        await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+        expect(order.indexOf('persist-pending')).toBeGreaterThanOrEqual(0);
+        expect(order.indexOf('persist-pending')).toBeLessThan(order.indexOf('vault-rotate'));
+      });
+
+      it('a retry after Vault rotated but the DB write failed reuses that version instead of bumping again', async () => {
+        // The exact partial failure the audit named: transitRotateKey landed
+        // (Vault at 2), the pending-marker write failed, the caller retried.
+        const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, pendingKekVersion: 2 });
+        setTransitVersion(2);
+        h.repos.secretRefWrite.count.mockResolvedValue(0); // nothing rewrapped yet
+        h.repos.secretRefRead.find.mockResolvedValue([]);
+        h.repos.secretRefWrite.find.mockResolvedValue([]);
+
+        const result = await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+        expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+        expect(result.kekVersion).toBe(2);
+        expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ minDecryptionVersion: 2 }));
+        expect(pendingVersionsWritten()).not.toContain(3);
+      });
+
+      it('does NOT resume when a prior attempt already rewrapped refs to the pending version', async () => {
+        // Negative control for the resume branch. Those refs are wrapped under the
+        // abandoned attempt's K_derived, so reusing its version would silently
+        // strand them. Falling through to a fresh version puts them back inside
+        // the rewrap loop's LessThan(target) filter, where a wrong K_derived fails
+        // loudly on unwrap — the correct answer for an ambiguous state.
+        const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, pendingKekVersion: 2 });
+        setTransitVersion(2);
+        h.repos.secretRefWrite.count.mockResolvedValue(1); // a ref already sits at v2
+        h.repos.secretRefRead.find.mockResolvedValue([]);
+        h.repos.secretRefWrite.find.mockResolvedValue([]);
+
+        const result = await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+        expect(h.vaultClient.transitRotateKey).toHaveBeenCalledTimes(1);
+        expect(result.kekVersion).toBe(3);
+      });
+
+      it('targets the version Vault actually landed on, not kekVersion + 1', async () => {
+        const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+        h.repos.secretRefRead.find.mockResolvedValue([]);
+        h.repos.secretRefWrite.find.mockResolvedValue([]);
+
+        // Vault reads 1 before the rotate and 7 after — an out-of-band rotate (or
+        // abandoned previews) moved it further than the intended +1. The rewrap
+        // loop must target the version the ciphertext will actually carry.
+        let reads = 0;
+        h.vaultClient.transitReadLatestVersion.mockImplementation(() => {
+          reads++;
+          return Promise.resolve(reads === 1 ? 1 : 7);
+        });
+
+        const result = await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+        expect(result.kekVersion).toBe(7);
+        expect(h.vaultClient.transitConfigKey).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ minDecryptionVersion: 7 }));
+        // The pending marker was corrected to the real version, not left at 2.
+        expect(pendingVersionsWritten()).toContain(7);
+      });
+
+      it('refuses to rotate when Vault is BEHIND the recorded kekVersion', async () => {
+        // A preview can leave Vault ahead; nothing legitimately lowers it. Behind
+        // means a restored/recreated Transit key, and rotating would finalize to a
+        // version below the one refs already carry.
+        const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 5 });
+        setTransitVersion(3);
+        h.repos.secretRefRead.find.mockResolvedValue([]);
+        h.repos.secretRefWrite.find.mockResolvedValue([]);
+
+        await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toThrow('VAULT_KEK_VERSION_BEHIND_DB');
+        expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+      });
+
+      it('rotatePreview always mints a fresh version — it never resumes a pending one', async () => {
+        // Preview documents that each call rotates Transit and discards the prior
+        // preview's secrets; its new token makes the old pending canary obsolete
+        // regardless, so resuming would buy nothing and change that contract.
+        const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+        h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, pendingKekVersion: 2 });
+        setTransitVersion(2);
+        h.repos.secretRefWrite.count.mockResolvedValue(0);
+        h.repos.recoveryShareRead.find.mockResolvedValue([]);
+
+        const result = await h.service.rotatePreview(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+
+        expect(h.vaultClient.transitRotateKey).toHaveBeenCalledTimes(1);
+        expect(result.pendingKekVersion).toBe(3);
+      });
+    });
+
+    // -----------------------------------------------------------------------
     // CRIT: rewrap set is loaded from the PRIMARY WRITER, not the read replica
     // (a replica miss would orphan a just-committed ref after finalizeRotation).
     // -----------------------------------------------------------------------

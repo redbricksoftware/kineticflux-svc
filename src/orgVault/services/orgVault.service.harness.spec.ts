@@ -66,6 +66,7 @@ export type VaultClientMock = {
   transitEncrypt: jest.MockedFunction<VaultClient['transitEncrypt']>;
   transitDecrypt: jest.MockedFunction<VaultClient['transitDecrypt']>;
   transitRotateKey: jest.MockedFunction<VaultClient['transitRotateKey']>;
+  transitReadLatestVersion: jest.MockedFunction<VaultClient['transitReadLatestVersion']>;
   transitConfigKey: jest.MockedFunction<VaultClient['transitConfigKey']>;
   kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
   kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
@@ -82,11 +83,25 @@ export type VaultClientMock = {
 };
 
 function makeVaultClientMock(): VaultClientMock {
+  // Vault — not `organization_vaults` — is the authority on the KEK version
+  // (RW-SVC). The pair below is a real fake rather than two constants: rotate
+  // BUMPS the version and read returns what rotate left, so a spec exercises the
+  // service's read-back-and-target-the-actual-version logic instead of agreeing
+  // with a hardcoded answer. Starts at 1, matching a freshly-seeded ACTIVE org's
+  // kekVersion, so a first rotation still targets 2.
+  //
+  // A spec that needs Vault somewhere else (already rotated by an abandoned
+  // attempt, say) overrides `transitReadLatestVersion` for that case.
+  let transitVersion = 1;
   return {
     transitCreateKey: jest.fn().mockResolvedValue(undefined),
     transitEncrypt: jest.fn().mockResolvedValue('vault:v1:AAAA'),
     transitDecrypt: jest.fn().mockResolvedValue(Buffer.alloc(32, 0xab)),
-    transitRotateKey: jest.fn().mockResolvedValue(undefined),
+    transitRotateKey: jest.fn().mockImplementation(() => {
+      transitVersion++;
+      return Promise.resolve(undefined);
+    }),
+    transitReadLatestVersion: jest.fn().mockImplementation(() => Promise.resolve(transitVersion)),
     transitConfigKey: jest.fn().mockResolvedValue(undefined),
     kvWriteVersion: jest.fn().mockResolvedValue({ version: 1 }),
     kvReadVersion: jest.fn().mockResolvedValue({ value: 'plaintext', version: 1 }),

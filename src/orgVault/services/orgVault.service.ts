@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
+import { DataSource, In, LessThan, MoreThanOrEqual, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import * as crypto from 'node:crypto';
 import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, RunStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
@@ -453,21 +453,16 @@ export class OrgVaultService {
         newToken = generatedToken;
       }
 
-      // Step 6 — Derive K_derived_new and rotate the Vault Transit key.
+      // Step 6 — Derive K_derived_new, then record the rotation intent and apply
+      // it to Vault. applyTransitRotation persists pendingKekVersion FIRST and
+      // reads Vault's real latest_version, so a retry after a part-way failure
+      // converges on the version Vault already has instead of bumping a second
+      // time. It also reflects the pending state onto `orgVault` so
+      // finalizeRotation can read pendingCanaryCiphertext without a round-trip.
       const kNew = deriveKDerived(newToken, orgId);
-      await this.vaultClient.transitRotateKey(orgVault.transitKeyName);
-
-      // New version is old + 1 (Vault enforces strict monotonic increment).
       const oldKekVersion = orgVault.kekVersion;
-      const newKekVersion = oldKekVersion + 1;
-
-      // Step 6a — Persist rotation marker before rewrap loop.
       const pendingCanaryCiphertext = buildCanary(kNew, orgVault.canaryExpected);
-      await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: newKekVersion, pendingCanaryCiphertext });
-      // Reflect persisted pending state on the in-memory snapshot so finalizeRotation
-      // can read pendingCanaryCiphertext without a DB round-trip.
-      orgVault.pendingCanaryCiphertext = pendingCanaryCiphertext;
-      orgVault.pendingKekVersion = newKekVersion;
+      const newKekVersion = await this.applyTransitRotation(orgId, orgVault, pendingCanaryCiphertext, { allowResume: true });
 
       // Step 7 — Set cache to dual-version state.
       // setCurrent FIRST (setPrevious requires current to exist).
@@ -594,14 +589,16 @@ export class OrgVaultService {
       // Rotate the Vault Transit key. This creates v_new. Note: every
       // preview call rotates Transit — abandoned previews therefore leave
       // unused versions behind. That's fine — Transit version IDs are just
-      // counters; only finalize bumps min_decryption_version.
-      await this.vaultClient.transitRotateKey(orgVault.transitKeyName);
-      const newKekVersion = orgVault.kekVersion + 1;
-
-      // Persist pending state so a crashed-between-preview-and-commit org
-      // can finish via /resume-rotation. Overwrites any prior pending.
+      // counters; only finalize bumps min_decryption_version. `allowResume:
+      // false` keeps exactly that documented semantic: a second preview mints a
+      // fresh version rather than reusing the abandoned one, because its new
+      // token makes the prior pending canary obsolete either way.
+      //
+      // The pending state is persisted BEFORE Vault is touched and the version
+      // comes from Vault's real latest_version, so a crashed-between-preview-and-
+      // commit org can finish via /resume-rotation against a version that exists.
       const pendingCanaryCiphertext = buildCanary(kNew, orgVault.canaryExpected);
-      await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: newKekVersion, pendingCanaryCiphertext });
+      const newKekVersion = await this.applyTransitRotation(orgId, orgVault, pendingCanaryCiphertext, { allowResume: false });
 
       // Populate dual-version cache so commit's rewrap doesn't have to
       // re-derive K from the user-supplied tokens.
@@ -1448,16 +1445,13 @@ export class OrgVaultService {
       }
       const kDerivedNew = deriveKDerived(newToken, orgId);
 
-      // Step 6a — Transit rotate key.
-      await this.vaultClient.transitRotateKey(orgVault.transitKeyName);
-      const newKekVersion = orgVault.kekVersion + 1;
-
-      // Step 6b — Persist pending rotation marker before rewrap loop.
+      // Step 6a/6b — Persist the rotation marker, then apply it to Vault. Same
+      // helper as rotate(): pending recorded first, version read back from Vault,
+      // a retry after a part-way failure converges rather than double-bumping.
+      // Recover's retry IS "re-invoke recover()" (see the catch below), so it
+      // takes the resume branch.
       const pendingCanaryCiphertext = buildCanary(kDerivedNew, orgVault.canaryExpected);
-      await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: newKekVersion, pendingCanaryCiphertext });
-      // Reflect on in-memory snapshot so finalizeRotation can read it.
-      orgVault.pendingCanaryCiphertext = pendingCanaryCiphertext;
-      orgVault.pendingKekVersion = newKekVersion;
+      const newKekVersion = await this.applyTransitRotation(orgId, orgVault, pendingCanaryCiphertext, { allowResume: true });
 
       // Step 6c — Populate dual-version cache (setCurrent first, then setPrevious).
       this.kDerivedCache.setCurrent(orgId, {
@@ -2135,6 +2129,98 @@ export class OrgVaultService {
    * the new wrappedDek + targetKekVersion on each ref row.
    * Called by both rotate() and resumeRotation().
    */
+  /**
+   * Rotate the org's Transit key and return the KEK version the rest of the
+   * rotation must target, persisting `pendingKekVersion` + `pendingCanaryCiphertext`
+   * as it goes.
+   *
+   * Replaces three hand-rolled copies of
+   * `await transitRotateKey(); const v = orgVault.kekVersion + 1; await persist(v)`
+   * in rotate(), rotatePreview() and recover(). That shape had two defects:
+   *
+   *  1. **It never asked Vault.** `kekVersion + 1` is only the right answer while
+   *     the DB and Vault are in step — precisely what a part-way rotation breaks.
+   *     An abandoned preview already leaves Vault ahead by design, so the DB could
+   *     name version N while the ciphertext the rewrap loop is about to write
+   *     carries N+1. Vault is the authority; we read it, before and after.
+   *
+   *  2. **It applied to Vault before recording the intent.** Vault rotate
+   *     succeeded → DB write failed → the caller retried → `kekVersion + 1`
+   *     computed the SAME target while Vault bumped a SECOND time. Persisting the
+   *     intended version first means a crash in that window leaves a marker the
+   *     resume branch below recognises.
+   *
+   * `allowResume` is true for rotate()/recover(), whose retry IS "run the whole
+   * rotation again", and false for rotatePreview(), which documents that every
+   * call mints a fresh version and discards the prior preview's secrets.
+   *
+   * Resume is deliberately narrow: Vault already sits at `pendingKekVersion` AND
+   * no ref has been rewrapped to it yet. A rotation that died mid-rewrap is
+   * EXCLUDED, because those refs were wrapped under the abandoned attempt's
+   * K_derived and resuming with a fresh token would strand them silently. Such an
+   * attempt falls through to a fresh rotation, where the rewrap loop's
+   * `LessThan(target)` filter picks the half-rewrapped refs back up and fails
+   * loudly on unwrap — the same behaviour as today, which is the correct one for
+   * an ambiguous state.
+   */
+  private async applyTransitRotation(orgId: string, orgVault: OrganizationVault, pendingCanaryCiphertext: string, opts: { allowResume: boolean }): Promise<number> {
+    const latestBefore = await this.vaultClient.transitReadLatestVersion(orgVault.transitKeyName);
+
+    // Vault behind the DB is never legitimate (a preview can leave Vault AHEAD;
+    // nothing lowers it). It means a restored/recreated Transit key, and
+    // proceeding would finalize to a version below the one refs already carry —
+    // silent corruption. Fail loudly with a diagnosable code instead.
+    if (latestBefore < orgVault.kekVersion) {
+      this.logger.error('rotation: Vault Transit latest_version is BEHIND the recorded kekVersion — refusing to rotate', { orgId, latestBefore, kekVersion: orgVault.kekVersion });
+      throw new ConflictException('VAULT_KEK_VERSION_BEHIND_DB');
+    }
+
+    const pending = orgVault.pendingKekVersion;
+    if (opts.allowResume && pending != null && pending === latestBefore && latestBefore > orgVault.kekVersion && !(await this.hasRefsAtKekVersion(orgId, pending))) {
+      // A prior attempt rotated Vault and then failed before rewrapping anything.
+      // Re-persist the canary — this attempt's token may differ from that one's —
+      // and reuse the version Vault already has instead of bumping again.
+      this.logger.warn('rotation: Transit already at the pending version with no rewrapped refs — resuming instead of rotating again', { orgId, pendingKekVersion: pending });
+      await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: pending, pendingCanaryCiphertext });
+      orgVault.pendingKekVersion = pending;
+      orgVault.pendingCanaryCiphertext = pendingCanaryCiphertext;
+      return pending;
+    }
+
+    // Record the intent BEFORE touching Vault (see defect 2 above).
+    const intended = latestBefore + 1;
+    await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: intended, pendingCanaryCiphertext });
+
+    await this.vaultClient.transitRotateKey(orgVault.transitKeyName);
+
+    // Trust the read-back over the arithmetic: an out-of-band rotate can land the
+    // version past `intended`, and the rewrap loop must target the version the
+    // ciphertext it writes will actually carry.
+    const latestAfter = await this.vaultClient.transitReadLatestVersion(orgVault.transitKeyName);
+    if (latestAfter !== intended) {
+      this.logger.warn('rotation: Transit landed on a different version than intended — targeting the actual one', { orgId, intended, latestAfter });
+      await this.orgVaultWrite.update({ organizationId: orgId }, { pendingKekVersion: latestAfter, pendingCanaryCiphertext });
+    }
+
+    orgVault.pendingKekVersion = latestAfter;
+    orgVault.pendingCanaryCiphertext = pendingCanaryCiphertext;
+    return latestAfter;
+  }
+
+  /** True when any PHASE2 ref in this org has already been rewrapped to `kekVersion` or beyond. */
+  private async hasRefsAtKekVersion(orgId: string, kekVersion: number): Promise<boolean> {
+    // Writer, not the replica: this decides whether a resume is safe, and a
+    // lagged replica reporting "none rewrapped" is exactly the wrong answer.
+    const count = await this.secretRefWrite.count({
+      where: {
+        organizationId: orgId,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        kekVersion: MoreThanOrEqual(kekVersion),
+      },
+    });
+    return count > 0;
+  }
+
   private async rewrapPhase2Refs(orgId: string, orgVault: OrganizationVault, kOld: Buffer, kNew: Buffer, targetKekVersion: number): Promise<void> {
     // Read the rewrap set from the primary writer, NOT the read replica: a replica
     // miss here permanently bricks a just-committed ref once finalizeRotation retires
