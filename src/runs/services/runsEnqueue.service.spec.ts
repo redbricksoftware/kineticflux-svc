@@ -7,7 +7,8 @@ import type { StandardFields } from '@kineticflux/shared-dto/shared/models/stand
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { RunsEnqueueService } from './runsEnqueue.service.js';
+import { QUEUE_ADD_TIMEOUT_MS, RunsEnqueueService } from './runsEnqueue.service.js';
+import { DeadlineExceededError } from '../../shared/withDeadline.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -186,9 +187,9 @@ describe('RunsEnqueueService', () => {
   let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
 
   const queues = {
-    'runs-default': { add: jest.fn() },
-    'runs-high': { add: jest.fn() },
-    'runs-low': { add: jest.fn() },
+    'runs-default': { add: jest.fn().mockResolvedValue(undefined) },
+    'runs-high': { add: jest.fn().mockResolvedValue(undefined) },
+    'runs-low': { add: jest.fn().mockResolvedValue(undefined) },
   };
   const events = { sendMessage: jest.fn() };
   const budgetGateMock = { assertCreditsAvailable: jest.fn() };
@@ -220,8 +221,11 @@ describe('RunsEnqueueService', () => {
 
   beforeEach(async () => {
     queues['runs-default'].add.mockReset();
+    queues['runs-default'].add.mockResolvedValue(undefined);
     queues['runs-high'].add.mockReset();
+    queues['runs-high'].add.mockResolvedValue(undefined);
     queues['runs-low'].add.mockReset();
+    queues['runs-low'].add.mockResolvedValue(undefined);
     events.sendMessage.mockReset();
     mockDataSource.transaction.mockReset();
     budgetGateMock.assertCreditsAvailable.mockReset();
@@ -820,6 +824,31 @@ describe('RunsEnqueueService', () => {
       expect((err as PostCommitEnqueueError).cause).toBeInstanceOf(Error);
     });
 
+    // RES-SVC-3: BullMQ's addJob awaits `waitUntilReady()`, which resolves only on
+    // ioredis' 'ready'/'end' — and the default retryStrategy reconnects forever, so
+    // during a Redis outage `queue.add` HANGS rather than rejecting. Unbounded, the
+    // catch above never ran: the request blocked holding a committed QUEUED row and
+    // the whole PostCommitEnqueueError recovery design was unreachable.
+    it('converts a HANGING queue.add into PostCommitEnqueueError once the deadline elapses', async () => {
+      jest.useFakeTimers();
+      try {
+        queues['runs-default'].add.mockReturnValueOnce(new Promise<never>(() => {}));
+
+        const pending = service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK }).then(
+          () => null,
+          (e: unknown) => e,
+        );
+        await jest.advanceTimersByTimeAsync(QUEUE_ADD_TIMEOUT_MS + 50);
+        const err = await pending;
+
+        expect(err).toBeInstanceOf(PostCommitEnqueueError);
+        expect((err as PostCommitEnqueueError).flowRunId).toBe('fr-1');
+        expect((err as PostCommitEnqueueError).cause).toBeInstanceOf(DeadlineExceededError);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('does NOT throw PostCommitEnqueueError for a PRE-commit failure (org not found, before any row is created)', async () => {
       orgReadRepo.findOne.mockResolvedValueOnce(null);
 
@@ -1298,7 +1327,7 @@ describe('RunsEnqueueService', () => {
       // listener consumes, never added to a BullMQ queue a cloud worker would
       // pick up. Pin (a) the exact payload the listener parses — `${agentId}:${flowRunId}`
       // — and (b) that every queue is bypassed on this branch.
-      (mockDataSource.query as jest.Mock).mockClear();
+      mockDataSource.query.mockClear();
 
       await service.enqueueRun({
         flowRunId: 'fr-agent-1',

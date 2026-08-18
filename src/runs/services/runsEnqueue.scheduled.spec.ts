@@ -162,9 +162,9 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
   const budgetGateMock = { assertCreditsAvailable: jest.fn() };
 
   const queues = {
-    'runs-default': { add: jest.fn() },
-    'runs-high': { add: jest.fn() },
-    'runs-low': { add: jest.fn() },
+    'runs-default': { add: jest.fn().mockResolvedValue(undefined) },
+    'runs-high': { add: jest.fn().mockResolvedValue(undefined) },
+    'runs-low': { add: jest.fn().mockResolvedValue(undefined) },
   };
   const events = { sendMessage: jest.fn() };
   const mockDataSource = { transaction: jest.fn(), query: jest.fn() };

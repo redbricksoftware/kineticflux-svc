@@ -16,6 +16,7 @@ import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGa
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { withDeadline } from '../../shared/withDeadline.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 import { deriveFlowInputSchema } from '../../flows/services/flowInterfaceSchema.util.js';
 
@@ -191,6 +192,18 @@ export interface EnqueueRunInput {
    */
   versionSource?: { flowVersionId: string; snapshot: object };
 }
+
+/**
+ * Deadline for the post-commit `queue.add()` (RES-SVC-3).
+ *
+ * BullMQ's `Job.addJob` awaits `queue.waitUntilReady()`, which resolves only on
+ * ioredis' `'ready'` or `'end'` — and the default `retryStrategy` reconnects
+ * forever, so `'end'` never arrives. Without this bound a Redis outage made the
+ * add hang, which meant the `PostCommitEnqueueError` recovery below (dedup-claim
+ * confirmation + boot reconciler re-enqueue) could never engage: the HTTP
+ * request simply blocked, holding a committed QUEUED row.
+ */
+export const QUEUE_ADD_TIMEOUT_MS = 5_000;
 
 /** Shared BullMQ job options. Exported so runsReconciler can reuse them without drift. */
 export const JOB_OPTS = {
@@ -666,7 +679,10 @@ export class RunsEnqueueService {
       return;
     }
     const queue = this.queueForTier(descriptor.tier);
-    await queue.add('run', { flowRunId: descriptor.flowRunId, enqueueNonce: descriptor.enqueueNonce }, { ...JOB_OPTS, jobId: descriptor.flowRunId });
+    // Bounded so a Redis outage becomes a throw the post-commit recovery can act
+    // on, rather than a hang (RES-SVC-3 — see QUEUE_ADD_TIMEOUT_MS).
+    const added = queue.add('run', { flowRunId: descriptor.flowRunId, enqueueNonce: descriptor.enqueueNonce }, { ...JOB_OPTS, jobId: descriptor.flowRunId });
+    await withDeadline(added, QUEUE_ADD_TIMEOUT_MS, `queue.add(${descriptor.flowRunId})`);
   }
 
   async enqueuePartial(input: EnqueuePartialInput): Promise<FlowRun> {

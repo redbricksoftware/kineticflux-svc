@@ -116,9 +116,9 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
     let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
 
     const queues = {
-      'runs-default': { add: jest.fn() },
-      'runs-high': { add: jest.fn() },
-      'runs-low': { add: jest.fn() },
+      'runs-default': { add: jest.fn().mockResolvedValue(undefined) },
+      'runs-high': { add: jest.fn().mockResolvedValue(undefined) },
+      'runs-low': { add: jest.fn().mockResolvedValue(undefined) },
     };
     const events = { sendMessage: jest.fn() };
     const budgetGateMock = { assertCreditsAvailable: jest.fn() };
@@ -131,8 +131,11 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
 
     beforeEach(async () => {
       queues['runs-default'].add.mockReset();
+      queues['runs-default'].add.mockResolvedValue(undefined);
       queues['runs-high'].add.mockReset();
+      queues['runs-high'].add.mockResolvedValue(undefined);
       queues['runs-low'].add.mockReset();
+      queues['runs-low'].add.mockResolvedValue(undefined);
       events.sendMessage.mockReset();
       mockDataSource.transaction.mockReset();
       budgetGateMock.assertCreditsAvailable.mockReset();
@@ -325,9 +328,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       });
 
       it('enqueuePartial refuses and creates no FlowRun row', async () => {
-        flowVersionReadRepo.findOne.mockResolvedValueOnce(
-          buildVersion({ data: { nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } }),
-        );
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: { nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } }));
 
         await expect(service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-halt' })).rejects.toBeInstanceOf(BudgetGateUnavailableException);
 
@@ -335,9 +336,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       });
 
       it('enqueueSingleVertex refuses and creates no FlowRun row', async () => {
-        flowVersionReadRepo.findOne.mockResolvedValueOnce(
-          buildVersion({ data: { nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } }),
-        );
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: { nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } }));
 
         await expect(service.enqueueSingleVertex({ organizationId: ORG_ID, flowId: FLOW_ID, vertexId: 'v-halt' })).rejects.toBeInstanceOf(BudgetGateUnavailableException);
 
@@ -350,9 +349,9 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
     let service: RunsEnqueueService;
     const budgetGateMock = { assertCreditsAvailable: jest.fn() };
     const queues = {
-      'runs-default': { add: jest.fn() },
-      'runs-high': { add: jest.fn() },
-      'runs-low': { add: jest.fn() },
+      'runs-default': { add: jest.fn().mockResolvedValue(undefined) },
+      'runs-high': { add: jest.fn().mockResolvedValue(undefined) },
+      'runs-low': { add: jest.fn().mockResolvedValue(undefined) },
     };
     const events = { sendMessage: jest.fn() };
     const mockDataSource = { transaction: jest.fn(), query: jest.fn() };
@@ -491,5 +490,4 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       expect(result).not.toEqual({ fire: false, reason: 'OVER_BUDGET' });
     });
   });
-
 });
