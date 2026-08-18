@@ -3,10 +3,14 @@ import type { Redis } from 'ioredis';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events';
 import { SHARED_RUN_EVENTS_STREAM_KEY, STREAM_REDIS_CLIENT, redactSecrets } from './runEvents.service.js';
 import { xreadgroup, xack } from './redisStreamHelpers.js';
-import { isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { withTimeout } from '../../shared/withTimeout.js';
 import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
 
 export const PUBLISH_REDIS_CLIENT = 'PUBLISH_REDIS_CLIENT';
+
+/** Sentinel distinguishing "XGROUP CREATE hit the boot deadline" from its `void` success. */
+const XGROUP_CREATE_TIMED_OUT = Symbol('xgroup-create-timed-out');
 
 /**
  * StreamToPubSubBridge reads from the shared `kf:run-events` Redis Stream via
@@ -43,16 +47,41 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
     if (!isRunEventsConsumerEnabled()) {
       return;
     }
-    // Ensure the consumer group exists before the poll loop starts. MKSTREAM
-    // creates the stream if absent; BUSYGROUP means it already exists (normal
-    // on any restart) and is safely swallowed.
+    // Ensure the consumer group exists before the poll loop starts.
+    //
+    // RES-SVC-2: bounded. See XGROUP_CREATE_TIMEOUT_MS for why an unbounded
+    // await here is a silent boot hang rather than a crash — Nest runs
+    // onModuleInit inside app.init(), before listen() binds the port.
+    // Continuing without the group is safe: poll()'s NOGROUP branch below
+    // recreates it on the first tick after Redis returns, and the bridge is
+    // best-effort fan-out (the durable pipeline is the persistence consumer).
+    // A rejection before the deadline still throws; one after it is discarded
+    // by withTimeout (see its doc + spec) rather than crashing the process.
+    const groupInit = await withTimeout<void | typeof XGROUP_CREATE_TIMED_OUT>(this.ensureGroupExists(), XGROUP_CREATE_TIMEOUT_MS, () => XGROUP_CREATE_TIMED_OUT);
+    if (groupInit === XGROUP_CREATE_TIMED_OUT) {
+      this.logger.warn('kf_xgroup_create_timed_out', {
+        stream: this.streamKey,
+        group: this.groupName,
+        timeoutMs: XGROUP_CREATE_TIMEOUT_MS,
+        detail: 'XGROUP CREATE did not settle before the boot deadline (Redis unreachable?) — continuing so the HTTP port still binds; poll() recreates the group on NOGROUP',
+      });
+    }
+    this.running = true;
+    void this.pollLoop();
+  }
+
+  /**
+   * Idempotent XGROUP CREATE. MKSTREAM creates the stream if absent; BUSYGROUP
+   * means the group already exists (normal on any restart, and the expected
+   * outcome when a sibling replica won the race to recreate it) and is safely
+   * swallowed. Any other error propagates.
+   */
+  private async ensureGroupExists(): Promise<void> {
     try {
       await this.streamRedis.xgroup('CREATE', this.streamKey, this.groupName, '$', 'MKSTREAM');
     } catch (err) {
       if (!(err instanceof Error) || !err.message.includes('BUSYGROUP')) throw err;
     }
-    this.running = true;
-    void this.pollLoop();
   }
 
   onModuleDestroy(): void {
@@ -83,17 +112,13 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
       result = await xreadgroup(this.streamRedis, this.groupName, this.consumerName, this.streamKey, 100, 5000);
     } catch (err) {
       if ((err as Error).message?.includes('NOGROUP')) {
-        // svc-31-F3: wrap the self-heal xgroup CREATE in the same BUSYGROUP-swallowing
-        // try/catch used in onModuleInit.  Without it, two bridge replicas racing to
-        // recreate the group after a stream/group deletion could both hit NOGROUP,
-        // then the second one would receive BUSYGROUP from the CREATE, which would
+        // svc-31-F3: the self-heal xgroup CREATE swallows BUSYGROUP exactly as
+        // onModuleInit does. Without it, two bridge replicas racing to recreate
+        // the group after a stream/group deletion could both hit NOGROUP, then
+        // the second one would receive BUSYGROUP from the CREATE, which would
         // propagate up to pollLoop's catch and stall that replica for 1 s.
-        try {
-          await this.streamRedis.xgroup('CREATE', this.streamKey, this.groupName, '$', 'MKSTREAM');
-        } catch (groupErr) {
-          if (!(groupErr instanceof Error) || !groupErr.message.includes('BUSYGROUP')) throw groupErr;
-          // BUSYGROUP means the group was already recreated by a sibling — safe to ignore.
-        }
+        // Shared with onModuleInit via ensureGroupExists() so the two can't drift.
+        await this.ensureGroupExists();
         return;
       }
       throw err;

@@ -12,6 +12,8 @@
  * that pull them from there keep working.
  */
 
+import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
+
 /**
  * Shared Redis Stream key — must match the runner's `RUN_EVENTS_STREAM_KEY`
  * (Option A migration step 1, spec §4).
@@ -23,6 +25,29 @@ export const RUN_EVENTS_STREAM_KEY = process.env.RUN_EVENTS_STREAM_KEY ?? 'kf:ru
 
 /** Persistence consumer group for the FlowRunVertexResult writer pipeline. */
 export const RUN_EVENTS_CONSUMER_GROUP = process.env.RUN_EVENTS_CONSUMER_GROUP ?? 'vertex-results-persistence';
+
+/**
+ * Boot deadline for the `XGROUP CREATE` both stream consumers issue from
+ * `onModuleInit` (RES-SVC-2).
+ *
+ * `STREAM_REDIS_CLIENT` is built with `maxRetriesPerRequest: null` and the
+ * ioredis default `enableOfflineQueue: true`, and — correctly, because its read
+ * loop issues a BLOCKing `XREADGROUP` — carries no `commandTimeout`. With Redis
+ * unreachable a command on that client therefore parks in the offline queue and
+ * its promise NEVER settles (ioredis only flushes the queue with an error when
+ * `maxRetriesPerRequest` is a number: `built/redis/event_handler.js`).
+ *
+ * That matters at boot specifically: Nest runs `onModuleInit` inside
+ * `app.init()`, which `listen()` calls BEFORE binding the port. An unbounded
+ * await there means the process never serves, never logs a fatal, and gets
+ * restart-looped by the orchestrator with no diagnostic at all.
+ *
+ * 5s is far above a healthy `XGROUP CREATE` (sub-millisecond) and short enough
+ * to stay inside a normal readiness grace period. Raise it via
+ * `RUN_EVENTS_XGROUP_CREATE_TIMEOUT_MS` if a deployment's Redis is genuinely
+ * slow to accept connections at rollout time.
+ */
+export const XGROUP_CREATE_TIMEOUT_MS = requirePosIntEnv('RUN_EVENTS_XGROUP_CREATE_TIMEOUT_MS', process.env['RUN_EVENTS_XGROUP_CREATE_TIMEOUT_MS'], 5_000);
 
 /**
  * Dead-letter stream for entries that fail upsert 3 times in a row. The reaper

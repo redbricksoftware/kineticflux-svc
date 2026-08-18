@@ -21,12 +21,16 @@ import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
-import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { withTimeout } from '../../shared/withTimeout.js';
 import { xreadgroup, xpendingIdle, xclaim, xack } from './redisStreamHelpers.js';
 
 // Re-exported from the leaf constants module (see runEvents.constants.ts for
 // why) so existing importers of these names from this file keep working.
 export { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY } from '../runEvents.constants.js';
+
+/** Sentinel distinguishing "XGROUP CREATE hit the boot deadline" from its `void` success. */
+const XGROUP_CREATE_TIMED_OUT = Symbol('xgroup-create-timed-out');
 
 const READ_BLOCK_MS = 5_000;
 const READ_BATCH_SIZE = 100;
@@ -221,7 +225,25 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       this.logger.log('runEventsConsumer disabled (RUN_EVENTS_CONSUMER_ENABLED=false) — read loop + reaper not started');
       return;
     }
-    await this.ensureGroupExists();
+    // RES-SVC-2: bounded. See XGROUP_CREATE_TIMEOUT_MS for why an unbounded
+    // await here is a silent boot hang rather than a crash. Continuing without
+    // the group costs at most one recovery lap: runReadLoop's NOGROUP branch
+    // below recreates it on the first tick after Redis returns.
+    //
+    // A rejection BEFORE the deadline still throws — a real Redis-level error
+    // (WRONGTYPE, OOM) is a misconfiguration that SHOULD fail the boot, and is
+    // not what a Redis outage produces on this client. A rejection AFTER the
+    // deadline is discarded by withTimeout (verified, see its doc + spec),
+    // which is what keeps this from crashing the process later.
+    const groupInit = await withTimeout<void | typeof XGROUP_CREATE_TIMED_OUT>(this.ensureGroupExists(), XGROUP_CREATE_TIMEOUT_MS, () => XGROUP_CREATE_TIMED_OUT);
+    if (groupInit === XGROUP_CREATE_TIMED_OUT) {
+      this.logger.warn('kf_xgroup_create_timed_out', {
+        stream: RUN_EVENTS_STREAM_KEY,
+        group: RUN_EVENTS_CONSUMER_GROUP,
+        timeoutMs: XGROUP_CREATE_TIMEOUT_MS,
+        detail: 'XGROUP CREATE did not settle before the boot deadline (Redis unreachable?) — continuing so the HTTP port still binds; the read loop recreates the group on NOGROUP',
+      });
+    }
     this.running = true;
     this.readLoop = this.runReadLoop().catch((err) => {
       this.logger.error(`read loop crashed: ${(err as Error).message}`);
