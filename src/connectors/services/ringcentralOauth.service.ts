@@ -233,6 +233,7 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
         Authorization: `Basic ${basicAuth}`,
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {
@@ -259,6 +260,7 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',
       },
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

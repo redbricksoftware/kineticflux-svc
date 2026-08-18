@@ -192,6 +192,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

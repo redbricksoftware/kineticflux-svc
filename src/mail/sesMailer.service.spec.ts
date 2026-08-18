@@ -17,6 +17,7 @@ jestEsm.unstable_mockModule('@aws-sdk/client-ses', () => ({
 
 const { SesMailerService } = await import('./sesMailer.service.js');
 const { EmailTemplateService } = await import('./emailTemplate.service.js');
+const { AWS_CONNECTION_TIMEOUT_MS, AWS_REQUEST_TIMEOUT_MS, AWS_MAX_ATTEMPTS } = await import('../shared/aws/awsClientBounds.js');
 
 const ENV_KEYS = ['AWS_REGION', 'MAIL_FROM_ADDRESS'] as const;
 
@@ -66,13 +67,30 @@ describe('SesMailerService', () => {
       expect(() => new SesMailerService(new EmailTemplateService())).toThrow(/MAIL_FROM_ADDRESS/);
     });
 
-    it('constructs SESClient from the region only — no explicit credentials (default AWS provider chain / IAM role)', () => {
+    it('constructs SESClient from the region — no explicit credentials (default AWS provider chain / IAM role)', () => {
       withEnv({ AWS_REGION: 'us-east-1', MAIL_FROM_ADDRESS: 'noreply@kineticflux.com' });
       new SesMailerService(new EmailTemplateService());
-      expect(sesClientCtorMock).toHaveBeenCalledWith({ region: 'us-east-1' });
+      expect(sesClientCtorMock).toHaveBeenCalledWith(expect.objectContaining({ region: 'us-east-1' }));
       const ctorCalls = sesClientCtorMock.mock.calls as unknown[][];
       const config = ctorCalls[0][0] as Record<string, unknown>;
       expect(config).not.toHaveProperty('credentials');
+    });
+
+    // RES-SVC-10: this client shipped with smithy's defaults — no request
+    // timeout at all — so a stalled SES socket held the awaiting caller
+    // (password reset, invite) until OS TCP teardown.
+    it('bounds outbound SES IO with the shared AWS client bounds', () => {
+      withEnv({ AWS_REGION: 'us-east-1', MAIL_FROM_ADDRESS: 'noreply@kineticflux.com' });
+      new SesMailerService(new EmailTemplateService());
+      expect(sesClientCtorMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestHandler: { connectionTimeout: AWS_CONNECTION_TIMEOUT_MS, requestTimeout: AWS_REQUEST_TIMEOUT_MS },
+          maxAttempts: AWS_MAX_ATTEMPTS,
+        }),
+      );
+      // The bound has to actually bound something.
+      expect(AWS_REQUEST_TIMEOUT_MS).toBeGreaterThan(0);
+      expect(AWS_CONNECTION_TIMEOUT_MS).toBeGreaterThan(0);
     });
   });
 

@@ -248,6 +248,7 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

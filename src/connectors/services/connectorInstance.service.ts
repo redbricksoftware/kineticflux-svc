@@ -28,6 +28,7 @@ import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { mergeCredsPatch } from '../utils/credsRemoval.util.js';
+import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
 // Wall-clock bound for the best-effort provider-side OAuth token revocation on
 // instance delete. Revocation is fire-and-forget — a hung provider must NOT
@@ -1335,6 +1336,13 @@ export class ConnectorInstanceService {
     const client = new S3Client({
       region,
       credentials: { accessKeyId, secretAccessKey },
+      // RES-SVC-10: this probe ran with smithy's defaults — no request timeout
+      // and 3 silent retries — so an unreachable bucket held the admin's
+      // "test connection" request open indefinitely. maxAttempts is overridden
+      // to 1 AFTER the spread: this is an interactive validation probe, where a
+      // retry buys nothing and triples the wait the admin sits through.
+      ...AWS_CLIENT_BOUNDS,
+      maxAttempts: 1,
       ...(endpoint ? { endpoint, forcePathStyle: forcePathStyle ?? true } : {}),
     });
 

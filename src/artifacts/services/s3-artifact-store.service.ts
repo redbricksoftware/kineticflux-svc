@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
 /**
  * Platform-managed S3 store for internally-produced artifacts (e.g. step traces).
@@ -75,11 +76,11 @@ export class S3ArtifactStore implements OnModuleDestroy {
       // SVC-PERF-003: smithy's default Node HTTP handler imposes no request
       // timeout, so a stalled S3 socket would otherwise hang the awaiting
       // caller (upload() is awaited inline in the run-events persistence
-      // consumer) until OS TCP teardown. Passing a plain options object here
-      // is accepted by the SDK's `requestHandler` union and constructs the
-      // default NodeHttpHandler with these bounds internally — no need to
-      // import @smithy/node-http-handler directly.
-      requestHandler: { connectionTimeout: 3000, requestTimeout: 15000 },
+      // consumer) until OS TCP teardown. RES-SVC-10 moved the literal into
+      // AWS_CLIENT_BOUNDS (shared by all five AWS clients) and added the
+      // explicit maxAttempts the per-attempt timeouts need to state a worst
+      // case.
+      ...AWS_CLIENT_BOUNDS,
       ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
       ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
     });

@@ -207,6 +207,7 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
         Accept: 'application/json',
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

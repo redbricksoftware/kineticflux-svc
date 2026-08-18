@@ -198,6 +198,7 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
         Authorization: `Basic ${basicAuth}`,
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {
@@ -225,6 +226,7 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',
       },
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

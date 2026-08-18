@@ -197,6 +197,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
         Authorization: `Basic ${basicAuth}`,
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {
@@ -222,6 +223,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
   private async fetchTenantId(accessToken: string): Promise<string> {
     const resp = await fetch('https://api.xero.com/connections', {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

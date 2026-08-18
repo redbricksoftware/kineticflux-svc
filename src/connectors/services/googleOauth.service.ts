@@ -218,6 +218,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {
@@ -287,6 +288,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {
@@ -303,6 +305,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
   private async fetchUserEmail(accessToken: string): Promise<string> {
     const resp = await fetch(GOOGLE_USERINFO_URL, {
       headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(30_000),
     });
     if (!resp.ok) {
       // Non-fatal — fall back to "unknown" so the instance is still created.

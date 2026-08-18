@@ -4,6 +4,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
 // SVC-PERF-012: async zlib offloads (de)compression to the libuv threadpool
 // instead of blocking the single Node event loop — gzipSync/gunzipSync on a
@@ -33,7 +34,7 @@ export class PayloadOffloadService {
     this.client = this.bucket
       ? new S3Client({
           region: process.env.AWS_REGION ?? 'us-east-1',
-          requestHandler: { connectionTimeout: 3000, requestTimeout: 15000 },
+          ...AWS_CLIENT_BOUNDS,
         })
       : null;
   }

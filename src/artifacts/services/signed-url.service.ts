@@ -9,6 +9,7 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
+import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
 /**
  * Mints short-lived pre-signed S3 download URLs for RunArtifact rows.
@@ -175,6 +176,10 @@ export class SignedUrlService implements OnModuleDestroy {
       s3 = new S3Client({
         region,
         credentials: creds,
+        // RES-SVC-10: this cached client missed the SVC-PERF-003 hardening the
+        // two hot-path S3 clients got, so a stalled tenant bucket held a
+        // signed-URL request open indefinitely.
+        ...AWS_CLIENT_BOUNDS,
         ...(ref.endpoint ? { endpoint: ref.endpoint, forcePathStyle: true } : {}),
       });
       this.s3ClientCache.set(cacheKey, s3);

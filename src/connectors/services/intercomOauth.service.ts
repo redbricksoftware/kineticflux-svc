@@ -176,6 +176,7 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
         'Intercom-Version': '2.11',
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

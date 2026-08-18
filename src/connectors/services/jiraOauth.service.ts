@@ -194,6 +194,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {
@@ -217,6 +218,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
   private async fetchCloudId(accessToken: string): Promise<string> {
     const resp = await fetch('https://api.atlassian.com/oauth/token/accessible-resources', {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

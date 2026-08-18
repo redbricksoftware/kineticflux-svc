@@ -3,6 +3,7 @@ import { SendEmailCommand, SendEmailCommandInput, SESClient } from '@aws-sdk/cli
 import { MailService, SendMailParams } from './mail.service.js';
 import { EmailTemplateService } from './emailTemplate.service.js';
 import { stripCrLf } from './safe-mail-text.helper.js';
+import { AWS_CLIENT_BOUNDS } from '../shared/aws/awsClientBounds.js';
 
 /**
  * Real SES transport for MailService. Port of projulous-svc's
@@ -38,7 +39,10 @@ export class SesMailerService extends MailService {
     this.fromAddress = fromAddress;
     // Credentials resolved from the default AWS provider chain (IAM role) —
     // deliberately no `credentials:` override here.
-    this.client = new SESClient({ region });
+    // RES-SVC-10: this client shipped with smithy's defaults — no request
+    // timeout — so a stalled SES socket held the awaiting caller (password
+    // reset, invite) until OS TCP teardown.
+    this.client = new SESClient({ region, ...AWS_CLIENT_BOUNDS });
   }
 
   async send(params: SendMailParams): Promise<void> {
