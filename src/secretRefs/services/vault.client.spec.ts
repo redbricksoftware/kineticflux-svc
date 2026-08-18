@@ -1,6 +1,6 @@
-import { InternalServerErrorException } from '@nestjs/common';
+import { InternalServerErrorException, ServiceUnavailableException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultClient, VaultOperationError, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
+import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultClient, VaultOperationError, VaultUnavailableException, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
 /** A `recordAccess` mock typed to the real `VaultClientDeps.recordAccess` signature. */
@@ -430,9 +430,7 @@ describe('VaultClient', () => {
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
 
       for (const bad of [0, -1, 1.5, Number.NaN]) {
-        await expect(client.transitConfigKey('org-1-kek', { minDecryptionVersion: bad })).rejects.toBeInstanceOf(
-          InternalServerErrorException,
-        );
+        await expect(client.transitConfigKey('org-1-kek', { minDecryptionVersion: bad })).rejects.toBeInstanceOf(InternalServerErrorException);
       }
       expect(fetchSpy).not.toHaveBeenCalled();
     });
@@ -482,12 +480,28 @@ describe('VaultClient', () => {
       await expect(client.transitListKeys()).rejects.toMatchObject({ status: 500 });
     });
 
-    it('throws InternalServerErrorException on a non-404 Vault failure', async () => {
+    // RES-SVC-5: a 5xx from Vault means Vault is not serving — retryable 503,
+    // the same as unreachable. A 4xx is a decision and stays a 500.
+    it('throws a 503 when Vault itself fails (5xx)', async () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
       mockJson(503, {});
 
-      await expect(client.transitListKeys()).rejects.toMatchObject({ status: 500 });
+      const err = await client.transitListKeys().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(VaultUnavailableException);
+      expect(err).toMatchObject({ status: 503 });
+    });
+
+    it('throws a 500 when Vault DENIES the list (403) — retrying cannot change a decision', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      // Persistent (not `Once`): serviceTokenFetch answers a 403 by refreshing
+      // the token and retrying once, so both attempts must see the denial.
+      fetchSpy.mockResolvedValue({ ok: false, status: 403, json: () => Promise.resolve({}), text: () => Promise.resolve('{}') });
+
+      const err = await client.transitListKeys().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InternalServerErrorException);
+      expect(err).not.toBeInstanceOf(VaultUnavailableException);
     });
   });
 
@@ -603,13 +617,13 @@ describe('VaultClient', () => {
       await expect(client.kvReadVersion('orgs/org-1/missing')).rejects.toMatchObject({ status: 404 });
     });
 
-    it('throws InternalServerErrorException on non-404 Vault failure', async () => {
+    it('throws a 503 when Vault itself fails (5xx) — RES-SVC-5', async () => {
       const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       fetchSpy.mockResolvedValueOnce({ ok: false, status: 503, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
 
-      await expect(client.kvReadVersion('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 500 });
+      await expect(client.kvReadVersion('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 503 });
     });
   });
 
@@ -678,17 +692,22 @@ describe('VaultClient', () => {
       mockJson(204, {});
 
       await expect(client.kvWriteCustomMetadata('orgs/org-1/sr-1', { prevVersion: '4' })).resolves.toBeUndefined();
-      expect(fetchSpy).toHaveBeenCalledWith(
-        'http://v/v1/secret/metadata/orgs/org-1/sr-1',
-        expect.objectContaining({ method: 'POST', body: JSON.stringify({ custom_metadata: { prevVersion: '4' } }) }),
-      );
+      expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/secret/metadata/orgs/org-1/sr-1', expect.objectContaining({ method: 'POST', body: JSON.stringify({ custom_metadata: { prevVersion: '4' } }) }));
       expectVaultToken('hvs.parent');
     });
 
-    it('throws InternalServerErrorException on a non-2xx response', async () => {
+    it('throws a 503 when Vault itself fails (5xx) — RES-SVC-5', async () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
       mockJson(500, {});
+
+      await expect(client.kvWriteCustomMetadata('orgs/org-1/sr-1', { prevVersion: '4' })).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('throws a 500 on a 4xx response — a decision, not an outage', async () => {
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(400, {});
 
       await expect(client.kvWriteCustomMetadata('orgs/org-1/sr-1', { prevVersion: '4' })).rejects.toMatchObject({ status: 500 });
     });
@@ -731,12 +750,12 @@ describe('VaultClient', () => {
       await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).resolves.toEqual({ keepStr: 'ok', keepStr2: 'yes' });
     });
 
-    it('throws InternalServerErrorException on a non-404 Vault failure', async () => {
+    it('throws a 503 when Vault itself fails (5xx) — RES-SVC-5', async () => {
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
       mockJson(503, {});
 
-      await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 500 });
+      await expect(client.kvReadCustomMetadata('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 503 });
     });
   });
 
@@ -943,7 +962,7 @@ describe('VaultClient', () => {
   // ---------------------------------------------------------------------------
 
   describe('fetch timeout (SVC-PERF-002)', () => {
-    it('aborts a hung Vault fetch after the configured timeout and throws a typed VaultOperationError', async () => {
+    it('aborts a hung Vault fetch after the configured timeout and throws a typed 503 VaultUnavailableException', async () => {
       const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess, fetchTimeoutMs: 20 });
@@ -954,9 +973,14 @@ describe('VaultClient', () => {
       // Rejects promptly off the configured 20ms budget, never off a real
       // network-level timeout (which would be tens of seconds to minutes).
       expect(Date.now() - start).toBeLessThan(2_000);
-      expect(err).toBeInstanceOf(VaultOperationError);
-      expect(err).toBeInstanceOf(InternalServerErrorException);
-      expect((err as VaultOperationError).vaultStatus).toBe(0);
+      // RES-SVC-5: a timeout means Vault could not be REACHED, which is a
+      // retryable 503 — not the 500 it used to be. `vaultStatus: 0` is the
+      // "no HTTP status was ever received" sentinel, preserved so it can never
+      // collide with the `vaultStatus === 404` call sites.
+      expect(err).toBeInstanceOf(VaultUnavailableException);
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect((err as VaultUnavailableException).vaultStatus).toBe(0);
+      expect((err as VaultUnavailableException).retryAfterSeconds).toBe(VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS);
       expect((err as Error).message).toMatch(/Vault transitRotateKey timed out after 20ms/);
     });
 
@@ -966,7 +990,7 @@ describe('VaultClient', () => {
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess, fetchTimeoutMs: 15 });
       mockHangingFetch(fetchSpy);
 
-      await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toThrow(VaultOperationError);
+      await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toThrow(VaultUnavailableException);
       expect(provider.calls.refresh).toBe(0);
       expect(fetchSpy).toHaveBeenCalledTimes(1); // a single attempt — no retry against a still-hung Vault
       // A timeout is a FAILED secret access and must be audited (succeeded:false),
@@ -977,13 +1001,17 @@ describe('VaultClient', () => {
       expect(recordAccess).toHaveBeenCalledWith(expect.objectContaining({ action: SecretAccessActionENUM.READ, succeeded: false }));
     });
 
-    it('leaves a non-timeout fetch failure (e.g. connection refused) to propagate unchanged', async () => {
+    it('maps a non-timeout fetch failure (e.g. connection refused) to a 503, preserving the detail', async () => {
       const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess, fetchTimeoutMs: 5_000 });
       fetchSpy.mockRejectedValueOnce(new TypeError('fetch failed: ECONNREFUSED'));
 
-      await expect(client.transitRotateKey('org-1-kek')).rejects.toThrow('fetch failed: ECONNREFUSED');
+      // RES-SVC-5: previously the raw TypeError propagated and became a bare
+      // 500. Unreachable-is-unreachable, whether it timed out or was refused.
+      const err = await client.transitRotateKey('org-1-kek').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(VaultUnavailableException);
+      expect((err as Error).message).toContain('fetch failed: ECONNREFUSED');
     });
 
     it('defaults to DEFAULT_VAULT_FETCH_TIMEOUT_MS (5000ms) when fetchTimeoutMs is not supplied', async () => {
@@ -1009,16 +1037,20 @@ describe('VaultClient', () => {
   // the ORIGINAL error re-throws, at parity with the HTTP-status failure branches.
   // ---------------------------------------------------------------------------
   describe('audit on transport/parse failure (F2)', () => {
-    it('records succeeded:false and re-throws the SAME error object when a read fetch fails with ECONNREFUSED', async () => {
+    it('records succeeded:false and throws a typed 503 when a read fetch fails with ECONNREFUSED', async () => {
       const recordAccess = makeRecordAccess();
       const provider = makeProvider(['hvs.parent']);
       const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
       const netErr = new TypeError('fetch failed: ECONNREFUSED');
       fetchSpy.mockRejectedValueOnce(netErr);
 
-      // The exact error object propagates unchanged (no wrapping) — callers that
-      // inspect the failure keep the contract they had before this change.
-      await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toBe(netErr);
+      // RES-SVC-5: the failure is now classified at this boundary rather than
+      // propagating raw, so the caller gets a retryable 503 instead of a 500
+      // indistinguishable from an application bug. The audit contract — a failed
+      // access never vanishes — is unchanged.
+      const err = await client.read('orgs/org-1/sr-1', baseCtx).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(VaultUnavailableException);
+      expect((err as Error).message).toContain('fetch failed: ECONNREFUSED');
       expect(recordAccess).toHaveBeenCalledTimes(1);
       expect(recordAccess).toHaveBeenCalledWith(expect.objectContaining({ action: SecretAccessActionENUM.READ, succeeded: false }));
       expect(provider.calls.refresh).toBe(0); // a raw fetch failure is not an auth error — no retry
@@ -1045,7 +1077,7 @@ describe('VaultClient', () => {
       const netErr = new TypeError('fetch failed: ECONNRESET');
       fetchSpy.mockRejectedValueOnce(netErr);
 
-      await expect(client.write('orgs/org-1/sr-1', 'val', baseCtx)).rejects.toBe(netErr);
+      await expect(client.write('orgs/org-1/sr-1', 'val', baseCtx)).rejects.toBeInstanceOf(VaultUnavailableException);
       expect(recordAccess).toHaveBeenCalledWith(expect.objectContaining({ action: SecretAccessActionENUM.WRITE, succeeded: false }));
     });
 

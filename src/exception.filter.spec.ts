@@ -14,10 +14,10 @@ interface ErrorResponseBody {
 describe('GlobalExceptionFilter', () => {
   const filter = new GlobalExceptionFilter();
 
-  function mockHost(statusFn: jest.Mock, jsonFn: jest.Mock<unknown, [ErrorResponseBody]>): ArgumentsHost {
+  function mockHost(statusFn: jest.Mock, jsonFn: jest.Mock<unknown, [ErrorResponseBody]>, setHeaderFn: jest.Mock = jest.fn()): ArgumentsHost {
     return {
       switchToHttp: () => ({
-        getResponse: () => ({ status: statusFn.mockReturnThis(), json: jsonFn }),
+        getResponse: () => ({ status: statusFn.mockReturnThis(), json: jsonFn, setHeader: setHeaderFn }),
         getRequest: () => ({ method: 'GET', originalUrl: '/test' }),
       }),
     } as unknown as ArgumentsHost;
@@ -106,7 +106,7 @@ describe('GlobalExceptionFilter — production logging behaviour', () => {
   function mockHost(): ArgumentsHost {
     return {
       switchToHttp: () => ({
-        getResponse: () => ({ status: jest.fn().mockReturnThis(), json: jest.fn() }),
+        getResponse: () => ({ status: jest.fn().mockReturnThis(), json: jest.fn(), setHeader: jest.fn() }),
         getRequest: () => ({ method: 'GET', originalUrl: '/api/test' }),
       }),
     } as unknown as ArgumentsHost;
@@ -314,5 +314,106 @@ describe('GlobalExceptionFilter — dev logging behaviour', () => {
     devFilter.catch(err, mockHost());
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// RES-SVC-5 — infra-error taxonomy. A Postgres failover, a pool-checkout
+// timeout and a null-deref all used to return the same bare 500, so no caller
+// could tell "retry in 5s" from "never".
+// ---------------------------------------------------------------------------
+describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
+  const filter = new GlobalExceptionFilter();
+
+  function mockHost(statusFn: jest.Mock, jsonFn: jest.Mock<unknown, [ErrorResponseBody]>, setHeaderFn: jest.Mock): ArgumentsHost {
+    return {
+      switchToHttp: () => ({
+        getResponse: () => ({ status: statusFn.mockReturnThis(), json: jsonFn, setHeader: setHeaderFn }),
+        getRequest: () => ({ method: 'POST', originalUrl: '/organizations/o1/flows' }),
+      }),
+    } as unknown as ArgumentsHost;
+  }
+
+  function run(exception: unknown): { status: jest.Mock; json: jest.Mock<unknown, [ErrorResponseBody]>; setHeader: jest.Mock } {
+    const status = jest.fn().mockReturnThis();
+    const json = jest.fn<unknown, [ErrorResponseBody]>();
+    const setHeader = jest.fn();
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    filter.catch(exception, mockHost(status, json, setHeader));
+    jest.restoreAllMocks();
+    return { status, json, setHeader };
+  }
+
+  /** A pg driver error as TypeORM surfaces it: SQLSTATE on `code`. */
+  function pgError(code: string, message = 'pg failure'): Error {
+    return Object.assign(new Error(message), { code });
+  }
+
+  it.each([
+    ['08006', 'connection_failure'],
+    ['08003', 'connection_does_not_exist'],
+    ['57P01', 'admin shutdown — the failover case'],
+    ['53300', 'too_many_connections'],
+  ])('maps SQLSTATE %s (%s) to 503 with Retry-After', (code) => {
+    const { status, json, setHeader } = run(pgError(code));
+
+    expect(status).toHaveBeenCalledWith(503);
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '5');
+    expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
+  });
+
+  it('maps a TypeORM QueryFailedError carrying the SQLSTATE on driverError', () => {
+    const err = Object.assign(new Error('query failed'), { driverError: { code: '08006' } });
+    const { status } = run(err);
+    expect(status).toHaveBeenCalledWith(503);
+  });
+
+  it("maps node-postgres' pool-checkout timeout (no SQLSTATE at all)", () => {
+    const { status, setHeader } = run(new Error('timeout exceeded when trying to connect'));
+    expect(status).toHaveBeenCalledWith(503);
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '5');
+  });
+
+  it('leaves a QUERY error at 500 — only connection-class failures are retryable', () => {
+    // 23505 unique_violation: the query was rejected, the database is fine.
+    const { status, json } = run(pgError('23505', 'duplicate key value violates unique constraint'));
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 500, message: 'Internal server error' });
+  });
+
+  it('leaves an ordinary application error at 500', () => {
+    const { status, setHeader } = run(new TypeError("Cannot read properties of undefined (reading 'id')"));
+    expect(status).toHaveBeenCalledWith(500);
+    expect(setHeader).not.toHaveBeenCalled();
+  });
+
+  it('never overrides a typed HttpException that already chose its status', () => {
+    // A NotFoundException whose message happens to mention a connection failure
+    // must stay a 404 — the infra arm only classifies UNTYPED errors.
+    const err = new HttpException('08006 connection_failure', HttpStatus.NOT_FOUND);
+    Object.assign(err, { code: '08006' });
+    const { status } = run(err);
+    expect(status).toHaveBeenCalledWith(404);
+  });
+
+  it('turns a 503 exception’s retryAfterSeconds into a Retry-After header', () => {
+    const err = new HttpException('VAULT_UNREACHABLE', HttpStatus.SERVICE_UNAVAILABLE);
+    Object.assign(err, { retryAfterSeconds: 30 });
+    const { status, setHeader } = run(err);
+
+    expect(status).toHaveBeenCalledWith(503);
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '30');
+  });
+
+  it('adds no Retry-After to a 503 that does not declare one', () => {
+    const { setHeader } = run(new HttpException('VAULT_UNREACHABLE', HttpStatus.SERVICE_UNAVAILABLE));
+    expect(setHeader).not.toHaveBeenCalled();
+  });
+
+  it('adds no Retry-After to a non-503, even when the exception declares one', () => {
+    const err = new HttpException('too many requests', HttpStatus.TOO_MANY_REQUESTS);
+    Object.assign(err, { retryAfterSeconds: 30 });
+    const { setHeader } = run(err);
+    expect(setHeader).not.toHaveBeenCalled();
   });
 });

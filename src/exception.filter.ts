@@ -3,6 +3,11 @@ import type { Request, Response } from 'express';
 import { STATUS_CODES } from 'node:http';
 import { isKFError } from '@kineticflux/shared-dto/errors/kf-error';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
+import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailableError, retryAfterSecondsOf } from './shared/errors/infraUnavailable.js';
+
+// Widened to `number` so it can be compared against `HttpException.getStatus()`,
+// which is a plain number and not the enum type.
+const SERVICE_UNAVAILABLE: number = HttpStatus.SERVICE_UNAVAILABLE;
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
@@ -58,9 +63,32 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
 
     const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
+    const where = `${request.method} ${request.originalUrl}`;
+
+    // Infra arm (RES-SVC-5). A Postgres failover, a pool-checkout timeout and a
+    // null-deref were all indistinguishable 500s, so no caller could tell "retry
+    // in 5s" from "never". Runs first, and only for errors that have not already
+    // chosen their own status — a typed HttpException/KFError still wins.
+    if (!(exception instanceof HttpException) && !isKFError(exception) && isDbUnavailableError(exception)) {
+      this.logger.error(`${SERVICE_UNAVAILABLE} ${where} [${DB_UNAVAILABLE_CODE}] ${(exception as Error).message}`);
+      response.setHeader('Retry-After', String(DB_UNAVAILABLE_RETRY_AFTER_SECONDS));
+      response.status(SERVICE_UNAVAILABLE).json({
+        statusCode: SERVICE_UNAVAILABLE,
+        code: DB_UNAVAILABLE_CODE,
+        message: 'A required datastore is temporarily unavailable. Retry shortly.',
+        error: STATUS_CODES[SERVICE_UNAVAILABLE] ?? 'Service Unavailable',
+      });
+      return;
+    }
+
+    // Any 503 may carry its own retry hint by exposing `retryAfterSeconds`;
+    // honoured here so a new one never has to touch the response object.
+    if (status === SERVICE_UNAVAILABLE) {
+      const retryAfter = retryAfterSecondsOf(exception);
+      if (retryAfter !== undefined) response.setHeader('Retry-After', String(retryAfter));
+    }
 
     if (isKFError(exception)) {
-      const where = `${request.method} ${request.originalUrl}`;
       const line = `${status} ${where} [${exception.code}] ${exception.message}`;
       // 5xx: always log — production 500s must be visible for incident response.
       // 4xx: dev-only — these are caller-facing and noisy in production logs.
@@ -79,7 +107,6 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof HttpException) {
       const resp = exception.getResponse();
-      const where = `${request.method} ${request.originalUrl}`;
       const body = typeof resp === 'string' ? resp : JSON.stringify(resp);
       const line = `${status} ${where} ${body}`;
       // 5xx: always log — production 500s must be visible for incident response.

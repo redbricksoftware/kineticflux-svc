@@ -1,4 +1,4 @@
-import { Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
@@ -15,6 +15,36 @@ import type { VaultTokenProvider } from './vaultTokenProvider.js';
 export class VaultOperationError extends InternalServerErrorException {
   constructor(
     message: string,
+    readonly vaultStatus: number,
+  ) {
+    super(message);
+  }
+}
+
+/** How long a caller should wait before retrying a Vault-unavailable 503. */
+export const VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
+
+/**
+ * Thrown when Vault could not be REACHED (timeout, connection refused, DNS/TLS
+ * failure) or answered 5xx — as opposed to answering with a decision (404 no
+ * such secret, 403 denied), which stays a {@link VaultOperationError} 500.
+ *
+ * Being a 503 is the point (RES-SVC-5). The same Vault outage previously
+ * surfaced as 503 on the PHASE2 transit path, 500 on PHASE1, and 500 on
+ * `GET /internal/connector-instances/:id/resolved-credentials` — one outage,
+ * three contracts, none of which told the runner whether to retry.
+ *
+ * Carries `vaultStatus` so the existing `vaultStatus === 404` call sites keep
+ * their shape if this class ever appears where they look, and
+ * `retryAfterSeconds`, which the global exception filter turns into a
+ * `Retry-After` header.
+ */
+export class VaultUnavailableException extends ServiceUnavailableException {
+  readonly retryAfterSeconds = VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS;
+
+  constructor(
+    message: string,
+    /** Vault's HTTP status, or 0 when no response was ever received. */
     readonly vaultStatus: number,
   ) {
     super(message);
@@ -73,14 +103,14 @@ export class VaultClient {
    * through this instead of calling `fetch` directly so the timeout bound
    * (SVC-PERF-002) applies uniformly and can't be forgotten on a new method.
    *
-   * `AbortSignal.timeout()` rejects with a `TimeoutError` DOMException when the
-   * budget elapses; that's translated into a `VaultOperationError` (vaultStatus
-   * 0 — a sentinel meaning "no real Vault HTTP status was ever received", never
-   * collides with `AssistConfigService`'s `vaultStatus === 404` check) so the
-   * failure is a typed, classifiable rejection instead of a raw DOMException
-   * propagating out of a fetch call four stack frames from the caller. Any
-   * OTHER fetch-level failure (DNS, connection refused, TLS) is left to
-   * propagate as-is — unchanged pre-existing behavior, out of scope here.
+   * EVERY failure to reach Vault — the `AbortSignal.timeout()` `TimeoutError`
+   * and any other fetch-level failure (DNS, connection refused, TLS) — becomes
+   * a {@link VaultUnavailableException} with `vaultStatus: 0`, the sentinel for
+   * "no real Vault HTTP status was ever received" (it never collides with
+   * `AssistConfigService`'s `vaultStatus === 404` check). That is what makes
+   * an outage a 503 all the way out to the caller instead of a bare 500
+   * (RES-SVC-5), and it stops a raw DOMException/TypeError propagating out of a
+   * fetch four stack frames from the caller.
    */
   private async vaultFetch(url: string, init: RequestInit, op: string): Promise<Response> {
     const timeoutMs = this.deps.fetchTimeoutMs ?? DEFAULT_VAULT_FETCH_TIMEOUT_MS;
@@ -95,10 +125,25 @@ export class VaultClient {
       // still be robust either way). `name` is a plain string property.
       const errorName = err !== null && typeof err === 'object' && 'name' in err ? err.name : undefined;
       if (errorName === 'TimeoutError') {
-        throw new VaultOperationError(`Vault ${op} timed out after ${timeoutMs}ms`, 0);
+        throw new VaultUnavailableException(`Vault ${op} timed out after ${timeoutMs}ms`, 0);
       }
-      throw err;
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new VaultUnavailableException(`Vault ${op} could not reach Vault: ${detail}`, 0);
     }
+  }
+
+  /**
+   * The single classifier for "Vault answered, but not OK" (RES-SVC-5).
+   *
+   * 5xx means Vault is not serving — indistinguishable from unreachable as far
+   * as the caller is concerned — so it becomes a retryable 503. 4xx is a
+   * DECISION (404 no such secret, 403 denied, 400 bad request): retrying will
+   * not change it, so it stays the 500-class error every existing caller and
+   * `vaultStatus === 404` check already expects.
+   */
+  private statusFailure(op: string, status: number): Error {
+    if (status >= 500) return new VaultUnavailableException(`Vault ${op} failed (${status})`, status);
+    return new InternalServerErrorException(`Vault ${op} failed (${status})`);
   }
 
   /**
@@ -320,7 +365,7 @@ export class VaultClient {
       }),
       'transitCreateKey',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault transitCreateKey failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('transitCreateKey', res.status);
   }
 
   async transitEncrypt(keyName: string, plaintext: Buffer): Promise<string> {
@@ -337,7 +382,7 @@ export class VaultClient {
       }),
       'transitEncrypt',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault transitEncrypt failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('transitEncrypt', res.status);
     const data = this.assertObject(this.assertObject(await res.json(), 'transitEncrypt', 'root').data, 'transitEncrypt', 'data');
     return this.assertString(data.ciphertext, 'transitEncrypt', 'data.ciphertext');
   }
@@ -359,7 +404,7 @@ export class VaultClient {
       },
       'transitDecrypt',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault transitDecrypt failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('transitDecrypt', res.status);
     const data = this.assertObject(this.assertObject(await res.json(), 'transitDecrypt', 'root').data, 'transitDecrypt', 'data');
     return Buffer.from(this.assertString(data.plaintext, 'transitDecrypt', 'data.plaintext'), 'base64');
   }
@@ -373,7 +418,7 @@ export class VaultClient {
       }),
       'transitRotateKey',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault transitRotateKey failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('transitRotateKey', res.status);
   }
 
   async transitConfigKey(keyName: string, opts: { minDecryptionVersion?: number }): Promise<void> {
@@ -395,7 +440,7 @@ export class VaultClient {
       }),
       'transitConfigKey',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault transitConfigKey failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('transitConfigKey', res.status);
   }
 
   /**
@@ -421,7 +466,7 @@ export class VaultClient {
       'transitListKeys',
     );
     if (res.status === 404) return [];
-    if (!res.ok) throw new InternalServerErrorException(`Vault transitListKeys failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('transitListKeys', res.status);
     const data = this.assertObject(this.assertObject(await res.json(), 'transitListKeys', 'root').data, 'transitListKeys', 'data');
     const keys = data.keys;
     if (keys === undefined || keys === null) return [];
@@ -445,7 +490,7 @@ export class VaultClient {
       }),
       'kvWriteVersion',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault kvWriteVersion failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('kvWriteVersion', res.status);
     const data = this.assertObject(this.assertObject(await res.json(), 'kvWriteVersion', 'root').data, 'kvWriteVersion', 'data');
     return { version: this.assertNumber(data.version, 'kvWriteVersion', 'data.version') };
   }
@@ -465,7 +510,7 @@ export class VaultClient {
     // at this path. Callers (e.g. resolveSecretsForRun) catch this and surface
     // a clearer SECRET_VALUE_MISSING error instead of a generic 500.
     if (res.status === 404) throw new NotFoundException('Vault has no data at the requested path');
-    if (!res.ok) throw new InternalServerErrorException(`Vault kvReadVersion failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('kvReadVersion', res.status);
     const body = this.assertObject(await res.json(), 'kvReadVersion', 'root');
     const outer = this.assertObject(body.data, 'kvReadVersion', 'data');
     const inner = this.assertObject(outer.data, 'kvReadVersion', 'data.data');
@@ -498,7 +543,7 @@ export class VaultClient {
       }),
       'kvDestroyVersions',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault kvDestroyVersions failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('kvDestroyVersions', res.status);
   }
 
   /**
@@ -519,7 +564,7 @@ export class VaultClient {
       }),
       'kvWriteCustomMetadata',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault kvWriteCustomMetadata failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('kvWriteCustomMetadata', res.status);
   }
 
   /**
@@ -537,7 +582,7 @@ export class VaultClient {
       'kvReadCustomMetadata',
     );
     if (res.status === 404) return {};
-    if (!res.ok) throw new InternalServerErrorException(`Vault kvReadCustomMetadata failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('kvReadCustomMetadata', res.status);
     const data = this.assertObject(this.assertObject(await res.json(), 'kvReadCustomMetadata', 'root').data, 'kvReadCustomMetadata', 'data');
     const custom = data.custom_metadata;
     if (custom === undefined || custom === null) return {};
@@ -575,7 +620,7 @@ export class VaultClient {
       }),
       'writePolicy',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault writePolicy(${name}) failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure(`writePolicy(${name})`, res.status);
   }
 
   // ---------------------------------------------------------------------------
@@ -592,7 +637,7 @@ export class VaultClient {
       }),
       'identityCreateEntity',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault identityCreateEntity failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('identityCreateEntity', res.status);
     const data = this.assertObject(this.assertObject(await res.json(), 'identityCreateEntity', 'root').data, 'identityCreateEntity', 'data');
     return { entityId: this.assertString(data.id, 'identityCreateEntity', 'data.id') };
   }
@@ -620,7 +665,7 @@ export class VaultClient {
       }),
       'tokenCreate',
     );
-    if (!res.ok) throw new InternalServerErrorException(`Vault tokenCreate failed (${res.status})`);
+    if (!res.ok) throw this.statusFailure('tokenCreate', res.status);
     const auth = this.assertObject(this.assertObject(await res.json(), 'tokenCreate', 'root').auth, 'tokenCreate', 'auth');
     return { clientToken: this.assertString(auth.client_token, 'tokenCreate', 'auth.client_token') };
   }
@@ -634,6 +679,9 @@ export class VaultClient {
    * thrown error itself still propagates to the caller unchanged.
    */
   private classifyTransportFailure(err: unknown): string {
+    if (err instanceof VaultUnavailableException) {
+      return 'Vault unreachable';
+    }
     if (err instanceof VaultOperationError) {
       // vaultStatus 0 is the timeout sentinel (see vaultFetch); any other value is
       // a real Vault HTTP status carried through.
@@ -699,6 +747,15 @@ export class VaultClient {
         errorReason: `Vault ${result.status}`,
         ts: new Date(),
       });
+      // Vault answered, but with its own failure. 5xx means Vault is not
+      // serving — the same condition as an unreachable Vault from the caller's
+      // point of view, so it gets the same retryable 503 (RES-SVC-5). 4xx is a
+      // decision (no such secret, denied) and stays a 500-shaped
+      // VaultOperationError, which existing `vaultStatus === 404` call sites
+      // depend on.
+      if (result.status >= 500) {
+        throw new VaultUnavailableException(`Vault ${action} failed (${result.status})`, result.status);
+      }
       throw new VaultOperationError(`Vault ${action} failed (${result.status})`, result.status);
     }
     // Unreachable — loop always returns or throws.
