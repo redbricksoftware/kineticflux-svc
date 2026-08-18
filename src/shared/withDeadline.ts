@@ -22,9 +22,14 @@ export class DeadlineExceededError extends Error {
  * failure must travel: a hung dependency has to become a throw before an
  * existing catch — and the recovery it drives — can engage at all.
  *
- * The wrapped promise's own settlement is always absorbed after the race, so a
- * rejection arriving late (the usual shape when a Redis client finally gives
- * up) can never surface as an unhandled rejection.
+ * A rejection arriving AFTER the deadline (the usual shape when a Redis client
+ * finally gives up) is discarded rather than leaked: `Promise.race` attaches
+ * its own reject handler to `p` up front and that handler stays attached once
+ * the race has settled, so the late rejection counts as handled and never
+ * reaches `installProcessGuards`' `unhandledRejection` → `process.exit(1)`.
+ * See the same note on `withTimeout`, where RES-SVC-2 verified it against a
+ * live probe. No extra `.catch()` mop-up is needed, and adding one would only
+ * suggest the opposite is true.
  *
  * NOTE (pre-aborted-signal hazard): setTimeout-based and carries no
  * `AbortSignal`, so the "`Promise.race` ignores an already-aborted signal"
@@ -40,7 +45,5 @@ export async function withDeadline<T>(p: Promise<T>, timeoutMs: number, operatio
     return await Promise.race([p, deadline]);
   } finally {
     clearTimeout(timer);
-    // Harmless when `p` already settled; load-bearing when the deadline won.
-    void p.catch(() => {});
   }
 }
