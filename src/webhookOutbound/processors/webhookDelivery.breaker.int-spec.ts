@@ -24,7 +24,6 @@ import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { Redis } from 'ioredis';
 import { DelayedError, Queue, Worker, type Job } from 'bullmq';
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:net';
 import type { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import type { WebhookDelivery } from '@kineticflux/shared-dto';
 
@@ -139,7 +138,12 @@ async function withHarness(body: (h: Harness) => Promise<void>, breakerRedisOver
     await worker.close();
     await queue.obliterate({ force: true }).catch(() => undefined);
     await queue.close();
-    if (!breakerRedisOverride) breakerRedis.disconnect();
+    // `quit()` rather than `disconnect()`: each harness opens its own client and
+    // BullMQ opens several more, and a synchronous disconnect leaves the sockets
+    // to be reaped after the test ends — enough, across 7 harnesses, for jest to
+    // report the worker as not exiting gracefully. Waiting for the QUIT keeps
+    // teardown honest instead of leaning on the tier's `forceExit`.
+    if (!breakerRedisOverride) await breakerRedis.quit().catch(() => undefined);
   }
 }
 
@@ -186,25 +190,6 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
 async function tripBreaker(host: string, cooldownMs = COOLDOWN_MS): Promise<void> {
   await redis.set(webhookCircuitBreakerKey(host), String(WEBHOOK_CB_THRESHOLD));
   await redis.set(webhookCircuitBreakerOpenKey(host), '1', 'PX', cooldownMs);
-}
-
-/**
- * A port nothing is listening on — bind an ephemeral one, read it, release it.
- * Beats hardcoding a number that might collide with something the developer is
- * actually running (and that this suite must never touch).
- */
-async function closedPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = createServer();
-    srv.once('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
-      srv.close(() => {
-        resolve(port);
-      });
-    });
-  });
 }
 
 /** `attemptsMade` read straight off the job hash — `atm` is absent until first bumped. */
@@ -328,25 +313,34 @@ describe('webhook delivery circuit breaker — BullMQ mechanics (real Redis)', (
   }, 40_000);
 
   it('FAILS OPEN when the breaker Redis is unreachable — deliveries carry on', async () => {
-    // A client pointed at a closed port with a short commandTimeout — the same
-    // shape as SHARED_REDIS_CLIENT. The timeout is load-bearing: with
-    // `maxRetriesPerRequest: null` and the offline queue on, a command issued
-    // while Redis is unreachable otherwise NEVER settles, so the processor would
-    // hang here rather than degrade (and every fail-open catch would be dead
-    // code). This test is therefore as much about that config as the breaker.
-    const deadRedis = new Redis({ host: '127.0.0.1', port: await closedPort(), maxRetriesPerRequest: null, commandTimeout: 300, lazyConnect: true, retryStrategy: () => 50 });
+    // A real ioredis client that is genuinely down: connected to the container,
+    // then closed, with the offline queue off so every subsequent command
+    // REJECTS rather than parking. Modelling the outage this way (instead of
+    // pointing at a closed port and letting a retryStrategy churn) keeps the
+    // teardown deterministic — a reconnect loop racing the close leaves a socket
+    // behind that outlives the test.
+    //
+    // The other half of this in production is `commandTimeout` on
+    // SHARED_REDIS_CLIENT: with `maxRetriesPerRequest: null` and the offline
+    // queue ON, a command issued during an outage never settles at all, so the
+    // processor would HANG here rather than degrade and every fail-open catch
+    // would be dead code. See `shared/shared.module.ts` and the timeout-rejection
+    // cases in webhookCircuitBreaker.service.spec.ts.
+    const deadRedis = new Redis({ ...connection, maxRetriesPerRequest: null, enableOfflineQueue: false });
     deadRedis.on('error', () => undefined);
-    try {
-      await withHarness(async ({ queue, completed }) => {
-        // Marker present in the REAL Redis, but the breaker cannot see it.
-        await tripBreaker(DEAD_HOST, 60_000);
-        await enqueue(queue, DEAD_HOST);
-        await waitFor(() => completed.length === 1, 20_000, 'the delivery to go through despite the breaker being down');
-        expect(fetchedHosts).toEqual([DEAD_HOST]);
-      }, deadRedis);
-    } finally {
-      deadRedis.disconnect();
-    }
+    await new Promise((resolve) => deadRedis.once('ready', resolve));
+    deadRedis.disconnect();
+    // Proof the client really is dead before the breaker is handed it, so a
+    // delivery below cannot pass for the wrong reason.
+    await expect(deadRedis.exists('probe')).rejects.toThrow();
+
+    await withHarness(async ({ queue, completed }) => {
+      // Marker present in the REAL Redis, but the breaker cannot see it.
+      await tripBreaker(DEAD_HOST, 60_000);
+      await enqueue(queue, DEAD_HOST);
+      await waitFor(() => completed.length === 1, 20_000, 'the delivery to go through despite the breaker being down');
+      expect(fetchedHosts).toEqual([DEAD_HOST]);
+    }, deadRedis);
   }, 40_000);
 
   it('pins the bullmq@5.80.5 contract: moveToDelayed needs the token, and DelayedError is what stops the second transition', async () => {
