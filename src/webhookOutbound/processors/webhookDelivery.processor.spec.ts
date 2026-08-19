@@ -48,10 +48,31 @@ jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
 const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.js');
 const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
-const { UnrecoverableError: UnrecoverableErrorCls } = await import('bullmq');
+const { WebhookCircuitBreakerService: WebhookCircuitBreakerServiceCls } = await import('../services/webhookCircuitBreaker.service.js');
+const { UnrecoverableError: UnrecoverableErrorCls, DelayedError: DelayedErrorCls } = await import('bullmq');
 
 // RES-SVC-11: the processor now emits a terminal `webhook.outbound.permanentlyFailed`.
 const mockEvents = { sendMessage: jest.fn(() => Promise.resolve(undefined)) };
+
+/**
+ * RES-SVC-11r: a CLOSED breaker, so every pre-existing assertion in this file
+ * keeps exercising the ordinary delivery path. The breaker's own behaviour is
+ * covered in webhookCircuitBreaker.service.spec.ts (logic) and
+ * webhookDelivery.breaker.int-spec.ts (BullMQ/Redis mechanics).
+ */
+const mockBreaker = {
+  hostOf: jest.fn((url: string) => {
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }),
+  isOpen: jest.fn(() => Promise.resolve(false)),
+  recordFailure: jest.fn(() => Promise.resolve(undefined)),
+  recordSuccess: jest.fn(() => Promise.resolve(undefined)),
+  cooldownDelayMs: jest.fn(() => 300_000),
+};
 
 function makeJob(overrides: Partial<WebhookDeliveryJobData> = {}): Job<WebhookDeliveryJobData> {
   return {
@@ -105,7 +126,13 @@ describe('WebhookDeliveryProcessor', () => {
     pinned.fetchPinned.mockImplementation((_url, _init, consume) => consume({ ok: true, status: 202, text: () => Promise.resolve('') } as unknown as UndiciResponse));
 
     const module = await Test.createTestingModule({
-      providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo }, { provide: SecretRefServiceCls, useValue: mockSecretRefService }, { provide: KFEventEmitterV2Cls, useValue: mockEvents }],
+      providers: [
+        WebhookDeliveryProcessor,
+        { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo },
+        { provide: SecretRefServiceCls, useValue: mockSecretRefService },
+        { provide: KFEventEmitterV2Cls, useValue: mockEvents },
+        { provide: WebhookCircuitBreakerServiceCls, useValue: mockBreaker },
+      ],
     }).compile();
     processor = module.get<WebhookDeliveryProcessorType>(WebhookDeliveryProcessor);
   });
@@ -236,7 +263,13 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
     jest.clearAllMocks();
     repo.save.mockResolvedValue({});
     const module = await Test.createTestingModule({
-      providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: repo }, { provide: SecretRefServiceCls, useValue: secretRefs }, { provide: KFEventEmitterV2Cls, useValue: mockEvents }],
+      providers: [
+        WebhookDeliveryProcessor,
+        { provide: getRepositoryToken(WebhookDelivery), useValue: repo },
+        { provide: SecretRefServiceCls, useValue: secretRefs },
+        { provide: KFEventEmitterV2Cls, useValue: mockEvents },
+        { provide: WebhookCircuitBreakerServiceCls, useValue: mockBreaker },
+      ],
     }).compile();
     processor = module.get(WebhookDeliveryProcessor);
   });
@@ -277,5 +310,171 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
       processor.onFailed(failedJob(5), new Error('boom'));
     }).not.toThrow();
     await new Promise((r) => setImmediate(r));
+  });
+
+  it('RES-SVC-11r: ignores a DelayedError — a breaker deferral is not a failed delivery', async () => {
+    // Reachable only if BullMQ's own DelayedError short-circuit ever regresses.
+    // If it does, the damage is a bogus ERROR row plus a permanentlyFailed event
+    // for a delivery that is still queued and will be retried, so the guard is
+    // asserted independently of the library behaviour that makes it unreachable.
+    processor.onFailed(failedJob(5), new DelayedErrorCls('webhook circuit breaker open for host=down.test'));
+    await new Promise((r) => setImmediate(r));
+    expect(repo.save).not.toHaveBeenCalled();
+    expect(mockEvents.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * RES-SVC-11r — the processor's side of the per-host circuit breaker.
+ *
+ * The BullMQ/Redis mechanics (attempt preservation, delayed-set landing, no
+ * double-completion, cross-host isolation) are pinned against a REAL queue and
+ * a real Redis in `webhookDelivery.breaker.int-spec.ts`; mocks cannot prove any
+ * of those. What this block owns is the wiring: which breaker calls each
+ * outcome makes, and that every fail-open branch really does deliver.
+ */
+describe('WebhookDeliveryProcessor — circuit breaker wiring (RES-SVC-11r)', () => {
+  let processor: WebhookDeliveryProcessorType;
+  const repo = { save: jest.fn(() => Promise.resolve({})), create: jest.fn((v: Partial<WebhookDelivery>) => v) };
+  const secretRefs = { resolve: jest.fn() };
+
+  /** A job carrying the `moveToDelayed` the breaker path drives. */
+  function breakerJob(overrides: Partial<WebhookDeliveryJobData> = {}): Job<WebhookDeliveryJobData> & { moveToDelayed: jest.Mock } {
+    const moveToDelayed = jest.fn(() => Promise.resolve(undefined));
+    return { ...makeJob(overrides), id: 'job-1', moveToDelayed } as unknown as Job<WebhookDeliveryJobData> & { moveToDelayed: jest.Mock };
+  }
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    repo.save.mockResolvedValue({});
+    repo.create.mockImplementation((v: Partial<WebhookDelivery>) => v);
+    pinned.fetchPinned.mockImplementation((_url, _init, consume) => consume({ ok: true, status: 202, text: () => Promise.resolve('') } as unknown as UndiciResponse));
+    mockBreaker.isOpen.mockResolvedValue(false);
+    mockBreaker.cooldownDelayMs.mockReturnValue(300_000);
+
+    const module = await Test.createTestingModule({
+      providers: [
+        WebhookDeliveryProcessor,
+        { provide: getRepositoryToken(WebhookDelivery), useValue: repo },
+        { provide: SecretRefServiceCls, useValue: secretRefs },
+        { provide: KFEventEmitterV2Cls, useValue: mockEvents },
+        { provide: WebhookCircuitBreakerServiceCls, useValue: mockBreaker },
+      ],
+    }).compile();
+    processor = module.get(WebhookDeliveryProcessor);
+  });
+
+  describe('when the breaker is OPEN', () => {
+    beforeEach(() => {
+      mockBreaker.isOpen.mockResolvedValue(true);
+    });
+
+    it('defers the job and throws DelayedError WITHOUT touching the wire, the secret, or the delivery log', async () => {
+      const job = breakerJob({ webhookSecretRefId: 'sr-1' });
+      const err = await processor.process(job, 'tok-1').catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(DelayedErrorCls);
+      // The gate runs ahead of ALL work — that is the saving, not just the fetch.
+      expect(pinned.fetchPinned).not.toHaveBeenCalled();
+      expect(secretRefs.resolve).not.toHaveBeenCalled();
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+
+    it('passes the job token and a wake-up at least a full cooldown out', async () => {
+      mockBreaker.cooldownDelayMs.mockReturnValue(300_000);
+      const job = breakerJob();
+      const before = Date.now();
+      await processor.process(job, 'tok-1').catch(() => undefined);
+
+      const [timestamp, token] = job.moveToDelayed.mock.calls[0] as [number, string];
+      // The token is what lets the Lua's removeLock prove we still hold the job.
+      expect(token).toBe('tok-1');
+      expect(timestamp).toBeGreaterThanOrEqual(before + 300_000);
+    });
+
+    it('a deferral must NOT be counted as a host failure — it never reached the host', async () => {
+      await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
+      expect(mockBreaker.recordFailure).not.toHaveBeenCalled();
+      expect(mockBreaker.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('FAILS OPEN with no job token — delivers rather than dropping a customer webhook', async () => {
+      // Without a token `moveToDelayed` cannot prove lock ownership, so the job
+      // cannot be parked. Delivering is the only safe remaining option.
+      const job = breakerJob();
+      await processor.process(job, undefined);
+      expect(job.moveToDelayed).not.toHaveBeenCalled();
+      expect(pinned.fetchPinned).toHaveBeenCalled();
+    });
+
+    it('FAILS OPEN when moveToDelayed rejects — never throws DelayedError on a move that did not happen', async () => {
+      // Throwing DelayedError here would make the worker skip moveToFailed for a
+      // job still sitting in the active list: neither active-and-processing nor
+      // delayed nor finished, rescued only by the stalled-job checker.
+      const job = breakerJob();
+      job.moveToDelayed.mockRejectedValueOnce(new Error('Missing lock for job job-1'));
+      await expect(processor.process(job, 'tok-1')).resolves.toBeUndefined();
+      expect(pinned.fetchPinned).toHaveBeenCalled();
+    });
+
+    it('FAILS OPEN on an unparseable webhookUrl — no host means no breaker', async () => {
+      mockBreaker.hostOf.mockReturnValueOnce(null);
+      const job = breakerJob({ webhookUrl: 'not a url' });
+      await processor.process(job, 'tok-1');
+      expect(mockBreaker.isOpen).not.toHaveBeenCalled();
+      expect(job.moveToDelayed).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the breaker is CLOSED, it feeds back the host-health verdict', () => {
+    it('a 2xx clears the breaker', async () => {
+      await processor.process(breakerJob(), 'tok-1');
+      expect(mockBreaker.recordSuccess).toHaveBeenCalledWith('example.com');
+      expect(mockBreaker.recordFailure).not.toHaveBeenCalled();
+    });
+
+    it('a 503 counts as a host failure', async () => {
+      respondWith({ ok: false, status: 503 });
+      await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
+      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('example.com');
+      expect(mockBreaker.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('a 429 counts as a host failure — the receiver explicitly asked us to back off', async () => {
+      respondWith({ ok: false, status: 429 });
+      await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
+      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('example.com');
+    });
+
+    it('a 400 counts as NEITHER — one org’s bad payload must not defer every other org on a shared host', async () => {
+      respondWith({ ok: false, status: 400 });
+      await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
+      expect(mockBreaker.recordFailure).not.toHaveBeenCalled();
+      expect(mockBreaker.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('a transient network error counts as a host failure', async () => {
+      pinned.fetchPinned.mockRejectedValueOnce(new Error('ECONNRESET'));
+      await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
+      expect(mockBreaker.recordFailure).toHaveBeenCalledWith('example.com');
+    });
+
+    it('an SSRF block counts as NEITHER — a per-flow config error says nothing about the host', async () => {
+      pinned.fetchPinned.mockRejectedValueOnce(new SsrfPolicyError('webhookUrl: host not allowed'));
+      await processor.process(breakerJob(), 'tok-1').catch(() => undefined);
+      expect(mockBreaker.recordFailure).not.toHaveBeenCalled();
+    });
+
+    it('an unresolvable signing secret counts as NEITHER', async () => {
+      secretRefs.resolve.mockRejectedValueOnce(new Error('not found'));
+      await processor.process(breakerJob({ webhookSecretRefId: 'sr-1' }), 'tok-1').catch(() => undefined);
+      expect(mockBreaker.recordFailure).not.toHaveBeenCalled();
+    });
+
+    it('never defers', async () => {
+      const job = breakerJob();
+      await processor.process(job, 'tok-1');
+      expect(job.moveToDelayed).not.toHaveBeenCalled();
+    });
   });
 });

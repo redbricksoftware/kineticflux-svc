@@ -7,6 +7,7 @@ import { WebhookDeliveryProcessor } from './processors/webhookDelivery.processor
 import { RunTerminalWebhookEventController } from './eventControllers/runTerminal.eventController.js';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { WebhookCircuitBreakerService } from './services/webhookCircuitBreaker.service.js';
 
 // SVC-SEC-081: the queue-level rate limiter lives on the WORKER, not the
 // queue registration — BullMQ's `limiter` option is a `WorkerOptions` field,
@@ -16,7 +17,9 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 // WebhookDeliveryProcessor for the actual wiring.
 @Module({
   imports: [TypeOrmModule.forFeature([WebhookDelivery, Flow, FlowRun]), TypeOrmModule.forFeature([Flow, FlowRun], 'read'), BullModule.registerQueue({ name: 'webhooks-delivery' }), SecretRefsModule],
-  providers: [WebhookOutboundDispatcherService, WebhookDeliveryProcessor, RunTerminalWebhookEventController, KFEventEmitterV2],
+  // WebhookCircuitBreakerService injects SHARED_REDIS_CLIENT, which SharedModule
+  // exports @Global — no extra import needed here.
+  providers: [WebhookOutboundDispatcherService, WebhookDeliveryProcessor, RunTerminalWebhookEventController, KFEventEmitterV2, WebhookCircuitBreakerService],
   exports: [WebhookOutboundDispatcherService],
 })
 export class WebhookOutboundModule {}

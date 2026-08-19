@@ -4,13 +4,15 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM, WebhookDirectionENUM } from '@kineticflux/shared-dto';
 import { signWebhookBody } from '@kineticflux/shared-dto/network';
 import { Repository } from 'typeorm';
-import { Job, UnrecoverableError } from 'bullmq';
+import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { fetchPinned, SsrfPolicyError, RedirectPolicyError } from '../../shared/network/fetchPinned.js';
 import { WEBHOOK_DELIVERY_LIMITER_MAX, WEBHOOK_DELIVERY_LIMITER_DURATION_MS } from '../services/webhookOutboundRateLimit.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { WebhookCircuitBreakerService } from '../services/webhookCircuitBreaker.service.js';
+import { isHostFailureStatus } from '../services/webhookCircuitBreaker.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
@@ -51,6 +53,17 @@ const ATTEMPT_WARN_SAMPLE_RATE = 0.1;
  *    throw `UnrecoverableError` so the job moves straight to failed — retrying
  *    can't succeed (the URL/secret won't change) and would only spam the
  *    delivery log with duplicate ERROR rows and delay the final FAILED state.
+ *  - DEFERRALS (RES-SVC-11r) are neither: when the per-host circuit breaker is
+ *    open the job is moved back to the delayed set with its attempts INTACT and
+ *    `DelayedError` is thrown. A host that is down must not eat this delivery's
+ *    retry budget before it has had a chance to come back.
+ *
+ * Circuit breaker (RES-SVC-11r): `WebhookCircuitBreakerService` counts host-level
+ * failures in Redis and, past a threshold, defers further deliveries to that host
+ * for a cooldown. It is scoped per HOST, so a dead receiver stops consuming the
+ * 8 concurrency slots without touching any other host's deliveries, and it fails
+ * OPEN in every direction — Redis down, no job token, `moveToDelayed` rejected,
+ * or `WEBHOOK_CB_ENABLED=false` all fall straight through to a normal delivery.
  *
  * Security:
  *  - SSRF: every outbound URL is delivered via `fetchPinned`, which resolves DNS
@@ -90,13 +103,40 @@ export class WebhookDeliveryProcessor extends WorkerHost {
     private readonly deliveryRepo: Repository<WebhookDelivery>,
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
+    private readonly breaker: WebhookCircuitBreakerService,
   ) {
     super();
   }
 
-  async process(job: Job<WebhookDeliveryJobData>): Promise<void> {
+  /**
+   * `token` is BullMQ's per-attempt job lock token. NestJS binds this method
+   * straight through as the worker's processor fn (`bull.explorer.ts` →
+   * `new Worker(queueName, instance.process.bind(instance), …)`), and BullMQ
+   * calls it as `processFn(job, token)` — so the second parameter is the real
+   * token, not something this class has to fabricate. `moveToDelayed` needs it
+   * to prove it still holds the lock before releasing the job.
+   */
+  async process(job: Job<WebhookDeliveryJobData>, token?: string): Promise<void> {
     const { deliveryId, webhookUrl, webhookSecretRefId, body, flowId, organizationId, flowRunId } = job.data;
     const rawBody = JSON.stringify(body);
+
+    // RES-SVC-11r: per-host breaker gate, ahead of ALL work — before the secret
+    // resolve, before the wire. A host that is already known-down should cost
+    // this worker one Redis EXISTS, not a Vault round-trip plus a 10s timeout.
+    const host = this.breaker.hostOf(webhookUrl);
+    if (host !== null && (await this.breaker.isOpen(host)) && (await this.deferForCooldown(job, token, host))) {
+      // BullMQ contract (pinned by webhookDelivery.breaker.int-spec.ts against
+      // bullmq@5.80.5): after a successful in-processor `moveToDelayed` the
+      // processor MUST throw `DelayedError`. `Worker.handleFailed` special-cases
+      // it (`worker.js` — `err instanceof DelayedError || err.name == 'DelayedError'`)
+      // and returns WITHOUT calling `job.moveToFailed`, which is the whole point:
+      // the job is already in the delayed set, so any other outcome — returning
+      // normally (→ moveToCompleted) or throwing anything else (→ moveToFailed) —
+      // is a second terminal transition on a job that is no longer active. That
+      // both records a bogus outcome and burns the attempt this path exists to
+      // preserve.
+      throw new DelayedError(`webhook circuit breaker open for host=${host}`);
+    }
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -199,7 +239,11 @@ export class WebhookDeliveryProcessor extends WorkerHost {
         throw new UnrecoverableError(`Webhook URL returned a redirect (not followed): ${err.message}`);
       }
       // Transient network failure (DNS unreachable, connection reset, timeout):
-      // retryable — keep BullMQ's backoff alive.
+      // retryable — keep BullMQ's backoff alive. This is the strongest possible
+      // host-health signal (nothing answered at all), so it always counts toward
+      // the breaker; the two permanent classes above deliberately do not, being
+      // per-flow config errors rather than anything about the host.
+      if (host !== null) await this.breaker.recordFailure(host);
       this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${(err as Error).message}`);
       throw err;
     }
@@ -224,10 +268,60 @@ export class WebhookDeliveryProcessor extends WorkerHost {
       }),
     );
 
+    // RES-SVC-11r: feed the breaker the host-health verdict for this attempt.
+    // A 2xx CLOSES the breaker outright (clears the window's failures) — the
+    // receiver demonstrably works, so nothing from an earlier outage should
+    // carry forward. `isHostFailureStatus` deliberately counts only 5xx/429/408,
+    // not every non-2xx: see its docblock for why a 4xx must not let one org's
+    // bad payload defer every other org's deliveries to a shared host.
+    if (host !== null) {
+      if (outcome.ok) await this.breaker.recordSuccess(host);
+      else if (isHostFailureStatus(outcome.status)) await this.breaker.recordFailure(host);
+    }
+
     if (!outcome.ok) {
       const err = new Error(`Webhook returned ${outcome.status}`);
       this.sampledAttemptWarn(`webhook delivery failed deliveryId=${deliveryId}: ${err.message}`);
       throw err; // BullMQ will retry
+    }
+  }
+
+  /**
+   * Moves the job back to the delayed set for a cooldown WITHOUT consuming one
+   * of its 5 attempts. Returns whether the move actually happened.
+   *
+   * The attempt is preserved by BullMQ itself: `Job.moveToDelayed` passes
+   * `skipAttempt: true` unconditionally (`job.js`), and the `moveToDelayed` Lua
+   * only does `HINCRBY <jobKey> atm 1` when that flag is `"0"`
+   * (`scripts/moveToDelayed-12.js`). So `attemptsMade` is untouched and the job
+   * still has its full retry budget for when the receiver comes back — which is
+   * the entire reason the breaker defers instead of just failing fast.
+   *
+   * Returns FALSE (and the caller delivers normally) when the job cannot be
+   * safely parked:
+   *  - no `token` — without the lock token the Lua's `removeLock` cannot verify
+   *    ownership;
+   *  - `moveToDelayed` rejected — e.g. the lock was lost to a stall, or the job
+   *    is no longer in the active list.
+   *
+   * Both are fail-open on purpose, consistent with the rest of the breaker: an
+   * un-parkable job is delivered rather than abandoned. Throwing `DelayedError`
+   * after a FAILED move would be the genuinely damaging outcome — the worker
+   * would skip `moveToFailed`, and a job that is neither active nor delayed nor
+   * finished just sits there until the stalled-job checker rescues it.
+   */
+  private async deferForCooldown(job: Job<WebhookDeliveryJobData>, token: string | undefined, host: string): Promise<boolean> {
+    if (token === undefined) {
+      this.log.warn(`webhook circuit breaker open for host=${host} but no job token available — delivering normally`);
+      return false;
+    }
+    const delayMs = this.breaker.cooldownDelayMs();
+    try {
+      await job.moveToDelayed(Date.now() + delayMs, token);
+      return true;
+    } catch (err) {
+      this.log.warn(`webhook circuit breaker could not defer job ${job.id ?? '?'} for host=${host} — delivering normally: ${(err as Error).message}`);
+      return false;
     }
   }
 
@@ -252,6 +346,15 @@ export class WebhookDeliveryProcessor extends WorkerHost {
   @OnWorkerEvent('failed')
   onFailed(job: Job<WebhookDeliveryJobData> | undefined, err: Error): void {
     if (!job) return;
+    // RES-SVC-11r: a breaker deferral is NOT a failure — the job was parked in
+    // the delayed set with its attempts intact and will be tried again.
+    // `Worker.handleFailed` short-circuits on DelayedError before it emits
+    // 'failed', so this should be unreachable; it is here because the cost of
+    // being wrong is a bogus ERROR row plus a `permanentlyFailed` event for a
+    // delivery that is still very much alive. Name-checked as well as
+    // instanceof-checked, exactly as BullMQ does it, so a duplicate bullmq copy
+    // in the module graph cannot defeat the check.
+    if (err instanceof DelayedError || err.name === 'DelayedError') return;
     // `UnrecoverableError` paths already wrote their own ERROR row before
     // throwing; they arrive here with attemptsMade below the cap.
     const maxAttempts = job.opts?.attempts ?? 1;

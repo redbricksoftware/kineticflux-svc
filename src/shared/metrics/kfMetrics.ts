@@ -15,6 +15,18 @@ export const KFMetrics = {
   webhookDelivery: meter.createCounter('kf.webhook_delivery.total', {
     description: 'Outbound webhook delivery attempts',
   }),
+  // Per-host outbound-webhook circuit breaker (RES-SVC-11r). Counts TRIP
+  // TRANSITIONS — one per host per cooldown, claimed with SET NX across all
+  // replicas — not deferred jobs, so the rate reads as "how many receivers went
+  // dark", which is the operator question. A re-trip after a failed half-open
+  // probe is a new transition and counts again.
+  //
+  // `host` is customer-authored, so this label's cardinality is technically
+  // unbounded; in practice it is bounded by hosts that actually fail 10 times in
+  // a 10-minute window, which is small and is exactly the set worth naming.
+  webhookCbTripped: meter.createCounter('kf.webhook.cb_tripped_total', {
+    description: 'Outbound-webhook circuit breaker trip transitions, labelled by receiver host',
+  }),
   sseConnections: meter.createUpDownCounter('kf.sse.active_connections', {
     description: 'Active SSE connections',
   }),
