@@ -144,6 +144,7 @@ export interface OrgVaultTestHarness {
     secretRefWrite: RepoMock<SecretRef>;
     secretAccessLogWrite: RepoMock<SecretAccessLog>;
     flowRunRead: RepoMock<FlowRun>;
+    flowRunPrimary: RepoMock<FlowRun>;
   };
 
   /** VaultClient mock. */
@@ -225,6 +226,14 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   const secretRefWrite = makeRepoMock<SecretRef>();
   const secretAccessLogWrite = makeRepoMock<SecretAccessLog>();
   const flowRunRead = makeRepoMock<FlowRun>();
+  // RES-SVC-12r: the bootstrap lookup falls back to the primary on a replica
+  // miss. Distinct `manager.connection` sentinels below make the two mocks look
+  // like two servers — findWithReplicaFallback skips the fallback entirely when
+  // they share a connection, which is correct for single-DB deployments but
+  // would make every fallback test here silently vacuous.
+  const flowRunPrimary = makeRepoMock<FlowRun>();
+  (flowRunRead as unknown as { manager: unknown }).manager = { connection: { name: 'read' } };
+  (flowRunPrimary as unknown as { manager: unknown }).manager = { connection: { name: 'default' } };
 
   const vaultClient = makeVaultClientMock();
 
@@ -278,6 +287,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       { provide: getRepositoryToken(SecretRef), useValue: secretRefWrite },
       { provide: getRepositoryToken(SecretAccessLog), useValue: secretAccessLogWrite },
       { provide: getRepositoryToken(FlowRun, 'read'), useValue: flowRunRead },
+      { provide: getRepositoryToken(FlowRun), useValue: flowRunPrimary },
       { provide: getDataSourceToken(), useValue: dataSource },
       { provide: VaultEventBusService, useValue: vaultEventBus },
     ],
@@ -364,7 +374,10 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       status: RunStatusENUM.RUNNING, // default so run-state gate passes; override via overrides
       ...overrides,
     };
+    // Seed BOTH: the replica is the hot path, and a test that makes the replica
+    // miss on purpose overrides it directly.
     flowRunRead.findOne.mockResolvedValue(run as FlowRun);
+    flowRunPrimary.findOne.mockResolvedValue(run as FlowRun);
     return run as FlowRun;
   }
 
@@ -398,6 +411,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       secretRefWrite,
       secretAccessLogWrite,
       flowRunRead,
+      flowRunPrimary,
     },
     vaultClient,
     dataSource,

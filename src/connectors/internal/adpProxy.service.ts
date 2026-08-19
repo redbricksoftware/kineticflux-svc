@@ -15,6 +15,7 @@ import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 import { readMetadataString, requireFieldFromMerged, throwClassifiedMintError } from './credentials/helpers.js';
 import { isTransientMintError, TransientMintError } from './mintErrorClassifier.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 
 // ─── Public constants (also exported for tests) ───────────────────────────────
 
@@ -351,6 +352,9 @@ export class AdpProxyService {
   constructor(
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
+    // RES-SVC-12r: primary fallback for a replica miss on the bootstrap lookup.
+    @InjectRepository(FlowRun)
+    private readonly flowRunPrimary: Repository<FlowRun>,
     @InjectRepository(ConnectorInstance, 'read')
     private readonly instanceRead: Repository<ConnectorInstance>,
     @InjectRepository(SecretRef, 'read')
@@ -391,11 +395,13 @@ export class AdpProxyService {
     // orgVault.resolveSecretsForRun. The `@cross-org:` marker opts this query
     // out of the dev/CI MissingOrgFilterGuard; without it every ADP proxy
     // request 500s in dev/staging.
-    const run = await this.flowRunRead.findOne({
-      where: { flowRunId },
-      select: { flowRunId: true, organizationId: true },
-      comment: '@cross-org: bootstrap lookup of org from runId (adp-request)',
-    });
+    const run = await findWithReplicaFallback('adp_request', this.flowRunRead, this.flowRunPrimary, (repo) =>
+      repo.findOne({
+        where: { flowRunId },
+        select: { flowRunId: true, organizationId: true },
+        comment: '@cross-org: bootstrap lookup of org from runId (adp-request)',
+      }),
+    );
     if (!run) {
       throw new NotFoundException(`Run ${flowRunId} not found`);
     }

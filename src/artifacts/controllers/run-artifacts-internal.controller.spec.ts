@@ -37,6 +37,24 @@ describe('RunArtifactsInternalController — guard wiring', () => {
               where: jest.fn().mockReturnThis(),
               getOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' }),
             }),
+            // findWithReplicaFallback skips the fallback when both repos share a
+            // connection; distinct sentinels keep the fallback reachable here.
+            manager: { connection: { name: 'read' } },
+          },
+        },
+        {
+          // RES-SVC-12r: primary fallback, consulted only on a replica miss.
+          provide: getRepositoryToken(FlowRun),
+          useValue: {
+            createQueryBuilder: jest.fn().mockReturnValue({
+              comment: jest.fn().mockReturnThis(),
+              select: jest.fn().mockReturnThis(),
+              where: jest.fn().mockReturnThis(),
+              getOne: jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' }),
+            }),
+            // findWithReplicaFallback skips the fallback when both repos share a
+            // connection; distinct sentinels keep the fallback reachable here.
+            manager: { connection: { name: 'default' } },
           },
         },
       ],

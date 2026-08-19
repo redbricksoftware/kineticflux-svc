@@ -273,6 +273,10 @@ const MOCK_ADP_SCHEMA = {
 
 type ServiceDeps = {
   flowRunRead: { findOne: jest.Mock };
+  // RES-SVC-12r: the primary is consulted only when the replica MISSES, so the
+  // default mock returns the run from the replica and this one is never reached
+  // — a test that wants to exercise the fallback makes flowRunRead miss.
+  flowRunPrimary: { findOne: jest.Mock; manager: { connection: object } };
   instanceRead: { findOne: jest.Mock };
   secretRefRead: { findOne: jest.Mock };
   vault: { read: jest.Mock };
@@ -280,9 +284,16 @@ type ServiceDeps = {
   connectorRegistry: { getSchema: jest.Mock };
 };
 
+// Distinct sentinels: findWithReplicaFallback skips the second query when both
+// repositories share a connection (single-DB deployments), so the mocks must
+// look like two different servers for the fallback to be exercised at all.
+const REPLICA_CONNECTION = { name: 'read' };
+const PRIMARY_CONNECTION = { name: 'default' };
+
 function buildDeps(overrides: Partial<ServiceDeps> = {}): ServiceDeps {
   return {
-    flowRunRead: { findOne: jest.fn().mockResolvedValue(buildRun()) },
+    flowRunRead: { findOne: jest.fn().mockResolvedValue(buildRun()), manager: { connection: REPLICA_CONNECTION } },
+    flowRunPrimary: { findOne: jest.fn().mockResolvedValue(buildRun()), manager: { connection: PRIMARY_CONNECTION } },
     instanceRead: { findOne: jest.fn().mockResolvedValue(buildInstance()) },
     secretRefRead: { findOne: jest.fn().mockResolvedValue(buildSecretRef()) },
     vault: { read: jest.fn().mockResolvedValue(ADP_VAULT_PAYLOAD) },
@@ -320,9 +331,9 @@ const { AdpProxyRequestDTO } = await import('./adpProxy.request.dto.js');
 function buildService(deps: ServiceDeps): InstanceType<typeof AdpProxyService> {
   // Construct without NestJS DI (the decorators only attach metadata; they
   // don't change the constructor behaviour). Constructor arg order must match
-  // AdpProxyService constructor: flowRunRead, instanceRead, secretRefRead,
-  // vault, secretRefService, connectorRegistry.
-  return new (AdpProxyService as new (...args: unknown[]) => InstanceType<typeof AdpProxyService>)(deps.flowRunRead, deps.instanceRead, deps.secretRefRead, deps.vault, deps.secretRefService, deps.connectorRegistry);
+  // AdpProxyService constructor: flowRunRead, flowRunPrimary, instanceRead,
+  // secretRefRead, vault, secretRefService, connectorRegistry.
+  return new (AdpProxyService as new (...args: unknown[]) => InstanceType<typeof AdpProxyService>)(deps.flowRunRead, deps.flowRunPrimary, deps.instanceRead, deps.secretRefRead, deps.vault, deps.secretRefService, deps.connectorRegistry);
 }
 
 /** Build a valid AdpProxyRequestDTO spec. */
@@ -498,13 +509,34 @@ describe('AdpProxyService', () => {
   // ── Org binding ─────────────────────────────────────────────────────────────
 
   describe('org binding (G2 IDOR)', () => {
-    it('throws NotFoundException when the run is not found', async () => {
+    it('throws NotFoundException when the run is genuinely absent from BOTH replica and primary', async () => {
       const deps = buildDeps({
-        flowRunRead: { findOne: jest.fn().mockResolvedValue(null) },
+        flowRunRead: { findOne: jest.fn().mockResolvedValue(null), manager: { connection: REPLICA_CONNECTION } } as ServiceDeps['flowRunPrimary'],
+        flowRunPrimary: { findOne: jest.fn().mockResolvedValue(null), manager: { connection: PRIMARY_CONNECTION } },
       });
       const svc = buildService(deps);
 
       await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(NotFoundException);
+      // Both were asked: a 404 here is permanent to the runner, so it must not
+      // rest on the replica's answer alone.
+      expect(deps.flowRunRead.findOne).toHaveBeenCalledTimes(1);
+      expect(deps.flowRunPrimary.findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('RES-SVC-12r: a replica miss falls back to the primary instead of 404ing a live run', async () => {
+      // The runner writes the FlowRun and calls here immediately; under replica
+      // lag the row is not visible yet. A 404 reads as PERMANENT to the runner,
+      // so it abandons the request for a run that plainly exists.
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
+      const deps = buildDeps({
+        flowRunRead: { findOne: jest.fn().mockResolvedValue(null), manager: { connection: REPLICA_CONNECTION } } as ServiceDeps['flowRunPrimary'],
+      });
+      const svc = buildService(deps);
+
+      const result = await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+
+      expect(result.statusCode).toBe(200);
+      expect(deps.flowRunPrimary.findOne).toHaveBeenCalledTimes(1);
     });
 
     it('throws NotFoundException when the instance does not belong to the run org', async () => {

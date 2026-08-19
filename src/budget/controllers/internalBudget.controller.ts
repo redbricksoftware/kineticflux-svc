@@ -6,6 +6,7 @@ import { Repository } from 'typeorm';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import { FlowRun } from '@kineticflux/shared-dto';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { BudgetGate } from '../services/budgetGate.service.js';
@@ -47,6 +48,9 @@ const ALLOW: CreditVerdictDTO = {
 export class InternalBudgetController {
   constructor(
     @InjectRepository(FlowRun, 'read') private readonly flowRunRead: Repository<FlowRun>,
+    // RES-SVC-12r: consulted only when the replica misses — the runner writes
+    // the run and calls here immediately, and a lag-induced 404 is permanent.
+    @InjectRepository(FlowRun) private readonly flowRunPrimary: Repository<FlowRun>,
     private readonly gate: BudgetGate,
   ) {}
 
@@ -59,10 +63,12 @@ export class InternalBudgetController {
   @Get(':flowRunId/budget-check')
   @ApiOperation({ summary: 'Balance-only credit verdict for a run (runner worker only)' })
   async budgetCheck(@Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<CreditVerdictDTO> {
-    const run = await this.flowRunRead.findOne({
-      where: { flowRunId },
-      comment: '@cross-org: bootstrap lookup of org from runId (budget-check)',
-    });
+    const run = await findWithReplicaFallback('budget_check', this.flowRunRead, this.flowRunPrimary, (repo) =>
+      repo.findOne({
+        where: { flowRunId },
+        comment: '@cross-org: bootstrap lookup of org from runId (budget-check)',
+      }),
+    );
     if (!run) throw new NotFoundException('flow run not found');
     // MID-WORK → 'allow' (SVC-SEC-054 ruling #18). The runner worker only calls
     // this from inside a run that is already executing: the queue job was

@@ -348,6 +348,10 @@ function build(
   const squareRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-square-token', refreshToken: 'rotated-square-rt', expiresInSec: 2_592_000 });
   const squareToken = { refresh: squareRefreshFn } as unknown as SquareTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
+  // RES-SVC-12r: the bootstrap lookup now takes a primary fallback. Both stubs
+  // stay empty here for the same reason flowRunRead always has — these tests
+  // dispatch on authType and never reach resolveCredentialsEnvelopeForRun.
+  const flowRunPrimary = {} as unknown as Repository<FlowRun>;
 
   // CONNSAVE-SSRF: the egress-time SSRF gate. Mocked at the service boundary so
   // tests assert the DISPATCH (which arm passes which merged shape); the guard's
@@ -394,6 +398,7 @@ function build(
     gustoToken,
     squareToken,
     flowRunRead,
+    flowRunPrimary,
     ssrfGuard,
     refreshLease,
   );

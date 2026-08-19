@@ -7,6 +7,7 @@ import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, OrgVaultStatusENUM, 
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
@@ -203,6 +204,11 @@ export class OrgVaultService {
 
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
+    // RES-SVC-12r: primary fallback for a replica miss on the bootstrap lookup.
+    // The runner writes the run and calls resolve-secrets immediately, and a
+    // lag-induced 404 reads as permanent — the run loses its secrets outright.
+    @InjectRepository(FlowRun)
+    private readonly flowRunPrimary: Repository<FlowRun>,
 
     private readonly kDerivedCache: KDerivedCacheService,
     private readonly vaultClient: VaultClient,
@@ -1879,10 +1885,12 @@ export class OrgVaultService {
     // org from the runId. Spec §5.2 step 2. The runner-org binding check below
     // (§5.5) enforces that the resolved org matches the calling runner. The
     // `@cross-org:` marker opts this query out of the MissingOrgFilter guard.
-    const flowRun = await this.flowRunRead.findOne({
-      where: { flowRunId: runId },
-      comment: '@cross-org: bootstrap lookup of org from runId (resolveSecretsForRun)',
-    });
+    const flowRun = await findWithReplicaFallback('resolve_secrets', this.flowRunRead, this.flowRunPrimary, (repo) =>
+      repo.findOne({
+        where: { flowRunId: runId },
+        comment: '@cross-org: bootstrap lookup of org from runId (resolveSecretsForRun)',
+      }),
+    );
     if (!flowRun) throw new NotFoundException('flow run not found');
     if (flowRun.status !== RunStatusENUM.RUNNING) {
       throw new ForbiddenException('RUN_NOT_ACTIVE');

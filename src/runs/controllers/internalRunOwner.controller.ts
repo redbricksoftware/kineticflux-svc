@@ -4,6 +4,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
@@ -34,7 +35,14 @@ import { Public } from '../../auth/decorators/public.decorator.js';
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
 @Public()
 export class InternalRunOwnerController {
-  constructor(@InjectRepository(FlowRun, 'read') private readonly runsRepo: Repository<FlowRun>) {}
+  constructor(
+    @InjectRepository(FlowRun, 'read') private readonly runsRepo: Repository<FlowRun>,
+    // RES-SVC-12r: primary fallback for a replica miss. A browser opens its
+    // EventSource the instant the run row is created, so this gate is one of the
+    // most lag-exposed lookups in the service — and a spurious 404 here reads to
+    // the sse-gateway as "unknown run", i.e. a denial, not a retry.
+    @InjectRepository(FlowRun) private readonly runsPrimary: Repository<FlowRun>,
+  ) {}
 
   @Get(':flowRunId/owner')
   @ApiOperation({ summary: 'Returns the organizationId that owns a flow run (sse-gateway ownership gate).' })
@@ -45,12 +53,14 @@ export class InternalRunOwnerController {
     // opts this QueryBuilder out of the dev/CI MissingOrgFilterGuard
     // (installMissingOrgFilterGuard); findOne() emitted the same unscoped SQL
     // but the guard only recognizes the marker on QueryBuilder-issued queries.
-    const row = await this.runsRepo
-      .createQueryBuilder('run')
-      .comment('@cross-org: internal run-owner lookup (sse-gateway ownership gate) resolves org from flowRunId; no org context available')
-      .select(['run.flowRunId', 'run.organizationId'])
-      .where('run.flowRunId = :flowRunId', { flowRunId })
-      .getOne();
+    const row = await findWithReplicaFallback('run_owner', this.runsRepo, this.runsPrimary, (repo) =>
+      repo
+        .createQueryBuilder('run')
+        .comment('@cross-org: internal run-owner lookup (sse-gateway ownership gate) resolves org from flowRunId; no org context available')
+        .select(['run.flowRunId', 'run.organizationId'])
+        .where('run.flowRunId = :flowRunId', { flowRunId })
+        .getOne(),
+    );
     if (!row) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }

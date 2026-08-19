@@ -34,6 +34,7 @@ import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
 import { materialiseGenericHttpApiKey, materialiseGenericHttpBasic, materialiseGenericHttpBearer, materialiseGenericHttpOAuth2 } from './credentials/vendors/generic-http.credentials.js';
 import type { ResolvedMcpBearerCredentials, ResolvedMcpNoneCredentials } from './credentials/vendors/mcp.credentials.js';
 import { resolveMaterialiser } from './credentials/registry.js';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 import type { MaterialiserDeps } from './credentials/context.js';
@@ -114,6 +115,9 @@ export class ConnectorInstanceInternalService {
     private readonly squareToken: SquareTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
+    // RES-SVC-12r: primary fallback for a replica miss on the bootstrap lookup.
+    @InjectRepository(FlowRun)
+    private readonly flowRunPrimary: Repository<FlowRun>,
     private readonly ssrfGuard: CredentialSsrfGuardService,
     // Single-flight lease over credential materialisation. Deliberately LAST so
     // adding a vendor token service above it stays a one-line change.
@@ -212,16 +216,18 @@ export class ConnectorInstanceInternalService {
    * closed. The instance lookup is then org-scoped via resolveCredentialsEnvelope.
    */
   async resolveCredentialsEnvelopeForRun(connectorInstanceId: string, flowRunId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
-    const run = await this.flowRunRead.findOne({
-      where: { flowRunId },
-      select: { flowRunId: true, organizationId: true },
-      // `@cross-org:` marker opts this legitimate org-anchor lookup out of the
-      // MissingOrgFilter dev guard: we cannot scope by organizationId here because
-      // this very query is deriving it from the run. Mirrors the identical
-      // bootstrap in orgVault.resolveSecretsForRun. Without it, the guard throws in
-      // dev/staging and every connector-using flow run 500s at credential resolution.
-      comment: '@cross-org: bootstrap lookup of org from runId (resolveCredentialsEnvelopeForRun)',
-    });
+    const run = await findWithReplicaFallback('connector_credentials', this.flowRunRead, this.flowRunPrimary, (repo) =>
+      repo.findOne({
+        where: { flowRunId },
+        select: { flowRunId: true, organizationId: true },
+        // `@cross-org:` marker opts this legitimate org-anchor lookup out of the
+        // MissingOrgFilter dev guard: we cannot scope by organizationId here because
+        // this very query is deriving it from the run. Mirrors the identical
+        // bootstrap in orgVault.resolveSecretsForRun. Without it, the guard throws in
+        // dev/staging and every connector-using flow run 500s at credential resolution.
+        comment: '@cross-org: bootstrap lookup of org from runId (resolveCredentialsEnvelopeForRun)',
+      }),
+    );
     if (!run) {
       // Distinguishable not-found messages are intentional here. This service's
       // three miss paths (run / ConnectorInstance / SecretRef) throw entity-tagged

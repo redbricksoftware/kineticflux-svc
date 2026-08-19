@@ -6,6 +6,7 @@ import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { ResolveTierResponseDTO } from '@kineticflux/shared-dto/tiers/resolveTier.dto';
 import { ResolveTierRequestDTO } from '@kineticflux/shared-dto/tiers/resolveTier.dto';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { TierResolutionService } from '../services/tier-resolution.service.js';
@@ -38,16 +39,21 @@ import { TierResolutionService } from '../services/tier-resolution.service.js';
 export class InternalResolveTierController {
   constructor(
     @InjectRepository(FlowRun, 'read') private readonly flowRunRead: Repository<FlowRun>,
+    // RES-SVC-12r: consulted only when the replica misses — the runner writes
+    // the run and calls here immediately, and a lag-induced 404 is permanent.
+    @InjectRepository(FlowRun) private readonly flowRunPrimary: Repository<FlowRun>,
     private readonly resolution: TierResolutionService,
   ) {}
 
   @Post(':flowRunId/resolve-tier')
   @ApiOperation({ summary: 'Resolve a KF tier to ordered candidates + JIT KF credentials (runner worker only).' })
   async resolveTier(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() dto: ResolveTierRequestDTO): Promise<ResolveTierResponseDTO> {
-    const run = await this.flowRunRead.findOne({
-      where: { flowRunId },
-      comment: '@cross-org: bootstrap lookup of org from runId (resolve-tier)',
-    });
+    const run = await findWithReplicaFallback('resolve_tier', this.flowRunRead, this.flowRunPrimary, (repo) =>
+      repo.findOne({
+        where: { flowRunId },
+        comment: '@cross-org: bootstrap lookup of org from runId (resolve-tier)',
+      }),
+    );
     if (!run) throw new NotFoundException('flow run not found');
     // Defense in depth: KF tiers are cloud-only — a run pinned to an on-prem agent
     // must never resolve KF credentials, even if the enqueue-time guardrail in

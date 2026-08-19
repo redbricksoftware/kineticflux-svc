@@ -1,14 +1,42 @@
-import { Body, Controller, ForbiddenException, Logger, NotFoundException, Post, UseGuards } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { Body, ConflictException, Controller, ForbiddenException, Headers, Inject, Logger, NotFoundException, Post, UseGuards } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import type { Redis } from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { Conversation } from '@kineticflux/shared-dto/conversations/conversation.entity';
+import type { ConversationAppendResponseDTO } from '@kineticflux/shared-dto/conversations/internal-conversation.dto';
 import { ConversationAppendRequestDTO, ConversationSummaryRequestDTO, ConversationWindowRequestDTO } from '@kineticflux/shared-dto/conversations/internal-conversation.dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { ConversationService } from '../services/conversation.service.js';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+
+/**
+ * How long a completed append's response is remembered for replay.
+ *
+ * Long enough to cover any retry a runner will still be making (its own backoff
+ * ceiling is far below this), short enough that the marker space stays bounded.
+ */
+const APPEND_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long a CLAIMED-but-unfinished append blocks a duplicate.
+ *
+ * Deliberately short and separate from the result TTL. The claim is written
+ * before the work and replaced by the result after it, so a pod that dies
+ * mid-append leaves only a claim — and a claim that outlived the process must
+ * expire quickly or the append is lost until the 24h TTL. A minute is far longer
+ * than the transaction takes and far shorter than the retry matters.
+ */
+const APPEND_CLAIM_TTL_MS = 60 * 1000;
+
+/** Marker value while the first attempt is still running. */
+const APPEND_IN_FLIGHT = '__in_flight__';
 
 /**
  * Internal-only endpoints for runner → svc conversation memory access.
@@ -51,7 +79,10 @@ export class ConversationInternalController {
   constructor(
     private readonly conversations: ConversationService,
     @InjectRepository(FlowRun, 'read') private readonly runsRead: Repository<FlowRun>,
+    // RES-SVC-12r: primary fallback for a replica miss on the bootstrap lookup.
+    @InjectRepository(FlowRun) private readonly runsPrimary: Repository<FlowRun>,
     @InjectRepository(Conversation, 'read') private readonly convoRead: Repository<Conversation>,
+    @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   // ── Private org-resolution helpers ──────────────────────────────────────────
@@ -64,11 +95,13 @@ export class ConversationInternalController {
     // connectorInstanceInternal.resolveCredentialsEnvelopeForRun. Without it,
     // the guard throws in dev/staging and every conversation window/append/
     // summary call 500s.
-    const run = await this.runsRead.findOne({
-      where: { flowRunId },
-      select: { flowRunId: true, organizationId: true, flowId: true },
-      comment: '@cross-org: bootstrap lookup of org from runId (conversation-internal orgFromRun)',
-    });
+    const run = await findWithReplicaFallback('conversation_run', this.runsRead, this.runsPrimary, (repo) =>
+      repo.findOne({
+        where: { flowRunId },
+        select: { flowRunId: true, organizationId: true, flowId: true },
+        comment: '@cross-org: bootstrap lookup of org from runId (conversation-internal orgFromRun)',
+      }),
+    );
     if (!run) throw new NotFoundException('run_not_found');
     return { organizationId: run.organizationId, flowId: run.flowId };
   }
@@ -123,9 +156,65 @@ export class ConversationInternalController {
     description: 'Upserts the conversation row and appends the supplied messages in a single transaction. ' + 'organizationId is resolved server-side from the FlowRun row — never trusted from the body.',
   })
   @Post('append')
-  async append(@Body() body: ConversationAppendRequestDTO) {
+  async append(@Body() body: ConversationAppendRequestDTO, @Headers('idempotency-key') idempotencyKey?: string): Promise<ConversationAppendResponseDTO> {
     const { organizationId } = await this.orgFromRun(body.flowRunId);
-    return this.conversations.append({ organizationId, ...body });
+
+    // No key supplied ⇒ exactly the previous behaviour. The runner opts in.
+    if (!idempotencyKey) return this.conversations.append({ organizationId, ...body });
+
+    // Scoped by flowRunId (already org-bound above) so one caller's key can
+    // never collide with another's, and HASHED so arbitrary client text never
+    // shapes the Redis key space.
+    const markerKey = `kf:conv-append:${body.flowRunId}:${createHash('sha256').update(idempotencyKey).digest('hex')}`;
+
+    let claimed: string | null;
+    try {
+      claimed = await this.redis.set(markerKey, APPEND_IN_FLIGHT, 'PX', APPEND_CLAIM_TTL_MS, 'NX');
+    } catch (err) {
+      // FAIL-OPEN-TO-APPEND, matching the terminal endpoint's posture: Redis is
+      // unavailable, so we cannot tell a duplicate from a first attempt. A
+      // duplicated turn is bad; a LOST turn is worse — the runner has no other
+      // path to persist it and the conversation silently forgets what happened.
+      this.logger.warn(`conversation/append: idempotency marker unavailable (Redis error) — appending anyway: ${err instanceof Error ? err.message : String(err)}`);
+      return this.conversations.append({ organizationId, ...body });
+    }
+
+    if (!claimed) {
+      const recorded = await this.redis.get(markerKey).catch(() => null);
+      if (recorded !== null && recorded !== APPEND_IN_FLIGHT) {
+        // True idempotent replay: hand back the ORIGINAL response, so a retry is
+        // indistinguishable from the call whose reply was lost in transit.
+        KFMetrics.conversationAppendDeduped.add(1, { outcome: 'replayed' });
+        this.logger.log(`conversation/append: duplicate Idempotency-Key for run ${body.flowRunId} — replaying the recorded response`);
+        return JSON.parse(recorded) as ConversationAppendResponseDTO;
+      }
+      // Claimed but no result yet: the first attempt is still in flight (or its
+      // pod died within the claim TTL). 409 is honest — it says "your earlier
+      // identical call is still running", which is retryable, rather than
+      // fabricating an appendedSeqs we do not have.
+      KFMetrics.conversationAppendDeduped.add(1, { outcome: 'in_flight' });
+      throw Object.assign(new ConflictException('append_in_flight'), { retryAfterSeconds: 1 });
+    }
+
+    let result: ConversationAppendResponseDTO;
+    try {
+      result = await this.conversations.append({ organizationId, ...body });
+    } catch (err) {
+      // Release the claim so the retry is EFFECTIVE. Without this a transient
+      // failure would suppress every retry for the claim TTL — the same
+      // marker-outlives-the-work trap RES-SVC-12 fixed on the terminal endpoint.
+      await this.redis.del(markerKey).catch((delErr: unknown) => {
+        this.logger.error(`conversation/append: failed to release the idempotency claim after an append error — retries suppressed until TTL: ${delErr instanceof Error ? delErr.message : String(delErr)}`);
+      });
+      throw err;
+    }
+
+    // Record the result for replay. Best-effort: losing this only costs a
+    // future retry its replay, and the append itself already committed.
+    await this.redis.set(markerKey, JSON.stringify(result), 'PX', APPEND_IDEMPOTENCY_TTL_MS).catch((err: unknown) => {
+      this.logger.warn(`conversation/append: failed to record the idempotent response — a retry will re-append: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    return result;
   }
 
   @ApiOperation({

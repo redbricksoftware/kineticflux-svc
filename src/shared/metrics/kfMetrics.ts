@@ -271,6 +271,27 @@ export const KFMetrics = {
   // outage healing itself; a count that stays flat is a row Vault will never
   // recover on its own. `loop` is rollback | destroy — bounded, and the only
   // attribute (secretRefId/orgId are unbounded and stay in the log line).
+  // RES-SVC-12r — an /internal/* bootstrap lookup that missed on the read
+  // replica and was found on the primary. Every increment is a request that
+  // WOULD have returned a spurious 404, which the runner treats as permanent:
+  // an abandoned artifact batch or a dropped terminal write for a run that
+  // exists. `lookup` names the call site (bounded; ids never go here).
+  //
+  // A low background rate is the mechanism working. A sustained or rising rate
+  // means replica lag now routinely exceeds the runner's write→call turnaround,
+  // which is a replica problem to fix, not a fallback to widen.
+  internalReplicaLagFallback: meter.createCounter('kf.internal.replica_lag_fallback_total', {
+    description: 'Internal-plane bootstrap lookups that missed the read replica and were served from the primary',
+  }),
+  // RES-SVC-12r — a POST /internal/conversations/append suppressed because its
+  // Idempotency-Key had already been recorded. Each one is a DUPLICATED
+  // CONVERSATION TURN that did not happen: without it a runner retry after a
+  // committed-but-timed-out append doubles a turn in the memory window every
+  // later LLM call reads. `outcome` is `replayed` (the original response was
+  // returned) or `in_flight` (the first attempt is still running → 409).
+  conversationAppendDeduped: meter.createCounter('kf.conversation_append.deduped_total', {
+    description: 'Internal conversation appends suppressed as duplicates of an already-seen Idempotency-Key',
+  }),
   vaultMigrationSweepRetryBudgetExhausted: meter.createCounter('kf.vault_migration_sweep.retry_budget_exhausted_total', {
     description: 'SecretRefs whose MigrationSweeper recovery exceeded its retry budget and dropped to the slow cadence — each one needs operator attention',
   }),

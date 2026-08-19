@@ -18,10 +18,14 @@ describe('RunArtifactsReconcileInternalController', () => {
   let controller: RunArtifactsReconcileInternalController;
   let service: { reconcileResult: jest.Mock };
   let flowRunGetOne: jest.Mock;
+  // RES-SVC-12r: its own mock, so a test can distinguish "lagging replica" from
+  // "genuinely absent" — sharing one mock made the 404 case unexpressible.
+  let flowRunPrimaryGetOne: jest.Mock;
 
   beforeEach(async () => {
     service = { reconcileResult: jest.fn().mockResolvedValue({ changed: true }) };
     flowRunGetOne = jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' });
+    flowRunPrimaryGetOne = jest.fn().mockResolvedValue({ flowRunId: 'run-001', organizationId: 'org-001' });
 
     const module = await Test.createTestingModule({
       controllers: [RunArtifactsReconcileInternalController],
@@ -41,6 +45,24 @@ describe('RunArtifactsReconcileInternalController', () => {
               where: jest.fn().mockReturnThis(),
               getOne: flowRunGetOne,
             }),
+            // findWithReplicaFallback skips the fallback when both repos share a
+            // connection; distinct sentinels keep the fallback reachable here.
+            manager: { connection: { name: 'read' } },
+          },
+        },
+        {
+          // RES-SVC-12r: primary fallback, consulted only on a replica miss.
+          provide: getRepositoryToken(FlowRun),
+          useValue: {
+            createQueryBuilder: jest.fn().mockReturnValue({
+              comment: jest.fn().mockReturnThis(),
+              select: jest.fn().mockReturnThis(),
+              where: jest.fn().mockReturnThis(),
+              getOne: flowRunPrimaryGetOne,
+            }),
+            // findWithReplicaFallback skips the fallback when both repos share a
+            // connection; distinct sentinels keep the fallback reachable here.
+            manager: { connection: { name: 'default' } },
           },
         },
       ],
@@ -83,8 +105,9 @@ describe('RunArtifactsReconcileInternalController', () => {
     expect(service.reconcileResult).not.toHaveBeenCalledWith('org-EVIL', expect.anything(), expect.anything());
   });
 
-  it('404s when the FlowRun is not found', async () => {
+  it('404s when the FlowRun is absent from BOTH replica and primary', async () => {
     flowRunGetOne.mockResolvedValueOnce(null);
+    flowRunPrimaryGetOne.mockResolvedValueOnce(null);
     const body = { substitutions: [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }] };
 
     await expect(controller.reconcile('run-missing', body)).rejects.toBeInstanceOf(NotFoundException);
@@ -157,5 +180,15 @@ describe('RunArtifactsReconcileInternalController', () => {
       const flat = JSON.stringify(errors);
       expect(flat).toMatch(/sneaky/);
     });
+  });
+
+  it('RES-SVC-12r: a replica miss falls back to the primary instead of 404ing a live run', async () => {
+    // The retry worker re-POSTs immediately after the artifact write, so this
+    // lookup races replica lag — and a 404 makes the runner drop the reconcile.
+    flowRunGetOne.mockResolvedValueOnce(null);
+    service.reconcileResult.mockResolvedValueOnce({ changed: true });
+
+    await expect(controller.reconcile('run-001', { substitutions: [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }] })).resolves.toEqual({ changed: true });
+    expect(flowRunPrimaryGetOne).toHaveBeenCalled();
   });
 });

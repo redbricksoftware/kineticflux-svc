@@ -21,18 +21,24 @@ const verdict = (over: Partial<CreditVerdictDTO> = {}): CreditVerdictDTO => ({
 });
 
 describe('InternalBudgetController', () => {
-  const flowRunRead = { findOne: jest.fn() };
+  const flowRunRead = { findOne: jest.fn(), manager: { connection: { name: 'read' } } };
+  // RES-SVC-12r: consulted only on a replica miss. Distinct connection sentinels
+  // matter — findWithReplicaFallback skips the fallback when both repos share a
+  // connection, which would make the fallback test below vacuous.
+  const flowRunPrimary = { findOne: jest.fn(), manager: { connection: { name: 'default' } } };
   const gate = { creditVerdict: jest.fn(), verdict: jest.fn() };
-  const ctrl = new InternalBudgetController(flowRunRead as never, gate as never);
+  const ctrl = new InternalBudgetController(flowRunRead as never, flowRunPrimary as never, gate as never);
 
   beforeEach(() => {
     flowRunRead.findOne.mockReset();
+    flowRunPrimary.findOne.mockReset();
     gate.creditVerdict.mockReset();
     gate.verdict.mockReset();
   });
 
   it('404s when the run does not exist', async () => {
     flowRunRead.findOne.mockResolvedValueOnce(null);
+    flowRunPrimary.findOne.mockResolvedValueOnce(null);
     await expect(ctrl.budgetCheck('run-x')).rejects.toThrow('flow run not found');
   });
 
@@ -84,5 +90,12 @@ describe('InternalBudgetController', () => {
     gate.creditVerdict.mockResolvedValueOnce(verdict());
     await ctrl.budgetCheck('run-1');
     expect(gate.verdict).not.toHaveBeenCalled();
+  });
+
+  it('RES-SVC-12r: a replica miss falls back to the primary instead of 404ing a live run', async () => {
+    flowRunRead.findOne.mockResolvedValueOnce(null);
+    flowRunPrimary.findOne.mockResolvedValueOnce({ flowRunId: 'run-1', organizationId: 'org-1' });
+
+    await expect(ctrl.budgetCheck('run-1')).resolves.toBeDefined();
   });
 });

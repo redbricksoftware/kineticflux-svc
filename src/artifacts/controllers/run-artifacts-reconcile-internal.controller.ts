@@ -6,6 +6,7 @@ import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { ReconcileArtifactsDTO } from '@kineticflux/shared-dto/run-artifact/dto/reconcile-artifacts.dto';
 import { ApiProperty } from '@nestjs/swagger';
+import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
 import { RunArtifactService } from '../services/run-artifact.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
@@ -57,6 +58,11 @@ export class RunArtifactsReconcileInternalController {
     private readonly artifactService: RunArtifactService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunReadRepo: Repository<FlowRun>,
+    // RES-SVC-12r: the primary, consulted ONLY when the replica misses. The
+    // runner writes the FlowRun and calls here immediately, so replica lag turned
+    // a live run into a permanent-looking 404 and the runner abandoned the batch.
+    @InjectRepository(FlowRun)
+    private readonly flowRunPrimaryRepo: Repository<FlowRun>,
   ) {}
 
   @Post()
@@ -70,12 +76,9 @@ export class RunArtifactsReconcileInternalController {
   async reconcile(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: ReconcileArtifactsDTO): Promise<ReconcileArtifactsResponse> {
     // SECURITY (audit svc-H2): resolve orgId server-side from the FlowRun FK
     // rather than trusting any field in the request body.
-    const run = await this.flowRunReadRepo
-      .createQueryBuilder('r')
-      .comment('@cross-org: internal runner→svc endpoint resolves orgId from flowRunId; no org context available')
-      .select(['r.flowRunId', 'r.organizationId'])
-      .where('r.flowRunId = :flowRunId', { flowRunId })
-      .getOne();
+    const run = await findWithReplicaFallback('artifact_reconcile', this.flowRunReadRepo, this.flowRunPrimaryRepo, (repo) =>
+      repo.createQueryBuilder('r').comment('@cross-org: internal runner→svc endpoint resolves orgId from flowRunId; no org context available').select(['r.flowRunId', 'r.organizationId']).where('r.flowRunId = :flowRunId', { flowRunId }).getOne(),
+    );
     if (!run) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
