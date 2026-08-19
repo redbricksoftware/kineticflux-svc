@@ -374,6 +374,69 @@ describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
     expect(setHeader).toHaveBeenCalledWith('Retry-After', '5');
   });
 
+  // ── Transport-level connect failures (no SQLSTATE at all) ─────────────────
+  //
+  // The SQLSTATE arm only sees errors Postgres ITSELF produced. A server that
+  // is stopped never answers, so the driver synthesises a Node errno error
+  // instead — the commonest outage shape in production, and the one the
+  // original arm missed entirely. Shapes below captured from a real `pg`
+  // Client against a closed port, not invented.
+
+  it('maps a plain ECONNREFUSED (explicit-IP host) to 503 with Retry-After', () => {
+    // host=127.0.0.1 → one connect attempt → a plain Error carrying the errno.
+    const { status, json, setHeader } = run(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }));
+
+    expect(status).toHaveBeenCalledWith(503);
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '5');
+    expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
+  });
+
+  it('maps the dual-stack AggregateError whose own message is EMPTY', () => {
+    // host=localhost resolves to ::1 AND 127.0.0.1; Node tries both, both are
+    // refused, and it aggregates them. The aggregate hoists `code` but has NO
+    // message — so a message-based check sees nothing and a SQLSTATE check sees
+    // nothing. This exact shape was the bare-500 in the chaos run.
+    const aggregate = new AggregateError([Object.assign(new Error('connect ECONNREFUSED ::1:5432'), { code: 'ECONNREFUSED' }), Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' })]);
+    Object.assign(aggregate, { code: 'ECONNREFUSED' });
+    expect(aggregate.message).toBe('');
+
+    const { status, json, setHeader } = run(aggregate);
+
+    expect(status).toHaveBeenCalledWith(503);
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '5');
+    expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
+  });
+
+  it('maps an AggregateError that carries the errno ONLY on its inner errors', () => {
+    // Defensive: not every aggregator hoists `code` onto the wrapper.
+    const aggregate = new AggregateError([Object.assign(new Error('connect ETIMEDOUT 10.0.0.5:5432'), { code: 'ETIMEDOUT' })]);
+
+    const { status } = run(aggregate);
+
+    expect(status).toHaveBeenCalledWith(503);
+  });
+
+  it.each(['ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENOTFOUND', 'EPIPE'])('maps transport errno %s to 503', (code) => {
+    const { status } = run(Object.assign(new Error(`connect ${code}`), { code }));
+    expect(status).toHaveBeenCalledWith(503);
+  });
+
+  it('NEGATIVE CONTROL: 42P01 undefined_table stays 500 — a schema bug is not an outage', () => {
+    // The widening must not swallow query errors. 42P01 means the SQL named a
+    // table that does not exist: retrying forever will never fix it, and a 503
+    // would tell every caller to do exactly that.
+    const { status, json, setHeader } = run(pgError('42P01', 'relation "flow_runs" does not exist'));
+
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 500, message: 'Internal server error' });
+    expect(setHeader).not.toHaveBeenCalled();
+  });
+
+  it('NEGATIVE CONTROL: an AggregateError of ordinary application errors stays 500', () => {
+    const { status } = run(new AggregateError([new TypeError('nope'), new RangeError('also nope')]));
+    expect(status).toHaveBeenCalledWith(500);
+  });
+
   it('leaves a QUERY error at 500 — only connection-class failures are retryable', () => {
     // 23505 unique_violation: the query was rejected, the database is fine.
     const { status, json } = run(pgError('23505', 'duplicate key value violates unique constraint'));

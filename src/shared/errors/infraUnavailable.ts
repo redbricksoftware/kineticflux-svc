@@ -31,6 +31,22 @@ const CONNECTION_SQLSTATES = new Set(['57P01', '57P02', '57P03', '53300', '53400
  */
 const POOL_TIMEOUT_MESSAGE = 'timeout exceeded when trying to connect';
 
+/**
+ * Node errno codes for a connection that never reached Postgres.
+ *
+ * The SQLSTATE arm above only ever sees errors Postgres ITSELF produced, which
+ * by definition requires a server that answered. A STOPPED server never
+ * answers, so the driver synthesises a Node errno error instead — and that,
+ * not a failover SQLSTATE, is the commonest outage shape in production. Until
+ * this arm existed, `docker stop postgres` produced a bare 500 and every
+ * internal caller was told "don't know" about the most diagnosable failure
+ * there is.
+ *
+ * Mirrors token-svc's `db-infra-error.classifier.ts` (RES-TOK-3) so the two
+ * services classify the same outage identically.
+ */
+const TRANSPORT_ERRNO_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EPIPE', 'EAI_AGAIN']);
+
 function sqlState(err: object): string | undefined {
   const code = (err as { code?: unknown }).code;
   if (typeof code === 'string') return code;
@@ -43,26 +59,57 @@ function sqlState(err: object): string | undefined {
   return undefined;
 }
 
-/**
- * True when the error means Postgres could not be reached or refused the
- * connection, as opposed to rejecting the query (constraint violations, syntax
- * errors, and the like stay 500/mapped as today).
- *
- * Deliberately keyed off SQLSTATE rather than message text: those codes are
- * unambiguous and cannot be produced by an unrelated library.
- */
-export function isDbUnavailableError(err: unknown): boolean {
-  if (err === null || typeof err !== 'object') return false;
-
+/** Classify ONE error object, without unwrapping an AggregateError. */
+function isDbUnavailableSingle(err: object): boolean {
   const code = sqlState(err);
   if (code !== undefined) {
     // Class 08 — connection exception (08000/08003/08006/08001/08004/08007/08P01).
     if (code.length === 5 && code.startsWith('08')) return true;
     if (CONNECTION_SQLSTATES.has(code)) return true;
+    // A Node errno rather than a SQLSTATE: the connection never got made.
+    if (TRANSPORT_ERRNO_CODES.has(code)) return true;
   }
 
   const message = (err as { message?: unknown }).message;
   return typeof message === 'string' && message.includes(POOL_TIMEOUT_MESSAGE);
+}
+
+/**
+ * True when the error means Postgres could not be reached or refused the
+ * connection, as opposed to rejecting the query (constraint violations, syntax
+ * errors, and the like stay 500/mapped as today).
+ *
+ * Keyed off CODES — SQLSTATE or Node errno — rather than message text wherever
+ * possible: codes are unambiguous and cannot be produced by an unrelated
+ * library. The pool-timeout message is the one exception, because `pg` gives
+ * that shape no code at all.
+ *
+ * AGGREGATE UNWRAPPING is load-bearing, not defensive. A host that resolves
+ * dual-stack — `localhost`, the dev and default config — has Node try ::1 and
+ * 127.0.0.1, and when both are refused it combines them into an
+ * `AggregateError`. Verified against a real `pg` Client on a closed port, that
+ * wrapper hoists `code: 'ECONNREFUSED'` but its `message` is the EMPTY STRING,
+ * so a message-based check sees nothing and a SQLSTATE check sees nothing. The
+ * inner errors are checked too, since nothing guarantees the hoist.
+ */
+export function isDbUnavailableError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') return false;
+
+  if (isDbUnavailableSingle(err)) return true;
+
+  // Detected STRUCTURALLY, not with `instanceof AggregateError`. An error that
+  // crosses a realm boundary fails the instanceof — jest's native-ESM VM is
+  // exactly such a boundary, and a real pg error captured there is an
+  // AggregateError that `instanceof AggregateError` reports as false. A check
+  // that silently stops matching inside the test harness is a check that cannot
+  // be trusted to have been verified. `errors: unknown[]` is the whole contract
+  // we need and it travels.
+  const inner: unknown = (err as { errors?: unknown }).errors;
+  if (Array.isArray(inner)) {
+    return inner.some((e) => e !== null && typeof e === 'object' && isDbUnavailableSingle(e as object));
+  }
+
+  return false;
 }
 
 /**

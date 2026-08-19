@@ -1,5 +1,34 @@
 import { Test } from '@nestjs/testing';
 
+/**
+ * This is the AUTHORITATIVE DI gate: it compiles the real `AppModule`, so it
+ * catches any unresolvable dependency anywhere in the graph — the failure mode
+ * where one module injects a token it never registered and the whole
+ * application refuses to instantiate.
+ *
+ * IT NEEDS THE INT TIER, and that is not incidental. `compile()` INSTANTIATES
+ * providers and `app.init()` runs the lifecycle, so the four TypeORM
+ * DataSources connect, ~21 ioredis clients open sockets and the RBAC seed runs.
+ * Stubbing all of that to move it into the unit tier was tried and abandoned:
+ * with the DataSources stubbed and ioredis/bullmq mocked the compile stalled
+ * with only 21 of 59 modules initialized and no error surfaced. Live infra is
+ * what makes this spec work.
+ *
+ * SO: A CONSTRUCTOR OR DI CHANGE IS NOT VERIFIED BY `npm test` ALONE. Run
+ * `npm run test:int` (or at least
+ * `npm run test:int -- --runTestsByPath src/runs/runs-module-wiring.smoke.int-spec.ts`)
+ * after adding an `@Inject*` to any provider or controller.
+ *
+ * PARTIAL unit-tier cover exists in `src/app.module.di.spec.ts`, which reads
+ * Nest's own metadata (`self:paramtypes` vs what `TypeOrmModule.forFeature`
+ * registers) with no I/O. It catches the REPOSITORY-token subclass — the shape
+ * of both incidents so far — across 55 modules in ~2s, and unlike this spec it
+ * reports EVERY offender at once. That matters: when RES-SVC-12r broke
+ * BudgetModule and TiersModule together, this spec named only BudgetModule,
+ * because Nest resolves depth-first and throws on the first failure. Neither
+ * gate subsumes the other — this one is broader (any token, real resolution),
+ * that one is faster and exhaustive within its narrower scope.
+ */
 describe('RunsModule wiring — smoke', () => {
   it('boots inside AppModule and exposes the five route prefixes', async () => {
     process.env.DB_PASSWORD ??= 'mysecretpassword';
