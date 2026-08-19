@@ -16,7 +16,8 @@
  * required — the same rationale as the ioredis closed-port test in
  * `shared.module.spec.ts`. The connection is refused immediately.
  */
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
+import net from 'node:net';
 import { isDbUnavailableError } from './infraUnavailable.js';
 
 /** A closed port: refused instantly, needs nothing running. */
@@ -33,6 +34,39 @@ async function captureConnectError(host: string): Promise<Error> {
     await client.end().catch(() => undefined);
   }
   throw new Error(`expected a connection to ${host}:${CLOSED_PORT} to be refused`);
+}
+
+/**
+ * Produces a genuine `Connection terminated due to connection timeout` — the
+ * shape a Postgres that ACCEPTS TCP but never completes the startup handshake
+ * produces. A local server that accepts and then says nothing reproduces it
+ * without any real Postgres: `pg.Pool` arms its own `connectionTimeoutMillis`
+ * timer and that fires first. Needs nothing running beyond this process, same
+ * rationale as `captureConnectError` above.
+ */
+async function captureConnectPhaseTimeout(): Promise<Error> {
+  const sockets = new Set<net.Socket>();
+  const blackhole = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => undefined);
+  });
+  await new Promise<void>((resolve) => blackhole.listen(0, '127.0.0.1', resolve));
+  const address = blackhole.address();
+  if (address === null || typeof address === 'string') throw new Error('captureConnectPhaseTimeout: expected an AddressInfo');
+
+  const pool = new Pool({ host: '127.0.0.1', port: address.port, user: 'nobody', password: 'x', database: 'nothing', connectionTimeoutMillis: 1_000 });
+  pool.on('error', () => undefined);
+  try {
+    await pool.query('SELECT 1');
+    throw new Error('captureConnectPhaseTimeout: the blackhole answered, which should be impossible');
+  } catch (err) {
+    return err as Error;
+  } finally {
+    for (const s of sockets) s.destroy();
+    void pool.end().catch(() => undefined);
+    blackhole.close();
+  }
 }
 
 describe('isDbUnavailableError — real pg driver shapes', () => {
@@ -60,6 +94,18 @@ describe('isDbUnavailableError — real pg driver shapes', () => {
 
     expect((err as Error & { errors?: unknown[] }).errors).toBeUndefined();
     expect((err as Error & { code?: string }).code).toBe('ECONNREFUSED');
+
+    expect(isDbUnavailableError(err)).toBe(true);
+  }, 15_000);
+
+  it("classifies the CONNECT-PHASE timeout, worded differently from the pool-slot one", async () => {
+    const err = await captureConnectPhaseTimeout();
+
+    // Pin the shape itself — no SQLSTATE, no errno, message-only — so a future
+    // pg version that starts attaching a code would surface here rather than
+    // this test quietly passing for a different reason.
+    expect(err.message).toBe('Connection terminated due to connection timeout');
+    expect((err as Error & { code?: string }).code).toBeUndefined();
 
     expect(isDbUnavailableError(err)).toBe(true);
   }, 15_000);
@@ -94,5 +140,15 @@ describe('isDbUnavailableError — classification boundaries', () => {
     expect(isDbUnavailableError(new AggregateError([new TypeError('nope')]))).toBe(false);
     expect(isDbUnavailableError(null)).toBe(false);
     expect(isDbUnavailableError('ECONNREFUSED')).toBe(false);
+  });
+
+  it('NEGATIVE CONTROL: an unrelated "Connection terminated" message stays unclassified', () => {
+    // A message-substring match is only safe if it is specific enough not to
+    // catch other "Connection terminated ..." wordings pg also produces (e.g.
+    // a normal server-initiated close) — those are not the outage this arm
+    // exists to catch.
+    expect(isDbUnavailableError(new Error('Connection terminated unexpectedly'))).toBe(false);
+    expect(isDbUnavailableError(new Error('Connection terminated'))).toBe(false);
+    expect(isDbUnavailableError(new Error('connection timeout'))).toBe(false);
   });
 });

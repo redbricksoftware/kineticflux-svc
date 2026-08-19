@@ -32,6 +32,18 @@ const CONNECTION_SQLSTATES = new Set(['57P01', '57P02', '57P03', '53300', '53400
 const POOL_TIMEOUT_MESSAGE = 'timeout exceeded when trying to connect';
 
 /**
+ * `node-postgres` raises THIS bare Error (also no SQLSTATE) when a server
+ * accepts the TCP connection but never completes the startup handshake — an
+ * overloaded server, a wedged PgBouncer, a firewall swallowing traffic. `pg`
+ * arms `connectionTimeoutMillis` in two different places and they word their
+ * timeouts differently, so this is NOT a duplicate of `POOL_TIMEOUT_MESSAGE`
+ * above: that one fires while waiting for a POOL SLOT; this one fires while
+ * waiting for the CONNECTION itself to finish opening. Both are genuinely
+ * connection-class failures — a caller told to retry should retry either.
+ */
+const CONNECT_PHASE_TIMEOUT_MESSAGE = 'Connection terminated due to connection timeout';
+
+/**
  * Node errno codes for a connection that never reached Postgres.
  *
  * The SQLSTATE arm above only ever sees errors Postgres ITSELF produced, which
@@ -71,7 +83,8 @@ function isDbUnavailableSingle(err: object): boolean {
   }
 
   const message = (err as { message?: unknown }).message;
-  return typeof message === 'string' && message.includes(POOL_TIMEOUT_MESSAGE);
+  if (typeof message !== 'string') return false;
+  return message.includes(POOL_TIMEOUT_MESSAGE) || message.includes(CONNECT_PHASE_TIMEOUT_MESSAGE);
 }
 
 /**

@@ -28,7 +28,7 @@ dependency down — minutes, not seconds, and Docker-dependent.
 |---|---|---|
 | `redis-down-at-boot.chaos-spec.ts` | `REDIS_URL` → a port nothing listens on | **RES-SVC-2** `app.init()` completes on an app with nothing stubbed, and the HTTP port binds — i.e. no unbounded Redis await anywhere on the boot path; **RES-SVC-4** `GET /health` answers in <500 ms (`@SkipThrottle()` on `AppController`); **RES-SVC-1/-4** `GET /health/ready` → 503 naming redis, bounded below 3 s |
 | `redis-killed-under-load.chaos-spec.ts` | healthy app, then a real `docker stop` on Redis, then `docker start` | liveness still <500 ms; a **throttled** route still answers (bounded by **RES-SVC-1**'s `commandTimeout: 2000`); `queue.add` rejects inside **RES-SVC-3**'s 5 s deadline and `enqueue()` maps it to `PostCommitEnqueueError`; readiness returns to 200 with **no restart** |
-| `postgres-down.chaos-spec.ts` | real `docker stop` on its own Postgres, plus four real error shapes captured from a live server | **RES-SVC-5** the 503 `DB_UNAVAILABLE` + `Retry-After: 5` mapping for `57P01`, pool-slot timeout and `ECONNREFUSED` (by hostname AND by IP — different objects), with a `42P01` negative control and a `GAP:` pin on the one shape still unclassified; a repo-backed route answers with a bounded 5xx rather than hanging; lazy pool recovery with no restart |
+| `postgres-down.chaos-spec.ts` | real `docker stop` on its own Postgres, plus five real error shapes captured from a live server | **RES-SVC-5** the 503 `DB_UNAVAILABLE` + `Retry-After: 5` mapping for `57P01`, pool-slot timeout, connect-phase timeout (**PG-HANDSHAKE-TIMEOUT-SHAPE**) and `ECONNREFUSED` (by hostname AND by IP — different objects), with a `42P01` negative control; a repo-backed route answers with a bounded 5xx rather than hanging; lazy pool recovery with no restart |
 | `vault-down.chaos-spec.ts` | `VAULT_ADDR` → a dead port | **RES-SVC-6** boot completes and binds (both `OnApplicationBootstrap` Vault hooks log-and-continue); **RES-SVC-5** `POST /internal/runs/:runId/resolve-secrets` → 503 + `Retry-After`, not a 500, bounded; an unsigned call still 401s |
 
 ## How an outage is injected
@@ -82,17 +82,6 @@ The gap-pin pattern is what made the last one legible: a test that asserts the
 CURRENT (wrong) behaviour, named `GAP:`, carrying the exact fix and an
 instruction to delete it. It is green while the hole exists and goes red the
 moment someone closes it.
-
-## Known gap still open
-
-**A connect-phase timeout is still a bare 500.** A Postgres that accepts TCP but
-never completes the startup handshake — an overloaded server, a wedged
-PgBouncer, a firewall swallowing traffic — makes pg reject with `Connection
-terminated due to connection timeout`. That is a *different string* from the
-pool-slot timeout `isDbUnavailableError` matches on, and it carries no code, so
-it is unclassified. Pinned by the `GAP:` test in
-`postgres-down.chaos-spec.ts`; closing it means adding the second wording
-alongside `POOL_TIMEOUT_MESSAGE` and deleting that test.
 
 ## Diagnostic: which hook is hanging `app.init()`?
 

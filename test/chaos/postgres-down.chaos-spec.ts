@@ -20,14 +20,12 @@
  * This spec owns its OWN Postgres container precisely because it stops it; the
  * other scenarios must not be sharing it.
  *
- * ## Known gap this spec documents (see test/chaos/README.md)
- *
- * `isDbUnavailableError` now covers server SQLSTATEs (`08*`, `57P01/02/03`,
- * `53300/53400`), the transport errnos, and the pool-slot timeout wording. ONE
- * shape is still unclassified: the CONNECT-PHASE timeout, worded `Connection
+ * `isDbUnavailableError` covers server SQLSTATEs (`08*`, `57P01/02/03`,
+ * `53300/53400`), the transport errnos, the pool-SLOT timeout wording, and (as
+ * of PG-HANDSHAKE-TIMEOUT-SHAPE) the CONNECT-PHASE timeout, worded `Connection
  * terminated due to connection timeout` — a different string from the pool-slot
- * timeout, with no code at all. It gets its own gap-pin test below so the hole
- * shows up in the test output rather than only in prose.
+ * one, with no code at all, produced when a server accepts TCP but never
+ * completes the startup handshake.
  *
  * The container-stopped test still asserts "a bounded 5xx" rather than a
  * specific status: which shape a given request sees depends on whether it was
@@ -133,31 +131,23 @@ describe('chaos: Postgres goes away under a running svc', () => {
       }
     });
 
-    /**
-     * GAP PIN — the last unclassified infra shape.
-     *
-     * A Postgres that ACCEPTS TCP but never finishes the startup handshake (an
-     * overloaded server, a wedged PgBouncer, a firewall swallowing traffic) makes
-     * pg reject with `Connection terminated due to connection timeout` — no
-     * SQLSTATE, no errno, and a DIFFERENT wording from the pool-slot timeout the
-     * classifier matches on. So it is still a bare 500.
-     *
-     * Narrow but real: it is the "database is hung" case, which is exactly when
-     * a caller most needs to be told to back off rather than to treat the
-     * failure as permanent.
-     *
-     * DELETE THIS TEST when the second wording joins `POOL_TIMEOUT_MESSAGE` in
-     * `isDbUnavailableError`, and fold the shape into the 503 assertions above.
-     * It is written to go RED on that fix on purpose.
-     */
-    it('GAP: a connect-phase timeout is still a bare 500 — different wording from the pool-slot one', async () => {
+    it('maps a genuine CONNECT-PHASE timeout to 503 + Retry-After: 5 — different wording from the pool-slot one', async () => {
+      // A Postgres that ACCEPTS TCP but never finishes the startup handshake
+      // (an overloaded server, a wedged PgBouncer, a firewall swallowing
+      // traffic) makes pg reject with `Connection terminated due to connection
+      // timeout` — no SQLSTATE, no errno, and a DIFFERENT wording from the
+      // pool-slot timeout above. Narrow but real: it is the "database is hung"
+      // case, exactly when a caller most needs to be told to back off rather
+      // than treat the failure as permanent. Was a bare 500 until
+      // PG-HANDSHAKE-TIMEOUT-SHAPE added this wording to the classifier.
       const stalled = await captureRealConnectPhaseTimeout();
       expect((stalled as Error).message).toBe('Connection terminated due to connection timeout');
       expect((stalled as { code?: string }).code).toBeUndefined();
 
       const mapped = await filterResponseFor(stalled);
-      expect(mapped.status).toBe(500);
-      expect(mapped.headers['Retry-After']).toBeUndefined();
+      expect(mapped.status).toBe(503);
+      expect(mapped.headers['Retry-After']).toBe('5');
+      expect(mapped.body).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
     });
 
     it('leaves an ordinary QUERY error at 500 — only CONNECTION failures are retryable', async () => {
