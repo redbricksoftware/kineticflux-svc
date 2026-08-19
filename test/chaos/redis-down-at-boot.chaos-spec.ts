@@ -30,6 +30,7 @@ import request from 'supertest';
 import { pointAppAtChaosPostgres, reserveFreePort, startChaosPostgres, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
 import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
+import { assertInstrumented, instrumentLifecycleHooks } from './helpers/bootHangDiagnostic.js';
 
 /**
  * `GET /health` is the orchestrator LIVENESS probe. Kubernetes' default
@@ -140,6 +141,16 @@ describe('chaos: svc boots with Redis unreachable', () => {
     const { AppModule } = await import('../../src/app.module.js');
     const { Test } = await import('@nestjs/testing');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+
+    // Instrument BEFORE init so a hang names the hook responsible instead of
+    // just reporting that init() never returned. compile() is what instantiates
+    // the providers, so this is the earliest point the graph exists to wrap.
+    const tracker = instrumentLifecycleHooks(moduleRef);
+    // Fail as a BROKEN WALK, not as a clean boot: if the container walk stops
+    // finding hooks, an empty "still running" report would read as evidence the
+    // hang is elsewhere.
+    assertInstrumented(tracker);
+
     const plain = moduleRef.createNestApplication();
 
     const NEVER = Symbol('init-did-not-settle');
@@ -147,7 +158,9 @@ describe('chaos: svc boots with Redis unreachable', () => {
     const settled = await Promise.race([plain.init().then(() => 'resolved' as const), new Promise<symbol>((resolve) => setTimeout(() => resolve(NEVER), 60_000))]);
     const elapsedMs = Date.now() - startedAt;
 
-    expect(settled).toBe('resolved');
+    // On a hang, assert against the diagnostic's report rather than the opaque
+    // sentinel, so the failure output names the offending hook.
+    expect(settled === NEVER ? tracker.reportPending() : 'resolved').toBe('resolved');
     expect(elapsedMs).toBeLessThan(60_000);
 
     // Bounded close: shutdown hooks talk to the same dead Redis (see closeChaosApp).

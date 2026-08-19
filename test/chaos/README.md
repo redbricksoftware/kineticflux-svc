@@ -94,6 +94,43 @@ it is unclassified. Pinned by the `GAP:` test in
 `postgres-down.chaos-spec.ts`; closing it means adding the second wording
 alongside `POOL_TIMEOUT_MESSAGE` and deleting that test.
 
+## Diagnostic: which hook is hanging `app.init()`?
+
+`helpers/bootHangDiagnostic.ts` is test tooling for the tier's nastiest failure
+mode. When a lifecycle hook awaits an unbounded Redis command, nothing rejects
+and nothing is logged — `init()` simply never returns, and all you learn from a
+failing test is that it did not return. Finding the two hooks fixed in
+`a70926e3` meant wrapping every hook in the graph and asking which had started
+but never settled; this ships that so the next regression names itself.
+
+```ts
+const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+const tracker = instrumentLifecycleHooks(moduleRef); // AFTER compile, BEFORE init
+assertInstrumented(tracker);                         // floor check — see below
+const app = moduleRef.createNestApplication();
+// race app.init(); on timeout, assert against tracker.reportPending()
+```
+
+It is wired into the "completes app.init() with NOTHING stubbed" test in
+`redis-down-at-boot.chaos-spec.ts`, which asserts against `reportPending()`
+rather than an opaque sentinel, so a hang prints something like:
+
+```
+app.init() did not settle. 1 of 44 started lifecycle hooks are STILL RUNNING (70 instrumented):
+  - RateLimitAlertSubscriberService.onModuleInit()  [RateLimitModule]  still running after 60002ms
+```
+
+`assertInstrumented` is not optional ceremony. Nest exposes no public type for
+the container, so the walk is structural; if a future Nest reshapes it the walk
+silently wraps nothing, and a genuine hang would then report "0 hooks still
+running" — which reads as evidence the hang is *elsewhere*. The floor (20, versus
+70 actually instrumented today) makes a broken walk fail as a broken walk.
+
+`boot-hang-diagnostic.chaos-spec.ts` self-tests all of this against a module with
+one deliberately-hanging hook: the report must name that hook, must not name the
+hooks that completed, and the floor check must throw. It needs no containers and
+runs in about a second.
+
 ## Adding a scenario
 
 1. `test/chaos/<name>.chaos-spec.ts`.
