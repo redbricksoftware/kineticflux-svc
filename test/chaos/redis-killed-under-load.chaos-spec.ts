@@ -30,7 +30,7 @@ import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { pointAppAtChaosPostgres, pointAppAtChaosRedis, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
-import { createChaosApp } from './helpers/chaosApp.js';
+import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
 
 /** See scenario 1 — k8s' default liveness `timeoutSeconds` is 1. */
 const LIVENESS_BUDGET_MS = 500;
@@ -83,7 +83,7 @@ describe('chaos: Redis dies under a running svc', () => {
 
   afterAll(async () => {
     try {
-      await app?.close();
+      await closeChaosApp(app);
     } finally {
       // Stop both regardless of which assertion failed; `stop()` is idempotent
       // and swallows its own errors so teardown can never mask a test failure.

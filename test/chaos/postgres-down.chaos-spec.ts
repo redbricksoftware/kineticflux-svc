@@ -39,7 +39,7 @@ import pg from 'pg';
 import request from 'supertest';
 import { CHAOS_PG_DB, CHAOS_PG_PASSWORD, CHAOS_PG_USER, pointAppAtChaosPostgres, pointAppAtChaosRedis, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
-import { createChaosApp } from './helpers/chaosApp.js';
+import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
 import { captureRealConnectPhaseTimeout, captureRealEconnrefused, captureRealPgError, captureRealPoolSlotTimeout, filterResponseFor } from './helpers/pgErrorShapes.js';
 
 /**
@@ -68,7 +68,7 @@ describe('chaos: Postgres goes away under a running svc', () => {
 
   afterAll(async () => {
     try {
-      await app?.close();
+      await closeChaosApp(app);
     } finally {
       await Promise.allSettled([pgc?.stop(), redis?.stop()]);
     }

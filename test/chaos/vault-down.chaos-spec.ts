@@ -28,7 +28,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { pointAppAtChaosPostgres, pointAppAtChaosRedis, reserveFreePort, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer, internalHmacHeaders, jsonBody } from '../helpers/http.js';
-import { createChaosApp } from './helpers/chaosApp.js';
+import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
 
 const INTERNAL_TOKEN = process.env.SVC_INTERNAL_TOKEN ?? 'chaos-internal-token-secret-for-testing';
 
@@ -72,7 +72,7 @@ describe('chaos: Vault is unreachable', () => {
         const { deleteSeededOrg } = await import('../helpers/seedFixtures.js');
         await deleteSeededOrg(ds, orgId).catch(() => undefined);
       }
-      await app?.close();
+      await closeChaosApp(app);
     } finally {
       await Promise.allSettled([pgc?.stop(), redis?.stop()]);
     }
