@@ -22,14 +22,13 @@
  * for no extra fidelity. Postgres and Redis are real containers, because the app
  * must otherwise be fully healthy for the assertion to mean anything.
  */
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
-import express from 'express';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { CHAOS_PG_DB, CHAOS_PG_PASSWORD, CHAOS_PG_USER, reserveFreePort, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
+import { pointAppAtChaosPostgres, pointAppAtChaosRedis, reserveFreePort, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer, internalHmacHeaders, jsonBody } from '../helpers/http.js';
+import { createChaosApp } from './helpers/chaosApp.js';
 
 const INTERNAL_TOKEN = process.env.SVC_INTERNAL_TOKEN ?? 'chaos-internal-token-secret-for-testing';
 
@@ -52,13 +51,8 @@ describe('chaos: Vault is unreachable', () => {
   beforeAll(async () => {
     [pgc, redis] = await Promise.all([startChaosPostgres(), startChaosRedis()]);
 
-    process.env.DB_HOST = pgc.host;
-    process.env.DB_PORT = String(pgc.hostPort);
-    process.env.DB_USER = CHAOS_PG_USER;
-    process.env.DB_PASSWORD = CHAOS_PG_PASSWORD;
-    process.env.DB_NAME = CHAOS_PG_DB;
-    process.env.DB_READ_NAME = CHAOS_PG_DB;
-    process.env.REDIS_URL = `redis://${redis.host}:${redis.hostPort}`;
+    pointAppAtChaosPostgres(pgc);
+    pointAppAtChaosRedis(redis);
     // A reserved-but-unbound port: every Vault call is refused immediately.
     process.env.VAULT_ADDR = `http://127.0.0.1:${await reserveFreePort()}`;
 
@@ -66,16 +60,7 @@ describe('chaos: Vault is unreachable', () => {
     const { Test } = await import('@nestjs/testing');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
-    // `bodyParser: false` + an explicit express.json with a `verify` hook is how
-    // main.ts wires rawBody capture; InternalRunnerGuard's v2 HMAC binds
-    // sha256(body), so without it every signed request fails verification and
-    // the 503 assertion below would be a false negative on a 401.
-    app = moduleRef.createNestApplication({ bodyParser: false });
-    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
-      req.rawBody = Buffer.from(buf);
-    };
-    app.use(express.json({ verify: captureRawBody }));
-    await app.listen(0);
+    app = await createChaosApp(moduleRef);
 
     ds = app.get(DataSource);
     ({ orgId, flowRunId, secretRefId } = await seedRunWithPhase1Secret(ds));

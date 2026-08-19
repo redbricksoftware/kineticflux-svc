@@ -27,8 +27,9 @@
  */
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { CHAOS_PG_DB, CHAOS_PG_PASSWORD, CHAOS_PG_USER, reserveFreePort, startChaosPostgres, type ChaosContainer } from './helpers/chaosInfra.js';
+import { pointAppAtChaosPostgres, reserveFreePort, startChaosPostgres, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
+import { createChaosApp } from './helpers/chaosApp.js';
 
 /**
  * `GET /health` is the orchestrator LIVENESS probe. Kubernetes' default
@@ -46,12 +47,7 @@ describe('chaos: svc boots with Redis unreachable', () => {
 
   beforeAll(async () => {
     pg = await startChaosPostgres();
-    process.env.DB_HOST = pg.host;
-    process.env.DB_PORT = String(pg.hostPort);
-    process.env.DB_USER = CHAOS_PG_USER;
-    process.env.DB_PASSWORD = CHAOS_PG_PASSWORD;
-    process.env.DB_NAME = CHAOS_PG_DB;
-    process.env.DB_READ_NAME = CHAOS_PG_DB;
+    pointAppAtChaosPostgres(pg);
 
     // A port we reserve and then deliberately do NOT listen on: connects are
     // refused instantly, which is the "Redis is gone" signal ioredis reacts to.
@@ -64,11 +60,10 @@ describe('chaos: svc boots with Redis unreachable', () => {
     const { AppModule } = await import('../../src/app.module.js');
     const { Test } = await import('@nestjs/testing');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication();
-
-    // listen(0), not just init(): the RES-SVC-2 regression was specifically that
-    // the PORT never got bound, and `init()` alone would not have caught it.
-    await app.listen(0);
+    // createChaosApp mirrors main.ts's global pipeline and calls listen(0) —
+    // the RES-SVC-2 regression was specifically that the PORT never got bound,
+    // and `init()` alone would not have caught it.
+    app = await createChaosApp(moduleRef);
   });
 
   afterAll(async () => {

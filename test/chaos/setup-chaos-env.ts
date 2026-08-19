@@ -19,6 +19,15 @@
  *    tier runs `maxWorkers: 1` against a database created by its own container
  *    under a fixed name, so the suffix is reverted here.
  *
+ * Every var is SET, never `delete`d. `AppModule` registers
+ * `ConfigModule.forRoot({ isGlobal: true })`, which re-reads `.env` at
+ * module-evaluation time and repopulates anything MISSING from `process.env`
+ * (it declines to override what is already there). So a `delete` here is undone
+ * the moment `app.module.js` is imported — which cost an afternoon: the writer
+ * pool used the container while the read replica, whose `DB_READ_*` vars had
+ * been deleted and silently restored from `.env`, connected to the developer's
+ * own Postgres and failed with `database "kf_chaos_test" does not exist`.
+ *
  * Nothing in this file allocates anything — it only shapes `process.env`.
  */
 import { CHAOS_PG_DB } from './helpers/chaosInfra.js';
@@ -37,13 +46,16 @@ export const DEAD_HOST = '127.0.0.1';
 // stays satisfied.
 process.env.DB_NAME = CHAOS_PG_DB;
 process.env.DB_READ_NAME = CHAOS_PG_DB;
-// Poisoned until a spec overrides it with its container's port.
+// Poisoned until a spec calls `pointAppAtChaosPostgres()`. The read-replica set
+// is poisoned EXPLICITLY rather than deleted, for the ConfigModule reason above
+// — and because `buildPgConnection('read')` prefers `DB_READ_*` over `DB_*`, so
+// a stale `DB_READ_HOST` from `.env` would outrank a correct `DB_HOST`.
 process.env.DB_HOST = DEAD_HOST;
 process.env.DB_PORT = String(DEAD_PORT);
-delete process.env.DB_READ_HOST;
-delete process.env.DB_READ_PORT;
-delete process.env.DB_READ_USER;
-delete process.env.DB_READ_PASSWORD;
+process.env.DB_READ_HOST = DEAD_HOST;
+process.env.DB_READ_PORT = String(DEAD_PORT);
+process.env.DB_READ_USER = 'chaos-unset';
+process.env.DB_READ_PASSWORD = 'chaos-unset';
 
 // --- Redis ----------------------------------------------------------------
 process.env.REDIS_URL = `redis://${DEAD_HOST}:${DEAD_PORT}`;

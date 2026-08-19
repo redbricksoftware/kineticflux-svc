@@ -59,6 +59,41 @@ export interface ChaosContainer {
 }
 
 /**
+ * Points every `DB_*` var svc reads at a chaos Postgres container.
+ *
+ * Must be called BEFORE `await import('../../src/app.module.js')` —
+ * `buildPgConnection()` is evaluated inside the `TypeOrmModule.forRoot`
+ * arguments at module-evaluation time.
+ *
+ * The `DB_READ_*` half is not optional and cannot be replaced by deleting those
+ * vars. `AppModule` registers `ConfigModule.forRoot({ isGlobal: true })`, which
+ * re-reads `.env` at module-evaluation time and repopulates anything ABSENT from
+ * `process.env` (it does not override what is present). Deleting `DB_READ_HOST`
+ * / `DB_READ_PORT` therefore hands them straight back to the developer's own
+ * replica settings, and since `buildPgConnection('read')` prefers `DB_READ_*`
+ * over `DB_*`, the read replica silently connects to the dev machine's Postgres
+ * while the writer correctly uses the container. An env var is only neutralised
+ * in this codebase by SETTING it.
+ */
+export function pointAppAtChaosPostgres(pgc: ChaosContainer): void {
+  process.env.DB_HOST = pgc.host;
+  process.env.DB_PORT = String(pgc.hostPort);
+  process.env.DB_USER = CHAOS_PG_USER;
+  process.env.DB_PASSWORD = CHAOS_PG_PASSWORD;
+  process.env.DB_NAME = CHAOS_PG_DB;
+  process.env.DB_READ_HOST = pgc.host;
+  process.env.DB_READ_PORT = String(pgc.hostPort);
+  process.env.DB_READ_USER = CHAOS_PG_USER;
+  process.env.DB_READ_PASSWORD = CHAOS_PG_PASSWORD;
+  process.env.DB_READ_NAME = CHAOS_PG_DB;
+}
+
+/** Points `REDIS_URL` at a chaos Redis container. Same import-order rule. */
+export function pointAppAtChaosRedis(redis: ChaosContainer): void {
+  process.env.REDIS_URL = `redis://${redis.host}:${redis.hostPort}`;
+}
+
+/**
  * Reserves a free TCP port by binding :0 and reading back what the kernel gave
  * us, then releasing it.
  *

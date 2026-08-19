@@ -4,15 +4,14 @@
  * Two distinct things are pinned here, because a "DB outage" is not one error
  * shape:
  *
- *  1. **The taxonomy (RES-SVC-5).** Before it, a failover, a pool-checkout
- *     timeout and a null-deref all reached the caller as the same
- *     `500 Internal server error` — and 500 is the one status that means "don't
- *     know", the worst possible answer to "should I retry?". The filter now maps
- *     connection-class failures to `503 DB_UNAVAILABLE` + `Retry-After: 5`.
- *     Asserted against REAL Postgres errors captured from a live server (a
- *     genuine `57P01` from `pg_terminate_backend`, and a genuine pool-checkout
- *     timeout), not hand-rolled objects — a mocked error can be made to satisfy
- *     any classifier.
+ *  1. **The taxonomy (RES-SVC-5).** Before it, a failover, a pool timeout and a
+ *     null-deref all reached the caller as the same `500 Internal server error`
+ *     — and 500 is the one status that means "don't know", the worst possible
+ *     answer to "should I retry?". The filter now maps connection-class failures
+ *     to `503 DB_UNAVAILABLE` + `Retry-After: 5`. Asserted against REAL Postgres
+ *     errors captured from a live server (a genuine `57P01` from
+ *     `pg_terminate_backend`, a genuine pool-slot timeout), not hand-rolled
+ *     objects — a mocked error can be made to satisfy any classifier.
  *  2. **Survivability + recovery.** With the container really stopped, a
  *     repo-backed route still ANSWERS (bounded, no hang), and once the container
  *     is back the same route works again with no app restart — `pg.Pool`
@@ -24,19 +23,24 @@
  * ## Known gap this spec documents (see test/chaos/README.md)
  *
  * `isDbUnavailableError` keys off SQLSTATE, so it classifies what the SERVER
- * reports (`08*`, `57P01/02/03`, `53300/53400`) plus pg's pool-checkout timeout
- * message. It does NOT classify a TRANSPORT-level connect failure — a stopped
- * Postgres makes `pool.connect()` reject with an `AggregateError` whose `code`
- * is `ECONNREFUSED` and whose `message` is empty. That is why the outage test
- * below asserts "answers with a 5xx, bounded" rather than "answers 503": the
- * 503 contract is pinned on the shapes the classifier does cover.
+ * reports (`08*`, `57P01/02/03`, `53300/53400`), plus ONE pg timeout message.
+ * It classifies neither of the two shapes a genuinely absent Postgres produces:
+ * connection-refused (an `AggregateError`, `code: 'ECONNREFUSED'`, EMPTY
+ * message, when the host is a name) and the connect-phase timeout (worded
+ * `Connection terminated due to connection timeout`, not the pool-slot wording
+ * the classifier looks for).
+ *
+ * That is why the container-stopped test below asserts "answers with a 5xx,
+ * bounded" rather than "answers 503" — and why the gap itself gets its own
+ * explicit pin, so it shows up in the test output instead of only in prose.
  */
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import request from 'supertest';
-import { CHAOS_PG_DB, CHAOS_PG_PASSWORD, CHAOS_PG_USER, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
+import { CHAOS_PG_DB, CHAOS_PG_PASSWORD, CHAOS_PG_USER, pointAppAtChaosPostgres, pointAppAtChaosRedis, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
-import { captureRealPgError, captureRealPoolCheckoutTimeout, filterResponseFor } from './helpers/pgErrorShapes.js';
+import { createChaosApp } from './helpers/chaosApp.js';
+import { captureRealConnectPhaseTimeout, captureRealEconnrefused, captureRealPgError, captureRealPoolSlotTimeout, filterResponseFor } from './helpers/pgErrorShapes.js';
 
 /**
  * A DB-down request must not hang. `connectionTimeoutMillis` on both app pools
@@ -53,19 +57,13 @@ describe('chaos: Postgres goes away under a running svc', () => {
   beforeAll(async () => {
     [pgc, redis] = await Promise.all([startChaosPostgres(), startChaosRedis()]);
 
-    process.env.DB_HOST = pgc.host;
-    process.env.DB_PORT = String(pgc.hostPort);
-    process.env.DB_USER = CHAOS_PG_USER;
-    process.env.DB_PASSWORD = CHAOS_PG_PASSWORD;
-    process.env.DB_NAME = CHAOS_PG_DB;
-    process.env.DB_READ_NAME = CHAOS_PG_DB;
-    process.env.REDIS_URL = `redis://${redis.host}:${redis.hostPort}`;
+    pointAppAtChaosPostgres(pgc);
+    pointAppAtChaosRedis(redis);
 
     const { AppModule } = await import('../../src/app.module.js');
     const { Test } = await import('@nestjs/testing');
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication();
-    await app.listen(0);
+    app = await createChaosApp(moduleRef);
   });
 
   afterAll(async () => {
@@ -100,8 +98,8 @@ describe('chaos: Postgres goes away under a running svc', () => {
       expect(mapped.body).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
     });
 
-    it('maps a genuine pool-checkout timeout to 503 + Retry-After: 5', async () => {
-      const err = await captureRealPoolCheckoutTimeout();
+    it('maps a genuine pool-SLOT timeout to 503 + Retry-After: 5', async () => {
+      const err = await captureRealPoolSlotTimeout(pgc);
 
       expect((err as Error).message).toContain('timeout exceeded when trying to connect');
 
@@ -111,9 +109,51 @@ describe('chaos: Postgres goes away under a running svc', () => {
       expect(mapped.body).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
     });
 
+    /**
+     * GAP PIN — asserts what the classifier does NOT cover today, so the hole is
+     * visible in the test output instead of living only in a doc comment.
+     *
+     * Both shapes below are real Postgres outages that a caller should retry,
+     * and both currently reach the caller as a bare 500 — the exact
+     * "500 means don't know" problem RES-SVC-5 set out to remove.
+     *
+     * DELETE THIS TEST when `isDbUnavailableError` grows the transport arm
+     * (add `ECONNREFUSED`/`ECONNRESET`/`ETIMEDOUT`/`EHOSTUNREACH` — unwrapping
+     * `AggregateError.errors[0].code`, since the aggregate carries `code` but no
+     * message — and the second pg timeout string), and move both shapes up into
+     * the 503 assertions above. It is written to go RED on that fix on purpose.
+     */
+    it('GAP: does NOT yet classify ECONNREFUSED or a connect-phase timeout — both still 500', async () => {
+      // (a) Postgres process gone, addressed by NAME — which is how every real
+      //     deployment addresses it. Node races A/AAAA and aggregates, so the
+      //     object is an AggregateError: `code` is set, `message` is the EMPTY
+      //     STRING. That defeats the SQLSTATE check (not 5 chars) and the
+      //     message fallback (nothing to match) at once.
+      const refusedByName = await captureRealEconnrefused('localhost');
+      expect((refusedByName as { code?: string }).code).toBe('ECONNREFUSED');
+      expect((refusedByName as Error).message).toBe('');
+      expect((await filterResponseFor(refusedByName)).status).toBe(500);
+
+      // (b) The same outage addressed by literal IP is a PLAIN Error with a
+      //     populated message. Pinned alongside (a) so a fix keys off `code`
+      //     rather than the message text, which varies by host form.
+      const refusedByIp = await captureRealEconnrefused('127.0.0.1');
+      expect((refusedByIp as { code?: string }).code).toBe('ECONNREFUSED');
+      expect((refusedByIp as Error).message).toMatch(/connect ECONNREFUSED/);
+      expect((await filterResponseFor(refusedByIp)).status).toBe(500);
+
+      // (c) Postgres accepting TCP but never completing the handshake. pg words
+      //     this timeout DIFFERENTLY from the pool-slot one above — same
+      //     `connectionTimeoutMillis` option, two different messages, and only
+      //     the pool-slot wording is in the classifier.
+      const stalled = await captureRealConnectPhaseTimeout();
+      expect((stalled as Error).message).toBe('Connection terminated due to connection timeout');
+      expect((await filterResponseFor(stalled)).status).toBe(500);
+    });
+
     it('leaves an ordinary QUERY error at 500 — only CONNECTION failures are retryable', async () => {
       // A negative control. Without it, a classifier that returned true for
-      // everything would pass both tests above.
+      // everything would pass every mapping test above.
       const client = new pg.Client({ host: pgc.host, port: pgc.hostPort, user: CHAOS_PG_USER, password: CHAOS_PG_PASSWORD, database: CHAOS_PG_DB });
       await client.connect();
       let queryErr: unknown;

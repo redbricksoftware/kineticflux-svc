@@ -28,8 +28,9 @@
 import type { INestApplication } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { CHAOS_PG_DB, CHAOS_PG_PASSWORD, CHAOS_PG_USER, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
+import { pointAppAtChaosPostgres, pointAppAtChaosRedis, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
+import { createChaosApp } from './helpers/chaosApp.js';
 
 /** See scenario 1 — k8s' default liveness `timeoutSeconds` is 1. */
 const LIVENESS_BUDGET_MS = 500;
@@ -55,13 +56,8 @@ describe('chaos: Redis dies under a running svc', () => {
   beforeAll(async () => {
     [pg, redis] = await Promise.all([startChaosPostgres(), startChaosRedis()]);
 
-    process.env.DB_HOST = pg.host;
-    process.env.DB_PORT = String(pg.hostPort);
-    process.env.DB_USER = CHAOS_PG_USER;
-    process.env.DB_PASSWORD = CHAOS_PG_PASSWORD;
-    process.env.DB_NAME = CHAOS_PG_DB;
-    process.env.DB_READ_NAME = CHAOS_PG_DB;
-    process.env.REDIS_URL = `redis://${redis.host}:${redis.hostPort}`;
+    pointAppAtChaosPostgres(pg);
+    pointAppAtChaosRedis(redis);
 
     const { AppModule } = await import('../../src/app.module.js');
     const { Test } = await import('@nestjs/testing');
@@ -82,8 +78,7 @@ describe('chaos: Redis dies under a running svc', () => {
       })
       .compile();
 
-    app = moduleRef.createNestApplication();
-    await app.listen(0);
+    app = await createChaosApp(moduleRef);
   });
 
   afterAll(async () => {

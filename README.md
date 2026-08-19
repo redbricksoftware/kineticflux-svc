@@ -182,8 +182,17 @@ npm test
 # e2e tests
 npm run test:e2e
 
+# integration tests (real Postgres / Redis)
+npm run test:int
+
 # test coverage
 npm run test:cov
+
+# chaos smoke tests — boots the app against containers this tier starts, then
+# takes Postgres / Redis / Vault DOWN and asserts svc degrades instead of
+# hanging. Docker required; slow; deliberately outside `npm test`.
+# See test/chaos/README.md for the per-scenario map.
+npm run test:chaos
 ```
 
 ## License
