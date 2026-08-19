@@ -23,7 +23,7 @@ import { RunEventsConsumerService } from './runEventsConsumer.service.js';
 function makeNeverRespondingRedisMock(): jest.Mocked<Pick<Redis, 'xgroup' | 'xreadgroup' | 'xack' | 'xadd' | 'xrange'>> {
   return {
     xgroup: jest.fn().mockResolvedValue('OK'),
-    xreadgroup: jest.fn(() => new Promise(() => undefined)),
+    xreadgroup: jest.fn().mockImplementation(() => new Promise(() => undefined)),
     xack: jest.fn().mockResolvedValue(1),
     xadd: jest.fn().mockResolvedValue('0-0'),
     xrange: jest.fn().mockResolvedValue([]),
