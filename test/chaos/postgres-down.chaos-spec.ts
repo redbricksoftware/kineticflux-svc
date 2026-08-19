@@ -22,17 +22,18 @@
  *
  * ## Known gap this spec documents (see test/chaos/README.md)
  *
- * `isDbUnavailableError` keys off SQLSTATE, so it classifies what the SERVER
- * reports (`08*`, `57P01/02/03`, `53300/53400`), plus ONE pg timeout message.
- * It classifies neither of the two shapes a genuinely absent Postgres produces:
- * connection-refused (an `AggregateError`, `code: 'ECONNREFUSED'`, EMPTY
- * message, when the host is a name) and the connect-phase timeout (worded
- * `Connection terminated due to connection timeout`, not the pool-slot wording
- * the classifier looks for).
+ * `isDbUnavailableError` now covers server SQLSTATEs (`08*`, `57P01/02/03`,
+ * `53300/53400`), the transport errnos, and the pool-slot timeout wording. ONE
+ * shape is still unclassified: the CONNECT-PHASE timeout, worded `Connection
+ * terminated due to connection timeout` — a different string from the pool-slot
+ * timeout, with no code at all. It gets its own gap-pin test below so the hole
+ * shows up in the test output rather than only in prose.
  *
- * That is why the container-stopped test below asserts "answers with a 5xx,
- * bounded" rather than "answers 503" — and why the gap itself gets its own
- * explicit pin, so it shows up in the test output instead of only in prose.
+ * The container-stopped test still asserts "a bounded 5xx" rather than a
+ * specific status: which shape a given request sees depends on whether it was
+ * mid-checkout, holding a dead pooled connection, or opening a fresh one, and
+ * pinning one of those would be pinning a race. The status CONTRACT is pinned
+ * per-shape above, where it is deterministic.
  */
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
@@ -109,46 +110,54 @@ describe('chaos: Postgres goes away under a running svc', () => {
       expect(mapped.body).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
     });
 
+    it('maps a genuine ECONNREFUSED to 503 + Retry-After: 5 — by hostname AND by IP', async () => {
+      // The commonest real outage: the Postgres process is simply gone. This was
+      // a bare 500 until `d7bb1213` added the transport-errno arm; this tier is
+      // what surfaced it.
+      //
+      // Both host forms, because they produce DIFFERENT objects and only one is
+      // obvious. A NAME (every real DB_HOST) makes Node race A/AAAA and combine
+      // the failures into an AggregateError whose `code` is hoisted but whose
+      // `message` is the EMPTY STRING — so a message-based classifier sees
+      // nothing at all. A literal IP gives a plain Error with a populated
+      // message. A fix that keyed off the message would pass the IP case and
+      // fail in production.
+      for (const host of ['localhost', '127.0.0.1']) {
+        const err = await captureRealEconnrefused(host);
+        expect((err as { code?: string }).code).toBe('ECONNREFUSED');
+
+        const mapped = await filterResponseFor(err);
+        expect(mapped.status).toBe(503);
+        expect(mapped.headers['Retry-After']).toBe('5');
+        expect(mapped.body).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
+      }
+    });
+
     /**
-     * GAP PIN — asserts what the classifier does NOT cover today, so the hole is
-     * visible in the test output instead of living only in a doc comment.
+     * GAP PIN — the last unclassified infra shape.
      *
-     * Both shapes below are real Postgres outages that a caller should retry,
-     * and both currently reach the caller as a bare 500 — the exact
-     * "500 means don't know" problem RES-SVC-5 set out to remove.
+     * A Postgres that ACCEPTS TCP but never finishes the startup handshake (an
+     * overloaded server, a wedged PgBouncer, a firewall swallowing traffic) makes
+     * pg reject with `Connection terminated due to connection timeout` — no
+     * SQLSTATE, no errno, and a DIFFERENT wording from the pool-slot timeout the
+     * classifier matches on. So it is still a bare 500.
      *
-     * DELETE THIS TEST when `isDbUnavailableError` grows the transport arm
-     * (add `ECONNREFUSED`/`ECONNRESET`/`ETIMEDOUT`/`EHOSTUNREACH` — unwrapping
-     * `AggregateError.errors[0].code`, since the aggregate carries `code` but no
-     * message — and the second pg timeout string), and move both shapes up into
-     * the 503 assertions above. It is written to go RED on that fix on purpose.
+     * Narrow but real: it is the "database is hung" case, which is exactly when
+     * a caller most needs to be told to back off rather than to treat the
+     * failure as permanent.
+     *
+     * DELETE THIS TEST when the second wording joins `POOL_TIMEOUT_MESSAGE` in
+     * `isDbUnavailableError`, and fold the shape into the 503 assertions above.
+     * It is written to go RED on that fix on purpose.
      */
-    it('GAP: does NOT yet classify ECONNREFUSED or a connect-phase timeout — both still 500', async () => {
-      // (a) Postgres process gone, addressed by NAME — which is how every real
-      //     deployment addresses it. Node races A/AAAA and aggregates, so the
-      //     object is an AggregateError: `code` is set, `message` is the EMPTY
-      //     STRING. That defeats the SQLSTATE check (not 5 chars) and the
-      //     message fallback (nothing to match) at once.
-      const refusedByName = await captureRealEconnrefused('localhost');
-      expect((refusedByName as { code?: string }).code).toBe('ECONNREFUSED');
-      expect((refusedByName as Error).message).toBe('');
-      expect((await filterResponseFor(refusedByName)).status).toBe(500);
-
-      // (b) The same outage addressed by literal IP is a PLAIN Error with a
-      //     populated message. Pinned alongside (a) so a fix keys off `code`
-      //     rather than the message text, which varies by host form.
-      const refusedByIp = await captureRealEconnrefused('127.0.0.1');
-      expect((refusedByIp as { code?: string }).code).toBe('ECONNREFUSED');
-      expect((refusedByIp as Error).message).toMatch(/connect ECONNREFUSED/);
-      expect((await filterResponseFor(refusedByIp)).status).toBe(500);
-
-      // (c) Postgres accepting TCP but never completing the handshake. pg words
-      //     this timeout DIFFERENTLY from the pool-slot one above — same
-      //     `connectionTimeoutMillis` option, two different messages, and only
-      //     the pool-slot wording is in the classifier.
+    it('GAP: a connect-phase timeout is still a bare 500 — different wording from the pool-slot one', async () => {
       const stalled = await captureRealConnectPhaseTimeout();
       expect((stalled as Error).message).toBe('Connection terminated due to connection timeout');
-      expect((await filterResponseFor(stalled)).status).toBe(500);
+      expect((stalled as { code?: string }).code).toBeUndefined();
+
+      const mapped = await filterResponseFor(stalled);
+      expect(mapped.status).toBe(500);
+      expect(mapped.headers['Retry-After']).toBeUndefined();
     });
 
     it('leaves an ordinary QUERY error at 500 — only CONNECTION failures are retryable', async () => {

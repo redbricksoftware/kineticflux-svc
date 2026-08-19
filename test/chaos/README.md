@@ -26,9 +26,9 @@ dependency down — minutes, not seconds, and Docker-dependent.
 
 | Spec | Injected failure | What it pins |
 |---|---|---|
-| `redis-down-at-boot.chaos-spec.ts` | `REDIS_URL` → a port nothing listens on | **RES-SVC-2** the HTTP port binds at all (the two `onModuleInit` `XGROUP CREATE`s are deadline-bounded); **RES-SVC-4** `GET /health` answers in <500 ms (`@SkipThrottle()` on `AppController`); **RES-SVC-1/-4** `GET /health/ready` → 503 naming redis, bounded below 3 s |
+| `redis-down-at-boot.chaos-spec.ts` | `REDIS_URL` → a port nothing listens on | **RES-SVC-2** `app.init()` completes on an app with nothing stubbed, and the HTTP port binds — i.e. no unbounded Redis await anywhere on the boot path; **RES-SVC-4** `GET /health` answers in <500 ms (`@SkipThrottle()` on `AppController`); **RES-SVC-1/-4** `GET /health/ready` → 503 naming redis, bounded below 3 s |
 | `redis-killed-under-load.chaos-spec.ts` | healthy app, then a real `docker stop` on Redis, then `docker start` | liveness still <500 ms; a **throttled** route still answers (bounded by **RES-SVC-1**'s `commandTimeout: 2000`); `queue.add` rejects inside **RES-SVC-3**'s 5 s deadline and `enqueue()` maps it to `PostCommitEnqueueError`; readiness returns to 200 with **no restart** |
-| `postgres-down.chaos-spec.ts` | real `docker stop` on its own Postgres, plus real `57P01` / pool-checkout-timeout errors | **RES-SVC-5** the 503 `DB_UNAVAILABLE` + `Retry-After: 5` mapping, asserted against errors a live Postgres actually produced, with a `42P01` negative control; a repo-backed route answers with a bounded 5xx rather than hanging; lazy pool recovery with no restart |
+| `postgres-down.chaos-spec.ts` | real `docker stop` on its own Postgres, plus four real error shapes captured from a live server | **RES-SVC-5** the 503 `DB_UNAVAILABLE` + `Retry-After: 5` mapping for `57P01`, pool-slot timeout and `ECONNREFUSED` (by hostname AND by IP — different objects), with a `42P01` negative control and a `GAP:` pin on the one shape still unclassified; a repo-backed route answers with a bounded 5xx rather than hanging; lazy pool recovery with no restart |
 | `vault-down.chaos-spec.ts` | `VAULT_ADDR` → a dead port | **RES-SVC-6** boot completes and binds (both `OnApplicationBootstrap` Vault hooks log-and-continue); **RES-SVC-5** `POST /internal/runs/:runId/resolve-secrets` → 503 + `Retry-After`, not a 500, bounded; an unsigned call still 401s |
 
 ## How an outage is injected
@@ -65,23 +65,34 @@ inside a `finally` so a failing assertion cannot leak one, with testcontainers'
 Ryuk sidecar as the backstop for an interrupted run. Nothing here stops or
 removes a container it did not start.
 
-## Known gap this tier documents
+## What this tier has already caught
 
-**A stopped Postgres still produces a 500, not the RES-SVC-5 503.**
-`isDbUnavailableError` keys off SQLSTATE — class `08`, `57P01/02/03`,
-`53300/53400` — plus pg's `timeout exceeded when trying to connect` message.
-A container that is simply *gone* produces neither: `pool.connect()` rejects with
-an `AggregateError` whose `code` is `ECONNREFUSED` and whose `message` is empty
-(Node races A/AAAA records and aggregates the failures). So the transport-level
-shape of "Postgres is not running" — arguably the commonest DB outage — is not
-classified.
+Written against `origin/main` at `9847d755`, the tier failed on its first real
+run — for four different reasons, all genuine svc defects, none of which any
+existing tier could see (the unit gate mocks the clients; the e2e/int tiers only
+run against healthy infrastructure). All four are now fixed:
 
-`postgres-down.chaos-spec.ts` therefore asserts the 503 contract against the
-shapes the classifier *does* cover (a genuine `57P01`, a genuine pool-checkout
-timeout) and asserts only "bounded 5xx, no hang, recovers" for the
-container-stopped case. If `isDbUnavailableError` is widened to include the
-transport codes, tighten that assertion to `503` + `Retry-After` in the same
-change.
+| Found | Fixed in |
+|---|---|
+| `AppModule` was **uninstantiable** — `BudgetModule` and `TiersModule` each injected the writer `FlowRun` repo without registering it. svc could not boot at all, and `tsc` cannot see this class. | `3ce1da15` |
+| **RES-SVC-2 was incomplete.** Two more lifecycle hooks awaited an unbounded Redis op inside `app.init()` — `RateLimitAlertSubscriberService.onModuleInit` (`subscribe`) and `TriggerPollScheduler.onApplicationBootstrap` (`getRepeatableJobs`) — so the audit's #1 failure mode (Redis down ⇒ the port never binds, silently) was still live. | `a70926e3` |
+| **RES-SVC-5's classifier missed the commonest outage.** A stopped Postgres produces a Node errno, not a SQLSTATE — and by hostname it is an `AggregateError` with `code` hoisted but `message` EMPTY, defeating a message-based check. `docker stop postgres` was a bare 500. | `d7bb1213` |
+
+The gap-pin pattern is what made the last one legible: a test that asserts the
+CURRENT (wrong) behaviour, named `GAP:`, carrying the exact fix and an
+instruction to delete it. It is green while the hole exists and goes red the
+moment someone closes it.
+
+## Known gap still open
+
+**A connect-phase timeout is still a bare 500.** A Postgres that accepts TCP but
+never completes the startup handshake — an overloaded server, a wedged
+PgBouncer, a firewall swallowing traffic — makes pg reject with `Connection
+terminated due to connection timeout`. That is a *different string* from the
+pool-slot timeout `isDbUnavailableError` matches on, and it carries no code, so
+it is unclassified. Pinned by the `GAP:` test in
+`postgres-down.chaos-spec.ts`; closing it means adding the second wording
+alongside `POOL_TIMEOUT_MESSAGE` and deleting that test.
 
 ## Adding a scenario
 
