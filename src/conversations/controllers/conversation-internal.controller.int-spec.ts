@@ -108,7 +108,13 @@ describe('ConversationInternalController — @cross-org sweep fix (real DB, dev 
         append: jest.fn().mockResolvedValue({ conversationId: randomUUID(), appendedSeqs: [1] }),
         saveSummary: jest.fn().mockResolvedValue(undefined),
       };
-      controller = new ConversationInternalController(conversations as unknown as ConversationService, flowRunRepo, convoRepo);
+      // RES-SVC-12r/13r: the ctor gained a primary FlowRun repo (read-your-writes
+      // fallback) and the shared Redis client (append idempotency). This spec
+      // exercises the real replica against a live DB, so the primary is the same
+      // repo — findWithReplicaFallback then correctly skips the second query.
+      // Redis is stubbed to "no key claimed" so append behaves as it always did.
+      const redisStub = { set: jest.fn().mockResolvedValue('OK'), get: jest.fn().mockResolvedValue(null), del: jest.fn().mockResolvedValue(1) };
+      controller = new ConversationInternalController(conversations as unknown as ConversationService, flowRunRepo, flowRunRepo, convoRepo, redisStub as never);
     });
 
     it('window() resolves org via orgFromRun without MissingOrgFilterError and forwards it to ConversationService', async () => {

@@ -76,12 +76,14 @@ describe('OrgVaultService exclusive rotation lock — real Postgres session sema
     });
     await dataSource.initialize();
 
-    // The exclusive-lock helper only uses `dataSource` (position 11) + the pure
+    // The exclusive-lock helper only uses `dataSource` (position 13) + the pure
     // computeAdvisoryLockKey util. Every other dependency is unused here — and
     // migrate() (SVC-BUG-312) acquires the lock FIRST, before touching any repo,
     // so the "refused while held" path never reaches the null-stub dependencies.
     const stub = null as unknown as never;
-    service = new OrgVaultService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, dataSource, stub, stub);
+    // Position 11 is still `dataSource`; RES-SVC-12r added a primary FlowRun repo
+    // and RES-SVC-13r the resolved-secret cache, both AFTER it.
+    service = new OrgVaultService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, dataSource, stub, stub);
     lock = service as unknown as LockHelpers;
   });
 

@@ -271,12 +271,17 @@ const MOCK_ADP_SCHEMA = {
 
 // ─── Build service with mocked deps ──────────────────────────────────────────
 
+// Both FlowRun repos carry `manager.connection`: findWithReplicaFallback skips
+// the fallback query when the two share a connection, so distinct sentinels are
+// what keep the fallback reachable in tests.
+type FlowRunRepoMock = { findOne: jest.Mock; manager: { connection: object } };
+
 type ServiceDeps = {
-  flowRunRead: { findOne: jest.Mock };
+  flowRunRead: FlowRunRepoMock;
   // RES-SVC-12r: the primary is consulted only when the replica MISSES, so the
   // default mock returns the run from the replica and this one is never reached
   // — a test that wants to exercise the fallback makes flowRunRead miss.
-  flowRunPrimary: { findOne: jest.Mock; manager: { connection: object } };
+  flowRunPrimary: FlowRunRepoMock;
   instanceRead: { findOne: jest.Mock };
   secretRefRead: { findOne: jest.Mock };
   vault: { read: jest.Mock };
@@ -511,7 +516,7 @@ describe('AdpProxyService', () => {
   describe('org binding (G2 IDOR)', () => {
     it('throws NotFoundException when the run is genuinely absent from BOTH replica and primary', async () => {
       const deps = buildDeps({
-        flowRunRead: { findOne: jest.fn().mockResolvedValue(null), manager: { connection: REPLICA_CONNECTION } } as ServiceDeps['flowRunPrimary'],
+        flowRunRead: { findOne: jest.fn().mockResolvedValue(null), manager: { connection: REPLICA_CONNECTION } },
         flowRunPrimary: { findOne: jest.fn().mockResolvedValue(null), manager: { connection: PRIMARY_CONNECTION } },
       });
       const svc = buildService(deps);
@@ -529,7 +534,7 @@ describe('AdpProxyService', () => {
       // so it abandons the request for a run that plainly exists.
       requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
       const deps = buildDeps({
-        flowRunRead: { findOne: jest.fn().mockResolvedValue(null), manager: { connection: REPLICA_CONNECTION } } as ServiceDeps['flowRunPrimary'],
+        flowRunRead: { findOne: jest.fn().mockResolvedValue(null), manager: { connection: REPLICA_CONNECTION } },
       });
       const svc = buildService(deps);
 
@@ -541,7 +546,7 @@ describe('AdpProxyService', () => {
 
     it('throws NotFoundException when the instance does not belong to the run org', async () => {
       const deps = buildDeps({
-        flowRunRead: { findOne: jest.fn().mockResolvedValue(buildRun({ organizationId: 'different-org' })) },
+        flowRunRead: { findOne: jest.fn().mockResolvedValue(buildRun({ organizationId: 'different-org' })), manager: { connection: REPLICA_CONNECTION } },
         instanceRead: { findOne: jest.fn().mockResolvedValue(null) }, // org predicate miss
       });
       const svc = buildService(deps);

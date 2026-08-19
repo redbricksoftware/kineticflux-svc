@@ -830,15 +830,18 @@ function abortingStream(sink: { close: () => void }, preYield?: unknown): AsyncI
  * provider can wake it — which is the whole point, since an iterator suspended
  * on a promise nobody will settle is exactly the hang the idle watchdog breaks.
  */
-function stallingStream(preYield?: unknown): (params: unknown, opts: { signal: AbortSignal }) => AsyncIterable<unknown> {
-  return (_params: unknown, opts: { signal: AbortSignal }) => ({
+function stallingStream(preYield?: unknown): (...args: unknown[]) => AsyncIterable<unknown> {
+  return (...args: unknown[]) => ({
     async *[Symbol.asyncIterator]() {
       if (preYield !== undefined) {
         await Promise.resolve();
         yield preYield;
       }
+      // The provider passes the composed AbortSignal in the SDK options bag —
+      // the only thing that can wake this iterator.
+      const signal = (args[1] as { signal: AbortSignal }).signal;
       await new Promise((_resolve, reject) => {
-        opts.signal.addEventListener(
+        signal.addEventListener(
           'abort',
           () => {
             const e = new Error('Request was aborted.');

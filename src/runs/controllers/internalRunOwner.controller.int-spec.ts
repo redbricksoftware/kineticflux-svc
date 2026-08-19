@@ -111,7 +111,10 @@ describe('InternalRunOwnerController — @cross-org fix (real DB, dev org-filter
     let controller: InternalRunOwnerController;
 
     beforeEach(() => {
-      controller = new InternalRunOwnerController(flowRunRepo);
+      // RES-SVC-12r: same repo for both roles — this spec runs against a live DB
+      // with no replica, and findWithReplicaFallback skips the fallback query
+      // when the two share a connection.
+      controller = new InternalRunOwnerController(flowRunRepo, flowRunRepo);
     });
 
     it('getOwner resolves the organizationId without a MissingOrgFilterError', async () => {

@@ -23,9 +23,13 @@ describe('InternalResolveTierController — authz wiring (SVC-TEST-103)', () => 
 });
 
 describe('InternalResolveTierController', () => {
-  const flowRunRead = { findOne: jest.fn() };
+  const flowRunRead = { findOne: jest.fn(), manager: { connection: { name: 'read' } } };
+  // RES-SVC-12r: consulted only on a replica miss. Distinct connection sentinels
+  // matter — findWithReplicaFallback skips the fallback when both repos share a
+  // connection, which would make the fallback case below vacuous.
+  const flowRunPrimary = { findOne: jest.fn(), manager: { connection: { name: 'default' } } };
   const resolution = { resolveTier: jest.fn() };
-  const ctrl = new InternalResolveTierController(flowRunRead as never, resolution as never);
+  const ctrl = new InternalResolveTierController(flowRunRead as never, flowRunPrimary as never, resolution as never);
 
   const dto = {
     tierKey: TierKeyENUM.FOCUS,
