@@ -12,6 +12,7 @@ import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
+import { OrgVaultUnsealService } from './orgVaultUnseal.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto.js';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto.js';
@@ -243,6 +244,11 @@ export class OrgVaultService {
     private readonly vaultEventBus: VaultEventBusService,
 
     private readonly unlockAttemptTracker: VaultUnlockAttemptTrackerService,
+
+    // RES-X-4: appended LAST so every existing positional-arg test construction
+    // (see orgVault.rotationLock.int-spec.ts) needs only one extra trailing stub
+    // rather than a full re-index.
+    private readonly orgVaultUnseal: OrgVaultUnsealService,
   ) {}
 
   /**
@@ -377,6 +383,17 @@ export class OrgVaultService {
     const transitKeyName = `org-kek-${orgId}`;
     await this.vaultClient.transitCreateKey(transitKeyName);
 
+    // Step 4b (RES-X-4 spec §5.1) — Create the DEDICATED per-org Transit key
+    // K_derived auto-unseal seals under. Deliberately a SEPARATE key from
+    // transitKeyName above: finalizeRotation advances org-kek's
+    // min_decryption_version on every rotation, which would silently brick a
+    // seal blob encrypted under a retired version. A dedicated key also gives
+    // incident response a clean kill switch (disable/delete org-unseal-<orgId>
+    // in Vault instantly and durably revokes auto-unseal without touching
+    // secret decryptability) and keeps the Vault audit log unambiguous.
+    const sealTransitKeyName = `org-unseal-${orgId}`;
+    await this.vaultClient.transitCreateKey(sealTransitKeyName);
+
     // Step 5 — Create a Vault identity entity for the org.
     const { entityId } = await this.vaultClient.identityCreateEntity(`kf-org-${orgId}`, { org_id: orgId });
 
@@ -403,7 +420,28 @@ export class OrgVaultService {
       }
     }
 
-    // Step 8 — Persist the OrganizationVault row.
+    // Step 7b (RES-X-4 spec §5.5) — seal K_derived under the key created at
+    // Step 4b. This IS the migration for brand-new orgs: every org initialized
+    // after this feature ships seals on its very first call, so it never needs
+    // the opportunistic-write convergence existing orgs rely on. Inlined here
+    // (rather than routed through OrgVaultUnsealService.sealOpportunistically)
+    // because the key already exists — going through the shared helper would
+    // redundantly re-issue transitCreateKey. Best-effort: on failure, the vault
+    // still initializes correctly with today's RAM-only behavior, and the next
+    // opportunistic write (verifyToken / recover / addRecoveryShares /
+    // finalizeRotation) converges it.
+    let sealedKDerived: string | undefined;
+    try {
+      sealedKDerived = await this.vaultClient.transitEncrypt(sealTransitKeyName, kDerived);
+    } catch (err) {
+      this.logger.warn(`initialize: failed to seal K_derived for org ${orgId} (continuing without auto-unseal convergence): ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    // Step 8 — Persist the OrganizationVault row. autoUnsealEnabled is set
+    // explicitly (not left to the DB DEFAULT TRUE) so the returned entity
+    // reflects the real value rather than trusting TypeORM to read the
+    // default back. Seal fields land in this SAME save when sealing above
+    // succeeded — atomic with row creation, no separate follow-up write.
     const saved = await this.orgVaultWrite.save({
       organizationId: orgId,
       transitKeyName,
@@ -412,6 +450,8 @@ export class OrgVaultService {
       canaryCiphertext,
       canaryExpected,
       vaultEntityId: entityId,
+      autoUnsealEnabled: true,
+      ...(sealedKDerived != null ? { sealedKDerived, sealedKekVersion: 1, sealTransitKeyName } : {}),
     });
 
     // Step 9 — Populate K_derived cache.
@@ -1122,6 +1162,16 @@ export class OrgVaultService {
         populatedBy: 'verify-token',
       });
 
+      // RES-X-4 spec §5.5 — a human just proved possession of T_org; write the
+      // seal blob if absent/stale so the fleet converges without waiting for a
+      // rotation. Best-effort — never fails verify-token over this.
+      await this.orgVaultUnseal.sealOpportunistically(orgId, kDerived, orgVault.kekVersion, {
+        autoUnsealEnabled: orgVault.autoUnsealEnabled,
+        sealedKDerived: orgVault.sealedKDerived,
+        sealedKekVersion: orgVault.sealedKekVersion,
+        pendingKekVersion: orgVault.pendingKekVersion,
+      });
+
       // SVC-SEC-129: a successful verify on a LOCKED vault must return it to ACTIVE.
       // Previously verifyToken warmed the cache + published vault.unlocked but never
       // updated the status, so getStatus reported LOCKED forever and rotate/preview/
@@ -1216,8 +1266,22 @@ export class OrgVaultService {
   /**
    * Lock the org vault: evict K_derived from the in-process cache.
    * Spec §4.10.
+   *
+   * RES-X-4 C1 (spec §5.4, ruling §8.5): under auto-unseal, evicting only the
+   * in-process cache is a no-op reversed by the next restart — or simply
+   * bypassed entirely by a different, still-warm pod. /lock must durably
+   * revoke, not just evict, or it stops meaning "locked" the moment a second
+   * replica exists. Null the seal blob so a fresh pod cannot recover it, then
+   * drop the cache and audit — the same sequential update-then-audit shape
+   * `adminLock` already uses (no mutation+single-audit-row pair in this file
+   * is wrapped in an explicit SQL transaction; the multi-row Shamir-share
+   * replace in `addRecoveryShares` is the one place that pattern is actually
+   * used, for a genuinely different reason — no partial N-of-N write). Restoring
+   * service afterward requires T_org again — exactly what lock has always
+   * meant, now actually true fleet-wide.
    */
   async lock(orgId: string, userId: string): Promise<{ status: 'LOCKED' }> {
+    await this.orgVaultWrite.update({ organizationId: orgId }, { sealedKDerived: () => 'NULL', sealedKekVersion: () => 'NULL' });
     this.kDerivedCache.drop(orgId);
     this.vaultEventBus.publish(orgId, 'vault.locked', { actorType: 'ORG_ADMIN', actorId: userId });
     await this.secretAccessLogWrite.save({
@@ -1261,7 +1325,13 @@ export class OrgVaultService {
 
     this.kDerivedCache.drop(orgId);
 
-    await this.orgVaultWrite.update({ organizationId: orgId }, { status: OrgVaultStatusENUM.LOCKED });
+    // RES-X-4 C2 (spec §5.4, ruling §8.5): adminLock must delete the seal blob
+    // too, not merely set status=LOCKED — a status flag alone is reversible by
+    // anyone with Postgres write access, but the ciphertext is not. This is
+    // what preserves the documented "the platform admin cannot unlock"
+    // invariant against an attacker who has the DB. Same UPDATE statement as
+    // the status change, so the two land atomically.
+    await this.orgVaultWrite.update({ organizationId: orgId }, { status: OrgVaultStatusENUM.LOCKED, sealedKDerived: () => 'NULL', sealedKekVersion: () => 'NULL' });
 
     this.vaultEventBus.publish(orgId, 'vault.locked', { actorType: 'PLATFORM_ADMIN', actorId });
 
@@ -1327,6 +1397,15 @@ export class OrgVaultService {
     // ForbiddenException('TOKEN_INVALID') (403) on a canary mismatch.
     const kDerived = this.verifyTokenOrThrow(orgId, dto.orgToken, orgVault.canaryCiphertext, orgVault.canaryExpected, () => {
       throw new ForbiddenException('TOKEN_INVALID');
+    });
+
+    // RES-X-4 spec §5.5 — T_org possession just proved; opportunistically
+    // converge the seal blob. Best-effort — never fails this call over it.
+    await this.orgVaultUnseal.sealOpportunistically(orgId, kDerived, orgVault.kekVersion, {
+      autoUnsealEnabled: orgVault.autoUnsealEnabled,
+      sealedKDerived: orgVault.sealedKDerived,
+      sealedKekVersion: orgVault.sealedKekVersion,
+      pendingKekVersion: orgVault.pendingKekVersion,
     });
 
     // Step 10 — Shamir-split K_derived.
@@ -1461,6 +1540,21 @@ export class OrgVaultService {
         action: SecretAccessActionENUM.KEK_RECOVER,
         source: SecretAccessSourceENUM.SVC,
         succeeded: true,
+      });
+
+      // RES-X-4 spec §5.5 — possession of K_derived_OLD (at the CURRENT,
+      // pre-rotation kekVersion) is proven right here. Seal it opportunistically
+      // BEFORE attempting the rotate-to-new-token below: if the rewrap/finalize
+      // that follows fails and leaves the vault in a pending-rotation state
+      // (the documented svc-22-F5 failure mode), the org is still durably
+      // auto-unsealable for its current version rather than losing this
+      // convergence opportunity entirely. The NEW version gets its own seal
+      // atomically inside finalizeRotation (C3) once the rotation completes.
+      await this.orgVaultUnseal.sealOpportunistically(orgId, kDerivedOld, orgVault.kekVersion, {
+        autoUnsealEnabled: orgVault.autoUnsealEnabled,
+        sealedKDerived: orgVault.sealedKDerived,
+        sealedKekVersion: orgVault.sealedKekVersion,
+        pendingKekVersion: orgVault.pendingKekVersion,
       });
 
       // Step 6 — Resolve newToken.
@@ -2105,7 +2199,15 @@ export class OrgVaultService {
 
       // Step 4c: Phase 2 chain decrypt.
       const refKekVersion = this.assertCryptoField(ref.kekVersion, 'SECRETREF_KEK_VERSION_MISSING');
-      const kDerivedShared = this.kDerivedCache.getForKekVersion(orgId, refKekVersion);
+      let kDerivedShared = this.kDerivedCache.getForKekVersion(orgId, refKekVersion);
+      // RES-X-4 spec §5.3: a cold-pod cache miss tries the Transit-sealed blob
+      // BEFORE giving up. ensureUnsealed is single-flighted per org (safe
+      // under this method's bounded-concurrency fan-out) and returns undefined
+      // on ANY refusal or failure, so the VAULT_LOCKED path below is unchanged
+      // when auto-unseal doesn't apply — no new failure mode.
+      if (!kDerivedShared) {
+        kDerivedShared = await this.orgVaultUnseal.ensureUnsealed(orgId, refKekVersion);
+      }
       if (!kDerivedShared) {
         await this.appendAuditLog({
           organizationId: orgId,
@@ -2420,6 +2522,29 @@ export class OrgVaultService {
     });
     const rotatedAt = new Date();
     const pendingCanaryCiphertext = this.assertCryptoField(orgVault.pendingCanaryCiphertext, 'VAULT_PENDING_CANARY_MISSING');
+
+    // RES-X-4 C3 (spec §5.4): re-seal the `current` slot at newKekVersion
+    // atomically WITH the kekVersion bump — same UPDATE statement, not a
+    // separate write, so a crash between the two can never leave a bumped
+    // kekVersion sealed at the wrong (old) version, or a bump un-sealed
+    // forever. Every caller of finalizeRotation (rotate, rotateCommit,
+    // resumeRotation, recover) already calls kDerivedCache.setCurrent(orgId,
+    // {kekVersion: newKekVersion, ...}) before reaching here, so the fresh
+    // K_derived is available from the cache without threading it through yet
+    // another parameter. `pendingKekVersion: undefined` is passed explicitly
+    // rather than `orgVault.pendingKekVersion` (still the rotation's pending
+    // value on this stale in-memory row) — this UPDATE is the moment that
+    // clears it (the column itself is nullable via `() => 'NULL'` below).
+    const kDerivedForSeal = this.kDerivedCache.getForKekVersion(orgId, newKekVersion);
+    const sealFields = kDerivedForSeal
+      ? await this.orgVaultUnseal.buildSealFields(orgId, kDerivedForSeal, newKekVersion, {
+          autoUnsealEnabled: orgVault.autoUnsealEnabled,
+          sealedKDerived: orgVault.sealedKDerived,
+          sealedKekVersion: orgVault.sealedKekVersion,
+          pendingKekVersion: undefined,
+        })
+      : {};
+
     await this.orgVaultWrite.update(
       { organizationId: orgId },
       {
@@ -2428,6 +2553,7 @@ export class OrgVaultService {
         pendingCanaryCiphertext: () => 'NULL',
         pendingKekVersion: () => 'NULL',
         rotatedAt,
+        ...sealFields,
       },
     );
     this.kDerivedCache.dropPrevious(orgId);

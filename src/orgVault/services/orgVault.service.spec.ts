@@ -254,11 +254,16 @@ describe('OrgVaultService', () => {
     // -----------------------------------------------------------------------
     // 9. VaultClient calls
     // -----------------------------------------------------------------------
-    it('calls transitCreateKey once and identityCreateEntity once with org_id metadata', async () => {
+    it('calls transitCreateKey for both org-kek and org-unseal, and identityCreateEntity once with org_id metadata', async () => {
       await h.service.initialize(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
 
-      expect(h.vaultClient.transitCreateKey).toHaveBeenCalledTimes(1);
+      // RES-X-4: initialize() now ALSO creates the dedicated org-unseal-<orgId>
+      // Transit key (spec §5.1) alongside org-kek-<orgId> — a separate key so
+      // KEK rotation's min_decryption_version bump can never brick the seal
+      // blob (see OrgVaultUnsealService docstring).
+      expect(h.vaultClient.transitCreateKey).toHaveBeenCalledTimes(2);
       expect(h.vaultClient.transitCreateKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`);
+      expect(h.vaultClient.transitCreateKey).toHaveBeenCalledWith(`org-unseal-${ORG_ID}`);
 
       expect(h.vaultClient.identityCreateEntity).toHaveBeenCalledTimes(1);
       const [entityName, metadata] = h.vaultClient.identityCreateEntity.mock.calls[0];
@@ -383,7 +388,12 @@ describe('OrgVaultService', () => {
 
       await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
 
-      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+      // RES-X-4: verify-token now opportunistically writes the seal blob
+      // (spec §5.5) — a genuinely NEW update call, unrelated to the status
+      // field this test guards against. Assert no call carries a `status`
+      // patch rather than "no update at all".
+      const statusUpdateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls.filter(([, patch]) => patch != null && typeof patch === 'object' && 'status' in (patch as object));
+      expect(statusUpdateCalls).toHaveLength(0);
     });
 
     // -----------------------------------------------------------------------
@@ -1947,9 +1957,15 @@ describe('OrgVaultService', () => {
 
       expect(result).toEqual({ status: 'LOCKED' });
       // SVC-BUG-009: the gating read came from the writer, not the replica.
+      // RES-X-4 C2 (spec §5.4): adminLock now ALSO deletes the seal blob in
+      // this same statement — a status flag alone would be reversible by
+      // anyone with Postgres write access; the ciphertext must not be.
       expect(h.repos.orgVaultWrite.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID } });
       expect(dropSpy).toHaveBeenCalledWith(ORG_ID);
-      expect(h.repos.orgVaultWrite.update).toHaveBeenCalledWith({ organizationId: ORG_ID }, { status: OrgVaultStatusENUM.LOCKED });
+      // sealedKDerived/sealedKekVersion are `() => 'NULL'` raw-SQL escapes — a
+      // fresh function instance per call, so match by shape (expect.any) not
+      // by reference.
+      expect(h.repos.orgVaultWrite.update).toHaveBeenCalledWith({ organizationId: ORG_ID }, { status: OrgVaultStatusENUM.LOCKED, sealedKDerived: expect.any(Function), sealedKekVersion: expect.any(Function) });
       expect(h.vaultEventBus.publish).toHaveBeenCalledWith(ORG_ID, 'vault.locked', expect.objectContaining({ actorType: 'PLATFORM_ADMIN', actorId: ACTOR_ID }));
       h.expectAuditLog({ action: SecretAccessActionENUM.KEK_LOCK, organizationId: ORG_ID, succeeded: true });
     });

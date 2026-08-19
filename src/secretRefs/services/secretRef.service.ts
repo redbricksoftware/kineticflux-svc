@@ -12,6 +12,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { VaultClient } from './vault.client.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
 import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecretCache.service.js';
+import { OrgVaultUnsealService } from '../../orgVault/services/orgVaultUnseal.service.js';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../orgVault/utils/aesGcm.util.js';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
 
@@ -98,6 +99,9 @@ export class SecretRefService {
     private readonly resolvedSecretCache: ResolvedSecretCacheService,
     @InjectDataSource()
     private readonly dataSource: DataSource,
+    // RES-X-4: appended LAST — see orgVault.service.ts's constructor comment
+    // for why (minimizes churn on positional-arg test construction).
+    private readonly orgVaultUnseal: OrgVaultUnsealService,
   ) {}
 
   async list(organizationId: string, kind?: string): Promise<SecretRef[]> {
@@ -375,8 +379,11 @@ export class SecretRefService {
       // readOrgVaultUnderLock.
       const lockedVault = await this.readOrgVaultUnderLock(organizationId);
 
-      // Require K_derived in cache — admin must run /verify-token first.
-      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion);
+      // Require K_derived in cache — admin must run /verify-token first, unless
+      // RES-X-4 auto-unseal can durably recover it from the Transit-sealed
+      // blob (spec §5.3). Returns undefined on any refusal/failure, so the
+      // VAULT_LOCKED throw below is unchanged when auto-unseal doesn't apply.
+      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion) ?? (await this.orgVaultUnseal.ensureUnsealed(organizationId, lockedVault.kekVersion));
       if (!kDerived) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
       }
@@ -695,7 +702,11 @@ export class SecretRefService {
     // decision; re-read under the lock for the crypto inputs.
     const lockedVault = await this.readOrgVaultUnderLock(organizationId);
 
-    const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion);
+    // RES-X-4: same class of cache-miss gate as createPhase2 — an org whose
+    // K_derived can be durably auto-unsealed should be able to UPDATE a PHASE2
+    // secret exactly as freely as it can CREATE one; leaving only createPhase2
+    // wired would make update() the one write path still requiring a human.
+    const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion) ?? (await this.orgVaultUnseal.ensureUnsealed(organizationId, lockedVault.kekVersion));
     if (!kDerived) {
       throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
     }
@@ -920,7 +931,14 @@ export class SecretRefService {
       if (ref.kekVersion == null) {
         throw new ConflictException('VAULT_LOCKED — secret ref is missing its key version; admin must re-verify the vault');
       }
-      let kDerivedShared = this.kDerivedCache.getForKekVersion(organizationId, ref.kekVersion);
+      // Snapshot NOW, while narrowed to `number` — `ref` is reassigned to `fresh`
+      // below in one branch, and TS cannot carry the null-check narrowing through
+      // that reassignment. Whenever this method reaches the ensureUnsealed call
+      // further down, `ref` is still this original object (reassignment only
+      // happens alongside a cache HIT, which would already have exited that
+      // branch), so `refKekVersion` and `ref.kekVersion` stay in lockstep.
+      const refKekVersion = ref.kekVersion;
+      let kDerivedShared = this.kDerivedCache.getForKekVersion(organizationId, refKekVersion);
       if (!kDerivedShared) {
         // F5: a cache miss for THIS ref's kekVersion has two causes that look
         // identical from here — the vault genuinely needs /verify-token, or the
@@ -931,10 +949,17 @@ export class SecretRefService {
         // reporting VAULT_LOCKED — an operator sent to /verify-token for a
         // healthy secret has no way to discover the real cause.
         const fresh = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
-        if (fresh?.kekVersion != null && fresh.kekVersion !== ref.kekVersion) {
+        if (fresh?.kekVersion != null && fresh.kekVersion !== refKekVersion) {
           kDerivedShared = this.kDerivedCache.getForKekVersion(organizationId, fresh.kekVersion);
           if (kDerivedShared) ref = fresh;
         }
+      }
+      // RES-X-4 spec §5.3: still cold after the stale-replica retry above — try
+      // durably auto-unsealing from the Transit-sealed blob before giving up.
+      // Returns undefined on any refusal/failure, so the VAULT_LOCKED throw
+      // below is unchanged when auto-unseal doesn't apply.
+      if (!kDerivedShared) {
+        kDerivedShared = await this.orgVaultUnseal.ensureUnsealed(organizationId, refKekVersion);
       }
       if (!kDerivedShared) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');

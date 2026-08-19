@@ -82,8 +82,9 @@ describe('OrgVaultService exclusive rotation lock — real Postgres session sema
     // so the "refused while held" path never reaches the null-stub dependencies.
     const stub = null as unknown as never;
     // Position 11 is still `dataSource`; RES-SVC-12r added a primary FlowRun repo
-    // and RES-SVC-13r the resolved-secret cache, both AFTER it.
-    service = new OrgVaultService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, dataSource, stub, stub);
+    // and RES-SVC-13r the resolved-secret cache, both AFTER it. RES-X-4 appended
+    // OrgVaultUnsealService LAST — unused here, same as every other stub.
+    service = new OrgVaultService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, dataSource, stub, stub, stub);
     lock = service as unknown as LockHelpers;
   });
 

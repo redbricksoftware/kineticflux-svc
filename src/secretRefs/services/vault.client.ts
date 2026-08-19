@@ -409,6 +409,34 @@ export class VaultClient {
     return Buffer.from(this.assertString(data.plaintext, 'transitDecrypt', 'data.plaintext'), 'base64');
   }
 
+  /**
+   * Decrypt using the SERVICE (parent AppRole) token — the `transitEncrypt`
+   * counterpart to the per-request-child-token `transitDecrypt` above.
+   *
+   * RES-X-4 (K_derived sealed persistence): the ONLY caller is org-unseal
+   * (`org-unseal-<orgId>` Transit key), never `org-kek-<orgId>`. Per spec §5.1,
+   * the unseal decrypt deliberately uses the parent token instead of minting a
+   * per-request child token — a child token scoped by `org_id` metadata buys
+   * nothing on Vault OSS (no `token.metadata.*` policy templating, bug #35) and
+   * the unseal runs before any per-org request context exists to mint one
+   * from. Routes through `serviceTokenFetch` for the same refresh-and-retry on
+   * 401/403 every other parent-token method gets.
+   */
+  async transitDecryptServiceToken(keyName: string, ciphertext: string): Promise<Buffer> {
+    const res = await this.serviceTokenFetch(
+      `${this.deps.baseUrl}/v1/transit/decrypt/${this.encodeSegment(keyName)}`,
+      (token) => ({
+        method: 'POST',
+        headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ciphertext }),
+      }),
+      'transitDecryptServiceToken',
+    );
+    if (!res.ok) throw this.statusFailure('transitDecryptServiceToken', res.status);
+    const data = this.assertObject(this.assertObject(await res.json(), 'transitDecryptServiceToken', 'root').data, 'transitDecryptServiceToken', 'data');
+    return Buffer.from(this.assertString(data.plaintext, 'transitDecryptServiceToken', 'data.plaintext'), 'base64');
+  }
+
   async transitRotateKey(keyName: string): Promise<void> {
     const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}/rotate`,

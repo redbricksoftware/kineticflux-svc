@@ -26,6 +26,7 @@ import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { OrgVaultService } from './orgVault.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
 import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
+import { OrgVaultUnsealService } from './orgVaultUnseal.service.js';
 
 // Relations / embedded value objects the SUT never reads but the entity type
 // requires. Declared `undefined` + widened to the real field type to keep the
@@ -66,6 +67,7 @@ export type VaultClientMock = {
   transitCreateKey: jest.MockedFunction<VaultClient['transitCreateKey']>;
   transitEncrypt: jest.MockedFunction<VaultClient['transitEncrypt']>;
   transitDecrypt: jest.MockedFunction<VaultClient['transitDecrypt']>;
+  transitDecryptServiceToken: jest.MockedFunction<VaultClient['transitDecryptServiceToken']>;
   transitRotateKey: jest.MockedFunction<VaultClient['transitRotateKey']>;
   transitReadLatestVersion: jest.MockedFunction<VaultClient['transitReadLatestVersion']>;
   transitConfigKey: jest.MockedFunction<VaultClient['transitConfigKey']>;
@@ -98,6 +100,7 @@ function makeVaultClientMock(): VaultClientMock {
     transitCreateKey: jest.fn().mockResolvedValue(undefined),
     transitEncrypt: jest.fn().mockResolvedValue('vault:v1:AAAA'),
     transitDecrypt: jest.fn().mockResolvedValue(Buffer.alloc(32, 0xab)),
+    transitDecryptServiceToken: jest.fn().mockResolvedValue(Buffer.alloc(32, 0xab)),
     transitRotateKey: jest.fn().mockImplementation(() => {
       transitVersion++;
       return Promise.resolve(undefined);
@@ -285,6 +288,9 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       // that actually ships rather than agreeing with a mock.
       ResolvedSecretCacheService,
       VaultUnlockAttemptTrackerService,
+      // Real instance — its own deps (repos, VaultClient, KDerivedCacheService)
+      // are all mocked/provided below already, same pattern as the caches above.
+      OrgVaultUnsealService,
       { provide: VaultClient, useValue: vaultClient },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
       { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
@@ -325,6 +331,12 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       pendingKekVersion: undefined,
       rotatedAt: undefined,
       standardFields: {} as StandardFields,
+      // RES-X-4: matches the real DB DEFAULT TRUE. sealedKDerived stays
+      // undefined by default (not listed here — it's optional), so
+      // OrgVaultUnsealService.ensureUnsealed still refuses and every EXISTING
+      // VAULT_LOCKED-on-cache-miss spec is unaffected; specs exercising
+      // auto-unseal itself pass `sealedKDerived`/`sealedKekVersion` via overrides.
+      autoUnsealEnabled: true,
       ...overrides,
     };
     orgVaultRead.findOne.mockResolvedValue(vault);
