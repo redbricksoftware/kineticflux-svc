@@ -7,7 +7,12 @@ import { CreditHoldHeartbeat } from './services/creditHoldHeartbeat.service.js';
 import { InternalBudgetController } from './controllers/internalBudget.controller.js';
 
 @Module({
-  imports: [TokenSvcModule, TypeOrmModule.forFeature([FlowRun], 'read')],
+  // BOTH connections: InternalBudgetController's bootstrap lookup reads the
+  // replica and falls back to the PRIMARY on a miss (RES-SVC-12r), so the
+  // default-connection FlowRun repo has to be registered here too. Registering
+  // only 'read' made Nest unable to resolve the controller, which fails the
+  // WHOLE AppModule — not just this route.
+  imports: [TokenSvcModule, TypeOrmModule.forFeature([FlowRun]), TypeOrmModule.forFeature([FlowRun], 'read')],
   controllers: [InternalBudgetController],
   providers: [BudgetGate, CreditHoldHeartbeat],
   exports: [BudgetGate, CreditHoldHeartbeat],

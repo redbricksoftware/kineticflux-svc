@@ -17,7 +17,11 @@ import { TierPublicViewService } from './services/tier-public-view.service.js';
 import { ServedModelService } from './services/served-model.service.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([TierOrgConfig, Organization]), TypeOrmModule.forFeature([TierOrgConfig, Organization], 'read'), TypeOrmModule.forFeature([FlowRun], 'read'), TokenSvcModule],
+  // FlowRun on BOTH connections: InternalResolveTierController's bootstrap
+  // lookup reads the replica and falls back to the PRIMARY on a miss
+  // (RES-SVC-12r). Registering only 'read' leaves the controller unresolvable,
+  // which fails the whole AppModule rather than just this route.
+  imports: [TypeOrmModule.forFeature([TierOrgConfig, Organization]), TypeOrmModule.forFeature([TierOrgConfig, Organization], 'read'), TypeOrmModule.forFeature([FlowRun]), TypeOrmModule.forFeature([FlowRun], 'read'), TokenSvcModule],
   providers: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, TierResolutionService, StaticNeedValidationService, TierPublicViewService, ServedModelService, KFEventEmitterV2],
   controllers: [OrgTierConfigController, InternalResolveTierController, TierRegistryAdminController, TierPublicController, TierServedModelController],
   exports: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, TierResolutionService, StaticNeedValidationService, TierPublicViewService, ServedModelService],
