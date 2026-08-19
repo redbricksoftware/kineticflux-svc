@@ -21,6 +21,7 @@ import { RunStatusENUM } from '@kineticflux/shared-dto/shared/enums/flowRun.enum
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { OrgVaultService } from './orgVault.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
@@ -127,6 +128,9 @@ export interface OrgVaultTestHarness {
 
   /** Real instance — pure heap, no external deps. */
   kDerivedCache: KDerivedCacheService;
+
+  /** Real instance — short-TTL resolved-secret cache (RES-SVC-13r). */
+  resolvedSecretCache: ResolvedSecretCacheService;
 
   /** Real instance — pure heap consecutive-failure tracker for verify-token lockout. */
   unlockAttemptTracker: VaultUnlockAttemptTrackerService;
@@ -277,6 +281,9 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     providers: [
       OrgVaultService,
       KDerivedCacheService,
+      // Real instance — pure heap, no external deps, so specs exercise the cache
+      // that actually ships rather than agreeing with a mock.
+      ResolvedSecretCacheService,
       VaultUnlockAttemptTrackerService,
       { provide: VaultClient, useValue: vaultClient },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
@@ -296,6 +303,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   const service = mod.get(OrgVaultService);
   // Grab the real cache instance that NestJS injected into the service.
   const injectedCache = mod.get(KDerivedCacheService);
+  const injectedResolvedCache = mod.get(ResolvedSecretCacheService);
   const injectedTracker = mod.get(VaultUnlockAttemptTrackerService);
 
   // -------------------------------------------------------------------------
@@ -400,6 +408,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   return {
     service,
     kDerivedCache: injectedCache,
+    resolvedSecretCache: injectedResolvedCache,
     unlockAttemptTracker: injectedTracker,
     vaultEventBus,
     repos: {

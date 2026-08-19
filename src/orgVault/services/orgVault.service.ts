@@ -8,6 +8,8 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceEN
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
@@ -33,6 +35,25 @@ import { split, combine } from 'shamir-secret-sharing';
  * reads this to roll a stuck MIGRATING row back to the EXACT prior version
  * rather than guessing `latest - 1`. Non-secret (an integer version string).
  */
+/**
+ * How many SecretRefs one run resolves at a time.
+ *
+ * Four, not "as many as there are": each ref costs 2-3 Vault round-trips, and
+ * the point is to stop a 30-secret run taking ~450s serially — not to hand Vault
+ * an unbounded fan-out from every worker at once. Small enough that N concurrent
+ * runs stay well inside Vault's request budget.
+ */
+export const RESOLVE_SECRETS_CONCURRENCY = requirePosIntEnv('RESOLVE_SECRETS_CONCURRENCY', process.env['RESOLVE_SECRETS_CONCURRENCY'], 4, 1);
+
+/**
+ * Overall wall-clock bound on one resolve-secrets call.
+ *
+ * Per-call Vault timeouts bounded a single round-trip and nothing bounded the
+ * batch, so the runner could be held far past the point where the run was going
+ * to succeed. Expiry is a retryable 503 with Retry-After.
+ */
+export const RESOLVE_SECRETS_DEADLINE_MS = requirePosIntEnv('RESOLVE_SECRETS_DEADLINE_MS', process.env['RESOLVE_SECRETS_DEADLINE_MS'], 30_000, 1_000);
+
 export const PRE_MIGRATION_VERSION_META_KEY = 'kf_pre_migration_version';
 
 export interface InitOrgVaultResult {
@@ -211,6 +232,9 @@ export class OrgVaultService {
     private readonly flowRunPrimary: Repository<FlowRun>,
 
     private readonly kDerivedCache: KDerivedCacheService,
+    // RES-SVC-13r: short-TTL plaintext cache. Memory-only, same heap and same
+    // teardown as kDerivedCache — see ResolvedSecretCacheService for the posture.
+    private readonly resolvedSecretCache: ResolvedSecretCacheService,
     private readonly vaultClient: VaultClient,
 
     @InjectDataSource()
@@ -1963,9 +1987,79 @@ export class OrgVaultService {
       }
     }
 
+    // RES-SVC-13r: resolve with BOUNDED CONCURRENCY under ONE overall deadline.
+    //
+    // The loop was strictly serial, and each ref costs 2-3 live Vault round-trips
+    // bounded only per-call, so a 30-secret run could burn ~450s before anyone
+    // gave up — with the runner blocked the whole time. Concurrency 4 keeps the
+    // fan-out well inside Vault's tolerance while cutting that to a fraction.
+    //
+    // Three invariants are load-bearing and are pinned by tests:
+    //  1. ONE audit row per ref, same action/succeeded as the serial version.
+    //     Rows are appended inside each task, so an aborted batch still records
+    //     exactly what it attempted.
+    //  2. Zeroization runs per ref, in its own finally. Nothing here shortens a
+    //     buffer's life or lets a sibling's failure skip it.
+    //  3. The thrown error is the one the SERIAL version would have thrown: the
+    //     failure belonging to the EARLIEST ref in `refs` order. Callers branch
+    //     on these codes (VAULT_LOCKED, SECRET_VALUE_MISSING, VAULT_UNREACHABLE),
+    //     so "whichever task lost the race" would be a silent contract change.
+    //
+    // allSettled, not Promise.all: a rejection from `all` returns while siblings
+    // are still mid-decrypt, leaving key material live in a detached task. Every
+    // task is allowed to finish so every finally runs before this method returns.
     const secrets: Record<string, string> = {};
+    const failures = new Array<unknown>(refs.length);
 
-    for (const ref of refs) {
+    const runOne = async (ref: SecretRef, index: number): Promise<void> => {
+      try {
+        secrets[ref.secretRefId] = await this.resolveOneRef(ref, { orgId, runId, orgVault });
+      } catch (err) {
+        failures[index] = err;
+      }
+    };
+
+    await this.withResolveDeadline(runId, refs.length, this.runBounded(refs, RESOLVE_SECRETS_CONCURRENCY, runOne));
+
+    // The earliest failing ref, in `refs` order — the one the serial loop would
+    // have thrown. A non-Error rejection is wrapped rather than rethrown raw;
+    // every typed exception this path produces already extends Error, so the
+    // wrap only ever catches something pathological.
+    const firstFailure = failures.find((f) => f !== undefined);
+    if (firstFailure !== undefined) throw firstFailure instanceof Error ? firstFailure : new Error(`resolveSecretsForRun: non-Error rejection (${typeof firstFailure})`);
+
+    return { secrets };
+  }
+
+  /**
+   * Resolve ONE SecretRef to its plaintext. Extracted verbatim from the serial
+   * loop in {@link resolveSecretsForRun}; the audit rows, typed errors and
+   * zeroization ordering are unchanged.
+   */
+  private async resolveOneRef(ref: SecretRef, ctx: { orgId: string; runId: string; orgVault: OrganizationVault | null }): Promise<string> {
+    const { orgId, runId, orgVault } = ctx;
+
+    // A cached value short-circuits the whole Vault chain. The key carries
+    // kekVersion, so a rotation or migration misses rather than serving stale
+    // (see ResolvedSecretCacheService). A cache HIT still writes its audit row:
+    // the row records that this run READ this secret, which is true either way,
+    // and an access log with holes is worse than one with a cheap hit in it.
+    const cached = this.resolvedSecretCache.get(orgId, ref.secretRefId, ref.kekVersion ?? null);
+    if (cached !== undefined) {
+      await this.appendAuditLog({
+        organizationId: orgId,
+        actorType: SecretAccessActorTypeENUM.WORKER,
+        actorId: runId,
+        action: ref.migrationState === SecretRefMigrationStateENUM.PHASE1 ? SecretAccessActionENUM.PHASE1_FALLBACK : SecretAccessActionENUM.DEK_UNWRAP,
+        source: SecretAccessSourceENUM.SVC,
+        secretRefId: ref.secretRefId,
+        succeeded: true,
+        errorReason: 'cache-hit',
+      });
+      return cached;
+    }
+
+    {
       if (ref.migrationState === SecretRefMigrationStateENUM.PHASE1) {
         // Step 4b: Phase 1 fallback — read plaintext directly from Vault KV.
         let value: string;
@@ -1996,7 +2090,6 @@ export class OrgVaultService {
           }
           throw err;
         }
-        secrets[ref.secretRefId] = value;
         await this.appendAuditLog({
           organizationId: orgId,
           actorType: SecretAccessActorTypeENUM.WORKER,
@@ -2006,7 +2099,8 @@ export class OrgVaultService {
           secretRefId: ref.secretRefId,
           succeeded: true,
         });
-        continue;
+        this.resolvedSecretCache.set(orgId, ref.secretRefId, null, value);
+        return value;
       }
 
       // Step 4c: Phase 2 chain decrypt.
@@ -2102,7 +2196,7 @@ export class OrgVaultService {
 
         const valueCt = unpackAesGcm(valueCtRaw);
         plaintext = aesGcmDecrypt(valueCt, dek);
-        secrets[ref.secretRefId] = plaintext.toString('utf8');
+        const value = plaintext.toString('utf8');
 
         await this.appendAuditLog({
           organizationId: orgId,
@@ -2113,6 +2207,8 @@ export class OrgVaultService {
           secretRefId: ref.secretRefId,
           succeeded: true,
         });
+        this.resolvedSecretCache.set(orgId, ref.secretRefId, refKekVersion, value);
+        return value;
       } finally {
         // Best-effort zero of sensitive intermediates (runs on success AND error
         // once dek exists). SVC-BUG-010: also zero the OWNED K_derived copy — never
@@ -2123,8 +2219,50 @@ export class OrgVaultService {
         kDerived.fill(0);
       }
     }
+  }
 
-    return { secrets };
+  /**
+   * Run `task` over `items` with at most `limit` in flight, settling every task
+   * even if one rejects. Rejections are the task's own to record — this only
+   * schedules.
+   */
+  private async runBounded<T>(items: readonly T[], limit: number, task: (item: T, index: number) => Promise<void>): Promise<void> {
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const i = next++;
+        if (i >= items.length) return;
+        await task(items[i], i);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  }
+
+  /**
+   * Bound the CALLER's wait on a resolve batch.
+   *
+   * The batch is deliberately NOT cancelled on expiry: its tasks own the key
+   * material and their `finally` blocks are what zeroize it, so tearing them
+   * down here would trade a slow response for live plaintext in the heap. Each
+   * in-flight Vault call already carries its own timeout, so the batch does
+   * finish; this only stops the runner from waiting on it.
+   */
+  private async withResolveDeadline(runId: string, refCount: number, batch: Promise<void>): Promise<void> {
+    // Detach a no-op catch so a late rejection can never become an unhandled one.
+    batch.catch(() => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        this.logger.error(`resolveSecretsForRun: exceeded the ${RESOLVE_SECRETS_DEADLINE_MS.toString()}ms overall deadline for run ${runId} (${refCount.toString()} refs) — batch continues in background to finish zeroizing`);
+        reject(Object.assign(new ServiceUnavailableException('VAULT_UNREACHABLE'), { retryAfterSeconds: 5 }));
+      }, RESOLVE_SECRETS_DEADLINE_MS);
+      timer.unref();
+    });
+    try {
+      await Promise.race([batch, deadline]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   // ---------------------------------------------------------------------------

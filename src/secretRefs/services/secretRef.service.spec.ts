@@ -27,6 +27,7 @@ import { VaultClient } from './vault.client.js';
 import type { AccessContext } from './vault.client.js';
 import { SecretRefService } from './secretRef.service.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
+import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecretCache.service.js';
 import { aesGcmEncrypt, packAesGcm } from '../../orgVault/utils/aesGcm.util.js';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
 
@@ -108,6 +109,7 @@ function makeVaultMock(): VaultClientMock {
 interface Harness {
   service: SecretRefService;
   kDerivedCache: KDerivedCacheService;
+  resolvedSecretCache: ResolvedSecretCacheService;
   repos: {
     secretRefWrite: RepoMock<SecretRef>;
     secretRefRead: RepoMock<SecretRef>;
@@ -182,6 +184,7 @@ async function createHarness(): Promise<Harness> {
     providers: [
       SecretRefService,
       KDerivedCacheService,
+      ResolvedSecretCacheService,
       { provide: VaultClient, useValue: vault },
       { provide: KFEventEmitterV2, useValue: events },
       { provide: getRepositoryToken(SecretRef), useValue: secretRefWrite },
@@ -196,10 +199,12 @@ async function createHarness(): Promise<Harness> {
 
   const service = mod.get(SecretRefService);
   const kDerivedCache = mod.get(KDerivedCacheService);
+  const resolvedSecretCache = mod.get(ResolvedSecretCacheService);
 
   return {
     service,
     kDerivedCache,
+    resolvedSecretCache,
     repos: { secretRefWrite, secretRefRead, orgVaultRead, orgVaultWrite, bindingRepo, secretAccessLogWrite },
     vault,
     dataSource,

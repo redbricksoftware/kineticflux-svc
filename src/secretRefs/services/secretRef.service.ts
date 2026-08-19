@@ -11,6 +11,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient } from './vault.client.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
+import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecretCache.service.js';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../orgVault/utils/aesGcm.util.js';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
 
@@ -90,6 +91,11 @@ export class SecretRefService {
     private readonly vault: VaultClient,
     private readonly events: KFEventEmitterV2,
     private readonly kDerivedCache: KDerivedCacheService,
+    // RES-SVC-13r: resolves may hold this ref's plaintext for up to the cache
+    // TTL. Every mutation below invalidates it SYNCHRONOUSLY rather than via the
+    // secretref.updated event — a user who rotates a credential must never see
+    // the old value come back out, and an event hop is a window where they can.
+    private readonly resolvedSecretCache: ResolvedSecretCacheService,
     @InjectDataSource()
     private readonly dataSource: DataSource,
   ) {}
@@ -670,6 +676,9 @@ export class SecretRefService {
     } catch (err) {
       rethrowSecretRefNameCollision(err);
     }
+    // Invalidate BEFORE the event: any listener (and any concurrent resolve
+    // racing this return) must already be unable to read the superseded value.
+    this.resolvedSecretCache.invalidate(organizationId, secretRefId);
     await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
     return saved;
   }
@@ -1129,6 +1138,7 @@ export class SecretRefService {
       action: SecretAccessActionENUM.DELETE,
       succeeded: true,
     });
+    this.resolvedSecretCache.invalidate(organizationId, secretRefId);
   }
 
   async softDelete(organizationId: string, secretRefId: string, actorUserId: string, ipAddress?: string): Promise<{ hardDeleted: boolean }> {
@@ -1171,6 +1181,7 @@ export class SecretRefService {
         organizationId,
         hardDeleted: false,
       });
+      this.resolvedSecretCache.invalidate(organizationId, secretRefId);
       return { hardDeleted: false };
     }
 
@@ -1217,6 +1228,7 @@ export class SecretRefService {
       organizationId,
       hardDeleted: true,
     });
+    this.resolvedSecretCache.invalidate(organizationId, secretRefId);
     return { hardDeleted: true };
   }
 }
