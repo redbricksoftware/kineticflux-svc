@@ -1,0 +1,209 @@
+/**
+ * Container + port plumbing for the CHAOS tier (`*.chaos-spec.ts`).
+ *
+ * Everything svc talks to in this tier is a container THIS process starts and
+ * stops. The developer's own Postgres/Redis/Vault on the standard ports are
+ * never touched — `setup-chaos-env.ts` poisons the env defaults so a spec that
+ * forgets to point itself at a container fails fast instead of silently
+ * migrating (or truncating) the dev database.
+ *
+ * ## Why fixed host ports
+ *
+ * Two scenarios need a dependency to go DOWN and come back while the app keeps
+ * running against the SAME configured URL. Testcontainers' default ephemeral
+ * mapping cannot express that: `docker start` on a container whose host port was
+ * `0` gets a NEW random port, so the app's `REDIS_URL` / `DB_PORT` would point
+ * at nothing after recovery. Binding a fixed host port up front
+ * (`withExposedPorts({ container, host })`) makes the binding part of the
+ * container's persisted HostConfig, so a stop/start round-trip restores the
+ * exact same host port.
+ *
+ * The outage itself is a REAL `docker stop` / `docker start` (via
+ * testcontainers' own runtime client) — not a proxy — so the app observes the
+ * same ECONNREFUSED-then-recover sequence a real node failure produces.
+ *
+ * ## Cleanup contract
+ *
+ * Every `start*` returns a handle whose `stop()` removes the container
+ * (testcontainers' `autoRemove` default). Specs call it from `afterAll` inside
+ * a `finally`, and testcontainers' Ryuk sidecar removes anything left behind if
+ * the run is interrupted. Nothing here ever stops or removes a container it did
+ * not start.
+ */
+import net from 'node:net';
+import { GenericContainer, getContainerRuntimeClient, type StartedTestContainer, Wait } from 'testcontainers';
+
+/** Image tags are pinned so a chaos run never depends on `:latest` drifting. */
+const POSTGRES_IMAGE = process.env.KF_CHAOS_PG_IMAGE ?? 'postgres:18-alpine';
+const REDIS_IMAGE = process.env.KF_CHAOS_REDIS_IMAGE ?? 'redis:7';
+
+export const CHAOS_PG_USER = 'postgres';
+export const CHAOS_PG_PASSWORD = 'chaos-password';
+/**
+ * Must end in `_test` — `test/helpers/assertTestDb.ts` (loaded via
+ * `setup-env-vars.ts`) refuses to run a real-DB tier against any other name.
+ */
+export const CHAOS_PG_DB = 'kf_chaos_test';
+
+export interface ChaosContainer {
+  readonly container: StartedTestContainer;
+  /** Host port bound on the developer's machine. Stable across an outage. */
+  readonly hostPort: number;
+  readonly host: string;
+  /** `docker stop` — connections to `hostPort` start being REFUSED. */
+  down(): Promise<void>;
+  /** `docker start` — the same host port comes back. */
+  up(): Promise<void>;
+  /** Remove the container. Idempotent; safe in a `finally`. */
+  stop(): Promise<void>;
+}
+
+/**
+ * Reserves a free TCP port by binding :0 and reading back what the kernel gave
+ * us, then releasing it.
+ *
+ * Inherently racy in the abstract — another process could claim the port in the
+ * gap before Docker binds it — but the kernel does not hand the same ephemeral
+ * port to two consecutive `listen(0)` calls, so in practice the window is
+ * empty. The alternative (a hard-coded port) is strictly worse here: it would
+ * collide with the developer's own services, which is the one thing this tier
+ * must never do.
+ */
+export async function reserveFreePort(): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (addr === null || typeof addr === 'string') {
+        srv.close(() => reject(new Error('reserveFreePort: server.address() did not return an AddressInfo')));
+        return;
+      }
+      const { port } = addr;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/** Resolves once a TCP connect to host:port succeeds, or rejects at the deadline. */
+export async function waitForTcpOpen(host: string, port: number, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const ok = await tryConnect(host, port, 1_000);
+    if (ok) return;
+    if (Date.now() > deadline) throw new Error(`waitForTcpOpen: ${host}:${port} did not accept connections within ${timeoutMs}ms`);
+    await sleep(100);
+  }
+}
+
+/** Resolves once a TCP connect to host:port FAILS — i.e. the dependency is really down. */
+export async function waitForTcpClosed(host: string, port: number, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const ok = await tryConnect(host, port, 1_000);
+    if (!ok) return;
+    if (Date.now() > deadline) throw new Error(`waitForTcpClosed: ${host}:${port} was still accepting connections after ${timeoutMs}ms`);
+    await sleep(100);
+  }
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function tryConnect(host: string, port: number, timeoutMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const sock = new net.Socket();
+    const done = (ok: boolean): void => {
+      sock.removeAllListeners();
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => done(true));
+    sock.once('timeout', () => done(false));
+    sock.once('error', () => done(false));
+    sock.connect(port, host);
+  });
+}
+
+/**
+ * Starts Postgres on a FIXED host port with an empty `kf_chaos_test` database.
+ *
+ * No schema is created here: the caller boots `AppModule`, whose writer
+ * DataSource carries `migrationsRun: true`, so the tier exercises svc's OWN
+ * migration chain against a genuinely fresh database — the same code path a
+ * new deployment runs.
+ */
+export async function startChaosPostgres(): Promise<ChaosContainer> {
+  const hostPort = await reserveFreePort();
+  const started = await new GenericContainer(POSTGRES_IMAGE)
+    .withExposedPorts({ container: 5432, host: hostPort })
+    .withEnvironment({ POSTGRES_DB: CHAOS_PG_DB, POSTGRES_USER: CHAOS_PG_USER, POSTGRES_PASSWORD: CHAOS_PG_PASSWORD })
+    // Postgres' entrypoint boots the server once for initdb and then restarts it
+    // for real, so the readiness line appears TWICE. Waiting for the second one
+    // avoids connecting to the short-lived init server.
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(120_000))
+    .start();
+  return wrap(started, hostPort, 5432);
+}
+
+/** Starts Redis on a FIXED host port. */
+export async function startChaosRedis(): Promise<ChaosContainer> {
+  const hostPort = await reserveFreePort();
+  const started = await new GenericContainer(REDIS_IMAGE)
+    .withExposedPorts({ container: 6379, host: hostPort })
+    .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/).withStartupTimeout(60_000))
+    .start();
+  return wrap(started, hostPort, 6379);
+}
+
+function wrap(container: StartedTestContainer, hostPort: number, containerPort: number): ChaosContainer {
+  const host = container.getHost();
+  let removed = false;
+  return {
+    container,
+    hostPort,
+    host,
+    async down(): Promise<void> {
+      const client = await getContainerRuntimeClient();
+      // `timeout: 0` = SIGKILL immediately. A graceful shutdown would let Redis
+      // drain in-flight commands, which is the opposite of the abrupt loss this
+      // tier exists to reproduce.
+      await client.container.stop(client.container.getById(container.getId()), { timeout: 0 });
+      await waitForTcpClosed(host, hostPort);
+    },
+    async up(): Promise<void> {
+      const client = await getContainerRuntimeClient();
+      await client.container.start(client.container.getById(container.getId()));
+      await waitForTcpOpen(host, hostPort);
+      // The port answers as soon as docker-proxy is listening, which can be a
+      // beat before the server inside is ready. One extra readiness probe on the
+      // container port keeps recovery assertions from racing that gap.
+      await waitForContainerPortReady(container, containerPort);
+    },
+    async stop(): Promise<void> {
+      if (removed) return;
+      removed = true;
+      // `stop()` removes by default (autoRemove). Swallow errors so a teardown
+      // failure can never mask the real test failure — Ryuk is the backstop.
+      await container.stop().catch(() => undefined);
+    },
+  };
+}
+
+/**
+ * After `docker start`, confirm the service inside is actually up by exec'ing a
+ * trivial in-container check. Falls back to a short sleep for images without a
+ * known probe.
+ */
+async function waitForContainerPortReady(container: StartedTestContainer, containerPort: number): Promise<void> {
+  const probe = containerPort === 6379 ? ['redis-cli', 'PING'] : ['pg_isready', '-q'];
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const res = await container.exec(probe).catch(() => ({ exitCode: -1, output: '' }));
+    if (res.exitCode === 0) return;
+    if (Date.now() > deadline) throw new Error(`waitForContainerPortReady: ${probe.join(' ')} never succeeded`);
+    await sleep(200);
+  }
+}

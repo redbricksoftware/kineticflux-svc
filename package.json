@@ -32,6 +32,7 @@
     "test:e2e:parallel": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json",
     "test:e2e:serial": "KF_E2E_SERIAL=1 NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e-serial.json",
     "test:changed": "NODE_OPTIONS=--experimental-vm-modules jest --changedSince=origin/main --passWithNoTests",
+    "test:chaos": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kf_chaos_test DB_READ_NAME=kf_chaos_test jest --config ./jest-chaos.cjs",
     "test:e2e:connector-vendor-health": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-connector-vendor-health",
     "test:e2e:platform-cost-usage": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-cost-usage",
     "test:e2e:webhook-deliverability": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-webhook-deliverability",
