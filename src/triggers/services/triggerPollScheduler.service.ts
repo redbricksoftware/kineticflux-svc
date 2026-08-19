@@ -9,6 +9,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest } from './triggerMessageIngest.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { withTimeout } from '../../shared/withTimeout.js';
 
 /**
  * Vendor poll function signature. Mirrors runner's PollFunction type — kept
@@ -86,6 +87,16 @@ export interface PollJobData {
  * the function, pulls cursor state, calls the vendor, then enqueues one flow
  * run per returned message and advances the cursor.
  */
+/**
+ * Bound on the boot-time repeatable-job reconcile. Generous relative to the
+ * SUBSCRIBE bound because this one legitimately does DB work plus a handful of
+ * BullMQ round-trips before it is done.
+ */
+const RECONCILE_TIMEOUT_MS = 10_000;
+
+/** Sentinel distinguishing the timeout branch from a real completion. */
+const RECONCILE_TIMED_OUT = Symbol('RECONCILE_TIMED_OUT');
+
 @Injectable()
 export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(TriggerPollScheduler.name);
@@ -124,7 +135,22 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
   }
 
   async onApplicationBootstrap(): Promise<void> {
-    await this.reconcileRepeatableJobs();
+    // Bounded (RES-SVC-2 idiom). `reconcileRepeatableJobs` awaits BullMQ
+    // commands, and BullMQ's connection carries `maxRetriesPerRequest: null`,
+    // so against a down Redis `getRepeatableJobs()` NEVER SETTLES — verified
+    // directly against a closed port. This hook runs inside `app.init()`, so an
+    // unbounded await here means the HTTP port is never bound and svc does not
+    // start; the per-call try/catch blocks inside the reconcile are dead code
+    // because nothing ever rejects. Same class as the two XGROUP CREATE hangs
+    // and the rate-limit-alert SUBSCRIBE.
+    //
+    // Skipping the reconcile is the strictly better failure: repeatable jobs
+    // stay as the previous boot left them until the next reconcile, which is
+    // degraded polling — against not booting at all.
+    const outcome = await withTimeout<void | typeof RECONCILE_TIMED_OUT>(this.reconcileRepeatableJobs(), RECONCILE_TIMEOUT_MS, () => RECONCILE_TIMED_OUT);
+    if (outcome === RECONCILE_TIMED_OUT) {
+      this.logger.warn(`kf_poll_reconcile_timed_out: repeatable-job reconcile did not complete within ${RECONCILE_TIMEOUT_MS}ms (Redis unreachable?) — continuing boot with the existing schedule`);
+    }
   }
 
   onApplicationShutdown(): void {

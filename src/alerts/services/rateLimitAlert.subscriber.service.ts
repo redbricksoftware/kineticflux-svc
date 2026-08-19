@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit, OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { makeRedisClient } from '../../shared/redisClientFactory.js';
+import { withTimeout } from '../../shared/withTimeout.js';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { AlertService } from './alerts.service.js';
 
@@ -10,6 +11,26 @@ import { AlertService } from './alerts.service.js';
  * `runner/src/worker/rateLimit.ts` — `RATE_LIMIT_ALERT_CHANNEL`.
  */
 export const RATE_LIMIT_ALERT_CHANNEL = 'kf:rateLimit.alertHigh';
+
+/**
+ * Bound on the boot-time SUBSCRIBE.
+ *
+ * This hook runs inside `app.init()`, so an await that never settles here means
+ * the HTTP port is never bound — svc does not start at all. And this await
+ * genuinely never settles when Redis is down: a subscribe-mode client correctly
+ * carries no `commandTimeout` (it must be able to block), and
+ * `maxRetriesPerRequest: null` means ioredis never flushes the offline queue
+ * with an error, so the command sits there and the `catch` below is dead code.
+ * Same shape as the two XGROUP CREATE hangs bounded in RES-SVC-2.
+ *
+ * Continuing without the subscription is safe: ioredis `autoResubscribe`
+ * re-issues it when the connection comes back, and this fan-out is best-effort
+ * alerting — a missed window costs alert rows, not correctness.
+ */
+export const SUBSCRIBE_TIMEOUT_MS = 5_000;
+
+/** Sentinel so the timeout branch is distinguishable from a real resolution. */
+const SUBSCRIBE_TIMED_OUT = Symbol('SUBSCRIBE_TIMED_OUT');
 
 /**
  * Shape of the JSON payload published by the runner.
@@ -85,9 +106,21 @@ export class RateLimitAlertSubscriberService implements OnModuleInit, OnApplicat
     });
 
     try {
-      await this.subscriber.subscribe(RATE_LIMIT_ALERT_CHANNEL);
-      this.log.log(`subscribed to ${RATE_LIMIT_ALERT_CHANNEL}`);
+      // Bounded (see SUBSCRIBE_TIMEOUT_MS): an unbounded await here is a silent
+      // boot hang, not a crash — the port never binds and nothing is logged.
+      const outcome = await withTimeout<void | typeof SUBSCRIBE_TIMED_OUT>(
+        this.subscriber.subscribe(RATE_LIMIT_ALERT_CHANNEL).then(() => undefined),
+        SUBSCRIBE_TIMEOUT_MS,
+        () => SUBSCRIBE_TIMED_OUT,
+      );
+      if (outcome === SUBSCRIBE_TIMED_OUT) {
+        this.log.warn(`kf_rate_limit_alert_subscribe_timed_out: SUBSCRIBE to ${RATE_LIMIT_ALERT_CHANNEL} did not complete within ${SUBSCRIBE_TIMEOUT_MS}ms — continuing boot; ioredis autoResubscribe will restore it when Redis returns`);
+      } else {
+        this.log.log(`subscribed to ${RATE_LIMIT_ALERT_CHANNEL}`);
+      }
     } catch (err) {
+      // A rejection BEFORE the deadline is a real Redis-level error rather than
+      // an outage; it is still survivable for a best-effort alert feed.
       this.log.warn(`failed to subscribe to ${RATE_LIMIT_ALERT_CHANNEL}: ${(err as Error).message}`);
     }
   }
