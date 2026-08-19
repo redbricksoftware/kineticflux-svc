@@ -2,6 +2,7 @@
 import { Inject, Module, OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { makeRedisClient } from '../../shared/redisClientFactory.js';
+import { boundedQuit } from '../../shared/redisShutdownGuard.js';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
@@ -100,9 +101,11 @@ export class PlatformHealthModule implements OnApplicationShutdown {
     @Inject(HEALTH_REDIS_TOKEN) private readonly redisHealth: Redis,
   ) {}
 
+  // SHUTDOWN-DRAIN-HANG: `boundedQuit` on top of the `commandTimeout` (3s)
+  // both clients already carry — belt-and-braces, and it surfaces a rejection
+  // reason via a warn instead of the previous `Promise.allSettled` silently
+  // discarding it. (W15)
   async onApplicationShutdown(): Promise<void> {
-    // Quit both dedicated health-module Redis clients so the process can exit
-    // cleanly without leaving dangling sockets. (W15)
-    await Promise.allSettled([this.redisSvcProbe.quit(), this.redisHealth.quit()]);
+    await Promise.all([boundedQuit(this.redisSvcProbe, 'REDIS_SVC_PROBE'), boundedQuit(this.redisHealth, 'HEALTH_REDIS')]);
   }
 }

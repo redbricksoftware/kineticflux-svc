@@ -3,6 +3,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
+import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
 import { Flow, FlowRun, FlowVersion, Organization, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
@@ -110,6 +111,11 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
           enableReadyCheck: false,
         }),
     },
+    // SHUTDOWN-DRAIN-HANG: force-disconnects these queues' Redis connections
+    // ahead of @nestjs/bullmq's own unbounded onApplicationShutdown hook — see
+    // bullmqShutdownGuard.ts. TRIGGER_POLL_QUEUE's WORKER shutdown is handled
+    // separately by TriggerPollProcessor's own beforeApplicationShutdown.
+    bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low', TRIGGER_POLL_QUEUE]),
   ],
   exports: [TriggerCrudService, TriggerPollScheduler, TriggerMessageIngest, TriggerStreamRuntime, TriggerSyncService, WebhookIngressService],
 })

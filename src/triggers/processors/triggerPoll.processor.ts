@@ -1,7 +1,8 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type BeforeApplicationShutdown } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollJobData } from '../services/triggerPollScheduler.service.js';
+import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
 
 /**
  * BullMQ processor for the `trigger-poll` queue.
@@ -15,11 +16,18 @@ import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollJobData } from '../s
  */
 @Processor(TRIGGER_POLL_QUEUE)
 @Injectable()
-export class TriggerPollProcessor extends WorkerHost {
+export class TriggerPollProcessor extends WorkerHost implements BeforeApplicationShutdown {
   private readonly logger = new Logger(TriggerPollProcessor.name);
 
   constructor(private readonly scheduler: TriggerPollScheduler) {
     super();
+  }
+
+  // SHUTDOWN-DRAIN-HANG: force-closes this worker's Redis connections ahead of
+  // @nestjs/bullmq's BullExplorer.onApplicationShutdown, which calls the
+  // library's default (unforced) worker.close() — see bullmqShutdownGuard.ts.
+  async beforeApplicationShutdown(): Promise<void> {
+    await forceCloseWorker(this.worker, TRIGGER_POLL_QUEUE);
   }
 
   async process(job: Job<PollJobData>): Promise<void> {

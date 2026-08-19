@@ -35,6 +35,21 @@ const XGROUP_CREATE_TIMED_OUT = Symbol('xgroup-create-timed-out');
 const READ_BLOCK_MS = 5_000;
 const READ_BATCH_SIZE = 100;
 
+/**
+ * SHUTDOWN-DRAIN-HANG. `STREAM_REDIS_CLIENT` carries no `commandTimeout` (it
+ * issues the BLOCKing `XREADGROUP` the read loop is built around, and the
+ * reaper sweep's XCLAIM/XPENDING/XACK ride the same client) — correct for a
+ * healthy connection, but it means a command that got stuck in the offline
+ * queue earlier in a Redis outage (this pod's own XREADGROUP/XCLAIM issued
+ * while already down) never settles: `maxRetriesPerRequest: null` is exactly
+ * what stops ioredis ever flushing that queue with an error. Without a bound,
+ * `await this.readLoop` / `await this.sweeping` below never returns and
+ * `app.close()` hangs for the whole shutdown.
+ */
+const DRAIN_TIMEOUT_MS = 5_000;
+/** Sentinel distinguishing "drain hit the shutdown deadline" from a real settle. */
+const DRAIN_TIMED_OUT = Symbol('run-events-drain-timed-out');
+
 /** How often a reaper sweep is SCHEDULED. Overlapping ticks are dropped (see `startReaperSweep`). */
 const REAPER_INTERVAL_MS = requirePosIntEnv('RUN_EVENTS_REAPER_INTERVAL_MS', process.env.RUN_EVENTS_REAPER_INTERVAL_MS, 60_000);
 
@@ -294,13 +309,31 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       this.reaperTimer = null;
     }
     if (this.readLoop) {
-      await this.readLoop.catch(() => {});
+      // Bounded (DRAIN_TIMEOUT_MS): see its doc — the loop can be parked in an
+      // offline-queued XREADGROUP that never settles against a dead Redis.
+      const outcome = await withTimeout<void | typeof DRAIN_TIMED_OUT>(
+        this.readLoop.catch(() => undefined),
+        DRAIN_TIMEOUT_MS,
+        () => DRAIN_TIMED_OUT,
+      );
+      if (outcome === DRAIN_TIMED_OUT) {
+        this.logger.warn(`kf_run_events_read_loop_drain_timed_out: read loop did not stop within ${DRAIN_TIMEOUT_MS}ms (Redis unreachable?) — continuing shutdown`);
+      }
       this.readLoop = null;
     }
     if (this.sweeping) {
       // The entry it is on now finishes (it either ACKs or stays pending for a
-      // successor to claim); awaiting keeps that decision from racing process exit.
-      await this.sweeping.catch(() => {});
+      // successor to claim); awaiting keeps that decision from racing process
+      // exit. Bounded for the same reason as readLoop above — the sweep's
+      // XCLAIM/XPENDING/XACK ride the same commandTimeout-less client.
+      const outcome = await withTimeout<void | typeof DRAIN_TIMED_OUT>(
+        this.sweeping.catch(() => undefined),
+        DRAIN_TIMEOUT_MS,
+        () => DRAIN_TIMED_OUT,
+      );
+      if (outcome === DRAIN_TIMED_OUT) {
+        this.logger.warn(`kf_run_events_sweep_drain_timed_out: reaper sweep did not stop within ${DRAIN_TIMEOUT_MS}ms (Redis unreachable?) — continuing shutdown`);
+      }
       this.sweeping = null;
     }
   }

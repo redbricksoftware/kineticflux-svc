@@ -7,6 +7,7 @@ import { FANOUT_PUBLISH_REDIS_CLIENT, FANOUT_SUBSCRIBE_REDIS_CLIENT, fanoutRedis
 import { RedisFanoutBus } from './eventing/redisFanoutBus.service.js';
 import { SseSlotAccountingService } from './sse/sseSlotAccounting.service.js';
 import { defaultRedisUrl, makeRedisClient } from './redisClientFactory.js';
+import { boundedQuit } from './redisShutdownGuard.js';
 
 /**
  * Cross-cutting infra shared app-wide:
@@ -59,15 +60,17 @@ export function createSharedRedisClient(): Redis {
   });
 }
 
-/** svc-33-F3: close the shared ioredis client on graceful shutdown. */
+/**
+ * svc-33-F3: close the shared ioredis client on graceful shutdown.
+ *
+ * SHUTDOWN-DRAIN-HANG: `boundedQuit` on top of the `commandTimeout` this
+ * client already carries — belt-and-braces, and keeps this hook looking like
+ * every other Redis-quit shutdown hook in the codebase.
+ */
 class SharedRedisShutdown implements OnApplicationShutdown {
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
   async onApplicationShutdown(): Promise<void> {
-    try {
-      await this.redis.quit();
-    } catch {
-      /* ignore — process is exiting */
-    }
+    await boundedQuit(this.redis, 'SHARED_REDIS_CLIENT');
   }
 }
 

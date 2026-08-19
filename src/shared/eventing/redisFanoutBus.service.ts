@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { FANOUT_MAX_PAYLOAD_BYTES, FANOUT_PUBLISH_REDIS_CLIENT, FANOUT_SUBSCRIBE_REDIS_CLIENT } from './fanout.constants.js';
+import { boundedQuit } from '../redisShutdownGuard.js';
 
 /** Wire envelope. `v` lets a future shape change be dropped rather than mis-parsed by a pod running older code mid-rolling-deploy. */
 const ENVELOPE_VERSION = 1;
@@ -188,16 +189,13 @@ export class RedisFanoutBus implements OnApplicationShutdown {
     }
   }
 
+  // SHUTDOWN-DRAIN-HANG: bounded — neither fanout client carries a
+  // commandTimeout (the subscriber can't, by design; the publisher shares the
+  // same factory), so an unbounded quit() here never settles if this pod
+  // published or subscribed while Redis was already down. See
+  // redisShutdownGuard.ts.
   async onApplicationShutdown(): Promise<void> {
     this.channels.clear();
-    await Promise.all(
-      [this.publisher, this.subscriber].map(async (client) => {
-        try {
-          await client.quit();
-        } catch {
-          /* ignore — process is exiting */
-        }
-      }),
-    );
+    await Promise.all([boundedQuit(this.publisher, 'FANOUT_PUBLISH_REDIS_CLIENT'), boundedQuit(this.subscriber, 'FANOUT_SUBSCRIBE_REDIS_CLIENT')]);
   }
 }

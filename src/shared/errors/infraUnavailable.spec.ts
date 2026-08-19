@@ -98,7 +98,7 @@ describe('isDbUnavailableError — real pg driver shapes', () => {
     expect(isDbUnavailableError(err)).toBe(true);
   }, 15_000);
 
-  it("classifies the CONNECT-PHASE timeout, worded differently from the pool-slot one", async () => {
+  it('classifies the CONNECT-PHASE timeout, worded differently from the pool-slot one', async () => {
     const err = await captureConnectPhaseTimeout();
 
     // Pin the shape itself — no SQLSTATE, no errno, message-only — so a future

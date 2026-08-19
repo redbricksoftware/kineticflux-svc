@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { defaultRedisUrl, makeRedisClient, streamRedisUrl } from '../shared/redisClientFactory.js';
+import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
@@ -64,6 +65,11 @@ import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.
           lazyConnect: false,
         }),
     },
+    // SHUTDOWN-DRAIN-HANG: force-disconnects this queue's Redis connection
+    // ahead of @nestjs/bullmq's own unbounded onApplicationShutdown hook — see
+    // bullmqShutdownGuard.ts. usage-retry's WORKER shutdown is handled
+    // separately by UsageRetryProcessor's own beforeApplicationShutdown.
+    bullmqQueueShutdownGuardProvider(['usage-retry']),
   ],
 })
 export class RunEventsModule {}

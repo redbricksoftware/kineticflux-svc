@@ -1,5 +1,5 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type BeforeApplicationShutdown } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM, WebhookDirectionENUM } from '@kineticflux/shared-dto';
 import { signWebhookBody } from '@kineticflux/shared-dto/network';
@@ -13,6 +13,7 @@ import { WEBHOOK_DELIVERY_LIMITER_MAX, WEBHOOK_DELIVERY_LIMITER_DURATION_MS } fr
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { WebhookCircuitBreakerService } from '../services/webhookCircuitBreaker.service.js';
 import { isHostFailureStatus } from '../services/webhookCircuitBreaker.js';
+import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
@@ -95,7 +96,7 @@ const ATTEMPT_WARN_SAMPLE_RATE = 0.1;
  */
 @Processor('webhooks-delivery', { concurrency: WEBHOOK_DELIVERY_CONCURRENCY, limiter: { max: WEBHOOK_DELIVERY_LIMITER_MAX, duration: WEBHOOK_DELIVERY_LIMITER_DURATION_MS } })
 @Injectable()
-export class WebhookDeliveryProcessor extends WorkerHost {
+export class WebhookDeliveryProcessor extends WorkerHost implements BeforeApplicationShutdown {
   private readonly log = new Logger(WebhookDeliveryProcessor.name);
 
   constructor(
@@ -106,6 +107,13 @@ export class WebhookDeliveryProcessor extends WorkerHost {
     private readonly breaker: WebhookCircuitBreakerService,
   ) {
     super();
+  }
+
+  // SHUTDOWN-DRAIN-HANG: force-closes this worker's Redis connections ahead of
+  // @nestjs/bullmq's BullExplorer.onApplicationShutdown, which calls the
+  // library's default (unforced) worker.close() — see bullmqShutdownGuard.ts.
+  async beforeApplicationShutdown(): Promise<void> {
+    await forceCloseWorker(this.worker, 'webhooks-delivery');
   }
 
   /**

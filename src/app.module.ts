@@ -6,6 +6,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { BullModule } from '@nestjs/bullmq';
+import { bullmqQueueShutdownGuardProvider } from './shared/bullmqShutdownGuard.js';
 import { AccessTokenGuard } from './auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from './auth/guards/permissionsREST.guard.js';
 import { PasswordChangeRequiredGuard } from './auth/guards/passwordChangeRequired.guard.js';
@@ -320,6 +321,10 @@ export { ENTITIES } from './entities.js';
     // Most svc endpoints return hand-built plain-object DTOs (passed through
     // untouched); this protects any endpoint that returns a raw class instance.
     { provide: APP_INTERCEPTOR, useClass: ClassSerializerInterceptor },
+    // SHUTDOWN-DRAIN-HANG: force-disconnects these queues' Redis connections
+    // ahead of @nestjs/bullmq's own unbounded onApplicationShutdown hook — see
+    // bullmqShutdownGuard.ts.
+    bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low', 'usage-retry']),
   ],
 })
 export class AppModule {}

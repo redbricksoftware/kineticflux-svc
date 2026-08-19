@@ -21,6 +21,15 @@
  *    committed-row recovery (`PostCommitEnqueueError` → dedup-claim confirm →
  *    boot reconciler) is unreachable unless that add actually throws.
  *  - **recovery needs no restart** — readiness returns to 200 once Redis is back.
+ *  - **SHUTDOWN-DRAIN-HANG: `app.close()` itself completes, bounded** — a
+ *    SEPARATE app instance (its own module graph, so closing it cannot disturb
+ *    the shared `app` the rest of this file depends on) boots while Redis is
+ *    still up — so its BullMQ Queue/Worker connections reach `'ready'`, the
+ *    precondition for the bug — then Redis goes down and the REAL
+ *    `INestApplication#close()` (not the `closeChaosApp` workaround, which
+ *    races a bounded timeout specifically BECAUSE this used to hang) is timed
+ *    directly. Before the fix this did not return inside the jest test
+ *    timeout at all; see `bullmqShutdownGuard.ts` / `redisShutdownGuard.ts`.
  *
  * The outage is a real `docker stop` on a container bound to a FIXED host port,
  * so `REDIS_URL` stays valid across it (see helpers/chaosInfra.ts).
@@ -31,6 +40,20 @@ import request from 'supertest';
 import { pointAppAtChaosPostgres, pointAppAtChaosRedis, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
 import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
+
+/**
+ * Ceiling for the REAL `app.close()` timing assertion below. Every
+ * Redis/BullMQ-touching shutdown hook this fix added is individually bounded
+ * at 5s (`BULLMQ_SHUTDOWN_TIMEOUT_MS` / `REDIS_QUIT_TIMEOUT_MS` /
+ * `DRAIN_TIMEOUT_MS`), and Nest runs a phase's hooks within one MODULE
+ * concurrently but MODULES themselves sequentially — so the worst-case sum
+ * across ~10 owning modules is generous headroom above what a healthy close
+ * (each hook resolving in low milliseconds, since a forced disconnect never
+ * needs to reach its ceiling) actually takes. 25s is comfortably inside that
+ * headroom and nowhere near the "did not return at all" the regression
+ * produced.
+ */
+const APP_CLOSE_BUDGET_MS = 25_000;
 
 /** See scenario 1 — k8s' default liveness `timeoutSeconds` is 1. */
 const LIVENESS_BUDGET_MS = 500;
@@ -52,6 +75,15 @@ describe('chaos: Redis dies under a running svc', () => {
   let pg: ChaosContainer;
   let redis: ChaosContainer;
   let app: INestApplication;
+  /**
+   * A SEPARATE module graph from `app`, existing solely so the
+   * "app.close() completes, bounded" test can close a REAL app for real
+   * without disturbing `app`, which every other test in this file still needs
+   * live. Built here (Redis still up) so its Queue/Worker connections reach
+   * `'ready'` before the outage — the precondition for SHUTDOWN-DRAIN-HANG.
+   * Closed by the dedicated test below, not by this file's `afterAll`.
+   */
+  let closeTimingApp: INestApplication | undefined;
 
   beforeAll(async () => {
     [pg, redis] = await Promise.all([startChaosPostgres(), startChaosRedis()]);
@@ -79,11 +111,24 @@ describe('chaos: Redis dies under a running svc', () => {
       .compile();
 
     app = await createChaosApp(moduleRef);
+
+    // Independent compile — sharing `moduleRef` would share provider
+    // INSTANCES (the same Queue/Worker/Redis clients `app` depends on), so
+    // closing this one for the timing test below would tear those out from
+    // under every other test in this file.
+    const closeTimingModuleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    closeTimingApp = closeTimingModuleRef.createNestApplication();
+    await closeTimingApp.init();
   });
 
   afterAll(async () => {
     try {
       await closeChaosApp(app);
+      // Defensive only: the dedicated test below closes and clears this. Still
+      // present here in case that test never ran (an earlier failure aborted
+      // the suite) — `closeChaosApp` is itself bounded, so this cannot hang
+      // teardown even if the regression this file exists to catch came back.
+      await closeChaosApp(closeTimingApp);
     } finally {
       // Stop both regardless of which assertion failed; `stop()` is idempotent
       // and swallows its own errors so teardown can never mask a test failure.
@@ -198,6 +243,28 @@ describe('chaos: Redis dies under a running svc', () => {
         await deleteSeededOrg(ds, org.organizationId).catch(() => undefined);
       }
     });
+
+    it('SHUTDOWN-DRAIN-HANG: app.close() completes, bounded, with Redis down', async () => {
+      // The REAL close — not closeChaosApp, which exists specifically to work
+      // AROUND this hang by racing a timeout and discarding the result. Using
+      // it here would make this test pass whether or not the fix is present.
+      // closeTimingApp booted while Redis was up (see the outer beforeAll), so
+      // its BullMQ Queue/Worker connections reached 'ready' — the precondition
+      // for the bug: `RedisConnection.close()` only takes the unbounded
+      // `quit()` path once a connection has been ready, not while it is still
+      // 'initializing'.
+      const target = closeTimingApp;
+      if (!target) throw new Error('closeTimingApp was not built in beforeAll');
+
+      const startedAt = Date.now();
+      await target.close();
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(elapsedMs).toBeLessThan(APP_CLOSE_BUDGET_MS);
+      // Closed now — the outer afterAll's defensive closeChaosApp call becomes
+      // a no-op double-close rather than doing the real work twice.
+      closeTimingApp = undefined;
+    }, 60_000);
   });
 
   it('returns to READY once Redis is back — no restart', async () => {

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type BeforeApplicationShutdown } from '@nestjs/common';
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
@@ -8,6 +8,7 @@ import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
 import { DROPPED_USAGE_REASON, DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
+import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
 
 export interface UsageRetryJobData {
   type: 'llm' | 'connector';
@@ -32,7 +33,7 @@ export interface UsageRetryJobData {
  */
 @Processor('usage-retry')
 @Injectable()
-export class UsageRetryProcessor extends WorkerHost {
+export class UsageRetryProcessor extends WorkerHost implements BeforeApplicationShutdown {
   private readonly logger = new Logger(UsageRetryProcessor.name);
   private readonly meteringFailuresCounter: Counter;
 
@@ -44,6 +45,13 @@ export class UsageRetryProcessor extends WorkerHost {
     super();
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
     this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
+  }
+
+  // SHUTDOWN-DRAIN-HANG: force-closes this worker's Redis connections ahead of
+  // @nestjs/bullmq's BullExplorer.onApplicationShutdown, which calls the
+  // library's default (unforced) worker.close() — see bullmqShutdownGuard.ts.
+  async beforeApplicationShutdown(): Promise<void> {
+    await forceCloseWorker(this.worker, 'usage-retry');
   }
 
   async process(job: Job<UsageRetryJobData>): Promise<void> {

@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
+import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
 import { Flow, FlowDiagnosis, FlowRun, FlowRunVertexResult, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
@@ -89,6 +90,12 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
           enableReadyCheck: false,
         }),
     },
+    // SHUTDOWN-DRAIN-HANG: this module registers its OWN 'runs-default' /
+    // 'runs-high' / 'runs-low' queue instances (separate from app.module.ts's
+    // and triggers.module.ts's) — force-disconnect them ahead of
+    // @nestjs/bullmq's own unbounded onApplicationShutdown hook. See
+    // bullmqShutdownGuard.ts.
+    bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low']),
   ],
   exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService, RunTerminalWaiter],
   controllers: [FlowExecutionController, FlowPartialRunController, InternalRunOwnerController, InternalRunTerminalController, RunsController, RunInspectorController, FlowLatestVertexOutputController],
