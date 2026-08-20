@@ -118,7 +118,27 @@ export class AssistConfigService {
       await assertAssistBaseUrlAllowed(body.baseUrl);
     }
 
-    if (body.apiKey && effectiveProvider !== AssistProviderENUM.OLLAMA) {
+    // F2: required-field presence check BEFORE any Vault write. `vault.write`
+    // below COMMITS the platform key to Vault OUTSIDE any transaction, so the
+    // old late `!next.modelId` throw (which ran AFTER the write) orphaned that
+    // secret on a first-time apiKey-only-and-no-modelId PATCH. Validate here so
+    // a bad first-time body aborts before any secret is written. `next.modelId`
+    // resolved to `body.modelId ?? existing?.modelId ?? ''`, so an existing
+    // row's modelId satisfies this and an apiKey-only rotation still proceeds.
+    const effectiveModelId = body.modelId ?? existing?.modelId ?? '';
+    if (!effectiveModelId) {
+      throw new BadRequestException('modelId required for first-time platform config');
+    }
+
+    // F4: an OLLAMA platform config has NO API key. When this write lands on
+    // OLLAMA, do not carry a stale `apiKeyVaultPath` forward (it makes the view
+    // report `hasApiKey:true` for a keyless config and leaves the superseded key
+    // readable in Vault). Null the pointer here and revoke the superseded secret
+    // AFTER the row is saved (best-effort, below).
+    const isOllama = effectiveProvider === AssistProviderENUM.OLLAMA;
+    const supersededVaultPath = isOllama ? (existing?.apiKeyVaultPath ?? null) : null;
+
+    if (body.apiKey && !isOllama) {
       // Suffix-only path under the `secret/` KV mount; VaultClient adds the
       // `secret/data/` prefix when calling Vault.
       const path = vaultPath ?? `assist/platform/${randomUUID()}`;
@@ -134,18 +154,33 @@ export class AssistConfigService {
     const next: Partial<AssistPlatformConfig> = {
       ...existing,
       provider: effectiveProvider ?? AssistProviderENUM.ANTHROPIC,
-      modelId: body.modelId ?? existing?.modelId ?? '',
-      apiKeyVaultPath: vaultPath,
+      modelId: effectiveModelId,
+      apiKeyVaultPath: isOllama ? null : vaultPath,
       baseUrl: body.baseUrl !== undefined ? body.baseUrl : (existing?.baseUrl ?? null),
       updatedByUserId: actorUserId,
     };
     if (!existing) next.assistPlatformConfigId = uuidv7();
 
-    if (!next.modelId) {
-      throw new BadRequestException('modelId required for first-time platform config');
+    const saved = await this.platformRepo.save(next as AssistPlatformConfig);
+
+    // F4: revoke the superseded platform key AFTER the row (now pointing at
+    // null) is committed. Best-effort — a purge failure leaves an un-GC'd Vault
+    // secret but never a config row dangling at a live-but-orphaned key.
+    // `kvDeleteMetadata` is idempotent (404 → ok) and destroys every version +
+    // metadata (a full purge, not the version-only soft delete of `vault.delete`).
+    if (supersededVaultPath) {
+      await this.vault
+        .kvDeleteMetadata(supersededVaultPath, {
+          organizationId: null,
+          actorType: SecretAccessActorTypeENUM.SYSTEM,
+          actorId: actorUserId,
+          source: SecretAccessSourceENUM.SVC,
+        })
+        .catch((err) => {
+          this.logger.error(`updatePlatformConfig: best-effort purge of the superseded platform key failed — Vault material may be orphaned: ${err instanceof Error ? err.message : String(err)}`);
+        });
     }
 
-    const saved = await this.platformRepo.save(next as AssistPlatformConfig);
     this.events.emit(ASSIST_CONFIG_EVENTS.PLATFORM_CONFIG_UPDATED, {
       assistPlatformConfigId: saved.assistPlatformConfigId,
       provider: saved.provider,
@@ -162,7 +197,9 @@ export class AssistConfigService {
     return {
       provider: cfg.provider,
       modelId: cfg.modelId,
-      hasApiKey: Boolean(cfg.apiKeyVaultPath),
+      // F4: an OLLAMA config has no API key — report `hasApiKey:false` regardless
+      // of a stale `apiKeyVaultPath` a pre-fix switch-to-OLLAMA may have left set.
+      hasApiKey: cfg.provider !== AssistProviderENUM.OLLAMA && Boolean(cfg.apiKeyVaultPath),
       updatedAt: cfg.standardFields?.updatedDate instanceof Date ? cfg.standardFields.updatedDate.toISOString() : null,
       baseUrl: cfg.baseUrl ?? null,
     };
@@ -176,7 +213,9 @@ export class AssistConfigService {
       mode: org.assistMode,
       provider: cfg?.provider ?? null,
       modelId: cfg?.modelId ?? null,
-      hasApiKey: Boolean(cfg?.apiKeySecretRefId),
+      // F4: an OLLAMA config has no API key — report `hasApiKey:false` regardless
+      // of a stale `apiKeySecretRefId` a pre-fix switch-to-OLLAMA may have left set.
+      hasApiKey: cfg?.provider !== AssistProviderENUM.OLLAMA && Boolean(cfg?.apiKeySecretRefId),
       updatedAt: cfg?.standardFields?.updatedDate instanceof Date ? cfg.standardFields.updatedDate.toISOString() : null,
       baseUrl: cfg?.baseUrl ?? null,
       autonomyMaxSelfDrivenRuns: cfg?.autonomyMaxSelfDrivenRuns ?? null,
@@ -189,6 +228,17 @@ export class AssistConfigService {
   }
 
   /**
+   * The EXACT message `VaultClient.kvReadVersion` throws (as a NestJS
+   * NotFoundException) on a KV-v2 404 — the Phase-2 read path's equivalent of
+   * the Phase-1 `VaultOperationError(404)`. Kept as a literal here (rather than
+   * imported) so this service stays the only file this change touches; it must
+   * track `vault.client.ts`'s `kvReadVersion` 404 branch. Matching this precise
+   * message is what keeps `isVaultSecretMissing` from swallowing an UNRELATED
+   * 404 (e.g. `resolve()`'s own "SecretRef … not found or inactive").
+   */
+  private static readonly VAULT_KV_MISSING_MESSAGE = 'Vault has no data at the requested path';
+
+  /**
    * True when `err` is a Vault "secret missing" (404): the Postgres pointer (a
    * SecretRef row or apiKeyVaultPath) exists, but Vault holds no value at that
    * path — e.g. after a dev-vault reset wiped the KV store. This is a
@@ -197,7 +247,24 @@ export class AssistConfigService {
    * outage, malformed response) is a genuine error and must propagate.
    */
   private isVaultSecretMissing(err: unknown): boolean {
-    return err instanceof VaultOperationError && err.vaultStatus === 404;
+    // Phase-1 plaintext KV read (vault.read → execute): a missing secret is a
+    // VaultOperationError carrying Vault's 404.
+    if (err instanceof VaultOperationError && err.vaultStatus === 404) return true;
+    // Phase-2 (F3): the Transit-wrapped read reaches vault.kvReadVersion(), which
+    // throws a NestJS NotFoundException with a FIXED message on a 404 — NOT a
+    // VaultOperationError — so a Phase-2 org whose KV value was wiped previously
+    // surfaced a raw 404 instead of degrading. Scope STRICTLY to that exact
+    // message so an unrelated NotFoundException is never mis-degraded to
+    // NOT_CONFIGURED. `instanceof` is unreliable across realms under jest's ESM
+    // vm-module runner (see vault.client.ts's duck-typed error handling), so the
+    // 404 status is confirmed via `getStatus()` when the `instanceof` check does
+    // not hold — the exact message is what actually narrows this.
+    if (err !== null && typeof err === 'object' && (err as { message?: unknown }).message === AssistConfigService.VAULT_KV_MISSING_MESSAGE) {
+      if (err instanceof NotFoundException) return true;
+      const getStatus = (err as { getStatus?: unknown }).getStatus;
+      if (typeof getStatus === 'function' && getStatus.call(err) === 404) return true;
+    }
+    return false;
   }
 
   async resolveForOrg(organizationId: string): Promise<ResolvedAssistConfig> {
@@ -383,6 +450,22 @@ export class AssistConfigService {
         await assertAssistBaseUrlAllowed(body.baseUrl);
       }
 
+      const isOllama = effectiveProvider === AssistProviderENUM.OLLAMA;
+
+      // F1: FIRST-TIME required-field presence check BEFORE the external secret
+      // write below. secretRefService.create()/update() COMMIT the Vault secret
+      // (and, for create, the SecretRef row) OUTSIDE this method's transaction,
+      // so when this check ran AFTER the write an apiKey-only first-time PATCH
+      // wrote+committed the secret and only THEN 400'd — orphaning it, and the
+      // corrected retry then 409-collided on the same `__assist_org_key__` name
+      // (the wedge). Validating here restores the "aborts before any DB
+      // mutation" promise the secret-write comment makes.
+      if (!existing && (body.provider || body.modelId || body.apiKey)) {
+        if (!body.provider || !body.modelId) {
+          throw new BadRequestException('provider and modelId required when first configuring ORG_KEY');
+        }
+      }
+
       // Secret write is external (cannot participate in the DB transaction) and
       // must happen before the DB writes so the secretRef row always points to
       // a valid vault path. Failure here aborts before any DB mutation.
@@ -392,7 +475,7 @@ export class AssistConfigService {
       // row's migrationState/wrappedDek stay consistent. create()/update() persist
       // the SecretRef row themselves (outside this method's transaction), so the
       // transaction below never re-inserts it (see F3 note there).
-      if (body.apiKey && effectiveProvider !== AssistProviderENUM.OLLAMA) {
+      if (body.apiKey && !isOllama) {
         if (!secretRef) {
           // New SecretRef: secretRefService.create() handles both the Vault write
           // and the row INSERT (Phase-aware) — persisted before we enter the tx.
@@ -403,11 +486,30 @@ export class AssistConfigService {
         }
       }
 
-      if (!existing && (body.provider || body.modelId || body.apiKey)) {
-        if (!body.provider || !body.modelId) {
-          throw new BadRequestException('provider and modelId required when first configuring ORG_KEY');
-        }
-      }
+      // F5: does this PATCH actually CHANGE an Assist config field? An ORG_KEY
+      // PATCH that only flips autonomy caps / mode (or is empty `{}`) must NOT
+      // re-save the config row (bumping its updatedAt) or emit a spurious
+      // `assist.org_config.updated` — which, with no row to describe, carried
+      // `provider:undefined, modelId:undefined`.
+      const configFieldChanged =
+        (body.provider !== undefined && body.provider !== existing?.provider) ||
+        (body.modelId !== undefined && body.modelId !== existing?.modelId) ||
+        (body.baseUrl !== undefined && body.baseUrl !== (existing?.baseUrl ?? null)) ||
+        // F4: switching to OLLAMA clears the stored key pointer — a real change.
+        (isOllama && !!existing?.apiKeySecretRefId) ||
+        body.apiKey !== undefined;
+
+      const willInsertConfig = !existing && Boolean(body.provider || body.modelId || body.apiKey);
+      const willUpdateConfig = Boolean(existing) && configFieldChanged;
+      const configWritten = willInsertConfig || willUpdateConfig;
+
+      // F4: an OLLAMA org config has NO API key. Do not carry a stale
+      // apiKeySecretRefId forward (it makes the view report `hasApiKey:true` and
+      // leaves the superseded SecretRef dangling). Null the pointer in the saved
+      // row and revoke the superseded ref AFTER commit (best-effort, below). Only
+      // when a config write actually happens — a pure no-op must not force a save
+      // just to GC a legacy stale pointer (that would defeat F5).
+      const supersededOrgKeyRefId = configWritten && isOllama ? (existing?.apiKeySecretRefId ?? null) : null;
 
       // Transaction: org mode-change + orgConfig upsert must be atomic. Moving
       // org.assistMode save INSIDE the transaction ensures that a tx rollback
@@ -433,35 +535,52 @@ export class AssistConfigService {
         // never reassigned) and its comment described a replica-lag insert that
         // create() no longer defers to the tx; both were removed.
         const savedSecretRef = pendingSecretRef;
-        if (!pendingExisting && (body.provider || body.modelId || body.apiKey)) {
+        if (willInsertConfig) {
           return em.save(AssistOrgConfig, {
             organizationId,
             provider: body.provider,
             modelId: body.modelId,
-            apiKeySecretRefId: savedSecretRef?.secretRefId ?? null,
+            apiKeySecretRefId: isOllama ? null : (savedSecretRef?.secretRefId ?? null),
             baseUrl: body.baseUrl !== undefined ? body.baseUrl : null,
             updatedByUserId: actorUserId,
           } as AssistOrgConfig);
-        } else if (pendingExisting) {
+        }
+        if (willUpdateConfig && pendingExisting) {
           return em.save(AssistOrgConfig, {
             ...pendingExisting,
             provider: body.provider ?? pendingExisting.provider,
             modelId: body.modelId ?? pendingExisting.modelId,
-            apiKeySecretRefId: savedSecretRef?.secretRefId ?? pendingExisting.apiKeySecretRefId,
+            apiKeySecretRefId: isOllama ? null : (savedSecretRef?.secretRefId ?? pendingExisting.apiKeySecretRefId),
             baseUrl: body.baseUrl !== undefined ? body.baseUrl : (pendingExisting?.baseUrl ?? null),
             updatedByUserId: actorUserId,
           } as AssistOrgConfig);
         }
-        return null;
+        // F5: no config field changed — return the existing row UNCHANGED (so the
+        // autonomy path below still sees a row) without re-saving it.
+        return pendingExisting ?? null;
       });
 
-      this.events.emit(ASSIST_CONFIG_EVENTS.ORG_CONFIG_UPDATED, {
-        organizationId,
-        provider: orgConfig?.provider,
-        modelId: orgConfig?.modelId,
-        rotatedKey: Boolean(body.apiKey),
-        updatedByUserId: actorUserId,
-      });
+      // F5: emit ONLY when a config row was actually written (insert or update).
+      if (configWritten) {
+        this.events.emit(ASSIST_CONFIG_EVENTS.ORG_CONFIG_UPDATED, {
+          organizationId,
+          provider: orgConfig?.provider,
+          modelId: orgConfig?.modelId,
+          rotatedKey: Boolean(body.apiKey),
+          updatedByUserId: actorUserId,
+        });
+      }
+
+      // F4: revoke the superseded org key AFTER the config row (now pointing at
+      // null) is committed. Best-effort — a revoke failure leaves an un-GC'd
+      // SecretRef but never a committed config row dangling at a live key.
+      // softDelete hard-removes an unbound ref (the `__assist_org_key__` ref is
+      // never flow-bound) + purges its Vault path.
+      if (supersededOrgKeyRefId) {
+        await this.secretRefService.softDelete(organizationId, supersededOrgKeyRefId, actorUserId).catch((err) => {
+          this.logger.error(`updateOrgConfig: best-effort revoke of the superseded ORG_KEY secret failed — SecretRef may be orphaned (org=${organizationId}): ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
     }
 
     if (orgRowChanged && targetMode !== AssistModeENUM.ORG_KEY) {
