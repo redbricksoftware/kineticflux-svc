@@ -609,6 +609,98 @@ describe('DiagnosisJobService.run — the boot sweep took the row mid-flight', (
 });
 
 /**
+ * F-F1 — run() must honour its "NEVER throws" contract even when a RAW guarded write
+ * REJECTS (a transient DB fault, distinct from the 0-affected lost-race the sweep
+ * produces), and must not silently drop billing when the reject arrives AFTER the LLM
+ * already billed.
+ */
+describe('DiagnosisJobService.run — a guarded write REJECTS (transient DB fault, not a lost race)', () => {
+  // CAS wins, then the COMPLETED persist THROWS; the markFailed write (3rd update)
+  // succeeds by default. Everything after the throw — meter, force-fail — must run.
+  function rejectCompletedPersist(diagWrite: DiagWriteMock) {
+    diagWrite.update.mockReset();
+    diagWrite.update
+      .mockResolvedValueOnce({ affected: 1 }) // 1) CAS PENDING→RUNNING
+      .mockRejectedValueOnce(new Error('connection terminated')) // 2) COMPLETED persist
+      .mockResolvedValue({ affected: 1 }); // 3) markFailed RUNNING→FAILED
+  }
+
+  describe('the COMPLETED persist itself rejects (LLM already ran + billed)', () => {
+    it('run() RESOLVES — the never-throws contract holds even when the result cannot be saved', async () => {
+      const { svc, diagWrite } = build({ source: 'platform' });
+      rejectCompletedPersist(diagWrite);
+      await expect(svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' })).resolves.toBeUndefined();
+    });
+
+    it('METERS the spend that already billed — a persist reject must not silently eat the LLM charge', async () => {
+      const { svc, diagWrite, tokenSvc } = build({ source: 'platform' });
+      rejectCompletedPersist(diagWrite);
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+      expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ providerSource: ProviderSourceENUM.PLATFORM, idempotencyKey: DIAG_ID });
+    });
+
+    it('force-fails the stuck RUNNING row and emits diagnosis.failed(ORPHANED) so the surfaces do not hang', async () => {
+      const { svc, diagWrite, events } = build();
+      rejectCompletedPersist(diagWrite);
+      await svc.run(makeDiagnosis());
+      // markFailed's guarded RUNNING→FAILED/ORPHANED write.
+      const fail = failedCall(diagWrite)!;
+      expect(fail[0]).toEqual({ diagnosisId: DIAG_ID, organizationId: ORG, status: FlowDiagnosisStatusENUM.RUNNING });
+      expect(fail[1]).toMatchObject({ status: FlowDiagnosisStatusENUM.FAILED, failReason: 'ORPHANED' });
+      expect(events.emit).toHaveBeenCalledWith('diagnosis.failed', { diagnosisId: DIAG_ID, organizationId: ORG, flowId: FLOW_ID, flowRunId: RUN_ID, failReason: 'ORPHANED' });
+      // NEVER diagnosis.completed — the result was never persisted.
+      expect(events.emit).not.toHaveBeenCalledWith('diagnosis.completed', expect.anything());
+    });
+
+    it('logs the persist reject with the diagnosisId and org', async () => {
+      const err = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      try {
+        const { svc, diagWrite } = build();
+        rejectCompletedPersist(diagWrite);
+        await svc.run(makeDiagnosis());
+        const line = (err.mock.calls as unknown as unknown[][]).map((c) => String(c[0])).find((l) => l.includes('COMPLETED persist REJECTED'));
+        expect(line).toBeDefined();
+        expect(line).toContain(DIAG_ID);
+        expect(line).toContain(ORG);
+      } finally {
+        err.mockRestore();
+      }
+    });
+
+    // "Prefer correctness over cleverness": if markFailed's OWN write also rejects
+    // (the same flaky DB), the row cannot be confirmed FAILED — so we STILL meter,
+    // still resolve, but emit NOTHING rather than announce a terminal event the row
+    // may disagree with. The boot sweep converges the row.
+    it('when markFailed’s write ALSO rejects: meters, does NOT emit, and still resolves', async () => {
+      const { svc, diagWrite, tokenSvc, events } = build({ source: 'platform' });
+      diagWrite.update.mockReset();
+      diagWrite.update
+        .mockResolvedValueOnce({ affected: 1 }) // CAS
+        .mockRejectedValueOnce(new Error('completed persist down')) // COMPLETED persist
+        .mockRejectedValueOnce(new Error('failed persist down')); // markFailed write
+      await expect(svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' })).resolves.toBeUndefined();
+      expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1); // billing preserved
+      expect(events.emit).not.toHaveBeenCalled(); // no disagreeing terminal event
+    });
+  });
+
+  // The top-level backstop's own job: the residual raw write nothing else wraps —
+  // the CAS rejecting before any work or billing. Removing that catch turns this RED.
+  describe('the CAS write itself rejects (nothing has started)', () => {
+    it('run() RESOLVES, meters nothing, emits nothing, and still stops the heartbeat', async () => {
+      const { svc, diagWrite, tokenSvc, events, creditHoldHandle } = build();
+      diagWrite.update.mockReset();
+      diagWrite.update.mockRejectedValueOnce(new Error('db down at CAS'));
+      await expect(svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' })).resolves.toBeUndefined();
+      expect(tokenSvc.recordUsageAdmin).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+      expect(creditHoldHandle.stop).toHaveBeenCalledTimes(1); // finally still runs after the catch
+    });
+  });
+});
+
+/**
  * DIAGNOSIS_TIMEOUT_MS is documented as the hard ceiling on the LLM call, and
  * `DiagnosisEligibilityService` derives its concurrency-slot TTL from it. Anything
  * the timer spans that the abort cannot actually interrupt makes both claims false.

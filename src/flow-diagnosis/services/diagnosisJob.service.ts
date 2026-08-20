@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, UpdateResult } from 'typeorm';
 import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { PostAdminUsageWithHoldsDTO } from '../../token-svc/dto/index.js';
@@ -89,6 +89,13 @@ export interface UsageReservationHolds {
  * over it. A lost CAS means the work never starts; a lost completion means the
  * result is discarded — but the LLM spend by then is real, so it is still metered.
  * Neither branch emits an event: whoever terminalized the row owns its story.
+ *
+ * A guarded write REJECTING (a transient DB fault, NOT a lost race) is handled
+ * separately so the "never throws" contract holds even under a flaky DB: `run()`
+ * wraps `execute()` in a top-level backstop, and the one reject that would also lose
+ * billing — the COMPLETED persist throwing after the LLM billed — meters the spend
+ * and then force-fails the stuck row (ORPHANED via `markFailed`) so a terminal event
+ * still reaches the waiting surfaces whenever the DB recovers enough to record it.
  */
 @Injectable()
 export class DiagnosisJobService {
@@ -123,6 +130,24 @@ export class DiagnosisJobService {
     const creditHold = holds.creditReservationId ? this.creditHeartbeat.start(diagnosis.organizationId, holds.creditReservationId) : null;
     try {
       await this.execute(diagnosis, holds, creditHold);
+    } catch (err) {
+      // ── NEVER-throws backstop ──────────────────────────────────────────────
+      // The class contract is that run() never throws; the consumer dispatches it
+      // fire-and-forget and (since SVC-DIAG-5) awaits it only to hold the
+      // concurrency slot, so a throw is not user-visible — but it skips the
+      // consumer's own dispatch bookkeeping and surfaces as an unhandled-rejection
+      // stack in the logs. execute() routes every EXPECTED failure to markFailed,
+      // and the one throw that would ALSO lose billing — the COMPLETED persist
+      // rejecting after the LLM already billed — is metered-then-failed at that
+      // site, so by the time such a throw could reach here the spend is recorded.
+      // What is left for this backstop is the residual raw write that nothing else
+      // wraps — the PENDING→RUNNING CAS rejecting on a transient DB fault before
+      // any work (and thus any billing) has started. It only LOGS: no terminal
+      // event is emitted, because it cannot tell from an arbitrary throw whether
+      // the row is in a state an event would agree with, and a disagreeing event
+      // is the exact hazard markFailed guards against. The boot sweep converges
+      // any row this leaves stuck.
+      this.log.error(`diagnosis ${diagnosis.diagnosisId}: run() caught an unexpected throw for org=${diagnosis.organizationId} (contract: run never throws) — swallowing`, err instanceof Error ? err.stack : String(err));
     } finally {
       creditHold?.stop();
     }
@@ -217,18 +242,52 @@ export class DiagnosisJobService {
     // Computed BEFORE the guarded write because the discard branch below needs it
     // too: the spend is metered whether or not the row is still ours.
     const costUsd = this.safeCost(resolved.modelId, result.usage);
-    const done = await this.diagWrite.update(
-      { diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING },
-      {
-        status: FlowDiagnosisStatusENUM.COMPLETED,
-        summary: firstLineSummary(markdown),
-        markdown,
-        model: resolved.modelId,
-        inputTokens: String(result.usage.inputTokens),
-        outputTokens: String(result.usage.outputTokens),
-        costUsd,
-      },
-    );
+    let done: UpdateResult;
+    try {
+      done = await this.diagWrite.update(
+        { diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING },
+        {
+          status: FlowDiagnosisStatusENUM.COMPLETED,
+          summary: firstLineSummary(markdown),
+          markdown,
+          model: resolved.modelId,
+          inputTokens: String(result.usage.inputTokens),
+          outputTokens: String(result.usage.outputTokens),
+          costUsd,
+        },
+      );
+    } catch (err) {
+      // ── The COMPLETED persist itself REJECTED ────────────────────────────────
+      // Distinct from the 0-affected lost-race below: there the sweep already
+      // terminalized the row; HERE the UPDATE threw (a transient DB fault), so its
+      // transaction rolled back and the row is still RUNNING with the LLM result
+      // unsaved. Two facts are now true and BOTH must be honoured — which is why
+      // this is caught at the site and not left to run()'s backstop:
+      //
+      //  1. The provider was already called and already BILLED. Letting the throw
+      //     propagate would skip `meterSpend` entirely — the exact unbilled-spend
+      //     leak R1 closed on the platform path. Meter first, best-effort, as the
+      //     lost-race branch below does; `meterSpend` cannot reject. Cost was
+      //     priced once above and is reused, so the billed figure matches.
+      //  2. The row is stuck RUNNING and nothing terminal has been emitted, so the
+      //     run-detail/canvas surfaces would hang until the boot-only sweep. Force
+      //     it FAILED via `markFailed` — the ONE path that keeps row and event in
+      //     agreement: it emits `diagnosis.failed` only after its guarded
+      //     RUNNING→FAILED write lands, and stays silent if that write in turn
+      //     rejects (DB still down) or matches 0 rows (the sweep beat us). The
+      //     reason is ORPHANED — the same marker the sweep stamps on a stuck row —
+      //     so however this resolves (we win, the sweep wins, or neither can
+      //     write) the terminal reason is identical and no event can name a reason
+      //     the row disagrees with.
+      this.log.error(
+        `diagnosis ${diagnosisId}: COMPLETED persist REJECTED for org=${organizationId} — the LLM result could not be saved. Metering the ` +
+          `${resolved.source}-key spend that already happened, then force-failing the stuck RUNNING row (ORPHANED) so the surfaces do not hang.`,
+        err instanceof Error ? err.stack : String(err),
+      );
+      await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
+      await this.markFailed(diagnosis, 'ORPHANED');
+      return;
+    }
     if (!done.affected) {
       // ── LOST RACE: the boot sweep terminalized this row while we were mid-call ──
       //
@@ -372,15 +431,19 @@ export class DiagnosisJobService {
    * here is svc's independent estimate, used for the diagnosis row and for the
    * platform-spend metric — never as the billing basis.
    *
-   * KNOWN GAP, now load-bearing: `holds.creditReservationId` is still always absent
-   * (eligibility gate 11 calls `BudgetGate.assertCreditsAvailable`, a read-only
-   * verdict with no hold, and one that fails OPEN on a token-svc outage). While
-   * PLATFORM did not exist that was harmless — no credits were consumed either way.
-   * Now that this path really does spend credits, the check-then-act is a genuine
-   * overspend window: up to DIAGNOSIS_MAX_CONCURRENT_PER_ORG (3) diagnoses can each
-   * read the same pre-burst balance and all proceed. The fix is the credit-side
-   * analogue of what R4 already did for cents — `BudgetGate.reserveCredits` +
-   * carrying the id on this body — and is tracked separately.
+   * Concurrent-overspend window: CLOSED (verified against
+   * `DiagnosisEligibilityService.reserveCreditsFor` + `runFailure.consumer`). On the
+   * PLATFORM path `holds.creditReservationId` is now a REAL atomic reserve, not the
+   * old read-only check: gate 11 calls `BudgetGate.reserveCreditsForPlatformCost` →
+   * token-svc `reserveCredits`, which decrements the reservation atomically, so the
+   * Nth concurrent caller sees the first N-1 holds. The id is carried on
+   * `lease.creditReservationId`, handed to `run()` by the consumer as
+   * `holds.creditReservationId`, and named on this body. The old check-then-act
+   * window — up to DIAGNOSIS_MAX_CONCURRENT_PER_ORG diagnoses each reading the same
+   * pre-burst balance and all proceeding — no longer exists. (An ORG-key diagnosis
+   * still takes no hold: token-svc waives credits for `BYO`, so there is nothing to
+   * reserve and `holds.creditReservationId` is correctly absent — the fail-open null
+   * is dropped by `liveCreditHoldId` / the conditional spread below.)
    *
    * The `assistant` flag is NEVER set — auto-diagnosis is a metered feature, not the
    * bundled (waived) Assistant.
@@ -552,7 +615,24 @@ export class DiagnosisJobService {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
     // Guard status='RUNNING' so a boot sweep that already terminalized the row is
     // not resurrected; we won the CAS above so the row is RUNNING in the normal case.
-    const failed = await this.diagWrite.update({ diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING }, { status: FlowDiagnosisStatusENUM.FAILED, failReason });
+    //
+    // The write is wrapped because markFailed is itself on the "run() never throws"
+    // path — it runs from every failure branch AND from the COMPLETED-persist-reject
+    // handler, and the fault that triggers that handler (a rejecting DB) is precisely
+    // the one that can make THIS write reject too. A reject leaves the row RUNNING for
+    // the boot sweep to converge, and we emit NOTHING — for the same reason the 0-row
+    // case does: we cannot confirm the row reads FAILED, so a terminal event would
+    // risk disagreeing with it.
+    let failed: UpdateResult;
+    try {
+      failed = await this.diagWrite.update({ diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING }, { status: FlowDiagnosisStatusENUM.FAILED, failReason });
+    } catch (err) {
+      this.log.error(
+        `diagnosis ${diagnosisId}: FAILED/${failReason} write REJECTED for org=${organizationId} — the row stays RUNNING for the boot sweep to converge; not emitting diagnosis.failed (cannot confirm the row is terminal)`,
+        err instanceof Error ? err.stack : String(err),
+      );
+      return;
+    }
     // The event must follow the write, exactly as step 5 does. On 0 rows the sweep
     // already stamped ORPHANED, so emitting would announce a SECOND terminal event
     // for one diagnosis, carrying a failReason that disagrees with the row every
