@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleInit, OnApplicationShutdown } from '@nestjs
 import type { Redis } from 'ioredis';
 import { makeRedisClient } from '../../shared/redisClientFactory.js';
 import { withTimeout } from '../../shared/withTimeout.js';
-import { boundedQuit } from '../../shared/redisShutdownGuard.js';
+import { forceDisconnectClient } from '../../shared/redisShutdownGuard.js';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { AlertService } from './alerts.service.js';
 
@@ -126,12 +126,11 @@ export class RateLimitAlertSubscriberService implements OnModuleInit, OnApplicat
     }
   }
 
-  // SHUTDOWN-DRAIN-HANG: bounded — an unbounded quit() on a SUBSCRIBE-mode
-  // client (no commandTimeout, by design) never settles if this pod issued a
-  // command while Redis was already down. See redisShutdownGuard.ts.
-  async onApplicationShutdown(): Promise<void> {
+  // SHUTDOWN-DRAIN-HANG: forced, synchronous disconnect — see
+  // redisShutdownGuard.ts for why a graceful quit() is not safe here.
+  onApplicationShutdown(): void {
     if (this.subscriber) {
-      await boundedQuit(this.subscriber, 'RateLimitAlertSubscriberService.subscriber');
+      forceDisconnectClient(this.subscriber, 'RateLimitAlertSubscriberService.subscriber');
       this.subscriber = null;
     }
   }

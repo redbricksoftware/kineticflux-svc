@@ -89,7 +89,7 @@ async function processorTracedKey(eventSeqTokenValue: string): Promise<string> {
   const tokenSvc = { recordUsageAdmin: jest.fn().mockRejectedValue(PERMANENT()), recordConnectorUsageAdmin: jest.fn() };
   const vertexResultSvc = { setUsageEventId: jest.fn().mockResolvedValue(undefined), parkEventSeq: jest.fn().mockResolvedValue(undefined) };
   const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
-  const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+  const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService, { register: jest.fn() } as never);
   // A body with NO idempotencyKey forces the fallback derivation — the branch
   // that has to agree with ingress on its own.
   const data: UsageRetryJobData = {

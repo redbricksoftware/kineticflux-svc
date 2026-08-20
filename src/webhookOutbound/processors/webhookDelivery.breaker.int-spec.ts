@@ -117,7 +117,7 @@ async function withHarness(body: (h: Harness) => Promise<void>, breakerRedisOver
   const breakerRedis = breakerRedisOverride ?? new Redis({ ...connection, maxRetriesPerRequest: null });
   const breaker = new WebhookCircuitBreakerService(breakerRedis);
   const { repo, events, secretRefs } = makeSinks();
-  const processor = new WebhookDeliveryProcessor(repo as never, secretRefs as never, events as never, breaker);
+  const processor = new WebhookDeliveryProcessor(repo as never, secretRefs as never, events as never, breaker, { register: jest.fn() } as never);
 
   const completed: string[] = [];
   const failed: Array<{ id: string; message: string }> = [];

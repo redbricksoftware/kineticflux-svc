@@ -3,6 +3,7 @@ import type { Job } from 'bullmq';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
+import type { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { UsageRetryProcessor, type UsageRetryJobData } from './usage-retry.processor.js';
 
 jest.mock('@opentelemetry/api', () => ({
@@ -34,6 +35,13 @@ function makeDroppedUsage() {
   return { insertRejection: jest.fn().mockResolvedValue(true) };
 }
 
+// onApplicationBootstrap (registration with the shared shutdown coordinator)
+// is unrelated to process()/onFailed() behaviour under test here — a no-op
+// stub is sufficient. See shutdownCoordinator.spec.ts for coordinator tests.
+function makeShutdownCoordinator() {
+  return { register: jest.fn() };
+}
+
 function makeJob(data: UsageRetryJobData) {
   return { data } as unknown as Job<UsageRetryJobData>;
 }
@@ -43,7 +51,12 @@ describe('UsageRetryProcessor', () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     const job = makeJob({
       type: 'llm',
@@ -86,7 +99,12 @@ describe('UsageRetryProcessor', () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     const job = makeJob({
       type: 'llm',
@@ -107,7 +125,12 @@ describe('UsageRetryProcessor', () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
     const warnSpy = jest.spyOn((processor as unknown as { logger: { warn: (msg: string, meta?: unknown) => void } }).logger, 'warn');
 
     const job = makeJob({
@@ -128,7 +151,12 @@ describe('UsageRetryProcessor', () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
     const warnSpy = jest.spyOn((processor as unknown as { logger: { warn: (msg: string, meta?: unknown) => void } }).logger, 'warn');
 
     const job = makeJob({
@@ -165,7 +193,12 @@ describe('UsageRetryProcessor', () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     const job = makeJob({
       type: 'connector',
@@ -196,7 +229,12 @@ describe('UsageRetryProcessor', () => {
     tokenSvc.recordUsageAdmin.mockRejectedValue(new BadRequestException('Unknown model'));
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     const job = makeJob({
       type: 'llm',
@@ -228,7 +266,12 @@ describe('UsageRetryProcessor', () => {
     tokenSvc.recordUsageAdmin.mockRejectedValue(new BadRequestException('Unknown model'));
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     await processor.process(
       makeJob({
@@ -261,7 +304,12 @@ describe('UsageRetryProcessor', () => {
     tokenSvc.recordUsageAdmin.mockRejectedValue(new BadRequestException('Unknown model'));
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     // eventSeq carries the multi-record compound form `${seq}:${recordIndex}`
     // (runEventsConsumer.resolveUsage, recordIndex > 0) — not a plain bigint.
@@ -295,7 +343,12 @@ describe('UsageRetryProcessor', () => {
     tokenSvc.recordUsageAdmin.mockRejectedValue(new InternalServerErrorException());
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     const job = makeJob({
       type: 'llm',
@@ -327,7 +380,12 @@ describe('UsageRetryProcessor', () => {
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
     droppedUsage.insertRejection.mockRejectedValue(new Error('db down'));
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     const job = makeJob({
       type: 'llm',
@@ -362,7 +420,12 @@ describe('UsageRetryProcessor', () => {
     tokenSvc.recordUsageAdmin.mockRejectedValue(new BadRequestException('Unknown model'));
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+      makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+    );
 
     const job = makeJob({
       type: 'llm',
@@ -405,7 +468,12 @@ describe('UsageRetryProcessor', () => {
       if (connectorErr) tokenSvc.recordConnectorUsageAdmin.mockRejectedValue(connectorErr);
       const vertexResultSvc = makeVertexResultSvc();
       const droppedUsage = makeDroppedUsage();
-      const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+      const processor = new UsageRetryProcessor(
+        tokenSvc as unknown as TokenSvcClientService,
+        vertexResultSvc as unknown as FlowRunVertexResultService,
+        droppedUsage as unknown as DroppedLlmUsageService,
+        makeShutdownCoordinator() as unknown as ShutdownCoordinator,
+      );
       return { processor, tokenSvc, vertexResultSvc, droppedUsage };
     }
 

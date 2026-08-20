@@ -54,6 +54,7 @@ function makeFakeRedis(): FakeRedis {
       return Promise.resolve(1);
     },
     quit: () => Promise.resolve('OK'),
+    disconnect: () => undefined,
   } as unknown as Redis;
   return fake;
 }
@@ -259,22 +260,24 @@ describe('RedisFanoutBus — subscribe/dispatch', () => {
 });
 
 describe('RedisFanoutBus — shutdown', () => {
-  it('quits both connections and forgets its channels', async () => {
+  it('force-disconnects both connections and forgets its channels', async () => {
     const { bus, pub, sub } = build();
-    const pubQuit = jest.spyOn(pub.client, 'quit');
-    const subQuit = jest.spyOn(sub.client, 'quit');
+    const pubDisconnect = jest.spyOn(pub.client, 'disconnect');
+    const subDisconnect = jest.spyOn(sub.client, 'disconnect');
     await bus.subscribe('kf:test:a', () => {}).ready;
 
-    await bus.onApplicationShutdown();
+    bus.onApplicationShutdown();
 
-    expect(pubQuit).toHaveBeenCalled();
-    expect(subQuit).toHaveBeenCalled();
+    expect(pubDisconnect).toHaveBeenCalled();
+    expect(subDisconnect).toHaveBeenCalled();
     expect(bus.subscribedChannels()).toEqual([]);
   });
 
-  it('does not throw when a connection is already gone', async () => {
+  it('does not throw when a connection is already gone', () => {
     const { bus, pub } = build();
-    jest.spyOn(pub.client, 'quit').mockRejectedValue(new Error('Connection is closed.'));
-    await expect(bus.onApplicationShutdown()).resolves.toBeUndefined();
+    jest.spyOn(pub.client, 'disconnect').mockImplementation(() => {
+      throw new Error('Connection is closed.');
+    });
+    expect(() => bus.onApplicationShutdown()).not.toThrow();
   });
 });

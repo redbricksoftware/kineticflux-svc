@@ -3,7 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../shared/shared.constants.js';
-import { boundedQuit } from '../shared/redisShutdownGuard.js';
+import { forceDisconnectClient } from '../shared/redisShutdownGuard.js';
 import { ConnectorRateLimit } from '@kineticflux/shared-dto/rateLimits/ConnectorRateLimit.entity';
 import { AuthModule } from '../auth/auth.module.js';
 import { RATE_LIMITS_REDIS_CLIENT } from './rateLimits.constants.js';
@@ -13,13 +13,14 @@ import { RateLimitsService } from './services/rateLimits.service.js';
 /**
  * svc-30-F4: ensure the module-owned ioredis connection is closed on shutdown.
  *
- * SHUTDOWN-DRAIN-HANG: bounded via `boundedQuit` — belt-and-braces on top of
- * the `commandTimeout` the client now carries (see the factory below).
+ * SHUTDOWN-DRAIN-HANG: forced, synchronous disconnect — see
+ * redisShutdownGuard.ts for why a graceful quit() is not safe here, even on
+ * top of the commandTimeout the client also carries (see the factory below).
  */
 class RateLimitsRedisShutdown implements OnApplicationShutdown {
   constructor(@Inject(RATE_LIMITS_REDIS_CLIENT) private readonly redis: Redis) {}
-  async onApplicationShutdown(): Promise<void> {
-    await boundedQuit(this.redis, 'RATE_LIMITS_REDIS_CLIENT');
+  onApplicationShutdown(): void {
+    forceDisconnectClient(this.redis, 'RATE_LIMITS_REDIS_CLIENT');
   }
 }
 

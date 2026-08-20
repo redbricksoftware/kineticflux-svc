@@ -1,8 +1,9 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Injectable, Logger, type BeforeApplicationShutdown } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollJobData } from '../services/triggerPollScheduler.service.js';
 import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
+import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
 /**
  * BullMQ processor for the `trigger-poll` queue.
@@ -16,18 +17,25 @@ import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
  */
 @Processor(TRIGGER_POLL_QUEUE)
 @Injectable()
-export class TriggerPollProcessor extends WorkerHost implements BeforeApplicationShutdown {
+export class TriggerPollProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly logger = new Logger(TriggerPollProcessor.name);
 
-  constructor(private readonly scheduler: TriggerPollScheduler) {
+  constructor(
+    private readonly scheduler: TriggerPollScheduler,
+    private readonly shutdownCoordinator: ShutdownCoordinator,
+  ) {
     super();
   }
 
-  // SHUTDOWN-DRAIN-HANG: force-closes this worker's Redis connections ahead of
-  // @nestjs/bullmq's BullExplorer.onApplicationShutdown, which calls the
-  // library's default (unforced) worker.close() — see bullmqShutdownGuard.ts.
-  async beforeApplicationShutdown(): Promise<void> {
-    await forceCloseWorker(this.worker, TRIGGER_POLL_QUEUE);
+  // SHUTDOWN-DRAIN-HANG: registers this worker with the shared shutdown
+  // coordinator instead of closing it directly — see shutdownCoordinator.ts
+  // for why (per-module bounds serialize; one shared bound doesn't) and
+  // bullmqShutdownGuard.ts for what forceCloseWorker actually does. Runs in
+  // onApplicationBootstrap (not onModuleInit) because `this.worker` is not set
+  // until @nestjs/bullmq's own onModuleInit registration completes, and Nest
+  // runs onApplicationBootstrap strictly after every module's onModuleInit.
+  onApplicationBootstrap(): void {
+    this.shutdownCoordinator.register({ label: `worker:${TRIGGER_POLL_QUEUE}`, close: () => forceCloseWorker(this.worker, TRIGGER_POLL_QUEUE) });
   }
 
   async process(job: Job<PollJobData>): Promise<void> {

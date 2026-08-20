@@ -1,4 +1,4 @@
-import { Injectable, Logger, type BeforeApplicationShutdown } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
@@ -9,6 +9,7 @@ import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js'
 import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
 import { DROPPED_USAGE_REASON, DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
+import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
 export interface UsageRetryJobData {
   type: 'llm' | 'connector';
@@ -33,7 +34,7 @@ export interface UsageRetryJobData {
  */
 @Processor('usage-retry')
 @Injectable()
-export class UsageRetryProcessor extends WorkerHost implements BeforeApplicationShutdown {
+export class UsageRetryProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly logger = new Logger(UsageRetryProcessor.name);
   private readonly meteringFailuresCounter: Counter;
 
@@ -41,17 +42,18 @@ export class UsageRetryProcessor extends WorkerHost implements BeforeApplication
     private readonly tokenSvc: TokenSvcClientService,
     private readonly vertexResultSvc: FlowRunVertexResultService,
     private readonly droppedUsage: DroppedLlmUsageService,
+    private readonly shutdownCoordinator: ShutdownCoordinator,
   ) {
     super();
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
     this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
   }
 
-  // SHUTDOWN-DRAIN-HANG: force-closes this worker's Redis connections ahead of
-  // @nestjs/bullmq's BullExplorer.onApplicationShutdown, which calls the
-  // library's default (unforced) worker.close() — see bullmqShutdownGuard.ts.
-  async beforeApplicationShutdown(): Promise<void> {
-    await forceCloseWorker(this.worker, 'usage-retry');
+  // SHUTDOWN-DRAIN-HANG: registers this worker with the shared shutdown
+  // coordinator — see triggerPoll.processor.ts for the full rationale
+  // (shutdownCoordinator.ts / bullmqShutdownGuard.ts), same pattern here.
+  onApplicationBootstrap(): void {
+    this.shutdownCoordinator.register({ label: 'worker:usage-retry', close: () => forceCloseWorker(this.worker, 'usage-retry') });
   }
 
   async process(job: Job<UsageRetryJobData>): Promise<void> {

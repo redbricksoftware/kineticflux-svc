@@ -49,7 +49,13 @@ const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.j
 const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
 const { WebhookCircuitBreakerService: WebhookCircuitBreakerServiceCls } = await import('../services/webhookCircuitBreaker.service.js');
+const { ShutdownCoordinator: ShutdownCoordinatorCls } = await import('../../shared/shutdownCoordinator.js');
 const { UnrecoverableError: UnrecoverableErrorCls, DelayedError: DelayedErrorCls } = await import('bullmq');
+
+// onApplicationBootstrap (registration with the shared shutdown coordinator)
+// is unrelated to process()/onFailed()/breaker behaviour under test in this
+// file — a no-op stub is sufficient. See shutdownCoordinator.spec.ts.
+const mockShutdownCoordinator = { register: jest.fn() };
 
 // RES-SVC-11: the processor now emits a terminal `webhook.outbound.permanentlyFailed`.
 const mockEvents = { sendMessage: jest.fn(() => Promise.resolve(undefined)) };
@@ -132,6 +138,7 @@ describe('WebhookDeliveryProcessor', () => {
         { provide: SecretRefServiceCls, useValue: mockSecretRefService },
         { provide: KFEventEmitterV2Cls, useValue: mockEvents },
         { provide: WebhookCircuitBreakerServiceCls, useValue: mockBreaker },
+        { provide: ShutdownCoordinatorCls, useValue: mockShutdownCoordinator },
       ],
     }).compile();
     processor = module.get<WebhookDeliveryProcessorType>(WebhookDeliveryProcessor);
@@ -269,6 +276,7 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
         { provide: SecretRefServiceCls, useValue: secretRefs },
         { provide: KFEventEmitterV2Cls, useValue: mockEvents },
         { provide: WebhookCircuitBreakerServiceCls, useValue: mockBreaker },
+        { provide: ShutdownCoordinatorCls, useValue: mockShutdownCoordinator },
       ],
     }).compile();
     processor = module.get(WebhookDeliveryProcessor);
@@ -359,6 +367,7 @@ describe('WebhookDeliveryProcessor — circuit breaker wiring (RES-SVC-11r)', ()
         { provide: SecretRefServiceCls, useValue: secretRefs },
         { provide: KFEventEmitterV2Cls, useValue: mockEvents },
         { provide: WebhookCircuitBreakerServiceCls, useValue: mockBreaker },
+        { provide: ShutdownCoordinatorCls, useValue: mockShutdownCoordinator },
       ],
     }).compile();
     processor = module.get(WebhookDeliveryProcessor);

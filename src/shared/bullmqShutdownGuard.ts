@@ -1,91 +1,151 @@
-import { Logger, type BeforeApplicationShutdown, type Provider } from '@nestjs/common';
+import { Logger, type Provider } from '@nestjs/common';
 import { getQueueToken } from '@nestjs/bullmq';
 import type { Queue, Worker } from 'bullmq';
+import type { Redis } from 'ioredis';
 import { withTimeout } from './withTimeout.js';
+import { ShutdownCoordinator } from './shutdownCoordinator.js';
 
 /**
- * SHUTDOWN-DRAIN-HANG.
+ * SHUTDOWN-DRAIN-HANG, defect 1 — the real root cause, found by instrumenting
+ * a real chaos run (`shutdownHangDiagnostic.ts`) and reading it back to source
+ * rather than trusting the earlier (WRONG) claim that `Queue#disconnect()` /
+ * `Worker#close(true)` take a synchronous path.
  *
- * `@nestjs/bullmq` attaches its OWN `onApplicationShutdown` to every `Queue` it
- * creates (`createQueueAndWorkers` in `bull.providers.js`), and a SEPARATE
- * `BullExplorer.onApplicationShutdown` closes every `@Processor`-decorated
- * `Worker`. Both call the library's default (unforced) `close()`, which —
- * once the connection has been `'ready'` at least once (Redis was up when the
- * app booted, then died LATER — the realistic pod-in-Terminating case, not
- * "down since boot") — awaits `this._client.quit()` on a connection BullMQ
- * REQUIRES to carry `maxRetriesPerRequest: null` and (correctly, since it may
- * be a blocking consumer) no `commandTimeout`.
+ * They do NOT. `bullmq`'s `RedisConnection.prototype.disconnect(wait = true)`
+ * (`bullmq/dist/cjs/classes/redis-connection.js`) does:
  *
- * Verified against ioredis's own `sendCommand` (`ioredis/built/Redis.js`): a
- * `quit()` issued while the socket is unwritable only takes the
- * immediate-disconnect fast path when its OWN offline queue is already empty.
- * A single command still stuck there from earlier in the outage — an `add()`
- * under load, a lock renewal — makes `quit()` queue up BEHIND it and never
- * settle, because `maxRetriesPerRequest: null` is exactly what stops ioredis
- * ever flushing that queue with an error. `app.close()` therefore never
- * returns, and a SIGTERM'd pod during a Redis outage sits in Terminating
- * until the kill deadline.
+ * ```js
+ * async disconnect(wait = true) {
+ *   const client = await this.client;               // pre-resolved, fine
+ *   if (client.status !== 'end') {
+ *     if (!wait) return client.disconnect();          // fire-and-forget — fine
+ *     const disconnecting = new Promise((resolve, reject) => {
+ *       client.once('end', resolve);
+ *       client.once('error', reject);
+ *     });
+ *     client.disconnect();
+ *     await disconnecting;                             // <-- THE HANG
+ *   }
+ * }
+ * ```
  *
- * Fix shape: race ahead of the library's hook with our OWN, registered on
- * `beforeApplicationShutdown` — an entire phase Nest runs to completion
- * BEFORE `onApplicationShutdown` even starts
- * (`NestApplicationContext.close()`: `callDestroyHook → callBeforeShutdownHook
- * → dispose → callShutdownHook`, `@nestjs/core/nest-application-context.js`).
- * Ours calls the FORCED variant — `Queue#disconnect()` / `Worker#close(true)`
- * — which, read from the same bullmq source, always takes the synchronous
- * `client.disconnect()` branch instead of `quit()`, regardless of connection
- * status (for a Worker, `force: true` also short-circuits
- * `whenCurrentJobsFinished`, and `lockManager.close()` is synchronous/in-memory
- * — nothing left in the chain touches the network). Both `Queue`/`Worker`'s
- * own `close()` guard with `if (!this.closing)`, so by the time the library's
- * ORIGINAL hook runs in the LATER phase, our forced close has already set
- * that flag and it is a fast no-op — no need to fight over hook ORDER within
- * a phase, only PHASE.
+ * `QueueBase#disconnect()` — what `Queue#disconnect()` calls, and what the
+ * previous version of this file called — hardcodes `wait: true`, so it always
+ * takes the awaiting branch. And ioredis's own `client.disconnect()`
+ * (`ioredis/built/connectors/AbstractConnector.js`) is a NO-OP when there is no
+ * active stream:
  *
- * Still wrapped in `withTimeout` + a greppable warn: belt-and-braces against
- * anything the source reading above missed, and it keeps every
- * Redis/BullMQ-touching shutdown hook in this codebase looking the same at a
- * glance.
+ * ```js
+ * disconnect() {
+ *   this.connecting = false;
+ *   if (this.stream) { ... stream.end(); }   // only fires 'close'/'end' if a stream exists
+ * }
+ * ```
+ *
+ * A client mid-reconnect-backoff against a down Redis — the realistic steady
+ * state this fix exists for, verified by a `sleep(1_000)` after taking the
+ * chaos Redis down before closing — has NO active stream: the previous
+ * connection attempt already failed and the next one is still pending on a
+ * timer. `disconnect()` does nothing, `'end'` never fires, and bullmq's
+ * `await disconnecting` — inherited by BOTH `Queue#disconnect()` (unforced
+ * `close()`'s library-attached hook, AND the `force: true` variant this file
+ * called) and `Worker#close()`'s two internal connections — hangs forever.
+ * `Worker#close(true)` only skips `whenCurrentJobsFinished`; it does not touch
+ * this. Confirmed empirically: the chaos diagnostic showed EVERY
+ * BullMQ-touching hook pegging its exact configured ceiling instead of
+ * resolving quickly, which is precisely what "silently blocked on an event
+ * that never fires, only saved by our own withTimeout" looks like.
+ *
+ * Fix: skip bullmq's `disconnect()`/`close()` wrapper for the FORCED path
+ * entirely. `QueueBase#client` (public, `Promise<RedisClient>`, inherited by
+ * both `Queue` and `Worker`) resolves to the underlying ioredis instance —
+ * already-settled once the connection has been `'ready'`, the same
+ * precondition documented on `shutdownCoordinator.ts`. ioredis's OWN
+ * `Redis.prototype.disconnect()` (`ioredis/built/Redis.js`) is genuinely
+ * synchronous: it clears any pending reconnect timer and tears down the
+ * stream IF one exists — no promise, no event wait, cannot hang. Calling it
+ * DIRECTLY is what "forced" was always supposed to mean.
+ *
+ * `Worker` carries a SECOND connection (`blockingConnection`, for the
+ * BLOCKing read loop) that `Worker#close()` also has to close and that
+ * `QueueBase#client` does not reach — bullmq exposes no public accessor for
+ * it, so this reaches the field directly (defensive: falls back to the old
+ * `close(true)` path, still bounded, if a future bullmq version renames it).
+ *
+ * Both `defect 2` (bounds serialized across per-module hooks summing to the
+ * whole ceiling) is what `shutdownCoordinator.ts` exists to fix: every guard
+ * below REGISTERS with the shared coordinator instead of implementing its own
+ * `beforeApplicationShutdown`, so all of them close in parallel under ONE
+ * global deadline regardless of how many modules independently own a queue.
  */
 
-const BULLMQ_SHUTDOWN_TIMEOUT_MS = 5_000;
-const TIMED_OUT = Symbol('bullmq-shutdown-timed-out');
+/** Exported for the boot-spec-style fake-timer tests. */
+export const RAW_DISCONNECT_TIMEOUT_MS = 2_000;
+const TIMED_OUT = Symbol('bullmq-raw-disconnect-timed-out');
 
 const logger = new Logger('BullmqShutdownGuard');
 
-/** Force-disconnects one BullMQ `Queue`'s underlying Redis connection, bounded. */
+/** `queue.client` / `connection.client` should already be resolved (see module doc); bounded defensively in case a connection never reached 'ready'. */
+async function resolveClient(clientPromise: Promise<unknown>): Promise<Redis | undefined> {
+  const outcome = await withTimeout<unknown>(clientPromise, RAW_DISCONNECT_TIMEOUT_MS, () => TIMED_OUT);
+  return outcome === TIMED_OUT ? undefined : (outcome as Redis);
+}
+
+/** Force-disconnects one BullMQ `Queue`'s underlying Redis connection — synchronous ioredis `disconnect()`, not bullmq's hangable wrapper. */
 export async function forceDisconnectQueue(queue: Queue): Promise<void> {
-  let outcome: void | typeof TIMED_OUT;
-  try {
-    outcome = await withTimeout<void | typeof TIMED_OUT>(
-      queue.disconnect().then(() => undefined),
-      BULLMQ_SHUTDOWN_TIMEOUT_MS,
-      () => TIMED_OUT,
-    );
-  } catch (err) {
-    logger.warn(`kf_queue_shutdown_error: Queue "${queue.name}" disconnect rejected: ${(err as Error).message}`);
+  const client = await resolveClient(queue.client);
+  if (client === undefined) {
+    logger.warn(`kf_queue_shutdown_client_unresolved: Queue "${queue.name}" — client promise did not resolve within ${RAW_DISCONNECT_TIMEOUT_MS}ms`);
     return;
   }
-  if (outcome === TIMED_OUT) {
-    logger.warn(`kf_queue_shutdown_timed_out: Queue "${queue.name}" did not disconnect within ${BULLMQ_SHUTDOWN_TIMEOUT_MS}ms (Redis unreachable?) — continuing shutdown`);
+  try {
+    client.disconnect();
+  } catch (err) {
+    logger.warn(`kf_queue_shutdown_error: Queue "${queue.name}" disconnect() threw: ${(err as Error).message}`);
   }
 }
 
-/** Force-closes one BullMQ `Worker` (and its blocking connection), bounded. `label` is the queue/processor name, for the warn. */
+/** Structural shape of bullmq's private `Worker#blockingConnection` field — see module doc. */
+interface HasBlockingConnection {
+  blockingConnection?: { client?: Promise<unknown> };
+}
+
+/** Force-closes one BullMQ `Worker`'s two Redis connections (main + blocking) directly. `label` is the queue/processor name, for warns. */
 export async function forceCloseWorker(worker: Worker, label: string): Promise<void> {
-  let outcome: void | typeof TIMED_OUT;
-  try {
-    outcome = await withTimeout<void | typeof TIMED_OUT>(
+  const blockingClientPromise = (worker as unknown as HasBlockingConnection).blockingConnection?.client;
+  if (blockingClientPromise === undefined) {
+    // Internal shape assumption failed (bullmq internals renamed) — fall back
+    // to the library's own forced close rather than silently leaking the
+    // blocking connection. Still bounded; still better than the unforced path.
+    logger.warn(`kf_worker_blocking_connection_not_found: Worker "${label}" — falling back to worker.close(true)`);
+    const outcome = await withTimeout<void | typeof TIMED_OUT>(
       worker.close(true).then(() => undefined),
-      BULLMQ_SHUTDOWN_TIMEOUT_MS,
+      RAW_DISCONNECT_TIMEOUT_MS,
       () => TIMED_OUT,
-    );
-  } catch (err) {
-    logger.warn(`kf_worker_shutdown_error: Worker "${label}" close rejected: ${(err as Error).message}`);
+    ).catch((err: unknown) => {
+      logger.warn(`kf_worker_shutdown_error: Worker "${label}" close(true) fallback rejected: ${(err as Error).message}`);
+      return undefined;
+    });
+    if (outcome === TIMED_OUT) {
+      logger.warn(`kf_worker_shutdown_timed_out: Worker "${label}" close(true) fallback did not settle within ${RAW_DISCONNECT_TIMEOUT_MS}ms`);
+    }
     return;
   }
-  if (outcome === TIMED_OUT) {
-    logger.warn(`kf_worker_shutdown_timed_out: Worker "${label}" did not close within ${BULLMQ_SHUTDOWN_TIMEOUT_MS}ms (Redis unreachable?) — continuing shutdown`);
+
+  const [mainClient, blockingClient] = await Promise.all([resolveClient(worker.client), resolveClient(blockingClientPromise)]);
+  for (const [client, connLabel] of [
+    [mainClient, 'main'],
+    [blockingClient, 'blocking'],
+  ] as const) {
+    if (client === undefined) {
+      logger.warn(`kf_worker_shutdown_client_unresolved: Worker "${label}" ${connLabel} connection — client promise did not resolve within ${RAW_DISCONNECT_TIMEOUT_MS}ms`);
+      continue;
+    }
+    try {
+      client.disconnect();
+    } catch (err) {
+      logger.warn(`kf_worker_shutdown_error: Worker "${label}" ${connLabel} connection disconnect() threw: ${(err as Error).message}`);
+    }
   }
 }
 
@@ -97,25 +157,21 @@ export async function forceCloseWorker(worker: Worker, label: string): Promise<v
  */
 const BULLMQ_QUEUE_SHUTDOWN_GUARD = Symbol('BULLMQ_QUEUE_SHUTDOWN_GUARD');
 
-class BullmqQueueShutdownGuard implements BeforeApplicationShutdown {
-  constructor(private readonly queues: readonly Queue[]) {}
-  async beforeApplicationShutdown(): Promise<void> {
-    await Promise.all(this.queues.map((q) => forceDisconnectQueue(q)));
-  }
-}
-
 /**
- * Builds a `beforeApplicationShutdown` provider that force-disconnects the
- * named queues' Redis connections ahead of `@nestjs/bullmq`'s own (unbounded)
- * `onApplicationShutdown` hook. Add its return value to the SAME module's
- * `providers` array as the `BullModule.registerQueue(...)` call that creates
- * those queues, so it resolves the identical instance(s) every other injector
- * in that module gets.
+ * Builds a provider that REGISTERS the named queues with the shared
+ * `ShutdownCoordinator` (see its doc for why registration, not a per-module
+ * hook). Add its return value to the SAME module's `providers` array as the
+ * `BullModule.registerQueue(...)` call that creates those queues, so it
+ * resolves the identical instance(s) every other injector in that module gets.
  */
 export function bullmqQueueShutdownGuardProvider(queueNames: readonly string[]): Provider {
   return {
     provide: BULLMQ_QUEUE_SHUTDOWN_GUARD,
-    useFactory: (...queues: Queue[]): BullmqQueueShutdownGuard => new BullmqQueueShutdownGuard(queues),
-    inject: queueNames.map((name) => getQueueToken(name)),
+    useFactory: (coordinator: ShutdownCoordinator, ...queues: Queue[]): void => {
+      for (const queue of queues) {
+        coordinator.register({ label: `queue:${queue.name}`, close: () => forceDisconnectQueue(queue) });
+      }
+    },
+    inject: [ShutdownCoordinator, ...queueNames.map((name) => getQueueToken(name))],
   };
 }

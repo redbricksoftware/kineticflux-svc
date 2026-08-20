@@ -7,7 +7,8 @@ import { FANOUT_PUBLISH_REDIS_CLIENT, FANOUT_SUBSCRIBE_REDIS_CLIENT, fanoutRedis
 import { RedisFanoutBus } from './eventing/redisFanoutBus.service.js';
 import { SseSlotAccountingService } from './sse/sseSlotAccounting.service.js';
 import { defaultRedisUrl, makeRedisClient } from './redisClientFactory.js';
-import { boundedQuit } from './redisShutdownGuard.js';
+import { forceDisconnectClient } from './redisShutdownGuard.js';
+import { ShutdownCoordinator } from './shutdownCoordinator.js';
 
 /**
  * Cross-cutting infra shared app-wide:
@@ -63,14 +64,14 @@ export function createSharedRedisClient(): Redis {
 /**
  * svc-33-F3: close the shared ioredis client on graceful shutdown.
  *
- * SHUTDOWN-DRAIN-HANG: `boundedQuit` on top of the `commandTimeout` this
- * client already carries — belt-and-braces, and keeps this hook looking like
- * every other Redis-quit shutdown hook in the codebase.
+ * SHUTDOWN-DRAIN-HANG: forced, synchronous disconnect — see
+ * `redisShutdownGuard.ts` for why a graceful `quit()` (even bounded) is not
+ * safe to rely on here.
  */
 class SharedRedisShutdown implements OnApplicationShutdown {
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
-  async onApplicationShutdown(): Promise<void> {
-    await boundedQuit(this.redis, 'SHARED_REDIS_CLIENT');
+  onApplicationShutdown(): void {
+    forceDisconnectClient(this.redis, 'SHARED_REDIS_CLIENT');
   }
 }
 
@@ -99,7 +100,10 @@ class SharedRedisShutdown implements OnApplicationShutdown {
     // already backs the throttler and the leader lock.
     SseSlotAccountingService,
     SharedRedisShutdown,
+    // SHUTDOWN-DRAIN-HANG: single global bound for every BullMQ queue/worker
+    // guard registered from any module — see shutdownCoordinator.ts.
+    ShutdownCoordinator,
   ],
-  exports: [SHARED_REDIS_CLIENT, RedisFanoutBus, RedisLeaderLockService, ThrottlerRedisStorage, SseSlotAccountingService],
+  exports: [SHARED_REDIS_CLIENT, RedisFanoutBus, RedisLeaderLockService, ThrottlerRedisStorage, SseSlotAccountingService, ShutdownCoordinator],
 })
 export class SharedModule {}

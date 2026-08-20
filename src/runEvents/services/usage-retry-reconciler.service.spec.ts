@@ -401,7 +401,7 @@ describe('UsageRetryReconciler', () => {
       const tokenSvc = { recordUsageAdmin: jest.fn().mockRejectedValue(new BadRequestException('tierKey and tierVersion are required when providerSource is KF_TIER')) };
       const vertexResultSvc = { setUsageEventId: jest.fn().mockResolvedValue(undefined), parkEventSeq: jest.fn().mockResolvedValue(undefined) };
       const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
-      const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+      const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService, { register: jest.fn() } as never);
 
       await processor.process({ data: enqueuedJobData } as unknown as Job<UsageRetryJobData>);
 
