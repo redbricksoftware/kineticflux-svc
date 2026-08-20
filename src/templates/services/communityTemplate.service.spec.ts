@@ -172,9 +172,16 @@ function makeCommunityQb(entities: Template[] = [], raw: Array<Record<string, un
  */
 interface FakeTxEm {
   em: { createQueryBuilder: jest.Mock };
-  captured: { setValues?: Record<string, unknown>; whereParams?: Record<string, unknown>; addAndRemove?: unknown[] };
+  captured: { setValues?: Record<string, unknown>; whereParams?: Record<string, unknown>; addAndRemove?: unknown[]; returning?: unknown };
 }
-function makeTxEm(opts: { affected?: number; executeError?: Error } = {}): FakeTxEm {
+/**
+ * Default updatedAt the fake versioned UPDATE's RETURNING clause hands back —
+ * distinct from makeTemplate()'s createdAt/updatedAt ('2026-01-01') so an F4 test
+ * can prove publishUpdate returns the DB-persisted updatedAt, not the pre-update
+ * in-memory snapshot.
+ */
+const DEFAULT_COMMIT_UPDATED_AT = new Date('2026-06-15T10:00:00.000Z');
+function makeTxEm(opts: { affected?: number; executeError?: Error; returnedUpdatedAt?: Date } = {}): FakeTxEm {
   const captured: FakeTxEm['captured'] = {};
   const qb: Record<string, jest.Mock> = {
     update: jest.fn(),
@@ -186,7 +193,21 @@ function makeTxEm(opts: { affected?: number; executeError?: Error } = {}): FakeT
       captured.whereParams = params;
       return qb;
     }),
-    execute: jest.fn().mockImplementation(() => (opts.executeError ? Promise.reject(opts.executeError) : Promise.resolve({ affected: opts.affected ?? 1, raw: {} }))),
+    // F4: publishUpdate reads updatedAt + lockVersion back via RETURNING.
+    returning: jest.fn().mockImplementation((cols: unknown) => {
+      captured.returning = cols;
+      return qb;
+    }),
+    execute: jest.fn().mockImplementation(() => {
+      if (opts.executeError) return Promise.reject(opts.executeError);
+      const affected = opts.affected ?? 1;
+      // Model Postgres `UPDATE ... RETURNING`: raw is the row array. The versioned
+      // UPDATE stamps updatedAt=CURRENT_TIMESTAMP and bumps lockVersion by 1; a
+      // 0-affected write (lost race) returns no rows.
+      const claimed = typeof captured.whereParams?.claimed === 'number' ? (captured.whereParams.claimed as number) : 0;
+      const raw = affected === 0 ? [] : [{ updatedAt: opts.returnedUpdatedAt ?? DEFAULT_COMMIT_UPDATED_AT, lockVersion: claimed + 1 }];
+      return Promise.resolve({ affected, raw });
+    }),
     relation: jest.fn(),
     of: jest.fn(),
     addAndRemove: jest.fn().mockImplementation((...args: unknown[]) => {
@@ -196,6 +217,30 @@ function makeTxEm(opts: { affected?: number; executeError?: Error } = {}): FakeT
   };
   for (const key of ['update', 'relation', 'of']) qb[key].mockReturnValue(qb);
   return { em: { createQueryBuilder: jest.fn().mockReturnValue(qb) }, captured };
+}
+
+/**
+ * Chainable UPDATE-QueryBuilder mock for `templateWrite.createQueryBuilder()` —
+ * backs archive()'s column-scoped `update(Template).set({status}).where(sql,params)`
+ * (F1). Captures the SET values + WHERE params; `affected` defaults to 1 (row
+ * still present), set 0 to simulate a hard-delete between findOne and the UPDATE.
+ */
+function makeWriteUpdateQb(opts: { affected?: number } = {}) {
+  const captured: { setValues?: Record<string, unknown>; whereParams?: Record<string, unknown> } = {};
+  const qb: Record<string, jest.Mock> = {
+    update: jest.fn(),
+    set: jest.fn().mockImplementation((v: Record<string, unknown>) => {
+      captured.setValues = v;
+      return qb;
+    }),
+    where: jest.fn().mockImplementation((_sql: unknown, params: Record<string, unknown>) => {
+      captured.whereParams = params;
+      return qb;
+    }),
+    execute: jest.fn().mockResolvedValue({ affected: opts.affected ?? 1, raw: [] }),
+  };
+  qb.update.mockReturnValue(qb);
+  return { qb, captured };
 }
 
 /** Chainable QueryBuilder mock for `loadThumbsUpCounts` (grouped bulk count over template_ratings). */
@@ -218,6 +263,7 @@ function makeRatingCountQb(rows: Array<{ templateId: string; count: string }> = 
 interface MockTemplateWrite {
   findOne: jest.Mock;
   save: jest.Mock;
+  createQueryBuilder: jest.Mock;
 }
 interface MockTemplateRead {
   find: jest.Mock;
@@ -257,7 +303,10 @@ describe('CommunityTemplateService', () => {
     applyBlanking.mockReset();
     applyBlanking.mockImplementation((nodes: unknown) => nodes);
 
-    templateWrite = { findOne: jest.fn(), save: jest.fn() };
+    templateWrite = { findOne: jest.fn(), save: jest.fn(), createQueryBuilder: jest.fn() };
+    // Default archive() column-scoped UPDATE affects 1 row (the loaded row is
+    // still present). Tests that need to capture the SET/WHERE override this.
+    templateWrite.createQueryBuilder.mockReturnValue(makeWriteUpdateQb().qb);
     templateRead = { find: jest.fn(), createQueryBuilder: jest.fn() };
     flowRead = { findOne: jest.fn().mockResolvedValue(makeFlow()) };
     flowVersionRead = { findOne: jest.fn().mockResolvedValue(makeFlowVersion()) };
@@ -453,6 +502,38 @@ describe('CommunityTemplateService', () => {
       expect(result.categories).toEqual([newCategory]);
     });
 
+    it('F5: syncs the template_categories join via addAndRemove with the correct add/remove DELTA (added ∖ prev, prev ∖ next), leaving unchanged ones alone', async () => {
+      // prev = {keep, remove}; next = {keep, add}. The version-predicated UPDATE
+      // does not maintain the join table, so the delta must be applied explicitly:
+      // toAdd = next ∖ prev = {add}; toRemove = prev ∖ next = {remove}; keep stays.
+      const catKeep = makeCategory('cat-keep');
+      const catRemove = makeCategory('cat-remove');
+      const catAdd = makeCategory('cat-add');
+      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, categories: [catKeep, catRemove] });
+      templateWrite.findOne.mockResolvedValue(live);
+      categoryRead.findBy.mockResolvedValue([catKeep, catAdd]);
+      const tx = makeTxEm({ affected: 1 });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
+
+      await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ categoryIds: ['cat-keep', 'cat-add'] }));
+
+      // addAndRemove(toAdd, toRemove) — exactly the delta, not the whole next set.
+      expect(tx.captured.addAndRemove).toEqual([[catAdd], [catRemove]]);
+    });
+
+    it('F5: unchanged category set → no addAndRemove call (empty delta short-circuits)', async () => {
+      const catKeep = makeCategory('cat-keep');
+      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, categories: [catKeep] });
+      templateWrite.findOne.mockResolvedValue(live);
+      categoryRead.findBy.mockResolvedValue([catKeep]);
+      const tx = makeTxEm({ affected: 1 });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
+
+      await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ categoryIds: ['cat-keep'] }));
+
+      expect(tx.captured.addAndRemove).toBeUndefined();
+    });
+
     it('REJECTED row: replaces primary nodes/edges, reviewStatus=SCANNING, reviewNote=null; emits {mode: INITIAL}', async () => {
       const rejected = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.REJECTED, pendingReviewStatus: null, reviewNote: 'contained a secret-shaped string' });
       templateWrite.findOne.mockResolvedValue(rejected);
@@ -560,6 +641,26 @@ describe('CommunityTemplateService', () => {
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, { templateId: TPL_ID, organizationId: ORG_A, mode: 'UPDATE' });
     });
 
+    it('F4: returns the DB-persisted updatedAt + lockVersion (from RETURNING), NOT the pre-update in-memory snapshot', async () => {
+      // The loaded row carries the pre-update audit values ('2026-01-01'); the
+      // versioned UPDATE stamps a fresh updatedAt + bumps lockVersion. publishUpdate
+      // must surface the persisted values (read-your-writes), not the stale snapshot.
+      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, lockVersion: 4, updatedAt: new Date('2026-01-01') });
+      templateWrite.findOne.mockResolvedValue(live);
+      const freshUpdatedAt = new Date('2026-07-07T12:34:56.000Z');
+      const tx = makeTxEm({ affected: 1, returnedUpdatedAt: freshUpdatedAt });
+      dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
+
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'V2' }));
+
+      // The RETURNING columns were requested for exactly the audit fields.
+      expect(tx.captured.returning).toEqual(['updatedAt', 'lockVersion']);
+      // The returned entity reflects the persisted values, not the loaded snapshot.
+      expect(result.updatedAt).toBe(freshUpdatedAt);
+      expect(result.updatedAt).not.toEqual(new Date('2026-01-01'));
+      expect(result.lockVersion).toBe(5); // claimed 4 → DB bump → 5
+    });
+
     it('REJECTED-path republish rename → 409 name collision surfaces from the versioned commit (not a 500)', async () => {
       const rejected = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.REJECTED, pendingReviewStatus: null });
       templateWrite.findOne.mockResolvedValue(rejected);
@@ -576,10 +677,11 @@ describe('CommunityTemplateService', () => {
   // ─── archive() ───────────────────────────────────────────────────────────
 
   describe('archive()', () => {
-    it('sets status=ARCHIVED and emits template.archived', async () => {
+    it('flips status=ARCHIVED via a COLUMN-SCOPED UPDATE (never a full-entity save) and emits template.archived (F1: no lost-update clobber)', async () => {
       const live = makeTemplate({ status: TemplateStatusENUM.ACTIVE });
       templateWrite.findOne.mockResolvedValue(live);
-      templateWrite.save.mockImplementation((entity: Template) => Promise.resolve(entity));
+      const { qb, captured } = makeWriteUpdateQb({ affected: 1 });
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
 
       await service.archive(ORG_A, USER_ID, TPL_ID);
 
@@ -588,28 +690,47 @@ describe('CommunityTemplateService', () => {
           where: { templateId: TPL_ID, organizationId: ORG_A, scope: TemplateScopeENUM.COMMUNITY },
         }),
       );
-      expect(templateWrite.save).toHaveBeenCalledWith(expect.objectContaining({ status: TemplateStatusENUM.ARCHIVED }));
-      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_ARCHIVED, expect.objectContaining({ templateId: TPL_ID, organizationId: ORG_A, actorUserId: USER_ID }));
+      // The fix: a scoped `UPDATE ... SET status=ARCHIVED` that touches ONLY the
+      // status column — a full-entity save() would re-write the jsonb graph/pending
+      // columns from the findOne snapshot and clobber a concurrent scan/publishUpdate.
+      expect(templateWrite.save).not.toHaveBeenCalled();
+      expect(captured.setValues).toEqual({ status: TemplateStatusENUM.ARCHIVED });
+      expect(captured.whereParams).toEqual({ templateId: TPL_ID, orgId: ORG_A, scope: TemplateScopeENUM.COMMUNITY });
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_ARCHIVED, expect.objectContaining({ templateId: TPL_ID, organizationId: ORG_A, name: live.name, actorUserId: USER_ID }));
     });
 
-    it('not found in this org → NotFoundException', async () => {
+    it('not found in this org → NotFoundException (no UPDATE, no event)', async () => {
       templateWrite.findOne.mockResolvedValue(null);
+      const { qb } = makeWriteUpdateQb();
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
 
       await expect(service.archive(ORG_A, USER_ID, TPL_ID)).rejects.toBeInstanceOf(NotFoundException);
       expect(templateWrite.save).not.toHaveBeenCalled();
+      expect(templateWrite.createQueryBuilder).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
 
-    it('already-ARCHIVED row → idempotent no-op: no redundant save, no second template.archived event (2026-08-13-communitytem-1-3)', async () => {
+    it('row hard-deleted between findOne and the UPDATE (affected 0) → NotFoundException, no event', async () => {
+      const live = makeTemplate({ status: TemplateStatusENUM.ACTIVE });
+      templateWrite.findOne.mockResolvedValue(live);
+      const { qb } = makeWriteUpdateQb({ affected: 0 });
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
+
+      await expect(service.archive(ORG_A, USER_ID, TPL_ID)).rejects.toBeInstanceOf(NotFoundException);
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('already-ARCHIVED row → idempotent no-op: no UPDATE, no second template.archived event (2026-08-13-communitytem-1-3)', async () => {
       // The controller advertises the route as Idempotent; a repeat archive must
-      // not re-save or re-emit (each emit writes a mutation-audit row + may fan
+      // not re-write or re-emit (each emit writes a mutation-audit row + may fan
       // out to side-effecting consumers). Negative control is the ACTIVE-row
-      // test above, which DOES save + emit.
+      // test above, which DOES update + emit.
       templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED }));
 
       await service.archive(ORG_A, USER_ID, TPL_ID);
 
       expect(templateWrite.save).not.toHaveBeenCalled();
+      expect(templateWrite.createQueryBuilder).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
   });
@@ -733,7 +854,7 @@ describe('CommunityTemplateService', () => {
     it('nextCursor non-null when more rows than limit (take+1 pattern)', async () => {
       const limit = 2;
       const rows = [makeTemplate({ templateId: 'tpl-1' }), makeTemplate({ templateId: 'tpl-2' }), makeTemplate({ templateId: 'tpl-3' })];
-      const raw = rows.map(() => ({ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }));
+      const raw = rows.map(() => ({ orgName: null, thumbsUpCount: '0', viewerThumb: '0', createdAtRaw: '2026-03-03T04:05:06.000000Z' }));
       const qb = makeCommunityQb(rows, raw);
       templateRead.createQueryBuilder.mockReturnValue(qb);
       templateRead.find.mockResolvedValue([]);
@@ -822,12 +943,38 @@ describe('CommunityTemplateService', () => {
       expect(result.items[0].categories).toEqual([expect.objectContaining({ categoryId: 'cat-hydrated', name: 'Category cat-hydrated' })]);
     });
 
+    it('F2: category hydration find() restricts the ROOT select to templateId (does not re-fetch the page rows jsonb columns)', async () => {
+      const row = makeTemplate({ templateId: 'tpl-1' });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '0', viewerThumb: '0', createdAtRaw: '2026-01-01T00:00:00.000000Z' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      templateRead.find.mockResolvedValue([{ templateId: 'tpl-1', categories: [] }]);
+
+      await service.listCommunity(ORG_A, makeCaller());
+
+      // The bulk categories fetch must NOT re-load the heavy jsonb columns already
+      // present on the paginated entities — only the PK (join key) + the relation.
+      expect(templateRead.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          relations: { categories: true },
+          select: { templateId: true },
+        }),
+      );
+    });
+
     // ─── keyset cursor decode / boundary / nextCursor (2026-08-13-communitytem-1-2, 1-5) ──
 
-    it('keyset round-trip: page-1 nextCursor drives page-2 boundary WHERE on the (createdAt, templateId) tuple', async () => {
-      const boundaryCreatedAt = new Date('2026-03-03T04:05:06.000Z');
-      const rows = [makeTemplate({ templateId: 'tpl-1', createdAt: new Date('2026-03-05') }), makeTemplate({ templateId: 'tpl-2', createdAt: boundaryCreatedAt }), makeTemplate({ templateId: 'tpl-3', createdAt: new Date('2026-03-01') })];
-      const raw = rows.map(() => ({ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }));
+    it('keyset round-trip: page-1 nextCursor drives page-2 boundary WHERE on the (createdAt, templateId) tuple, preserving MICROSECOND precision (F3)', async () => {
+      // The boundary row's stored createdAt carries microseconds (…06.123456Z);
+      // the hydrated entity Date only has ms. The cursor must be encoded from the
+      // raw µs `createdAtRaw` column, not the ms-truncated entity Date, so page 2's
+      // `< cursor` cannot skip a row sharing the boundary's millisecond.
+      const boundaryCreatedAtRaw = '2026-03-03T04:05:06.123456Z';
+      const rows = [makeTemplate({ templateId: 'tpl-1', createdAt: new Date('2026-03-05') }), makeTemplate({ templateId: 'tpl-2', createdAt: new Date('2026-03-03T04:05:06.123Z') }), makeTemplate({ templateId: 'tpl-3', createdAt: new Date('2026-03-01') })];
+      const raw = [
+        { orgName: null, thumbsUpCount: '0', viewerThumb: '0', createdAtRaw: '2026-03-05T00:00:00.000000Z' },
+        { orgName: null, thumbsUpCount: '0', viewerThumb: '0', createdAtRaw: boundaryCreatedAtRaw },
+        { orgName: null, thumbsUpCount: '0', viewerThumb: '0', createdAtRaw: '2026-03-01T00:00:00.000000Z' },
+      ];
       const page1Qb = makeCommunityQb(rows, raw); // 3 rows, limit 2 → hasMore, boundary = last-of-page = tpl-2
       templateRead.createQueryBuilder.mockReturnValue(page1Qb);
       templateRead.find.mockResolvedValue([]);
@@ -841,8 +988,10 @@ describe('CommunityTemplateService', () => {
       templateRead.createQueryBuilder.mockReturnValue(page2Qb);
       await service.listCommunity(ORG_A, makeCaller(), 2, page1.nextCursor!);
 
-      // The cursor decoded back to the exact boundary tuple and became the WHERE.
-      expect(page2Qb.andWhere).toHaveBeenCalledWith('(t."createdAt", t."templateId") < (:cursorCreatedAt, :cursorTemplateId)', { cursorCreatedAt: boundaryCreatedAt, cursorTemplateId: 'tpl-2' });
+      // The cursor decoded back to the FULL-precision boundary instant (µs intact,
+      // cast to timestamptz) and became the WHERE — the ms-truncating old encode
+      // would have dropped the '456' and could skip a same-ms/smaller-µs row.
+      expect(page2Qb.andWhere).toHaveBeenCalledWith('(t."createdAt", t."templateId") < (:cursorCreatedAt::timestamptz, :cursorTemplateId)', { cursorCreatedAt: boundaryCreatedAtRaw, cursorTemplateId: 'tpl-2' });
     });
 
     it('malformed cursor → first page (no boundary WHERE applied, does not throw)', async () => {

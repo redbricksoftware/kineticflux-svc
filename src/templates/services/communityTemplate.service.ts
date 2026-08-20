@@ -36,6 +36,9 @@ interface CommunityRawRow {
   orgName: string | null;
   thumbsUpCount: string | number | null;
   viewerThumb: string | number | null;
+  // Microsecond-precision createdAt for the keyset cursor (listCommunity only —
+  // see F3 below). getDetail does not paginate, so it never reads this.
+  createdAtRaw: string | null;
 }
 
 /**
@@ -53,11 +56,19 @@ interface CommunityRawRow {
  * there are no long-lived cursors to strand.
  */
 interface CommunityKeysetCursor {
-  createdAt: Date;
+  // Microsecond-precision ISO-8601 string, captured verbatim from the boundary
+  // row's `createdAt` via a `to_char(... 'US')` addSelect (see listCommunity).
+  // The DB `createdAt` is timestamptz (µs); a JS Date only carries ms, so
+  // encoding `Date.toISOString()` here would truncate the boundary and could
+  // skip an unseen row that shares the boundary's millisecond but has a smaller
+  // microsecond (F3 roulette). Kept as the raw µs string and compared as
+  // `createdAt < :cursor::timestamptz`, which is lossless at the column's own
+  // resolution.
+  createdAt: string;
   templateId: string;
 }
-function encodeCommunityCursor(createdAt: Date, templateId: string): string {
-  return Buffer.from(JSON.stringify({ c: createdAt.toISOString(), t: templateId })).toString('base64url');
+function encodeCommunityCursor(createdAtRaw: string, templateId: string): string {
+  return Buffer.from(JSON.stringify({ c: createdAtRaw, t: templateId })).toString('base64url');
 }
 function decodeCommunityCursor(cursor: string | null | undefined): CommunityKeysetCursor | null {
   if (!cursor) return null;
@@ -66,9 +77,11 @@ function decodeCommunityCursor(cursor: string | null | undefined): CommunityKeys
     if (typeof obj !== 'object' || obj === null) return null;
     const { c, t } = obj as Record<string, unknown>;
     if (typeof c !== 'string' || typeof t !== 'string') return null;
-    const createdAt = new Date(c);
-    if (Number.isNaN(createdAt.getTime())) return null;
-    return { createdAt, templateId: t };
+    // Sanity-gate the encoded instant (a µs string still parses to a valid,
+    // ms-truncated Date); the full-precision string itself is what drives the
+    // WHERE, so we return `c` verbatim rather than the lossy Date.
+    if (Number.isNaN(new Date(c).getTime())) return null;
+    return { createdAt: c, templateId: t };
   } catch {
     // Malformed / truncated / wrong-format cursor → treat as no cursor (first page).
     return null;
@@ -288,9 +301,13 @@ export class CommunityTemplateService {
       };
     }
 
-    await this.commitVersionedPublishUpdate(template.templateId, template.lockVersion, scalarSet, prevCategories, nextCategories, categoriesChanged);
-    // The UPDATE bumped @VersionColumn in the DB; reflect it on the returned entity.
-    template.lockVersion += 1;
+    const committed = await this.commitVersionedPublishUpdate(template.templateId, template.lockVersion, scalarSet, prevCategories, nextCategories, categoriesChanged);
+    // Reflect the DB-authoritative audit columns the versioned UPDATE wrote
+    // (updatedAt=CURRENT_TIMESTAMP, lockVersion+1) on the returned entity, so the
+    // caller reads read-your-writes-consistent values instead of the pre-update
+    // in-memory snapshot (F4 roulette — the returned updatedAt used to be stale).
+    template.updatedAt = committed.updatedAt;
+    template.lockVersion = committed.lockVersion;
 
     await this.events.sendMessage(TEMPLATE_COMMUNITY_PUBLISHED, {
       templateId: template.templateId,
@@ -322,10 +339,20 @@ export class CommunityTemplateService {
    * server invariant, not an optimistic-concurrency token the client supplies —
    * `PublishCommunityTemplateDTO` deliberately has no lockVersion field.
    */
-  private async commitVersionedPublishUpdate(templateId: string, claimedLockVersion: number, scalarSet: QueryDeepPartialEntity<Template>, prevCategories: Category[], nextCategories: Category[], categoriesChanged: boolean): Promise<void> {
+  private async commitVersionedPublishUpdate(templateId: string, claimedLockVersion: number, scalarSet: QueryDeepPartialEntity<Template>, prevCategories: Category[], nextCategories: Category[], categoriesChanged: boolean): Promise<{ updatedAt: Date; lockVersion: number }> {
     try {
-      await this.dataSource.transaction(async (em) => {
-        const result = await em.createQueryBuilder().update(Template).set(scalarSet).where('"templateId" = :templateId AND "lockVersion" = :claimed', { templateId, claimed: claimedLockVersion }).execute();
+      return await this.dataSource.transaction(async (em) => {
+        const result = await em
+          .createQueryBuilder()
+          .update(Template)
+          .set(scalarSet)
+          .where('"templateId" = :templateId AND "lockVersion" = :claimed', { templateId, claimed: claimedLockVersion })
+          // RETURNING the audit columns the UpdateQueryBuilder writes in THIS
+          // statement (updatedAt=CURRENT_TIMESTAMP, lockVersion+1) is the only way
+          // to observe them without a second read — publishUpdate threads them
+          // onto the returned entity for read-your-writes consistency (F4).
+          .returning(['updatedAt', 'lockVersion'])
+          .execute();
 
         if (result.affected === 0) {
           // The row's version advanced between our read and this write — a
@@ -347,6 +374,12 @@ export class CommunityTemplateService {
             await em.createQueryBuilder().relation(Template, 'categories').of(templateId).addAndRemove(toAdd, toRemove);
           }
         }
+
+        // Postgres UPDATE ... RETURNING → result.raw is the row array; the pg
+        // driver parses timestamptz→Date and int4→number, so these are the
+        // persisted values (not the in-memory snapshot).
+        const returned = (result.raw as Array<{ updatedAt: Date; lockVersion: number }>)[0];
+        return { updatedAt: returned.updatedAt, lockVersion: returned.lockVersion };
       });
     } catch (err) {
       if (err instanceof ConflictException) throw err;
@@ -377,14 +410,33 @@ export class CommunityTemplateService {
       return;
     }
 
-    template.status = TemplateStatusENUM.ARCHIVED;
-    const saved = await this.templateWrite.save(template);
+    // Column-scoped UPDATE of only `status` — never a full-entity save() of the
+    // findOne snapshot, which (TypeORM 1.1.0 predicates save on PK only, no
+    // version WHERE — see optimistic-lock/noClobber int-specs) would re-write
+    // EVERY column and silently clobber a concurrent scan/review promote
+    // (pendingNodes/reviewStatus/scanVerdict) or a publishUpdate commit that
+    // landed between our load and this write, with no 409 (F1 roulette; mirrors
+    // TemplateService.archive, templateserv-1-1).
+    const result = await this.templateWrite
+      .createQueryBuilder()
+      .update(Template)
+      .set({ status: TemplateStatusENUM.ARCHIVED })
+      .where('"templateId" = :templateId AND "organizationId" = :orgId AND "scope" = :scope', { templateId, orgId, scope: TemplateScopeENUM.COMMUNITY })
+      .execute();
+    if (result.affected === 0) {
+      // Row hard-deleted between the findOne above and this write — surface a
+      // clean 404 rather than emitting an archive event for a row that is gone.
+      throw new NotFoundException(`Community template ${templateId} not found`);
+    }
 
+    // Emit from the pre-loaded row's IMMUTABLE identity fields (templateId /
+    // scope / organizationId / name) — safe even though we no longer hold a
+    // freshly-saved entity, and none of these are touched by the status UPDATE.
     await this.events.sendMessage(TEMPLATE_ARCHIVED, {
-      templateId: saved.templateId,
-      scope: saved.scope,
-      organizationId: saved.organizationId,
-      name: saved.name,
+      templateId: template.templateId,
+      scope: template.scope,
+      organizationId: template.organizationId,
+      name: template.name,
       actorUserId: userId,
     });
   }
@@ -443,6 +495,12 @@ export class CommunityTemplateService {
       .comment('@cross-org: community catalog is global-by-design (spec §5)')
       .leftJoin(Organization, 'org', 'org."organizationId" = t."organizationId"')
       .addSelect('org.name', 'orgName')
+      // Full microsecond-precision createdAt for the keyset cursor. The hydrated
+      // entity's `createdAt` is a JS Date (ms only); encoding that would truncate
+      // the boundary and could skip a row sharing its millisecond (F3 roulette).
+      // Normalize to UTC before formatting so the literal "Z" is honest and the
+      // string round-trips through `::timestamptz` losslessly.
+      .addSelect(`to_char(t."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, 'createdAtRaw')
       .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r').where('r."templateId" = t."templateId"'), 'thumbsUpCount')
       .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r2').where('r2."templateId" = t."templateId" AND r2."userId" = :viewerId'), 'viewerThumb')
       .setParameter('viewerId', caller.userId)
@@ -450,8 +508,10 @@ export class CommunityTemplateService {
 
     if (decodedCursor) {
       // Row-value (tuple) comparison: matches the (createdAt DESC, templateId DESC)
-      // ordering below — "strictly older than the last row I saw".
-      qb.andWhere('(t."createdAt", t."templateId") < (:cursorCreatedAt, :cursorTemplateId)', {
+      // ordering below — "strictly older than the last row I saw". The cursor
+      // createdAt is a µs-precision string cast to timestamptz, so the boundary is
+      // compared at the column's full resolution (no ms-truncation skip, F3).
+      qb.andWhere('(t."createdAt", t."templateId") < (:cursorCreatedAt::timestamptz, :cursorTemplateId)', {
         cursorCreatedAt: decodedCursor.createdAt,
         cursorTemplateId: decodedCursor.templateId,
       });
@@ -467,7 +527,11 @@ export class CommunityTemplateService {
     const pageEntities = hasMore ? entities.slice(0, take) : entities;
     const pageRaw = hasMore ? raw.slice(0, take) : raw;
     const lastRow = pageEntities[pageEntities.length - 1];
-    const nextCursor = hasMore && lastRow ? encodeCommunityCursor(lastRow.createdAt, lastRow.templateId) : null;
+    const lastRaw = pageRaw[pageEntities.length - 1];
+    // Encode the boundary's FULL-precision createdAt (the raw to_char column), not
+    // the ms-truncated entity Date, so page N+1's `< cursor` can't skip a row
+    // sharing the boundary's millisecond (F3 roulette).
+    const nextCursor = hasMore && lastRow && lastRaw?.createdAtRaw ? encodeCommunityCursor(lastRaw.createdAtRaw, lastRow.templateId) : null;
 
     const categoriesByTemplateId = await this.loadCategoriesByTemplateId(pageEntities.map((t) => t.templateId));
 
@@ -570,6 +634,13 @@ export class CommunityTemplateService {
     const rows = await this.templateRead.find({
       where: { templateId: In(templateIds) },
       relations: { categories: true },
+      // Restrict the ROOT selection to just the PK (the categories join key) so
+      // this hydration does NOT re-fetch the page's heavy jsonb columns
+      // (nodes/edges/pendingNodes/pendingEdges/pendingMetadata) that we already
+      // have on the main-query entities and only need `categories` from here (F2
+      // roulette). The `categories` relation stays fully hydrated — `select`
+      // prunes the root entity's own columns, not the joined relation's.
+      select: { templateId: true },
       comment: '@cross-org: community catalog category hydration',
     });
     for (const row of rows) {
