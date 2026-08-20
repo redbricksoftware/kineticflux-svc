@@ -192,6 +192,61 @@ function stripContentHeaders(headers: HeadersInit | undefined): Record<string, s
   return out;
 }
 
+/**
+ * Request headers that carry credentials and MUST NOT cross an origin boundary on
+ * a redirect. Lower-cased (a `Headers` iteration yields lower-cased names) so the
+ * membership test is case-insensitive.
+ */
+const CREDENTIAL_HEADER_NAMES = new Set(['authorization', 'cookie', 'proxy-authorization']);
+
+/**
+ * Strip credential-bearing request headers (`Authorization`, `Cookie`,
+ * `Proxy-Authorization`) when a redirect crosses an ORIGIN boundary — i.e. the
+ * scheme+host+port of `toUrl` differs from `fromUrl`. Matches WHATWG fetch + curl:
+ * a security primitive whose default redirect mode is `follow` must not leak the
+ * caller's bearer token / session cookie to a different origin the redirect points
+ * at. Applies to ALL redirect statuses, INCLUDING 307/308 (which otherwise preserve
+ * every request header verbatim) — credential stripping is a SEPARATE, cross-origin-
+ * triggered step, distinct from the 301/302/303 content-header downgrade above.
+ *
+ * Same-origin redirects keep every header (returned unchanged). On a cross-origin
+ * strip the `HeadersInit` (a plain object, an array of `[name, value]` tuples, or a
+ * `Headers`) is normalized to a plain object, matching {@link stripContentHeaders}.
+ * A malformed URL cannot be proven same-origin, so it fails closed (strips).
+ */
+function stripCredentialHeadersIfCrossOrigin(headers: HeadersInit | undefined, fromUrl: string, toUrl: string): HeadersInit | undefined {
+  let sameOrigin: boolean;
+  try {
+    sameOrigin = new URL(fromUrl).origin === new URL(toUrl).origin;
+  } catch {
+    sameOrigin = false;
+  }
+  if (sameOrigin) return headers;
+  const out: Record<string, string> = {};
+  new Headers(headers ?? {}).forEach((value, key) => {
+    if (CREDENTIAL_HEADER_NAMES.has(key.toLowerCase())) return;
+    out[key] = value;
+  });
+  return out;
+}
+
+/**
+ * True when `body` is a ONE-SHOT (single-consumption) request body that cannot be
+ * safely re-sent to a second hop. A web `ReadableStream` — and undici's accepted Node
+ * `Readable` — is consumed as hop N's request is written, so re-spreading the same
+ * reference into hop N+1 would send an empty / already-errored body. String / Buffer /
+ * Uint8Array / ArrayBuffer / URLSearchParams / Blob are all re-readable and return
+ * false. We deliberately do NOT buffer streams to work around this (that would defeat
+ * streaming and reintroduce the unbounded-memory risk); callers that must follow a
+ * 307/308 pass a buffered body instead.
+ */
+function isOneShotBody(body: unknown): boolean {
+  if (body instanceof ReadableStream) return true;
+  // undici also accepts a Node Readable as a body; duck-type it (a Readable exposes
+  // both `.pipe` and `.read`) so we catch it without importing node:stream here.
+  return typeof body === 'object' && body !== null && typeof (body as { pipe?: unknown }).pipe === 'function' && typeof (body as { read?: unknown }).read === 'function';
+}
+
 interface PinnedTarget {
   /** parsed URL with an unchanged hostname (Host header / SNI preserved) */
   url: string;
@@ -321,9 +376,14 @@ export function buildPinnedAgent(addresses: ReadonlyArray<{ address: string; fam
  *   - `'follow'` (or unset — fetch's own default): follow up to
  *     {@link MAX_REDIRECT_HOPS} hops, re-pinning each. 301/302/303 downgrade the
  *     method to GET and drop the body + `content-*` headers; 307/308 preserve
- *     method + body (RFC 7231 §6.4 + real-world client convention). A blocked
- *     redirect target throws `SsrfPolicyError` at the re-validation step; an
- *     over-long chain throws {@link RedirectPolicyError}.
+ *     method + body (RFC 7231 §6.4 + real-world client convention) but REJECT a
+ *     one-shot streaming body with {@link RedirectPolicyError} (it was already
+ *     consumed by the prior hop and we never buffer it). A redirect that crosses an
+ *     ORIGIN boundary (scheme+host+port) additionally STRIPS credential headers
+ *     (`Authorization` / `Cookie` / `Proxy-Authorization`) before the next hop, for
+ *     every status incl. 307/308 (WHATWG fetch + curl). A blocked redirect target
+ *     throws `SsrfPolicyError` at the re-validation step; an over-long chain throws
+ *     {@link RedirectPolicyError}.
  *   - `'manual'`: the redirect response is handed straight to `consume` (undici
  *     already surfaces the real 3xx status + `Location`), so callers that inspect
  *     the 3xx themselves (OAuth token mint, Ollama probe) keep working unchanged.
@@ -428,15 +488,35 @@ export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume:
       if (hop >= MAX_REDIRECT_HOPS) {
         throw new RedirectPolicyError(`${field}: too many redirects (>${MAX_REDIRECT_HOPS.toString()})`);
       }
-      // 301/302/303 → GET + drop body + drop content-* headers. 307/308 → preserve.
+      // Resolve the relative Location against the current URL up front: BOTH the
+      // 307/308 stream-body rejection and the cross-origin credential strip below key
+      // off the current-hop origin vs. this target's, and both mutate currentHeaders.
+      const nextUrl = new URL(location, currentUrl).toString();
+
       if (resp.status !== 307 && resp.status !== 308) {
+        // 301/302/303 → downgrade to GET, drop the body + stale content-* headers.
         currentMethod = 'GET';
         currentBody = undefined;
         currentHeaders = stripContentHeaders(currentHeaders);
+      } else if (isOneShotBody(currentBody)) {
+        // 307/308 MUST preserve method + body (RFC 7231 §6.4.7/§6.4.8), but a one-shot
+        // stream body was already consumed by THIS hop's request and cannot be re-sent
+        // to the next. Buffering it would defeat streaming and reintroduce unbounded
+        // memory, so fail loudly instead of silently re-spreading a consumed reference.
+        throw new RedirectPolicyError(
+          `${field}: a streaming request body cannot survive a ${resp.status.toString()} redirect (the one-shot stream was already consumed by the previous hop; use a buffered body — string/Buffer/Uint8Array/URLSearchParams — to follow 307/308 redirects)`,
+        );
       }
-      // Resolve relative Location against the current URL; the next iteration
-      // re-validates + re-pins it, so a private/metadata target throws there.
-      currentUrl = new URL(location, currentUrl).toString();
+      // A redirect crossing an ORIGIN boundary (scheme+host+port) must NOT forward
+      // credential-bearing request headers (Authorization / Cookie / Proxy-
+      // Authorization) to the new origin — matches WHATWG fetch + curl. Runs for ALL
+      // statuses, INCLUDING 307/308 which otherwise preserve every header. Same-origin
+      // redirects keep them.
+      currentHeaders = stripCredentialHeadersIfCrossOrigin(currentHeaders, currentUrl, nextUrl);
+
+      // The next iteration re-validates + re-pins nextUrl, so a private/metadata
+      // target throws there.
+      currentUrl = nextUrl;
       continue;
     }
 
