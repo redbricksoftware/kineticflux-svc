@@ -18,7 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { DataSource, IsNull, Not, Repository } from 'typeorm';
-import { Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
+import { Permission, PermissionENUM, Role, RoleENUM, RolePermission } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { AddRolesRoleEnumUniqueIndex1780590000000 } from '../../migrations/1780590000000-AddRolesRoleEnumUniqueIndex.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
@@ -102,8 +102,6 @@ let ds: DataSource;
 let roleRepo: Repository<Role>;
 let permRepo: Repository<Permission>;
 let rpRepo: Repository<RolePermission>;
-let membershipRepo: Repository<RoleMembership>;
-let userRepo: Repository<User>;
 let sut: RbacSeedService;
 let warnSpy: jest.SpyInstance;
 
@@ -165,8 +163,6 @@ beforeAll(async () => {
   roleRepo = ds.getRepository(Role);
   permRepo = ds.getRepository(Permission);
   rpRepo = ds.getRepository(RolePermission);
-  membershipRepo = ds.getRepository(RoleMembership);
-  userRepo = ds.getRepository(User);
 }, 180_000);
 
 afterAll(async () => {
@@ -176,7 +172,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await ds.query(`TRUNCATE public.role_memberships, public.role_permissions, public.permissions, public.roles, public.users CASCADE`);
-  sut = new RbacSeedService(roleRepo, permRepo, rpRepo, membershipRepo, userRepo);
+  sut = new RbacSeedService(roleRepo, permRepo, rpRepo);
   warnSpy = jest.spyOn(sut['logger'], 'warn').mockImplementation(() => undefined);
   jest.spyOn(sut['logger'], 'log').mockImplementation(() => undefined);
 });
@@ -235,7 +231,7 @@ describe('RbacSeedService — repeat boots (1-1)', () => {
   });
 
   it('two seeders booting concurrently both succeed and leave exactly one row per enum', async () => {
-    const other = new RbacSeedService(roleRepo, permRepo, rpRepo, membershipRepo, userRepo);
+    const other = new RbacSeedService(roleRepo, permRepo, rpRepo);
     jest.spyOn(other['logger'], 'warn').mockImplementation(() => undefined);
     jest.spyOn(other['logger'], 'log').mockImplementation(() => undefined);
 
@@ -436,5 +432,39 @@ describe('RbacSeedService — revocation invalidates outstanding access tokens',
     await boot();
 
     expect(await tokenVersionOf(userId)).toBe(0);
+  });
+
+  // M-F1: the stale-grant soft-delete and the compensating tokenVersion bump
+  // commit or roll back TOGETHER. If the bump fails mid-reconcile, the revoke
+  // must NOT persist — otherwise the permission is revoked in the DB while
+  // outstanding tokens still honour it, and because a tombstoned grant never
+  // re-enters `stale` (it requires deletedDate == null) no later boot could
+  // recover the missing bump. Rollback is a Postgres property the unit fakes
+  // cannot arbitrate, so the invariant is proven here.
+  it('rolls the soft-delete back when the tokenVersion bump throws mid-reconcile — a grant is never revoked without its bump (M-F1)', async () => {
+    await boot();
+    const roleId = await roleIdOf(RoleENUM.VIEWER);
+    const permissionId = await permissionIdOf(PermissionENUM.SECRET_MANAGE);
+    await rpRepo.insert({ roleId, permissionId }); // a stale grant the next boot will try to revoke
+    const member = await memberOf(RoleENUM.VIEWER); // active member → tokenVersion bump target
+    expect(await liveGrantsOf(RoleENUM.VIEWER)).toContain(PermissionENUM.SECRET_MANAGE);
+
+    // Force the increment INSIDE the revoke transaction to fail. It is the only
+    // increment in the whole boot, so nothing else is disturbed.
+    const incrementSpy = jest.spyOn(Repository.prototype, 'increment').mockRejectedValue(new Error('rbac-boom'));
+    await expect(boot()).rejects.toThrow('rbac-boom');
+    incrementSpy.mockRestore();
+
+    // Rolled back: the grant is still LIVE (not tombstoned) and the member's
+    // tokenVersion is untouched — the invariant "revoked ⇒ bumped" held.
+    expect(await liveGrantsOf(RoleENUM.VIEWER)).toContain(PermissionENUM.SECRET_MANAGE);
+    const row = await rpRepo.findOne({ where: { roleId, permissionId }, withDeleted: true });
+    expect(row?.standardFields.deletedDate ?? null).toBeNull();
+    expect(await tokenVersionOf(member)).toBe(0);
+
+    // The next boot cleanly RETRIES revoke+bump together.
+    await boot();
+    expect(await liveGrantsOf(RoleENUM.VIEWER)).not.toContain(PermissionENUM.SECRET_MANAGE);
+    expect(await tokenVersionOf(member)).toBe(1);
   });
 });

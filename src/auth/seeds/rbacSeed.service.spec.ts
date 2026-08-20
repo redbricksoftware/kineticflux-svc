@@ -1,7 +1,7 @@
 import { Permission, Role, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
-import { RbacSeedService } from './rbacSeed.service.js';
+import { EntityManager, Repository } from 'typeorm';
+import { RbacSeedService, TOKEN_VERSION_BUMP_CHUNK_SIZE } from './rbacSeed.service.js';
 import { PLATFORM_EXCLUDED_PERMISSIONS } from '../services/platformExcludedPermissions.js';
 import { CROSS_ORG_MARKER_RX } from '../../assist/guards/missing-org-filter.guard.js';
 
@@ -85,6 +85,8 @@ interface RbacFakes {
   membershipFind: jest.Mock;
   userRepo: Repository<User>;
   increment: jest.Mock;
+  /** The revoke-phase transaction runner, exposed so tests can assert on it. */
+  transaction: jest.Mock;
   sut: RbacSeedService;
 }
 
@@ -96,8 +98,24 @@ function buildRbacFakes(): RbacFakes {
   const membershipRepo = { find: membershipFind } as unknown as Repository<RoleMembership>;
   const increment = jest.fn(() => Promise.resolve({ affected: 0, raw: [], generatedMaps: [] }));
   const userRepo = { increment } as unknown as Repository<User>;
-  const sut = new RbacSeedService(roles.repo, permissions.repo, grants.repo, membershipRepo, userRepo);
-  return { roles, permissions, grants, membershipRepo, membershipFind, userRepo, increment, sut };
+
+  // The revoke phase runs inside `rolePermissionRepo.manager.transaction`, using
+  // the transaction's `manager` to reach RolePermission/RoleMembership/User. The
+  // fake manager routes each entity back to the in-memory fake above; the fake
+  // `transaction` just runs the callback and returns its promise. Real
+  // commit/rollback semantics are NOT modelled here — they are proven against a
+  // real Postgres in rbacSeed.service.int-spec.ts (the mocked-arbiter rule).
+  const repoByEntity = new Map<unknown, unknown>([
+    [RolePermission, grants.repo],
+    [RoleMembership, membershipRepo],
+    [User, userRepo],
+  ]);
+  const manager = { getRepository: (entity: unknown) => repoByEntity.get(entity) } as unknown as EntityManager;
+  const transaction = jest.fn(<T>(cb: (m: EntityManager) => Promise<T>): Promise<T> => cb(manager));
+  (grants.repo as unknown as { manager: { transaction: jest.Mock } }).manager = { transaction };
+
+  const sut = new RbacSeedService(roles.repo, permissions.repo, grants.repo);
+  return { roles, permissions, grants, membershipRepo, membershipFind, userRepo, increment, transaction, sut };
 }
 
 /** One seeded grant, resolved back to the enums the matrix is written in. */
@@ -515,6 +533,45 @@ describe('seedGrants — revoking a grant the matrix no longer contains', () => 
     expect(by).toBe(1);
     // De-duplicated: a user holding the role in two orgs is bumped once.
     expect(criteria.userId.value).toEqual(['user-1', 'user-2']);
+  });
+
+  // M-F3: one `IN (…)` UPDATE binds a parameter per user, and the deduped
+  // cross-org fan-out of a populous built-in role can approach Postgres's ~65k
+  // bind-param ceiling. The bump is issued in chunks of TOKEN_VERSION_BUMP_CHUNK_SIZE.
+  it('chunks the tokenVersion bump so a large member fan-out never exceeds the bind-param cap (M-F3)', async () => {
+    const fakes = buildRbacFakes();
+    jest.spyOn(fakes.sut['logger'], 'warn').mockImplementation(() => undefined);
+    jest.spyOn(fakes.sut['logger'], 'log').mockImplementation(() => undefined);
+    await fakes.sut.onApplicationBootstrap();
+
+    const viewerId = fakes.roles.rows.find((r) => r.roleENUM === RoleENUM.VIEWER)?.roleId as string;
+    const secretManageId = fakes.permissions.rows.find((p) => p.permissionENUM === PermissionENUM.SECRET_MANAGE)?.permissionId as string;
+    await fakes.grants.repo.upsert({ roleId: viewerId, permissionId: secretManageId }, { conflictPaths: ['roleId', 'permissionId'] });
+
+    // One member past a single chunk → the bump MUST split into two batches, and
+    // every distinct member must be covered exactly once across them.
+    const memberCount = TOKEN_VERSION_BUMP_CHUNK_SIZE + 1;
+    const userIds = Array.from({ length: memberCount }, (_, i) => `user-${i}`);
+    fakes.membershipFind.mockResolvedValue(userIds.map((userId) => ({ userId })));
+
+    await fakes.sut.onApplicationBootstrap();
+
+    // Each call is `[{ userId: In(chunk) }, 'tokenVersion', 1]`; In(chunk).value
+    // is the chunk's userId array. Cast once, mirroring the sibling test above.
+    const calls = fakes.increment.mock.calls as Array<[{ userId: { value: string[] } }, string, number]>;
+    // Called once per batch, not once for the whole list.
+    expect(calls).toHaveLength(2);
+    const batches = calls.map((c) => c[0].userId.value);
+    expect(batches.map((b) => b.length)).toEqual([TOKEN_VERSION_BUMP_CHUNK_SIZE, 1]);
+    // No user dropped or double-counted: the batches partition the member set.
+    const covered = batches.flat();
+    expect(new Set(covered).size).toBe(memberCount);
+    expect([...covered].sort()).toEqual([...userIds].sort());
+    // Every batch bumps tokenVersion by exactly 1.
+    for (const [, column, by] of calls) {
+      expect(column).toBe('tokenVersion');
+      expect(by).toBe(1);
+    }
   });
 
   it('does not touch tokens when the boot revoked nothing', async () => {
