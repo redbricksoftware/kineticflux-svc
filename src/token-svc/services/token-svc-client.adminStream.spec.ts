@@ -4,7 +4,7 @@ import { AxiosError, type AxiosInstance, type AxiosResponse } from 'axios';
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import type { AddressInfo } from 'node:net';
-import { TokenSvcClientService } from './token-svc-client.service.js';
+import { CSV_STREAM_IDLE_TIMEOUT_MS, CSV_STREAM_MAX_DURATION_MS, TokenSvcClientService } from './token-svc-client.service.js';
 
 /**
  * adminStream error-path tests (roulette 2026-08-11-admintokensv-1-1).
@@ -225,5 +225,194 @@ describe('TokenSvcClientService.adminStream — non-2xx upstream', () => {
       expect(stream.destroyed).toBe(true);
       expect(() => JSON.stringify(err.getResponse())).not.toThrow();
     }, 15_000);
+  });
+});
+
+/**
+ * armCsvStreamWatchdogs tests (RES-SVC-14 socket-leak safety net — see the
+ * doc comment on the private method and on CSV_STREAM_IDLE_TIMEOUT_MS /
+ * CSV_STREAM_MAX_DURATION_MS in token-svc-client.service.ts).
+ *
+ * These drive the 2xx success path of `adminStream` — the only caller of
+ * `armCsvStreamWatchdogs` — with a directly-mocked `client.request` (same
+ * technique as the `svcWithRejection` helper above) so the watchdog runs for
+ * real, and with a hand-built duck-typed stream double rather than a real
+ * `node:stream.Readable`: `armCsvStreamWatchdogs` only ever calls
+ * `.destroy()`, `.once('close', …)`, and (when present) `.setTimeout(ms, cb)`
+ * on its argument, and the double lets every assertion be a plain mock-call
+ * check instead of racing real EventEmitter/stream internals.
+ *
+ * The single MAX_DURATION timer goes through the global `setTimeout`, which
+ * this suite replaces with a fully-controlled fake (capture the callback +
+ * ms, and a spy-able `unref`) instead of `jest.useFakeTimers()` — that keeps
+ * "was this exact timer unref'd / cleared" a direct mock assertion. The IDLE
+ * timer is different: it is armed via the STREAM's OWN `.setTimeout(ms, cb)`
+ * method (mirroring `http.IncomingMessage`, which arms its underlying
+ * socket), never through the global timer, so it needs no timer fake at all
+ * — just a spy on the stream double's `setTimeout` and a manual invoke of
+ * the captured callback.
+ */
+describe('TokenSvcClientService.adminStream — CSV watchdog timers (RES-SVC-14)', () => {
+  function buildConfig(): ConfigService {
+    return {
+      get: (k: string) => (k === 'TOKEN_SVC_BASE_URL' ? 'http://token-svc.test' : k === 'TOKEN_SVC_ADMIN_KEY' ? 'k' : undefined),
+    } as unknown as ConfigService;
+  }
+
+  interface FakeStream {
+    destroy: jest.Mock<void, [Error?]>;
+    once: jest.Mock<void, [string, () => void]>;
+    emit: (event: string) => void;
+    setTimeout?: jest.Mock<unknown, [number, () => void]>;
+  }
+
+  /** `withIdleSetTimeout: false` mimics a plain Readable — no `.setTimeout`. */
+  function fakeStream(withIdleSetTimeout: boolean): FakeStream {
+    const listeners = new Map<string, Array<() => void>>();
+    const stream: FakeStream = {
+      destroy: jest.fn<void, [Error?]>(),
+      once: jest.fn((event: string, cb: () => void) => {
+        const arr = listeners.get(event) ?? [];
+        arr.push(cb);
+        listeners.set(event, arr);
+      }),
+      emit: (event: string) => {
+        for (const cb of listeners.get(event) ?? []) cb();
+      },
+    };
+    if (withIdleSetTimeout) stream.setTimeout = jest.fn();
+    return stream;
+  }
+
+  function svcWithStream(stream: FakeStream): TokenSvcClientService {
+    const svc = new TokenSvcClientService(buildConfig());
+    (svc as unknown as { client: AxiosInstance }).client.request = jest.fn().mockResolvedValue({
+      status: 200,
+      data: stream as unknown as Readable,
+      headers: {},
+    } as AxiosResponse<Readable>);
+    return svc;
+  }
+
+  function warnSpyOn(svc: TokenSvcClientService): jest.SpyInstance {
+    return jest.spyOn((svc as unknown as { logger: { warn: (message: string) => void } }).logger, 'warn').mockImplementation(() => undefined);
+  }
+
+  interface FakeTimer {
+    cb: () => void;
+    ms: number;
+    unref: jest.Mock;
+    cleared: boolean;
+  }
+
+  let timers: FakeTimer[];
+
+  beforeEach(() => {
+    timers = [];
+    jest.spyOn(global, 'setTimeout').mockImplementation((cb: () => void, ms?: number) => {
+      const timer: FakeTimer = { cb, ms: ms ?? 0, unref: jest.fn(), cleared: false };
+      timers.push(timer);
+      return timer as unknown as NodeJS.Timeout;
+    });
+    jest.spyOn(global, 'clearTimeout').mockImplementation((t: unknown) => {
+      const timer = timers.find((x) => x === t);
+      if (timer) timer.cleared = true;
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  /** Real setTimeout/clearTimeout semantics: a cleared timer never fires. */
+  function fireIfNotCleared(timer: FakeTimer): void {
+    if (!timer.cleared) timer.cb();
+  }
+
+  function findMaxDurationTimer(): FakeTimer {
+    const timer = timers.find((t) => t.ms === CSV_STREAM_MAX_DURATION_MS);
+    if (!timer) throw new Error('max-duration timer was never armed');
+    return timer;
+  }
+
+  it('destroys the stream with an error and logs a warning once the max duration elapses', async () => {
+    const stream = fakeStream(false);
+    const svc = svcWithStream(stream);
+    const warnSpy = warnSpyOn(svc);
+
+    await svc.adminStream('/v1/admin/organizations/org-1/exports/exp-1.csv');
+    findMaxDurationTimer().cb();
+
+    expect(stream.destroy).toHaveBeenCalledTimes(1);
+    const destroyArg = stream.destroy.mock.calls[0][0];
+    expect(destroyArg).toBeInstanceOf(Error);
+    expect((destroyArg as Error).message).toMatch(/maximum duration/i);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    svc.onModuleDestroy();
+  });
+
+  it('unrefs the max-duration timer so a live stream cannot hold the event loop open', async () => {
+    const stream = fakeStream(false);
+    const svc = svcWithStream(stream);
+
+    await svc.adminStream('/v1/admin/organizations/org-1/exports/exp-1.csv');
+
+    expect(findMaxDurationTimer().unref).toHaveBeenCalledTimes(1);
+
+    svc.onModuleDestroy();
+  });
+
+  it('clears the max-duration timer when the stream closes, so it never destroys after a clean finish', async () => {
+    const stream = fakeStream(false);
+    const svc = svcWithStream(stream);
+
+    await svc.adminStream('/v1/admin/organizations/org-1/exports/exp-1.csv');
+    stream.emit('close');
+
+    const maxDurationTimer = findMaxDurationTimer();
+    expect(maxDurationTimer.cleared).toBe(true);
+
+    // Mirrors real setTimeout/clearTimeout: firing a cleared timer is a no-op.
+    fireIfNotCleared(maxDurationTimer);
+    expect(stream.destroy).not.toHaveBeenCalled();
+
+    svc.onModuleDestroy();
+  });
+
+  it('arms the idle-timeout watchdog on a stream that exposes setTimeout, and destroys on idle fire', async () => {
+    const stream = fakeStream(true);
+    const svc = svcWithStream(stream);
+    const warnSpy = warnSpyOn(svc);
+
+    await svc.adminStream('/v1/admin/organizations/org-1/exports/exp-1.csv');
+
+    expect(stream.setTimeout).toHaveBeenCalledTimes(1);
+    const [idleMs, idleCb] = (stream.setTimeout as jest.Mock).mock.calls[0] as [number, () => void];
+    expect(idleMs).toBe(CSV_STREAM_IDLE_TIMEOUT_MS);
+
+    idleCb();
+
+    expect(stream.destroy).toHaveBeenCalledTimes(1);
+    const destroyArg = stream.destroy.mock.calls[0][0];
+    expect(destroyArg).toBeInstanceOf(Error);
+    expect((destroyArg as Error).message).toMatch(/idle timeout/i);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    svc.onModuleDestroy();
+  });
+
+  it('skips the idle-timeout arm without throwing on a stream with no setTimeout method, and still arms the max-duration timer', async () => {
+    const stream = fakeStream(false);
+    expect(stream.setTimeout).toBeUndefined();
+    const svc = svcWithStream(stream);
+
+    await expect(svc.adminStream('/v1/admin/organizations/org-1/exports/exp-1.csv')).resolves.toBeDefined();
+
+    // The duck-type check must not throw, and the (unrelated) max-duration
+    // timer must still be armed regardless of whether idle arming happened.
+    expect(() => findMaxDurationTimer()).not.toThrow();
+
+    svc.onModuleDestroy();
   });
 });
