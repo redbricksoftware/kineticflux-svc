@@ -2,7 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException, ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { QueryFailedError } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
 import { McpServerToolName } from '@kineticflux/shared-dto/mcp-server/mcpServerToolName.entity';
@@ -156,6 +156,25 @@ function makeArrayRepo<T>(store: T[], idKey: keyof T) {
       store.push(...remaining);
       return Promise.resolve({ affected: before - store.length });
     }),
+    // `McpServerToolsetService.persistReservations` freezes auto-assigned names
+    // through an `insert().into().values().orIgnore().execute()` chain. The F1
+    // end-to-end squat test drives a REAL toolset over this fake, so give it a
+    // working builder (ON CONFLICT DO NOTHING is approximated as an append —
+    // that test reads the RETURNED names, never the persisted rows).
+    createQueryBuilder: jest.fn(() => ({
+      insert: () => ({
+        into: () => ({
+          values: (rows: Partial<T>[]) => ({
+            orIgnore: () => ({
+              execute: () => {
+                for (const row of rows) store.push({ ...row, [idKey]: `generated-${store.length + 1}` } as T);
+                return Promise.resolve({ raw: [] });
+              },
+            }),
+          }),
+        }),
+      }),
+    })),
   };
 }
 
@@ -233,6 +252,10 @@ describe('McpServerManagementService', () => {
   let assignmentRepo: ReturnType<typeof makeAssignmentRepo>;
   let toolNameRepo: ReturnType<typeof makeArrayRepo<McpServerToolName>>;
   let flowRepo: ReturnType<typeof makeArrayRepo<Flow>>;
+  // Exposed so the F1 end-to-end squat test can construct a REAL
+  // McpServerToolsetService over the same backing stores (the injected toolset
+  // is a mock everywhere else).
+  let versionRepo: ReturnType<typeof makeArrayRepo<FlowVersion>>;
   // Two SEPARATE fakes over ONE backing array: replicas eventually agree, so
   // the shared store is the honest default — but `delete()` must be provably
   // driven by the WRITER (mcpserverman-1-5), and that is only observable when
@@ -269,7 +292,7 @@ describe('McpServerManagementService', () => {
     serverRepo = makeArrayRepo(serverStore, 'mcpServerId');
     assignmentRepo = makeAssignmentRepo(assignStore);
     flowRepo = makeArrayRepo(flowStore, 'flowId');
-    const versionRepo = makeArrayRepo(versionStore, 'flowVersionId');
+    versionRepo = makeArrayRepo(versionStore, 'flowVersionId');
     clientReadRepo = makeArrayRepo(clientStore, 'clientId');
     clientWriteRepo = makeArrayRepo(clientStore, 'clientId');
     toolNameRepo = makeArrayRepo(toolNameStore, 'mcpServerToolNameId');
@@ -623,6 +646,22 @@ describe('McpServerManagementService', () => {
       expect(events.emit).toHaveBeenCalledWith(MCP_SERVER_EVENTS.DELETED, expect.anything());
     });
 
+    // ---- disabledClientCount reports SUCCESSES, not enumerated (mcpserverman-1-3)
+    // The disable loop swallows failures (best-effort), but the DELETED event
+    // used to report `boundClients.length` — overstating the audit breadcrumb
+    // count when a disable throws. It must count only successful disables.
+
+    it('reports disabledClientCount as the number of SUCCESSFUL disables, not the enumerated count, when one disable throws', async () => {
+      clientStore.push(makeClient({ clientId: 'client-a' }), makeClient({ clientId: 'client-b' }));
+      // client-a fails, client-b succeeds -> exactly one successful disable.
+      oauthClientService.disableClient.mockImplementation((id: string) => (id === 'client-a' ? Promise.reject(new Error('boom')) : Promise.resolve(undefined)));
+
+      await service.delete(ORG, 'server-1', USER);
+
+      expect(serverStore.find((s) => s.mcpServerId === 'server-1')).toBeUndefined();
+      expect(events.emit).toHaveBeenCalledWith(MCP_SERVER_EVENTS.DELETED, expect.objectContaining({ disabledClientCount: 1 }));
+    });
+
     it('404s org-scoped — no delete, no disable, no event for a foreign-org id', async () => {
       await expect(service.delete(OTHER_ORG, 'server-1', USER)).rejects.toBeInstanceOf(NotFoundException);
       expect(oauthClientService.disableClient).not.toHaveBeenCalled();
@@ -801,6 +840,94 @@ describe('McpServerManagementService', () => {
       flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: null }));
       const result = await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.EXCLUDE }, USER);
       expect(result.kind).toBe(McpServerFlowKindENUM.EXCLUDE);
+    });
+
+    // ---- EXCLUDE must not carry a tool-name override (mcpserverman-1-1) -----
+    // An EXCLUDE row never surfaces a tool, but the toolName-persist +
+    // reservation-upsert used to run regardless of kind — so an EXCLUDE
+    // carrying a toolName squatted that name in mcp_server_tool_names, which
+    // McpServerToolsetService.assignToolNames then claims into its `used` set,
+    // silently suffixing a legitimately-INCLUDEd flow whose derived name
+    // matches to `<name>_2`. The fix rejects the malformed assignment outright.
+
+    it('rejects an EXCLUDE assignment that carries a toolName — an excluded flow must never persist an override or a reservation to squat with', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.EXCLUDE, toolName: 'get_worker' }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(BadRequestException);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_EXCLUDE_TOOLNAME_NOT_ALLOWED' }) as Record<string, unknown> });
+      // Nothing persisted: no mcp_server_flows row, no reservation, no event.
+      expect(assignStore.size).toBe(0);
+      expect(toolNameRepo.upsert).not.toHaveBeenCalled();
+      expect(toolNameStore).toEqual([]);
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('rejects an EXCLUDE assignment that carries a toolDescription too (both overrides are INCLUDE-only)', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.EXCLUDE, toolDescription: 'a description' }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(BadRequestException);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_EXCLUDE_TOOLNAME_NOT_ALLOWED' }) as Record<string, unknown> });
+      expect(assignStore.size).toBe(0);
+    });
+
+    it('still accepts an EXCLUDE with an explicit toolName: null (negative control — only a non-null override is rejected)', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: null }));
+
+      const result = await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.EXCLUDE, toolName: null, toolDescription: null }, USER);
+
+      expect(result).toEqual({ kind: McpServerFlowKindENUM.EXCLUDE, toolName: null, toolDescription: null, enabled: true });
+    });
+
+    it('control: an INCLUDE assignment with a toolName still persists the override AND its reservation (the guard is EXCLUDE-only)', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+
+      const result = await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' }, USER);
+
+      expect(result.toolName).toBe('get_worker');
+      expect(assignStore.get('server-1|flow-1')).toMatchObject({ kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' });
+      expect(toolNameRepo.upsert).toHaveBeenCalledWith({ mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'get_worker' }, { conflictPaths: ['mcpServerId', 'flowId'] });
+      expect(events.emit).toHaveBeenCalledWith(MCP_SERVER_EVENTS.FLOW_ASSIGNED, expect.objectContaining({ toolName: 'get_worker' }));
+    });
+
+    it("end-to-end (real toolset): a rejected EXCLUDE+toolName cannot steal a legit flow's derived name — pre-fix it suffixed the victim to `<name>_2`", async () => {
+      // ALL_EXCEPT server: flow-1 "Get Worker" derives to `get_worker`. flow-2
+      // is the one an admin (mis)tries to EXCLUDE while assigning it flow-1's
+      // derived name — pre-fix that persisted an override + reservation for
+      // flow-2, and resolveToolset's real dedup then renamed flow-1 to
+      // `get_worker_2`. A REAL McpServerToolsetService over the same stores
+      // exercises that dedup end-to-end (the injected toolset is a mock).
+      serverStore[0] = makeServer({ mcpServerId: 'server-1', slug: 'hr-tools', mode: McpServerModeENUM.ALL_EXCEPT });
+      flowStore.push(makeFlow({ flowId: 'flow-1', name: 'Get Worker', publishedVersionId: 'version-1' }), makeFlow({ flowId: 'flow-2', name: 'Excluded Flow', publishedVersionId: 'version-2' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1', flowId: 'flow-1' }), makeVersion({ flowVersionId: 'version-2', flowId: 'flow-2' }));
+
+      // The fakes intentionally implement only the subset of Repository the
+      // service touches; the DI `useValue` path elsewhere is untyped, but a
+      // direct `new` is strictly checked — so cast each arg.
+      const realToolset = new McpServerToolsetService(
+        assignmentRepo as unknown as Repository<McpServerFlow>,
+        toolNameRepo as unknown as Repository<McpServerToolName>,
+        toolNameRepo as unknown as Repository<McpServerToolName>,
+        flowRepo as unknown as Repository<Flow>,
+        versionRepo as unknown as Repository<FlowVersion>,
+      );
+
+      // The fix rejects this; pre-fix it persisted flow-2's squatting override + reservation.
+      let caught: unknown;
+      await service.assignFlow(ORG, 'server-1', 'flow-2', { kind: McpServerFlowKindENUM.EXCLUDE, toolName: 'get_worker' }, USER).catch((e) => {
+        caught = e;
+      });
+
+      const resolved = await realToolset.resolveToolset(serverStore[0]);
+      // Victim keeps its clean derived name. (Pre-fix: `get_worker_2` -> RED.)
+      expect(resolved.find((t) => t.flowId === 'flow-1')?.toolName).toBe('get_worker');
+      expect(caught).toBeInstanceOf(BadRequestException);
     });
 
     it('rejects a toolName already used by a DIFFERENT flow on the same server', async () => {
