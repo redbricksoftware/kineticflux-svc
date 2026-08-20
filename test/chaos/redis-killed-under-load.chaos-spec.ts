@@ -40,6 +40,7 @@ import request from 'supertest';
 import { pointAppAtChaosPostgres, pointAppAtChaosRedis, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
 import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
+import { assertShutdownInstrumented, instrumentShutdownHooks, type ShutdownHookTracker } from './helpers/shutdownHangDiagnostic.js';
 
 /**
  * Ceiling for the REAL `app.close()` timing assertion below. Every
@@ -84,6 +85,8 @@ describe('chaos: Redis dies under a running svc', () => {
    * Closed by the dedicated test below, not by this file's `afterAll`.
    */
   let closeTimingApp: INestApplication | undefined;
+  /** Instrumented BEFORE init() so the close-timing test can report a per-hook duration breakdown regardless of pass/fail. */
+  let closeTimingTracker: ShutdownHookTracker;
 
   beforeAll(async () => {
     [pg, redis] = await Promise.all([startChaosPostgres(), startChaosRedis()]);
@@ -118,6 +121,11 @@ describe('chaos: Redis dies under a running svc', () => {
     // under every other test in this file.
     const closeTimingModuleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     closeTimingApp = closeTimingModuleRef.createNestApplication();
+    // Instrument AFTER compile() (which instantiates the providers) and BEFORE
+    // init(), same rule as instrumentLifecycleHooks — so the tracker sees the
+    // real, fully-wired provider graph.
+    closeTimingTracker = instrumentShutdownHooks(closeTimingModuleRef);
+    assertShutdownInstrumented(closeTimingTracker);
     await closeTimingApp.init();
   });
 
@@ -259,6 +267,10 @@ describe('chaos: Redis dies under a running svc', () => {
       const startedAt = Date.now();
       await target.close();
       const elapsedMs = Date.now() - startedAt;
+      // Always logged (not only on failure): a per-hook duration breakdown is
+      // what makes a future regression in this bound diagnosable instead of
+      // just "it got slower again, go find out why".
+      console.log(closeTimingTracker.reportDurations());
 
       expect(elapsedMs).toBeLessThan(APP_CLOSE_BUDGET_MS);
       // Closed now — the outer afterAll's defensive closeChaosApp call becomes
