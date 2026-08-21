@@ -186,6 +186,62 @@ describe('ConnectorOauthAppService', () => {
       expect(emitted('connector_app.updated')).toEqual({ vendor: 'monday', changedFields: ['redirectUri', 'enabled'], actorUserId: ACTOR });
     });
 
+    // ─── changedFields is a DIFF, not a presence list ────────────────────────
+
+    it('NEGATIVE CONTROL: re-submitting identical secrets reports NO changed fields', async () => {
+      // The seed script re-run: it PUTs the same clientId/clientSecret on every
+      // invocation. Presence-based reporting made each run indistinguishable
+      // from a real credential rotation in platform_audit_logs — which is the
+      // record an investigator would use to date a compromise.
+      repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday' }));
+      vault.read.mockResolvedValue(JSON.stringify({ clientId: 'cid-1', clientSecret: 's3cr3t' }));
+
+      await svc.upsert('monday', ACTOR, { clientId: 'cid-1', clientSecret: 's3cr3t' });
+
+      expect(emitted('connector_app.updated')).toEqual({ vendor: 'monday', changedFields: [], actorUserId: ACTOR });
+      // The event still fires: the write happened, so the snapshot listener must
+      // still reload, and the no-op attempt is itself worth auditing.
+      expect(events.emit).toHaveBeenCalledTimes(1);
+      // And the blob is still written — the diff decides what to REPORT, never
+      // what to store, so a value edited straight in Vault stays repairable.
+      expect(writtenBlob()).toEqual({ clientId: 'cid-1', clientSecret: 's3cr3t' });
+    });
+
+    it('NEGATIVE CONTROL: re-submitting identical row fields reports NO changed fields', async () => {
+      repo.findOne.mockResolvedValue(buildRow('monday', { redirectUri: 'http://localhost:3000/cb', enabled: false, config: { region: 'eu' } }));
+
+      await svc.upsert('monday', ACTOR, { redirectUri: 'http://localhost:3000/cb', enabled: false, config: { region: 'eu' } });
+
+      expect(emitted('connector_app.updated')).toEqual({ vendor: 'monday', changedFields: [], actorUserId: ACTOR });
+    });
+
+    it('reports ONLY the fields that actually differ in a mixed body', async () => {
+      // The positive control for the two above: a diff that reported nothing
+      // regardless would pass both of them.
+      repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday', redirectUri: 'http://localhost:3000/cb', enabled: true }));
+      vault.read.mockResolvedValue(JSON.stringify({ clientId: 'cid-1', clientSecret: 'old' }));
+
+      await svc.upsert('monday', ACTOR, {
+        clientId: 'cid-1', // unchanged
+        clientSecret: 'rotated', // changed
+        redirectUri: 'http://localhost:3000/cb', // unchanged
+        enabled: false, // changed
+      });
+
+      expect(emitted('connector_app.updated')).toEqual({ vendor: 'monday', changedFields: ['clientSecret', 'enabled'], actorUserId: ACTOR });
+    });
+
+    it('treats a first-time secret on an existing row as changed', async () => {
+      // No prior blob at all — `undefined` must compare as different, not as
+      // "absent so skip".
+      repo.findOne.mockResolvedValue(buildRow('monday'));
+
+      await svc.upsert('monday', ACTOR, { signingSecret: 'sig' });
+
+      expect(vault.read).not.toHaveBeenCalled();
+      expect(emitted('connector_app.updated')).toEqual({ vendor: 'monday', changedFields: ['signingSecret'], actorUserId: ACTOR });
+    });
+
     it('re-creates a soft-deleted vendor by reusing and restoring its row', async () => {
       // The unique index on `vendor` is NOT partial, so the soft-deleted row
       // still owns the slot: inserting a second row would raise a 23505.

@@ -92,8 +92,7 @@ export class ConnectorOauthAppService {
    */
   async upsert(vendor: string, actorUserId: string, body: UpsertConnectorOauthAppDTO): Promise<ConnectorOauthAppViewDTO> {
     const slug = this.normalizeVendor(vendor);
-    const changedFields = CHANGEABLE_FIELDS.filter((field) => body[field] !== undefined);
-    const rotated = SECRET_FIELDS.filter((field) => body[field] !== undefined);
+    const submitted = SECRET_FIELDS.filter((field) => body[field] !== undefined);
 
     // `withDeleted` is load-bearing: the unique index on `vendor` is NOT
     // partial, so a soft-deleted row still owns the slot. Without it a
@@ -108,16 +107,25 @@ export class ConnectorOauthAppService {
     // Undefined when this upsert touched no secret — a row-only change must not
     // cost a Vault round-trip (nor a secret_access_logs row).
     let blob: CredentialBlob | undefined;
-    if (rotated.length > 0) {
+    // What the secrets were BEFORE this call, for the changed-field diff below.
+    let priorBlob: CredentialBlob = {};
+    if (submitted.length > 0) {
       const path = connectorAppVaultPath(slug);
       // Read-modify-write: the three secrets share ONE blob, so rotating just
       // the signing secret must carry the existing clientId/clientSecret
       // forward. Read from the STORED path (which is the canonical one for
       // every row this service writes) and write to the canonical one.
-      blob = prior?.credentialsVaultPath ? await this.readBlob(prior.credentialsVaultPath, actorUserId) : {};
-      for (const field of rotated) blob[field] = body[field];
+      priorBlob = prior?.credentialsVaultPath ? await this.readBlob(prior.credentialsVaultPath, actorUserId) : {};
+      blob = { ...priorBlob };
+      for (const field of submitted) blob[field] = body[field];
+      // Written even when every submitted value matches what is already stored.
+      // The diff below decides what to REPORT; it must not decide what to
+      // store, or a blob that drifted out of band (edited straight in Vault)
+      // could never be repaired by re-submitting the correct values.
       await this.vault.write(path, JSON.stringify(blob), this.userCtx(actorUserId));
     }
+
+    const changedFields = this.diffChangedFields(body, prior, priorBlob);
 
     // Every mutable column listed explicitly rather than spreading `row`: the
     // spread would carry `standardFields.deletedDate` back into the UPDATE and
@@ -166,6 +174,12 @@ export class ConnectorOauthAppService {
 
     // Field NAMES only. This payload is durably audited and fans out to every
     // in-process listener, so a secret VALUE here would be a permanent leak.
+    //
+    // Emitted even when `changedFields` is empty. The write happened — the row
+    // was saved and any submitted blob was written — so the snapshot listener
+    // must still reload, and an admin's no-op attempt is itself worth auditing.
+    // An empty list is the honest report of that attempt, not a reason to go
+    // silent about it.
     this.events.emit('connector_app.updated', { vendor: slug, changedFields: [...changedFields], actorUserId });
 
     // When this call wrote Vault, the merged blob is authoritative and the
@@ -173,6 +187,48 @@ export class ConnectorOauthAppService {
     // awaited) — reporting from the snapshot would show the admin
     // `hasClientSecret: false` for the secret they just saved.
     return this.toView(saved, blob ?? getConnectorAppRecord(slug));
+  }
+
+  /**
+   * The fields whose SUBMITTED value actually differs from what is stored.
+   *
+   * Presence in the body is not change. `changedFields` is durably audited and
+   * is the only record of WHAT an admin altered, so deriving it from presence
+   * makes every re-submission indistinguishable from a real edit — a seed
+   * script re-run against an already-configured deployment (the concrete case)
+   * writes an audit row claiming the client secret was rotated when nothing
+   * moved, which is exactly the evidence an investigator would rely on to date
+   * a compromise.
+   *
+   * Secrets diff against the prior Vault blob, so re-submitting the SAME secret
+   * reports no change. That is the honest answer: the stored credential is
+   * identical either way, and the write still happens regardless (see `upsert`).
+   *
+   * On a create — or a re-create after a delete, where `prior` is deliberately
+   * undefined because the deleted row's content is not what is being registered
+   * — there is no previous value, so every field the body carries is new.
+   */
+  private diffChangedFields(body: UpsertConnectorOauthAppDTO, prior: ConnectorOauthApp | null | undefined, priorBlob: CredentialBlob): string[] {
+    return CHANGEABLE_FIELDS.filter((field) => {
+      if (body[field] === undefined) return false;
+      if (!prior) return true;
+      switch (field) {
+        case 'clientId':
+        case 'clientSecret':
+        case 'signingSecret':
+          return body[field] !== priorBlob[field];
+        case 'redirectUri':
+          return body.redirectUri !== (prior.redirectUri ?? undefined);
+        case 'enabled':
+          return body.enabled !== prior.enabled;
+        case 'config':
+          // Structural compare over a jsonb column. Key ORDER counts as a
+          // difference, so a reordered-but-equivalent config over-reports —
+          // the safe direction for an audit trail, which must never claim a
+          // real change did not happen.
+          return JSON.stringify(body.config) !== JSON.stringify(prior.config ?? undefined);
+      }
+    });
   }
 
   /**
