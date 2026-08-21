@@ -26,10 +26,16 @@ import { setConnectorAppSnapshot, type ConnectorAppRecord } from '../../connecto
 
 /** Minimal concrete subclass exposing the protected env chokepoint. */
 class ProbeService extends AuthCodeOauthBaseService {
-  protected readonly statePrefix = 'zendesk';
-  protected readonly stateSecretEnvVar = 'ZENDESK_OAUTH_STATE_SECRET';
+  // Annotated `string` rather than left to infer the literal `'zendesk'`, so the
+  // cross-vendor probes below can narrow it to their own prefix.
+  protected readonly statePrefix: string = 'zendesk';
+  protected readonly stateSecretEnvVar: string = 'ZENDESK_OAUTH_STATE_SECRET';
 
-  protected claimStateNonce(_key: string, _ttlSeconds: number): Promise<string | null> {
+  /** Every Redis nonce key this probe was asked to claim, in order. */
+  public claimedKeys: string[] = [];
+
+  protected claimStateNonce(key: string, _ttlSeconds: number): Promise<string | null> {
+    this.claimedKeys.push(key);
     return Promise.resolve('OK');
   }
 
@@ -211,7 +217,59 @@ describe('AuthCodeOauthBaseService — env resolution', () => {
     });
   });
 
-  // ─── 3. Empty-string semantics (unchanged) ─────────────────────────────────
+  // ─── 3. Cross-vendor state separation under a shared key ───────────────────
+
+  describe('cross-vendor state separation', () => {
+    /**
+     * Two vendors that resolve the SAME HMAC key — the exact configuration the
+     * shared `OAUTH_STATE_SECRET` fallback makes ordinary. The only thing
+     * telling their state tokens apart is the vendor bound into the signature.
+     */
+    class VendorA extends ProbeService {
+      protected readonly statePrefix = 'vendor-a';
+    }
+    class VendorB extends ProbeService {
+      protected readonly statePrefix = 'vendor-b';
+    }
+
+    beforeEach(() => setEnv('OAUTH_STATE_SECRET', 'one-key-for-both-vendors'));
+
+    it('NEGATIVE CONTROL: a state minted at vendor A does not verify at vendor B', async () => {
+      // The attack this closes: start a handshake at the vendor you control,
+      // then hand the resulting state to a different vendor's callback. The
+      // per-vendor Redis nonce prefix cannot see this — the nonce is fresh and
+      // unclaimed at B, so only the signature can reject it.
+      const a = new VendorA();
+      const b = new VendorB();
+
+      const stateFromA = a.pubMint(ORG, USER);
+
+      await expect(b.pubVerify(stateFromA)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+    });
+
+    it('POSITIVE CONTROL: each vendor still verifies its own state', async () => {
+      // Without this the negative control above would also pass if signing were
+      // simply broken for everyone.
+      const a = new VendorA();
+      const b = new VendorB();
+
+      await expect(a.pubVerify(a.pubMint(ORG, USER))).resolves.toMatchObject({ organizationId: ORG });
+      await expect(b.pubVerify(b.pubMint(ORG, USER))).resolves.toMatchObject({ organizationId: ORG });
+    });
+
+    it('rejects at the signature, before the nonce is ever claimed', async () => {
+      // Ordering matters: if the cross-vendor token were rejected only at the
+      // Redis claim, the attacker would still have consumed a slot at B — and
+      // a deployment without Redis would not reject it at all.
+      const a = new VendorA();
+      const b = new VendorB();
+
+      await expect(b.pubVerify(a.pubMint(ORG, USER))).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+      expect(b.claimedKeys).toHaveLength(0);
+    });
+  });
+
+  // ─── 4. Empty-string semantics (unchanged) ─────────────────────────────────
 
   describe('empty-string semantics', () => {
     it('treats a set-but-empty env var as unset', () => {
@@ -228,7 +286,7 @@ describe('AuthCodeOauthBaseService — env resolution', () => {
     });
   });
 
-  // ─── 4. The envRaw seam (zoom/jira/quickbooks/xero) ────────────────────────
+  // ─── 5. The envRaw seam (zoom/jira/quickbooks/xero) ────────────────────────
 
   describe('ConfigService-backed services (envRaw override)', () => {
     it('still gets store-first resolution', () => {

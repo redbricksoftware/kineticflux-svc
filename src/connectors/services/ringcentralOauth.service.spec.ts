@@ -128,7 +128,7 @@ describe('RingcentralOauthService — completeCallback — state verification', 
       expiresAt: Date.now() + 9 * 60 * 1000,
     };
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const sig = createHmac('sha256', secret).update(body).digest('hex');
+    const sig = createHmac('sha256', secret).update(`ringcentral.${body}`).digest('hex');
     return `${body}.${sig}`;
   }
 
@@ -160,7 +160,7 @@ describe('RingcentralOauthService — completeCallback — state verification', 
       expiresAt: Date.now() - 1, // already expired
     };
     const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const sig = createHmac('sha256', 'a'.repeat(64)).update(body).digest('hex');
+    const sig = createHmac('sha256', 'a'.repeat(64)).update(`ringcentral.${body}`).digest('hex');
     const state = `${body}.${sig}`;
 
     const { svc } = build();

@@ -194,7 +194,7 @@ describe('ZendeskOauthService', () => {
       // Forge a payload without organizationId
       const badPayload = { userId: USER, subdomain: SUBDOMAIN, nonce: 'abc', expiresAt: Date.now() + 60000 };
       const body = Buffer.from(JSON.stringify(badPayload)).toString('base64url');
-      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(body).digest('hex');
+      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(`zendesk.${body}`).digest('hex');
       await expect(svc.completeCallback('code', `${body}.${sig}`)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
     });
 
@@ -202,7 +202,7 @@ describe('ZendeskOauthService', () => {
       const { svc } = build();
       const badPayload = { organizationId: ORG, subdomain: SUBDOMAIN, nonce: 'abc', expiresAt: Date.now() + 60000 };
       const body = Buffer.from(JSON.stringify(badPayload)).toString('base64url');
-      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(body).digest('hex');
+      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(`zendesk.${body}`).digest('hex');
       await expect(svc.completeCallback('code', `${body}.${sig}`)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
     });
 
@@ -210,7 +210,7 @@ describe('ZendeskOauthService', () => {
       const { svc } = build();
       const badPayload = { organizationId: ORG, userId: USER, nonce: 'abc', expiresAt: Date.now() + 60000 };
       const body = Buffer.from(JSON.stringify(badPayload)).toString('base64url');
-      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(body).digest('hex');
+      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(`zendesk.${body}`).digest('hex');
       await expect(svc.completeCallback('code', `${body}.${sig}`)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
     });
 
@@ -218,7 +218,7 @@ describe('ZendeskOauthService', () => {
       const { svc } = build();
       const badPayload = { organizationId: ORG, userId: USER, subdomain: SUBDOMAIN, expiresAt: Date.now() + 60000 };
       const body = Buffer.from(JSON.stringify(badPayload)).toString('base64url');
-      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(body).digest('hex');
+      const sig = createHmac('sha256', process.env.ZENDESK_OAUTH_STATE_SECRET!).update(`zendesk.${body}`).digest('hex');
       await expect(svc.completeCallback('code', `${body}.${sig}`)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
     });
 

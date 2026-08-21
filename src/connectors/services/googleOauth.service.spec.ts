@@ -18,7 +18,7 @@ const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
  */
 function signState(payloadObj: Record<string, unknown>): string {
   const body = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
-  const sig = createHmac('sha256', process.env.GOOGLE_OAUTH_STATE_SECRET!).update(body).digest('hex');
+  const sig = createHmac('sha256', process.env.GOOGLE_OAUTH_STATE_SECRET!).update(`google.${body}`).digest('hex');
   return `${body}.${sig}`;
 }
 

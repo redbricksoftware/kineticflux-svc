@@ -201,8 +201,29 @@ export abstract class AuthCodeOauthBaseService<S extends AuthCodeOauthStatePaylo
    */
   protected abstract claimStateNonce(key: string, ttlSeconds: number): Promise<string | null>;
 
+  /**
+   * HMAC of `<statePrefix>.<input>` under this vendor's state secret.
+   *
+   * The vendor is bound INSIDE the signed material, not just into the Redis
+   * nonce key. Without it, two vendors whose services resolve the same HMAC key
+   * produce mutually-verifiable state tokens: a state minted at vendor A's
+   * /start verifies at vendor B's callback, and the per-vendor Redis prefix
+   * cannot catch it (that prefix stops a nonce being replayed twice, not a
+   * FRESH token being presented to a different vendor). Shared keys are no
+   * longer hypothetical — `envOr` now falls back to one deployment-wide
+   * `OAUTH_STATE_SECRET` — so this binding is unconditional rather than
+   * conditional on how the key was resolved.
+   *
+   * `statePrefix` is a dot-free slug and `input` is base64url, so the `.`
+   * separator cannot be pushed across the boundary to forge a different
+   * (prefix, body) split.
+   *
+   * Every signer and verifier goes through here — `signState`, `verifyState`,
+   * and the subclass paths that build their own payload (`mintSubdomainState`,
+   * the PKCE/external-nonce flows) — so sign and verify cannot drift apart.
+   */
   protected hmac(input: string): string {
-    return createHmac('sha256', this.envOr(this.stateSecretEnvVar)!).update(input).digest('hex');
+    return createHmac('sha256', this.envOr(this.stateSecretEnvVar)!).update(`${this.statePrefix}.${input}`).digest('hex');
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────
