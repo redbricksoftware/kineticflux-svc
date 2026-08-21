@@ -16,6 +16,16 @@ function asStringOrNull(v: unknown): string | null {
 }
 
 /**
+ * String-array extractor for metadata built from a payload list (e.g. the
+ * changed-field NAMES on connector_app.updated). Non-string members are dropped
+ * rather than persisted, so a payload that ever carried a value instead of a
+ * field name cannot land a non-string blob in the audit metadata column.
+ */
+function asStringArrayOrNull(v: unknown): string[] | null {
+  return Array.isArray(v) ? v.filter((item): item is string => typeof item === 'string') : null;
+}
+
+/**
  * System sentinel used for actorRole when an event is emitted by an
  * automated process (token-svc proxy, webhook ingress, system sweep) that has
  * NO interactive actor at all. The DB column is NOT NULL, so we must supply a
@@ -76,6 +86,9 @@ const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
  *  - alert.merged, alert.resolved; trigger.disabled: consumed here.
  *  - assist.platform_config.updated / assist.org_config.updated /
  *    assist.mode.changed: consumed here (admin mutations).
+ *  - connector_app.updated / connector_app.deleted: platform-scope connector
+ *    OAuth-app registrations (targetOrgId NULL — one row per vendor per
+ *    deployment, backing every org's connections to that vendor).
  *
  * SVC-SEC-134 / SVC-SEC-168 (2026-07-18): the highest-privilege mutations now
  * have durable handlers (privilege/RBAC first):
@@ -377,6 +390,47 @@ export class MutationAuditConsumer {
       targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'connector_instance',
       targetResourceId: asStringOrNull(p['connectorInstanceId']),
+      metadata: null,
+    });
+  }
+
+  // ─── connector_app.* ────────────────────────────────────────────────────────
+
+  /**
+   * Platform-scope connector OAuth-app registrations (`connector_oauth_apps`) —
+   * one row per vendor per DEPLOYMENT, so there is no targetOrgId: these
+   * credentials back every org's connections to that vendor, which is exactly
+   * why the mutation belongs in the platform audit sink.
+   *
+   * `changedFields` is a list of field NAMES the emitter built from a fixed
+   * allowlist; the emitting service never puts a secret VALUE in the payload.
+   */
+  @OnEvent('connector_app.updated')
+  async onConnectorAppUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'connector_app.updated',
+      targetOrgId: null,
+      targetResourceType: 'connector_app',
+      // The vendor slug is the row's natural key — `/^[a-z0-9][a-z0-9_-]{0,63}$/`,
+      // well inside the column's 128 chars.
+      targetResourceId: asStringOrNull(p['vendor']),
+      metadata: { changedFields: asStringArrayOrNull(p['changedFields']) },
+    });
+  }
+
+  @OnEvent('connector_app.deleted')
+  async onConnectorAppDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'connector_app.deleted',
+      targetOrgId: null,
+      targetResourceType: 'connector_app',
+      targetResourceId: asStringOrNull(p['vendor']),
       metadata: null,
     });
   }

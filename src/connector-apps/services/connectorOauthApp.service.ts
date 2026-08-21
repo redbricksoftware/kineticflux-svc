@@ -1,0 +1,244 @@
+import { BadRequestException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7, type ConnectorOauthAppViewDTO, type UpsertConnectorOauthAppDTO } from '@kineticflux/shared-dto';
+import { Repository } from 'typeorm';
+import type { AccessContext } from '../../secretRefs/services/vault.client.js';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { getConnectorAppRecord } from '../connectorAppConfig.store.js';
+
+/**
+ * Vendor slugs address a Vault KV path and are chosen by a platform admin, so
+ * the character set is pinned rather than sanitised: lowercase alnum plus
+ * `_`/`-`, no dots and no slashes, which makes a `..` traversal segment or a
+ * nested path unrepresentable.
+ */
+const VENDOR_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/** The three fields that live in Vault, never in the row. */
+const SECRET_FIELDS = ['clientId', 'clientSecret', 'signingSecret'] as const;
+
+/**
+ * Every field an upsert body may change, in a FIXED order. `changedFields` is
+ * built by filtering this list rather than from `Object.keys(body)` so the
+ * emitted payload (which lands in platform_audit_logs) can never echo an
+ * unexpected caller-supplied key, and its order is deterministic.
+ */
+const CHANGEABLE_FIELDS = ['clientId', 'clientSecret', 'signingSecret', 'redirectUri', 'config', 'enabled'] as const;
+
+type SecretField = (typeof SECRET_FIELDS)[number];
+
+/** The Vault blob for one vendor: `{clientId, clientSecret, signingSecret}`. */
+type CredentialBlob = Partial<Record<SecretField, string>>;
+
+/** Vault KV suffix for a vendor. `VaultClient` adds the `secret/data/` prefix. */
+export function connectorAppVaultPath(vendor: string): string {
+  return `connector-apps/${vendor}`;
+}
+
+/**
+ * Duck-typed rather than `instanceof VaultOperationError`: both Vault error
+ * classes carry `vaultStatus`, and prototype identity is not reliable across
+ * module/realm boundaries (the same reason `VaultClient.vaultFetch` duck-types
+ * its TimeoutError check).
+ */
+function isVaultNotFound(err: unknown): boolean {
+  return err !== null && typeof err === 'object' && 'vaultStatus' in err && err.vaultStatus === 404;
+}
+
+/**
+ * Admin CRUD for the platform's connector OAuth-app registrations — one row per
+ * vendor per deployment, NO organizationId.
+ *
+ * Secrets never touch the row: `clientId`/`clientSecret`/`signingSecret` live in
+ * a single Vault blob at `connector-apps/<vendor>`, and the row keeps only the
+ * pointer plus non-secret deployment config. Reads report secret PRESENCE
+ * (`hasClientSecret` / `hasSigningSecret`) and never the values.
+ *
+ * Mutations emit `connector_app.updated` / `connector_app.deleted`, which
+ * `ConnectorAppConfigService` consumes to refresh the process-local snapshot
+ * the connector `envOr` chokepoint reads.
+ */
+@Injectable()
+export class ConnectorOauthAppService {
+  private readonly logger = new Logger(ConnectorOauthAppService.name);
+
+  constructor(
+    @InjectRepository(ConnectorOauthApp) private readonly repo: Repository<ConnectorOauthApp>,
+    @InjectRepository(ConnectorOauthApp, 'read') private readonly repoRead: Repository<ConnectorOauthApp>,
+    private readonly vault: VaultClient,
+    private readonly events: KFEventEmitterV2,
+  ) {}
+
+  async listViews(): Promise<ConnectorOauthAppViewDTO[]> {
+    // Platform table — no organizationId to scope by; soft-deleted rows are
+    // excluded by TypeORM's @DeleteDateColumn handling.
+    const rows = await this.repoRead.find({ order: { vendor: 'ASC' } });
+    // Credential PRESENCE comes from the snapshot this process already loaded,
+    // not from a fresh Vault read per row: a list render must not cost N Vault
+    // round-trips (or N secret_access_logs rows) to compute two booleans.
+    return rows.map((row) => this.toView(row, getConnectorAppRecord(row.vendor)));
+  }
+
+  /**
+   * Create-or-update one vendor's registration. PATCH semantics: only the fields
+   * present in `body` change.
+   *
+   * Ordering mirrors `AssistConfigService.updatePlatformConfig` — validate, then
+   * write Vault, then save the row. A row save that fails after the Vault write
+   * leaves an orphaned Vault version (the next successful upsert overwrites it);
+   * the reverse order would leave the row pointing at a path holding stale or
+   * absent credentials, which is the worse failure.
+   */
+  async upsert(vendor: string, actorUserId: string, body: UpsertConnectorOauthAppDTO): Promise<ConnectorOauthAppViewDTO> {
+    const slug = this.normalizeVendor(vendor);
+    const changedFields = CHANGEABLE_FIELDS.filter((field) => body[field] !== undefined);
+    const rotated = SECRET_FIELDS.filter((field) => body[field] !== undefined);
+
+    // `withDeleted` is load-bearing: the unique index on `vendor` is NOT
+    // partial, so a soft-deleted row still owns the slot. Without it a
+    // re-create after a delete would INSERT a second row and hit a 23505.
+    const row = await this.repo.findOne({ where: { vendor: slug }, withDeleted: true });
+    const wasDeleted = Boolean(row?.standardFields?.deletedDate);
+    // A re-create reuses the row's identity but NOT its content: `remove()`
+    // purged the Vault blob, and the deleted row's config is not what the admin
+    // is re-registering. Defaults, not leftovers.
+    const prior = wasDeleted ? undefined : row;
+
+    // Undefined when this upsert touched no secret — a row-only change must not
+    // cost a Vault round-trip (nor a secret_access_logs row).
+    let blob: CredentialBlob | undefined;
+    if (rotated.length > 0) {
+      const path = connectorAppVaultPath(slug);
+      // Read-modify-write: the three secrets share ONE blob, so rotating just
+      // the signing secret must carry the existing clientId/clientSecret
+      // forward. Read from the STORED path (which is the canonical one for
+      // every row this service writes) and write to the canonical one.
+      blob = prior?.credentialsVaultPath ? await this.readBlob(prior.credentialsVaultPath, actorUserId) : {};
+      for (const field of rotated) blob[field] = body[field];
+      await this.vault.write(path, JSON.stringify(blob), this.userCtx(actorUserId));
+    }
+
+    // Un-delete immediately before the save, so a failure in the Vault write
+    // above leaves the row deleted rather than half-resurrected.
+    if (wasDeleted) await this.repo.restore({ vendor: slug });
+
+    // Every mutable column listed explicitly rather than spreading `row`: the
+    // spread would carry `standardFields.deletedDate` back into the UPDATE and
+    // re-delete the row we just restored.
+    const next: Partial<ConnectorOauthApp> = {
+      connectorOauthAppId: row?.connectorOauthAppId ?? uuidv7(),
+      vendor: slug,
+      credentialsVaultPath: blob ? connectorAppVaultPath(slug) : (prior?.credentialsVaultPath ?? null),
+      redirectUri: body.redirectUri !== undefined ? body.redirectUri : (prior?.redirectUri ?? null),
+      config: body.config !== undefined ? body.config : (prior?.config ?? null),
+      enabled: body.enabled !== undefined ? body.enabled : (prior?.enabled ?? true),
+      updatedByUserId: actorUserId,
+    };
+
+    const saved = await this.repo.save(next as ConnectorOauthApp);
+
+    // Field NAMES only. This payload is durably audited and fans out to every
+    // in-process listener, so a secret VALUE here would be a permanent leak.
+    this.events.emit('connector_app.updated', { vendor: slug, changedFields: [...changedFields], actorUserId });
+
+    // When this call wrote Vault, the merged blob is authoritative and the
+    // snapshot is not (its reload is triggered by the event above but is not
+    // awaited) — reporting from the snapshot would show the admin
+    // `hasClientSecret: false` for the secret they just saved.
+    return this.toView(saved, blob ?? getConnectorAppRecord(slug));
+  }
+
+  /**
+   * Delete one vendor's registration. Idempotent: a vendor with no row still
+   * purges the Vault path, so credentials orphaned by an earlier partial delete
+   * can be cleaned up.
+   */
+  async remove(vendor: string, actorUserId: string): Promise<void> {
+    const slug = this.normalizeVendor(vendor);
+
+    await this.repo.softDelete({ vendor: slug });
+
+    // Best-effort, and AFTER the row: a purge failure must leave un-GC'd Vault
+    // material rather than a live row pointing at destroyed credentials.
+    // `kvDeleteMetadata` is idempotent (404 → ok) and destroys every version.
+    await this.vault.kvDeleteMetadata(connectorAppVaultPath(slug), this.systemCtx(actorUserId)).catch((err: unknown) => {
+      this.logger.error(`remove: best-effort purge of the ${slug} connector-app credentials failed — Vault material may be orphaned: ${err instanceof Error ? err.message : String(err)}`);
+    });
+
+    // Emitted unconditionally, including when no row matched: the Vault purge
+    // above is destructive on its own (it can remove an orphaned blob), so the
+    // attempt is audit-worthy whether or not a row was there to soft-delete.
+    this.events.emit('connector_app.deleted', { vendor: slug, actorUserId });
+  }
+
+  private normalizeVendor(vendor: string): string {
+    const slug = typeof vendor === 'string' ? vendor.toLowerCase() : '';
+    if (!VENDOR_PATTERN.test(slug)) {
+      // Deliberately does NOT echo the input: it is caller-controlled and this
+      // message reaches logs and the HTTP response.
+      throw new BadRequestException(`vendor must match ${VENDOR_PATTERN.source}`);
+    }
+    return slug;
+  }
+
+  private async readBlob(path: string, actorUserId: string): Promise<CredentialBlob> {
+    let raw: string;
+    try {
+      raw = await this.vault.read(path, this.userCtx(actorUserId));
+    } catch (err) {
+      // 404 = the row predates its Vault blob (or a dev-vault reset wiped it):
+      // an empty blob is the correct starting point. Any OTHER fault must
+      // ABORT — overlaying the body onto `{}` and writing it would silently
+      // DESTROY the secrets the failed read did not return.
+      if (isVaultNotFound(err)) return {};
+      throw err;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // NEVER surface V8's SyntaxError message: it embeds a window of the INPUT,
+      // and here the input IS the credential blob. Logger redaction is key-based
+      // and cannot scrub a message string. Fixed text only.
+      throw new InternalServerErrorException('stored credential blob is not valid JSON');
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new InternalServerErrorException('stored credential blob is not a JSON object');
+    }
+
+    const source = parsed as Record<string, unknown>;
+    const blob: CredentialBlob = {};
+    for (const field of SECRET_FIELDS) {
+      const value = source[field];
+      if (typeof value === 'string') blob[field] = value;
+    }
+    return blob;
+  }
+
+  private toView(row: ConnectorOauthApp, creds: CredentialBlob | undefined): ConnectorOauthAppViewDTO {
+    return {
+      vendor: row.vendor,
+      // clientId is not a secret, but it lives in the same Vault blob.
+      clientId: creds?.clientId ?? null,
+      redirectUri: row.redirectUri ?? null,
+      config: row.config ?? null,
+      enabled: row.enabled,
+      hasClientSecret: Boolean(creds?.clientSecret),
+      hasSigningSecret: Boolean(creds?.signingSecret),
+      updatedAt: row.standardFields?.updatedDate ?? null,
+      updatedByUserId: row.updatedByUserId ?? null,
+    };
+  }
+
+  /** These rows have no owning organization, so every access is platform-scope. */
+  private userCtx(actorUserId: string): AccessContext {
+    return { organizationId: null, actorType: SecretAccessActorTypeENUM.USER, actorId: actorUserId, source: SecretAccessSourceENUM.SVC };
+  }
+
+  /** The post-delete purge is cleanup the service performs on the admin's behalf. */
+  private systemCtx(actorUserId: string): AccessContext {
+    return { organizationId: null, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: actorUserId, source: SecretAccessSourceENUM.SVC };
+  }
+}
