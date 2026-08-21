@@ -140,7 +140,19 @@ export class ConnectorAppConfigService implements OnModuleInit, OnModuleDestroy 
           record.signingSecret = prev.signingSecret;
         } else {
           try {
-            const parsed: unknown = JSON.parse(await this.vault.read(row.credentialsVaultPath, SYSTEM_VAULT_CTX));
+            const raw = await this.vault.read(row.credentialsVaultPath, SYSTEM_VAULT_CTX);
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(raw);
+            } catch {
+              // NEVER surface V8's SyntaxError message: it embeds a window of
+              // the INPUT (`Unexpected token 'x', ..."ntSecret":x"sk_live_"...`),
+              // and here the input IS the credential blob — a path holding a raw
+              // secret instead of a JSON envelope echoes the whole secret. The
+              // outer handler logs err.message, and logger redaction is
+              // key-based so it cannot scrub a message string. Fixed text only.
+              throw new Error('credential blob is not valid JSON');
+            }
             if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
               throw new Error('credential blob is not a JSON object');
             }

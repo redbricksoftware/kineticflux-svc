@@ -103,6 +103,46 @@ describe('ConnectorAppConfigService', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('zendesk'));
   });
 
+  it('never logs blob content when the blob fails to parse (V8 echoes the INPUT into SyntaxError.message)', async () => {
+    // A path holding a RAW secret instead of a JSON envelope is the realistic
+    // misconfiguration here, and it is the worst case: V8 renders the whole
+    // short input into the message ("Unexpected token 's', "sk_live_…" is not
+    // valid JSON"). Logger redaction is key-based and cannot scrub a message
+    // string, so the parse error must never reach the log.
+    // V8 truncates the echoed window to ~10 characters, so the canary has to
+    // sit at the FRONT of the blob or this test passes vacuously — verified by
+    // reverting the fix and watching it fail.
+    const canary = 'CANARY_sk_live_51HxYzSECRET';
+    (readRepo.find as jest.Mock).mockResolvedValue([buildRow('zendesk', { credentialsVaultPath: 'connector-apps/zendesk' }, new Date(1_000))]);
+    (vault.read as jest.Mock).mockResolvedValue(canary);
+
+    await expect(svc.reload()).resolves.toBeUndefined();
+
+    expect(warn).toHaveBeenCalled();
+    const logged = warn.mock.calls.flat().join(' ');
+    expect(logged).not.toContain('CANARY');
+    expect(logged).not.toContain(canary);
+    // Belt and braces: no leading window of the blob, whatever V8's cut-off is.
+    expect(logged).not.toContain(canary.slice(0, 10));
+    // The failure is still reported — degraded, not silent.
+    expect(logged).toContain('zendesk');
+    expect(logged).toContain('not valid JSON');
+  });
+
+  it('rejects a well-formed but non-object blob without logging its content', async () => {
+    // `JSON.parse` succeeds here, so this exercises the shape branch rather
+    // than the parse branch. An array/scalar blob is not a credential envelope.
+    (readRepo.find as jest.Mock).mockResolvedValue([buildRow('zendesk', { credentialsVaultPath: 'connector-apps/zendesk' }, new Date(1_000))]);
+    (vault.read as jest.Mock).mockResolvedValue('["sk_live_CANARY_LEAK"]');
+
+    await expect(svc.reload()).resolves.toBeUndefined();
+
+    expect(getConnectorAppRecord('zendesk')).toEqual({ vendor: 'zendesk', enabled: true });
+    const logged = warn.mock.calls.flat().join(' ');
+    expect(logged).not.toContain('CANARY');
+    expect(logged).toContain('not a JSON object');
+  });
+
   it('re-reads Vault only when the row changed — an unchanged updatedDate reuses the cached secrets', async () => {
     const at1 = buildRow('zendesk', { credentialsVaultPath: 'connector-apps/zendesk' }, new Date(1_000));
     (readRepo.find as jest.Mock).mockResolvedValue([at1]);
