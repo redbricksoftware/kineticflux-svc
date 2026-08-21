@@ -42,6 +42,18 @@ function ctxOf(opts: CtxOpts = {}): MaterialiseContext {
   };
 }
 
+/**
+ * `MaterialiserEntry.materialise` is typed sync-OR-Promise across the registry.
+ * monday's arm is synchronous (asserted below), so narrow once here rather than
+ * awaiting — an accidental Promise would fail that assertion loudly instead of
+ * silently making these key-set checks compare against a thenable.
+ */
+function credsOf(ctx: MaterialiseContext): Record<string, unknown> {
+  const envelope = entry.materialise(ctx);
+  if (envelope instanceof Promise) throw new Error('monday materialiser unexpectedly returned a Promise');
+  return envelope.creds as unknown as Record<string, unknown>;
+}
+
 describe('monday MONDAY_OAUTH2 materialiser', () => {
   it('is registered for MONDAY_OAUTH2 with no vendor override', () => {
     expect(mondayEntries).toHaveLength(1);
@@ -77,20 +89,20 @@ describe('monday MONDAY_OAUTH2 materialiser', () => {
     // monday never issues one, so this can only arrive by regression or by a
     // hand-edited secret. Either way it must not cross the runner boundary.
     // This test fails if the materialiser is ever rewritten as `{ ...parsed }`.
-    const envelope = entry.materialise(ctxOf({ parsed: { accessToken: 'at-stored', refreshToken: 'rt-should-not-leak' } }));
-    expect(envelope.creds).toEqual({ accessToken: 'at-stored' });
-    expect(JSON.stringify(envelope)).not.toContain('rt-should-not-leak');
+    const creds = credsOf(ctxOf({ parsed: { accessToken: 'at-stored', refreshToken: 'rt-should-not-leak' } }));
+    expect(creds).toEqual({ accessToken: 'at-stored' });
+    expect(JSON.stringify(creds)).not.toContain('rt-should-not-leak');
   });
 
   it('does NOT forward a clientSecret that somehow appears in the vault blob', () => {
-    const envelope = entry.materialise(ctxOf({ parsed: { accessToken: 'at-stored', clientSecret: 'cs-should-not-leak' } }));
-    expect(envelope.creds).toEqual({ accessToken: 'at-stored' });
-    expect(JSON.stringify(envelope)).not.toContain('cs-should-not-leak');
+    const creds = credsOf(ctxOf({ parsed: { accessToken: 'at-stored', clientSecret: 'cs-should-not-leak' } }));
+    expect(creds).toEqual({ accessToken: 'at-stored' });
+    expect(JSON.stringify(creds)).not.toContain('cs-should-not-leak');
   });
 
   it('does NOT forward instance metadata — monday has no per-account host to route to', () => {
-    const envelope = entry.materialise(ctxOf({ metadata: { accountId: '999', accountName: 'Acme', userId: '42', grantedScope: 'boards:read' } }));
-    expect(envelope.creds).toEqual({ accessToken: 'at-stored' });
+    const creds = credsOf(ctxOf({ metadata: { accountId: '999', accountName: 'Acme', userId: '42', grantedScope: 'boards:read' } }));
+    expect(creds).toEqual({ accessToken: 'at-stored' });
   });
 
   it('never writes back to Vault — there is nothing to rotate', () => {
