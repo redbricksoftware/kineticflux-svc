@@ -86,6 +86,7 @@ import { TemplateBasedOnFkRestrict1780600000000 } from './1780600000000-Template
 import { WidenDurationMsToBigint1780610000000 } from './1780610000000-WidenDurationMsToBigint.js';
 import { AddOrgVaultSealedKDerived1780620000000 } from './1780620000000-AddOrgVaultSealedKDerived.js';
 import { CreateConnectorOauthApps1781200000000 } from './1781200000000-CreateConnectorOauthApps.js';
+import { AddMondayOauth2AuthType1781210000000 } from './1781210000000-AddMondayOauth2AuthType.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -182,4 +183,5 @@ export const MIGRATIONS = [
   WidenDurationMsToBigint1780610000000,
   AddOrgVaultSealedKDerived1780620000000,
   CreateConnectorOauthApps1781200000000,
+  AddMondayOauth2AuthType1781210000000,
 ];

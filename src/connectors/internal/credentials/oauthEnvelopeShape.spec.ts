@@ -201,6 +201,21 @@ const CASES: readonly ShapeCase[] = [
     expectedCredsKeys: ['merchantId', 'environment', 'locationId', 'accessToken'],
     refreshEnv: { SQUARE_CLIENT_ID: 'test-oauth-client-id', SQUARE_CLIENT_SECRET: 'test-oauth-client-secret' },
   },
+  {
+    // monday issues NO refresh token and its access tokens never expire, so
+    // there is no refresh branch and hence no `refreshEnv` — this is the
+    // fallback-path row shape. The vault fixture nonetheless seeds a
+    // `refreshToken` (and metadata monday DOES persist) precisely because a
+    // stray field must not be forwarded: the key-set equality below is what
+    // proves the materialiser projects rather than spreads. Without the seeded
+    // token the forbidden-field sweep would pass vacuously.
+    name: 'monday (MONDAY_OAUTH2)',
+    authType: ConnectorAuthTypeENUM.MONDAY_OAUTH2,
+    vendor: 'monday',
+    metadata: { accountId: '12345678', accountName: 'Acme Workspace', userId: '87654321', grantedScope: 'boards:read webhooks:write' },
+    vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
+    expectedCredsKeys: ['accessToken'],
+  },
 
   // ── v1 deferred-refresh: NOTHING consumes the refresh token (svc or runner) ──
   {

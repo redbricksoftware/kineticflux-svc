@@ -96,6 +96,24 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   // events trigger emits the raw Slack event and is right for notification-style
   // flows. Both are offered so Assist can pick per intent.
   'slack.slack_chat_trigger': TriggerKindENUM.WEBHOOK,
+
+  // ── monday.com (MONDAY-OAUTH-APP-CREDENTIAL) ─────────────────────────────
+  // Promoted OUT of the exclusion block below: both of the blockers recorded
+  // there are now closed, so there is no delivery gap left to document.
+  //   (1) The `create_webhook` challenge — closed earlier by the runner
+  //       challenge registry (`mondayChallengeResponse`, marked
+  //       `requiresVerifiedSignature: false`), which the ingress consults
+  //       BEFORE signature verification, so the subscription can be created.
+  //   (2) Unsigned deliveries — closed HERE. monday only JWT-signs webhooks it
+  //       considers app-created, which needs an app/OAuth token rather than the
+  //       personal API token the API_KEY arm stores. MONDAY_OAUTH2 supplies
+  //       exactly that, and a subscription created through an OAuth connection
+  //       delivers a JWT that `MondayJwtStrategy` verifies.
+  // The connection must be made through the monday OAuth flow — a flow armed on
+  // an API_KEY connection still receives unsigned deliveries and is rejected
+  // fail-closed. That prerequisite is stated in the trigger's own
+  // aiSystemPromptNotes, which is the surface this bare map cannot express.
+  'monday.monday_webhook_trigger': TriggerKindENUM.WEBHOOK,
 };
 
 // ── EXCLUDED FROM CATALOG (documented, tested — see trigger-catalog.spec.ts) ──
@@ -109,20 +127,11 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
 // end-to-end delivery gap is EXCLUDED rather than added with a caveat this
 // map cannot express.
 //
-//   - monday.monday_webhook_trigger: TWO independent, complete blockers.
-//     (1) monday's `create_webhook` mutation refuses to create the
-//     subscription at all unless the target URL echoes a one-time
-//     `{"challenge": "<token>"}` body; svc's generic ingress always returns
-//     a fixed 202 envelope and structurally cannot answer it, so the
-//     subscription can never be created through kineticflux today. (2) Even
-//     past that, monday only sends the JWT this trigger's signature
-//     strategy verifies (MONDAY_JWT) for webhooks created via an app/OAuth
-//     token — NOT the personal-API-token credential kineticflux currently
-//     issues — so a hand-created subscription would still never verify.
-//     See monday-webhook.trigger.ts's module doc comment (runner) for the
-//     full write-up; its own aiSystemPromptNotes already tells a caller
-//     "do not use today if you need this to work end-to-end without
-//     engineering follow-up."
+//   - monday.monday_webhook_trigger: PROMOTED to a real entry above
+//     (MONDAY-OAUTH-APP-CREDENTIAL). Both blockers that kept it here are
+//     closed — the `create_webhook` challenge by the runner challenge
+//     registry, and unsigned deliveries by the MONDAY_OAUTH2 credential.
+//     Kept as a breadcrumb only; see the entry above for the current state.
 //
 //   - zoom.zoom_events_trigger: Zoom's marketplace "Validate" step (which
 //     some app types require to pass before they can publish/activate)
@@ -141,10 +150,11 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
 //     monday's challenge-echo) or zoom's aiSystemPromptNotes is amended to
 //     carry the caveat explicitly.
 //
-// Both are tracked by trigger-catalog.spec.ts's drift test — if either
-// ships a fix that closes the gap, remove it from that test's
+// The remaining exclusion is tracked by trigger-catalog.spec.ts's drift test —
+// if it ships a fix that closes the gap, remove it from that test's
 // DOCUMENTED_EXCLUSIONS set (which will make the test fail until a real
-// entry is added above), not just from this comment.
+// entry is added above), not just from this comment. That is exactly the
+// sequence monday just went through.
 
 export const TRIGGER_COMPONENT_IDS: readonly string[] = Object.keys(TRIGGER_KIND_BY_COMPONENT_ID);
 
