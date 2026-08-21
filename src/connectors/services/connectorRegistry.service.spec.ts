@@ -11,10 +11,18 @@ import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
 // Mock assertPublicUrlAsync from shared-dto/network (sec G6/G7 — replaces the
 // legacy prod-only isBlockedSsrfHostname gate). Default resolves (public host).
-// Include assertPublicUrlSync + other exports so runner transitive imports pass.
+//
+// Spread the real module first: every module pulled into this graph (svc's own
+// code plus runner's engine/ssrf.js, shared/hmacSigner.js, components/shared/net)
+// links against this mock, so ANY named export it omits is a hard link error at
+// suite load, not a test failure. Enumerating the exports by hand — which is what
+// the internal-HMAC block below used to do — made the suite break every time
+// runner picked up a new shared-dto/network import. Only the symbols a test
+// actually steers are overridden below.
 const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
 const assertPublicUrlSync = jest.fn();
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  ...jestEsm.requireActual<typeof import('@kineticflux/shared-dto/network')>('@kineticflux/shared-dto/network'),
   assertPublicUrlAsync,
   assertPublicUrlSync,
   isBlockedIp: jest.fn().mockReturnValue(false),
@@ -22,14 +30,6 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   signWebhookBody: jest.fn().mockReturnValue('sha256=mock'),
   verifyWebhookSignature: jest.fn().mockReturnValue(true),
   parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
-  // Internal-HMAC canonical-string helpers — pulled transitively by runner's
-  // ADP proxy-signing path (worker/hmacSigner) since the SEC-ADP mTLS work.
-  // The registry tests never assert on these (adp testCredentials is mocked),
-  // so plausible passthroughs are enough to satisfy the ESM named-export link.
-  internalHmacCanonicalString: jest.fn((method: string, path: string, ts: string) => `${method}\n${path}\n${ts}`),
-  internalHmacCanonicalStringV2: jest.fn((method: string, path: string, ts: string, nonce: string, bodyHash: string) => `${method}\n${path}\n${ts}\n${nonce}\n${bodyHash}`),
-  INTERNAL_HMAC_MAX_AGE_SEC: 300,
-  INTERNAL_HMAC_MAX_FUTURE_SEC: 60,
 }));
 
 // Credential probes are mocked at the F4 entries the registry now imports:

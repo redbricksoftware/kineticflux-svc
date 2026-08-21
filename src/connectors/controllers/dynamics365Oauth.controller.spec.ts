@@ -12,7 +12,14 @@ const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 // building the authorize URL). Default resolves (public host); per-test we make
 // it reject to simulate a blocked loopback/private/metadata target.
 const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
+// Spread the real module first: every module pulled into this graph (svc's own
+// code plus runner's engine/ssrf.js, shared/hmacSigner.js, components/shared/net)
+// links against this mock, so ANY named export it omits is a hard link error at
+// suite load, not a test failure. Enumerating the exports by hand made the suite
+// break every time runner picked up a new shared-dto/network import. Only the
+// symbols a test actually steers are overridden below.
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  ...jestEsm.requireActual<typeof import('@kineticflux/shared-dto/network')>('@kineticflux/shared-dto/network'),
   assertPublicUrlAsync,
   assertPublicUrlSync: jest.fn(),
   isBlockedIp: jest.fn().mockReturnValue(false),
