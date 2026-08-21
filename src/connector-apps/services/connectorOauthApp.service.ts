@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7, type ConnectorOauthAppViewDTO, type UpsertConnectorOauthAppDTO } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { Repository, type DeepPartial } from 'typeorm';
 import type { AccessContext } from '../../secretRefs/services/vault.client.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -122,7 +122,7 @@ export class ConnectorOauthAppService {
     // Every mutable column listed explicitly rather than spreading `row`: the
     // spread would carry `standardFields.deletedDate` back into the UPDATE and
     // re-delete the row that the restore below un-deletes.
-    const next: Partial<ConnectorOauthApp> = {
+    const next: DeepPartial<ConnectorOauthApp> = {
       connectorOauthAppId: row?.connectorOauthAppId ?? uuidv7(),
       vendor: slug,
       credentialsVaultPath: blob ? connectorAppVaultPath(slug) : (prior?.credentialsVaultPath ?? null),
@@ -130,6 +130,25 @@ export class ConnectorOauthAppService {
       config: body.config !== undefined ? body.config : (prior?.config ?? null),
       enabled: body.enabled !== undefined ? body.enabled : (prior?.enabled ?? true),
       updatedByUserId: actorUserId,
+      // Stamped explicitly instead of left to @UpdateDateColumn, for TWO reasons
+      // that a mocked repository cannot show (see connector-apps.e2e-spec.ts,
+      // which is what caught both):
+      //
+      //  1. A pure secret rotation changes NO column here — the secrets live in
+      //     Vault — so `save()` computes an empty diff and skips the UPDATE
+      //     entirely, leaving updatedDate at its original value. That value is
+      //     precisely what `ConnectorAppConfigService`'s `vaultReadMarks`
+      //     compares to decide whether to re-read Vault, so an unbumped row
+      //     means a rotated credential is NEVER picked up by the snapshot:
+      //     not on the next 60s sweep, not ever, until svc restarts.
+      //  2. `save()` echoes back the object it was handed, so a field TypeORM
+      //     alone would have populated is absent from the returned entity and
+      //     the view's `updatedAt` comes out null on every upsert.
+      //
+      // TypeORM does NOT exclude update-date columns from its change detection,
+      // so this value both makes the row dirty and is the value written — which
+      // is why the view below can report it without a re-read.
+      standardFields: { updatedDate: new Date() },
     };
 
     // The restore and the save are ONE transaction. Split apart, a failed save
@@ -142,7 +161,7 @@ export class ConnectorOauthAppService {
     const saved = await this.repo.manager.transaction(async (manager): Promise<ConnectorOauthApp> => {
       const tx = manager.getRepository(ConnectorOauthApp);
       if (wasDeleted) await tx.restore({ vendor: slug });
-      return tx.save(next as ConnectorOauthApp);
+      return tx.save(next);
     });
 
     // Field NAMES only. This payload is durably audited and fans out to every

@@ -84,8 +84,14 @@ describe('ConnectorOauthAppService', () => {
       kvDeleteMetadata: jest.fn() as MockVault['kvDeleteMetadata'],
     };
     events = { emit: jest.fn() as MockEvents['emit'] };
-    // save() echoes the row back with a server-set updatedDate, like TypeORM does.
-    txRepo.save.mockImplementation((row) => Promise.resolve({ ...row, standardFields: { ...row.standardFields, updatedDate: new Date('2026-08-21T00:00:00.000Z') } }));
+    // Echoes back exactly the object it was handed — which is what TypeORM does
+    // for a plain-object save. It deliberately does NOT invent an updatedDate:
+    // this mock used to, and that fabrication hid a real bug (the service read a
+    // field nobody had set, so every upsert response carried `updatedAt: null`
+    // AND the row's updatedDate never advanced, which permanently wedged
+    // ConnectorAppConfigService's Vault re-read gate). connector-apps.e2e-spec.ts
+    // caught it against a real DB. Keep this mock honest.
+    txRepo.save.mockImplementation((row) => Promise.resolve(row));
     txRepo.restore.mockResolvedValue({ affected: 1 });
     repo.softDelete.mockResolvedValue({ affected: 1 });
     vault.write.mockResolvedValue(undefined);
@@ -135,6 +141,11 @@ describe('ConnectorOauthAppService', () => {
       expect(saved.credentialsVaultPath).toBe('connector-apps/monday');
       expect(saved.updatedByUserId).toBe(ACTOR);
       expect(saved.connectorOauthAppId).toEqual(expect.any(String));
+      // The service must stamp the update date itself — see the save() mock's
+      // note. Asserted on the SAVED payload (what reaches the DB), and echoed
+      // through to the view so the admin UI shows a real "last updated".
+      expect(saved.standardFields.updatedDate).toEqual(expect.any(Date));
+      expect(view.updatedAt).toBe(saved.standardFields.updatedDate);
 
       const payload = emitted('connector_app.updated');
       expect(payload).toEqual({ vendor: 'monday', changedFields: ['clientId', 'clientSecret'], actorUserId: ACTOR });

@@ -1,6 +1,6 @@
 {
   "name": "svc",
-  "version": "0.0.1178",
+  "version": "0.0.1179",
   "description": "kineticflux backend service — NestJS 11 + TypeORM + Postgres REST API",
   "author": "",
   "private": true,
@@ -37,6 +37,7 @@
     "test:e2e:platform-cost-usage": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-cost-usage",
     "test:e2e:webhook-deliverability": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-webhook-deliverability",
     "test:e2e:admin-user-no-secret": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=admin-user-no-secret",
+    "test:e2e:connector-apps": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=connector-apps",
     "test:e2e:build-fixtures": "tsc --ignoreConfig --module nodenext --moduleResolution nodenext --ignoreDeprecations 6.0 --target ES2022 --esModuleInterop --skipLibCheck --outDir test/helpers test/helpers/echoComponent.ts test/helpers/adpStubComponent.ts test/helpers/vaultTestcontainer.ts",
     "pretest:e2e": "npm run test:e2e:build-fixtures",
     "pretest:e2e:parallel": "npm run test:e2e:build-fixtures",
