@@ -28,8 +28,10 @@ export interface MicrosoftOauthResourceConfig {
   /** Display name used in ConnectorInstance.name + SecretRef.name. */
   readonly displayName: string;
   /**
-   * Redis key prefix for OAuth state nonces. MUST be vendor-distinct so a
-   * nonce minted for one flow cannot be replayed against another's callback.
+   * Vendor discriminator. MUST be vendor-distinct, and dot-free: it is both the
+   * Redis nonce key prefix (`kf:oauth:<statePrefix>:state:<nonce>`) AND the
+   * vendor bound into the state signature by `hmac`, which is what actually
+   * stops a state minted for one resource verifying at another's callback.
    */
   readonly statePrefix: string;
   /** error code on token exchange failure. */
@@ -271,7 +273,12 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
       throw new BadRequestException({ code: 'OAUTH_STATE_EXPIRED' });
     }
 
-    // Per-vendor Redis prefix prevents cross-vendor state replay.
+    // Single-use enforcement. The per-vendor key prefix keeps the three
+    // resources' nonce namespaces apart, but it does NOT prevent cross-vendor
+    // replay on its own — a token minted at another vendor arrives here with a
+    // FRESH, unclaimed nonce, so this SET-NX has nothing to catch. What stops
+    // it is the vendor bound into the signature (see `hmac`), which rejects the
+    // token above, before this line is reached.
     const ttlSeconds = Math.ceil(STATE_TTL_MS / 1000);
     const claim = await this.redis.set(`kf:oauth:${this.resource.statePrefix}:state:${payload.nonce}`, '1', 'EX', ttlSeconds, 'NX');
     if (claim === null) {
@@ -280,8 +287,26 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
     return payload;
   }
 
+  /**
+   * HMAC of `<resource.statePrefix>.<input>` under the shared Microsoft state
+   * secret.
+   *
+   * The vendor is bound INSIDE the signed material. Every subclass reads the
+   * same `MICROSOFT_OAUTH_STATE_SECRET` (see the class doc), so without this
+   * binding the three resources produce mutually-verifiable state tokens: one
+   * minted at m365's `/start` verifies at dynamics365's callback, which is a
+   * scope-escalation primitive — the attacker consents on the vendor they
+   * control and lands an instance on the one they do not.
+   *
+   * `statePrefix` is a dot-free slug ('microsoft' / 'dynamics365' /
+   * 'power-bi') and `input` is base64url, so the `.` separator cannot be
+   * pushed across the boundary to forge a different (prefix, body) split.
+   *
+   * Mirrors `AuthCodeOauthBaseService.hmac` — the same fix for the same flaw
+   * in the sibling hierarchy. Keep the two in step.
+   */
   protected hmac(input: string): string {
-    return createHmac('sha256', this.envOr('MICROSOFT_OAUTH_STATE_SECRET')!).update(input).digest('hex');
+    return createHmac('sha256', this.envOr('MICROSOFT_OAUTH_STATE_SECRET')!).update(`${this.resource.statePrefix}.${input}`).digest('hex');
   }
 
   // ─── Microsoft API helpers ────────────────────────────────────────────────
