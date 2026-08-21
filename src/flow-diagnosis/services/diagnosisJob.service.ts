@@ -4,7 +4,7 @@ import { Repository, UpdateResult } from 'typeorm';
 import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { PostAdminUsageWithHoldsDTO } from '../../token-svc/dto/index.js';
-import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
+import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import type { LlmCompleteResult, LlmProvider, LlmUsage } from '../../assist/llm/types.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
@@ -208,7 +208,11 @@ export class DiagnosisJobService {
     //     claim. A construction failure is an LLM_ERROR: no call was ever made.
     let provider: LlmProvider;
     try {
-      provider = await buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
+      // maxRetries=0: the diagnosis call is metered (recordUsage → token-svc), so an
+      // SDK auto-retry after the request reached the provider would double-generate on
+      // the provider's bill even though svc meters the org once. This is a single-shot
+      // call under the abort below — no SDK retry is intended. See METERED_LLM_MAX_RETRIES.
+      provider = await buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) }, { maxRetries: METERED_LLM_MAX_RETRIES });
     } catch (err) {
       this.log.warn(`diagnosis ${diagnosisId}: LLM provider construction failed (no call was made) → LLM_ERROR: ${err instanceof Error ? err.message : String(err)}`);
       await this.markFailed(diagnosis, 'LLM_ERROR');
@@ -216,7 +220,10 @@ export class DiagnosisJobService {
     }
 
     // 4b. SINGLE LLM attempt under a 120s abort. NEVER retried — a retry after a call
-    //     that may already have reached the provider risks double-billing.
+    //     that may already have reached the provider double-generates on the provider's
+    //     bill. This is now enforced at the SDK layer too: the provider above is built
+    //     with maxRetries=0 (METERED_LLM_MAX_RETRIES), so the SDK's own auto-retry is
+    //     off — not merely "we only call complete() once".
     const cacheable = resolved.provider !== AssistProviderENUM.OLLAMA;
     const request = { modelId: resolved.modelId, ...buildDiagnosisMessages(context, cacheable) };
     const controller = new AbortController();

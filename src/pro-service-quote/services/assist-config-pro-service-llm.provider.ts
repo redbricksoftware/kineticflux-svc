@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AssistProviderENUM, uuidv7 } from '@kineticflux/shared-dto';
-import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
+import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import type { LlmProvider, LlmUsage } from '../../assist/llm/types.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
@@ -37,7 +37,10 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
    * have to reach the real factory, which resolves and pins the target host and
    * so needs live DNS (the hermeticity bug fixed for AssistService at b26950a9).
    */
-  protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> => buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) });
+  // maxRetries=0: the quote call is metered (recordAssistUsage below), so an SDK
+  // retry after the request reached the provider would double-generate on the
+  // provider's bill. It is a single-shot call — no retry is intended.
+  protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> => buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) }, { maxRetries: METERED_LLM_MAX_RETRIES });
 
   async generateQuoteText(input: QuoteTextInput): Promise<QuoteText> {
     if (!input.organizationId) {

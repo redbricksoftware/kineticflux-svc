@@ -21,7 +21,10 @@ import type { LlmCompleteRequest, LlmCompleteResult, LlmProvider } from '../../a
 const fakeComplete = jestEsm.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
 const buildLlmProvider = jest.fn(() => Promise.resolve({ complete: fakeComplete } as unknown as LlmProvider));
 const apiKeyCredential = jest.fn((apiKey: string, baseUrl: string | null) => ({ kind: 'api_key', apiKey, baseUrl }));
-jestEsm.unstable_mockModule('../../assist/llm/provider.factory.js', () => ({ buildLlmProvider, apiKeyCredential }));
+// Re-export the real METERED_LLM_MAX_RETRIES (0) so the job's `{ maxRetries:
+// METERED_LLM_MAX_RETRIES }` option threads a real 0, not undefined, when the
+// call-site assertion below inspects buildLlmProvider's arguments.
+jestEsm.unstable_mockModule('../../assist/llm/provider.factory.js', () => ({ buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES: 0 }));
 
 const { DiagnosisJobService } = await import('./diagnosisJob.service.js');
 
@@ -180,6 +183,17 @@ describe('DiagnosisJobService.run — happy path', () => {
     expect(req.maxOutputTokens).toBe(1500);
     // Anthropic → cacheable true.
     expect(req.system?.cacheable).toBe(true);
+  });
+
+  it('builds the provider with maxRetries=0 — the diagnosis call is metered, so an SDK auto-retry would double-generate on the provider bill', async () => {
+    const { svc } = build();
+    await svc.run(makeDiagnosis());
+    expect(buildLlmProvider).toHaveBeenCalledTimes(1);
+    // Second arg is the per-call options; metered → maxRetries 0 (not undefined,
+    // not the default 1). If the call-site override is dropped this goes RED.
+    // (calls[0] is typed as a 0-arg tuple by the no-arg mock impl — cast to read arg 2.)
+    const opts = (buildLlmProvider.mock.calls[0] as unknown[])[1];
+    expect(opts).toEqual({ maxRetries: 0 });
   });
 
   it('persists COMPLETED with summary (first line), markdown (full text), model, usage + cost', async () => {

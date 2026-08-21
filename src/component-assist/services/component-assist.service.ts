@@ -1,7 +1,7 @@
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AssistProviderENUM, AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
-import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
+import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import type { LlmProvider, LlmMessage, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
@@ -123,7 +123,12 @@ export class ComponentAssistService {
     // lives in buildLlmProvider (assertAssistBaseUrlAllowed — strict in cloud, dev
     // carve-out for local Ollama). resolveForOrg validated it once already; this is
     // the SDK network boundary.
-    return this.testProvider ?? buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
+    //
+    // maxRetries=0: this generation is metered (recordAssistUsage), so an SDK
+    // retry after the request reached the provider would double-generate on the
+    // provider's bill. The dispatch loop owns the real retry policy. See
+    // METERED_LLM_MAX_RETRIES.
+    return this.testProvider ?? buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) }, { maxRetries: METERED_LLM_MAX_RETRIES });
   }
 
   private async resolveOrThrow(orgId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {

@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Inject, Inj
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
-import { buildLlmProvider, apiKeyCredential } from '../llm/provider.factory.js';
+import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../llm/provider.factory.js';
 import type { LlmProvider, LlmMessage, LlmBlock, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
@@ -2541,7 +2541,12 @@ export class AssistService {
     // (provider.factory.ts, SVC-SEC-048 pinned fetch — strict in cloud, dev
     // carve-out for local Ollama). Provider selection makes org-BYO OpenAI
     // actually run.
-    return this.testProvider ?? buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
+    //
+    // maxRetries=0: every turn on this provider is metered (recordAssistUsage),
+    // so an SDK auto-retry after the request reached the provider would
+    // double-generate on the provider's bill. The per-turn dispatch loop owns
+    // the real retry policy. See METERED_LLM_MAX_RETRIES.
+    return this.testProvider ?? buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) }, { maxRetries: METERED_LLM_MAX_RETRIES });
   }
 
   private async resolveOrThrow(orgId: string, userId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {
