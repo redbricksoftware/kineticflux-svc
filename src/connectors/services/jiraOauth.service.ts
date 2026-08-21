@@ -252,9 +252,11 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
 
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
-  protected override envOr(name: string): string | undefined {
+  protected override envRaw(name: string): string | undefined {
     // Read deployment config via ConfigService (PATTERN-CONFIG) rather than
     // touching process.env directly. Same env var NAMES, same runtime values.
+    // The RAW seam only — store-first resolution and the shared
+    // OAUTH_STATE_SECRET fallback stay in the base's envOr, which wraps this.
     const v = this.config.get<string>(name);
     return v && v.length > 0 ? v : undefined;
   }

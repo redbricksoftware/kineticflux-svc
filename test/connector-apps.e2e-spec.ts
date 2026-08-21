@@ -45,6 +45,12 @@ import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
  *     UPDATE outright for a body with no column diff, which would freeze the
  *     very timestamp ConnectorAppConfigService uses to decide whether to
  *     re-read Vault.
+ *  8. The stored registration actually DRIVES the Zendesk OAuth flow: the
+ *     authorize URL is built from the stored clientId/redirectUri while
+ *     conflicting env vars are set, `enabled:false` disables the flow anyway,
+ *     and the shared `OAUTH_STATE_SECRET` signs state when the per-vendor var
+ *     is empty. The only case here that exercises the whole chain — admin PUT →
+ *     Vault → snapshot → `envOr` → vendor service.
  */
 
 /** Client secret that must never appear in any response body. */
@@ -448,6 +454,110 @@ describeVault('Connector OAuth apps — /admin/connector-apps (e2e)', () => {
       const rows = await ds.getRepository(ConnectorOauthApp).find({ where: { vendor: VENDOR }, withDeleted: true });
       expect(rows).toHaveLength(1);
       expect(rows[0].standardFields?.deletedDate ?? null).toBeNull();
+    });
+  });
+
+  // ─── 8. The stored registration actually drives the OAuth flow ──────────────
+
+  describe('store-driven Zendesk OAuth flow', () => {
+    // Deliberately DIFFERENT from the env values set below: every assertion here
+    // is "the store won", which a shared value could not distinguish.
+    const STORE_CLIENT_ID = 'store-cid-drives-the-flow';
+    const STORE_REDIRECT_URI = 'https://store.example.test/connectors/zendesk/oauth/callback';
+    const ENV_CLIENT_ID = 'env-cid-must-lose';
+    const ENV_REDIRECT_URI = 'https://env.example.test/must-lose';
+    const SHARED_STATE_SECRET = 'shared-state-secret-e2e-0123456789abcdef';
+    const SUBDOMAIN = 'acmedev';
+
+    const envKeys = ['ZENDESK_OAUTH_CLIENT_ID', 'ZENDESK_OAUTH_CLIENT_SECRET', 'ZENDESK_OAUTH_REDIRECT_URI', 'ZENDESK_OAUTH_STATE_SECRET', 'OAUTH_STATE_SECRET'] as const;
+    const savedEnv = new Map<string, string | undefined>();
+
+    /** Polls the deployment-config probe until it reports `want`. */
+    async function statusUntil(want: boolean): Promise<void> {
+      for (let i = 0; i < 40; i++) {
+        const res = await request(httpServer(app)).get(`/organizations/${orgId}/connectors/zendesk/oauth/status`).set('Authorization', `Bearer ${orgAdmin.accessToken}`).expect(200);
+        if (jsonBody<{ configured: boolean }>(res).configured === want) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error(`Zendesk oauth/status never reported configured=${want}`);
+    }
+
+    beforeAll(async () => {
+      for (const key of envKeys) savedEnv.set(key, process.env[key]);
+
+      // `.env` ships working ZENDESK_OAUTH_* values and the e2e tier loads it
+      // (setupFiles: dotenv/config), so without this the flow would be
+      // configured either way and the test would prove nothing.
+      process.env.ZENDESK_OAUTH_CLIENT_ID = ENV_CLIENT_ID;
+      process.env.ZENDESK_OAUTH_CLIENT_SECRET = 'env-cs-must-lose';
+      process.env.ZENDESK_OAUTH_REDIRECT_URI = ENV_REDIRECT_URI;
+      // Set-but-EMPTY, the shape `.env.example` ships. The flow can only reach a
+      // signed state token via the shared key below.
+      process.env.ZENDESK_OAUTH_STATE_SECRET = '';
+      process.env.OAUTH_STATE_SECRET = SHARED_STATE_SECRET;
+
+      await request(httpServer(app))
+        .put(`/admin/connector-apps/${VENDOR}`)
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({ clientId: STORE_CLIENT_ID, clientSecret: CLIENT_SECRET_CANARY, redirectUri: STORE_REDIRECT_URI, enabled: true })
+        .expect(200);
+
+      // `listViews` renders from the same process-local snapshot the connector
+      // chokepoint reads, so convergence there IS convergence for the flow.
+      await listUntil((rows) => rows.some((r) => r.vendor === VENDOR && r.clientId === STORE_CLIENT_ID && r.hasClientSecret));
+    }, 30_000);
+
+    afterAll(() => {
+      for (const [key, value] of savedEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    it('builds the authorize URL from the STORED credentials, not the env vars', async () => {
+      // 200 here is itself the proof that the shared OAUTH_STATE_SECRET reached
+      // the signing path: the per-vendor var is empty, and minting state with no
+      // HMAC key throws rather than returning a URL.
+      const res = await request(httpServer(app)).post(`/organizations/${orgId}/connectors/zendesk/oauth/start`).set('Authorization', `Bearer ${orgAdmin.accessToken}`).send({ subdomain: SUBDOMAIN }).expect(200);
+
+      const url = new URL(jsonBody<{ authorizeUrl: string }>(res).authorizeUrl);
+      expect(url.host).toBe(`${SUBDOMAIN}.zendesk.com`);
+      expect(url.searchParams.get('client_id')).toBe(STORE_CLIENT_ID);
+      expect(url.searchParams.get('redirect_uri')).toBe(STORE_REDIRECT_URI);
+      // Asserted negatively too: a resolution order that read env FIRST and the
+      // store only as a fallback would still put a client_id on the URL.
+      expect(url.searchParams.get('client_id')).not.toBe(ENV_CLIENT_ID);
+      expect(url.searchParams.get('redirect_uri')).not.toBe(ENV_REDIRECT_URI);
+      expect(url.searchParams.get('state')).toBeTruthy();
+
+      // The client secret belongs in the token exchange, never in a URL handed
+      // to the browser.
+      expectNoSecretLeak(res, CLIENT_SECRET_CANARY);
+    });
+
+    it('reports configured while the registration is enabled', async () => {
+      await statusUntil(true);
+    });
+
+    it('disabling the registration disables the flow even though the env vars are set', async () => {
+      // The security contract of the `enabled` flag: an admin who turns a vendor
+      // off must not have the legacy env credentials silently take over.
+      // Asserted true FIRST so a false→false run cannot pass this for the wrong
+      // reason (e.g. a deployment that was never configured at all).
+      await statusUntil(true);
+
+      await request(httpServer(app)).put(`/admin/connector-apps/${VENDOR}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ enabled: false }).expect(200);
+
+      await statusUntil(false);
+      await request(httpServer(app)).post(`/organizations/${orgId}/connectors/zendesk/oauth/start`).set('Authorization', `Bearer ${orgAdmin.accessToken}`).send({ subdomain: SUBDOMAIN }).expect(503);
+    });
+
+    it('re-enabling restores the flow on the stored credentials', async () => {
+      await request(httpServer(app)).put(`/admin/connector-apps/${VENDOR}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ enabled: true }).expect(200);
+
+      await statusUntil(true);
+      const res = await request(httpServer(app)).post(`/organizations/${orgId}/connectors/zendesk/oauth/start`).set('Authorization', `Bearer ${orgAdmin.accessToken}`).send({ subdomain: SUBDOMAIN }).expect(200);
+      expect(new URL(jsonBody<{ authorizeUrl: string }>(res).authorizeUrl).searchParams.get('client_id')).toBe(STORE_CLIENT_ID);
     });
   });
 });

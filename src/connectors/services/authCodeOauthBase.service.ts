@@ -1,5 +1,17 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { resolveConnectorAppEnv } from '../../connector-apps/connectorAppConfig.store.js';
+
+/**
+ * Deployment-wide fallback for every `*_OAUTH_STATE_SECRET`. Lets an operator
+ * set ONE key instead of 23 per-vendor copies of the same value.
+ */
+const SHARED_STATE_SECRET_ENV = 'OAUTH_STATE_SECRET';
+
+/** Repo-wide env convention: a set-but-empty value means unset. */
+function nonEmpty(value: string | undefined): string | undefined {
+  return value && value.length > 0 ? value : undefined;
+}
 
 /**
  * Base state payload carried through every authorization-code OAuth round-trip.
@@ -45,9 +57,11 @@ export const AUTH_CODE_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
  *     MUST be vendor-distinct so a nonce minted for one vendor cannot be
  *     replayed against another's callback.
  *   - {@link stateSecretEnvVar}: which env var holds the HMAC key.
- *   - {@link envOr}: env reader. Defaults to `process.env`; the services that
- *     adopted `ConfigService` (zoom/jira/quickbooks/xero) override it to read
- *     `this.config.get(...)`. Same env var NAMES, same runtime values.
+ *   - {@link envRaw}: raw deployment-config reader. Defaults to `process.env`;
+ *     the services that adopted `ConfigService` (zoom/jira/quickbooks/xero)
+ *     override it to read `this.config.get(...)`. Same env var NAMES, same
+ *     runtime values. {@link envOr} — store-first resolution plus the shared
+ *     state-secret fallback — wraps it and is NOT overridden by anyone.
  *   - {@link validateExtraStateFields}: hook to validate vendor-specific state
  *     fields (Shopify `shop`, Zendesk `subdomain`). Runs AFTER the base-field
  *     check and BEFORE the expiry check — exactly where those services placed
@@ -194,12 +208,55 @@ export abstract class AuthCodeOauthBaseService<S extends AuthCodeOauthStatePaylo
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   /**
-   * Read a deployment env value. Defaults to `process.env`; ConfigService-based
-   * services override to read `this.config.get<string>(name)`. Same env var
-   * NAMES, same runtime values either way. Empty strings are treated as unset.
+   * Read a deployment config value, store-first.
+   *
+   * Resolution order for the vendor app's credentials:
+   *   1. the platform admin's registration in `connector_oauth_apps` (DB row +
+   *      Vault blob, published into the process-local snapshot), then
+   *   2. the legacy `*_OAUTH_*` env var.
+   *
+   * An `enabled:false` registration short-circuits to `undefined`: turning a
+   * vendor off in the admin UI must actually turn it off, not silently hand the
+   * flow back to whatever env credentials the deployment still carries. A
+   * vendor with NO registration (every pre-migration deployment, and every
+   * existing unit spec) resolves purely from env, exactly as before.
+   *
+   * `*_OAUTH_STATE_SECRET` is deliberately NOT store-backed — see
+   * {@link resolveConnectorAppEnv}, which returns 'miss' for it. It signs OUR
+   * `state` parameter rather than being part of the vendor's app registration,
+   * so it stays operator-supplied and picks up the shared-key fallback below.
+   *
+   * Empty strings are treated as unset, everywhere, as they always were.
    */
   protected envOr(name: string): string | undefined {
-    const v = process.env[name];
-    return v && v.length > 0 ? v : undefined;
+    const resolved = resolveConnectorAppEnv(name);
+    if (resolved.kind === 'value') return resolved.value;
+    if (resolved.kind === 'disabled') return undefined;
+
+    const direct = nonEmpty(this.envRaw(name));
+    if (direct !== undefined) return direct;
+
+    // Shared state-secret fallback. It lives HERE rather than in `envRaw`
+    // because the four ConfigService-based services replace `envRaw` wholesale;
+    // putting it there would quietly exclude zoom/jira/quickbooks/xero from the
+    // shared key while every other vendor honoured it. Reached only when the
+    // per-vendor value is unset OR empty — `.env.example` ships
+    // `SLACK_OAUTH_STATE_SECRET=` and friends, so set-but-empty is the shape a
+    // real deployment arrives in and a nullish check would never fall through.
+    if (name.endsWith('_OAUTH_STATE_SECRET')) return nonEmpty(this.envRaw(SHARED_STATE_SECRET_ENV));
+    return undefined;
+  }
+
+  /**
+   * Raw deployment-config read — the seam under {@link envOr}, and the ONLY
+   * thing a subclass should override. Defaults to `process.env`; the services
+   * that adopted `ConfigService` (zoom/jira/quickbooks/xero) override this to
+   * read `this.config.get<string>(name)`. Same var NAMES, same runtime values.
+   *
+   * Overriding this rather than `envOr` is what keeps those four inside
+   * store-first resolution and the shared-state-secret fallback.
+   */
+  protected envRaw(name: string): string | undefined {
+    return process.env[name];
   }
 }
