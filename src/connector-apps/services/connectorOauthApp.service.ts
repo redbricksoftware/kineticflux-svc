@@ -119,13 +119,9 @@ export class ConnectorOauthAppService {
       await this.vault.write(path, JSON.stringify(blob), this.userCtx(actorUserId));
     }
 
-    // Un-delete immediately before the save, so a failure in the Vault write
-    // above leaves the row deleted rather than half-resurrected.
-    if (wasDeleted) await this.repo.restore({ vendor: slug });
-
     // Every mutable column listed explicitly rather than spreading `row`: the
     // spread would carry `standardFields.deletedDate` back into the UPDATE and
-    // re-delete the row we just restored.
+    // re-delete the row that the restore below un-deletes.
     const next: Partial<ConnectorOauthApp> = {
       connectorOauthAppId: row?.connectorOauthAppId ?? uuidv7(),
       vendor: slug,
@@ -136,7 +132,18 @@ export class ConnectorOauthAppService {
       updatedByUserId: actorUserId,
     };
 
-    const saved = await this.repo.save(next as ConnectorOauthApp);
+    // The restore and the save are ONE transaction. Split apart, a failed save
+    // would leave the vendor live again — un-deleted, carrying its pre-delete
+    // config, pointing at the blob written above — with no
+    // `connector_app.updated` event and no audit row, and T3's TTL sweep would
+    // start serving those partial credentials through the envOr chokepoint.
+    // The restore must come FIRST: TypeORM decides insert-vs-update from the
+    // row it can see, and a soft-deleted row is invisible to that check.
+    const saved = await this.repo.manager.transaction(async (manager): Promise<ConnectorOauthApp> => {
+      const tx = manager.getRepository(ConnectorOauthApp);
+      if (wasDeleted) await tx.restore({ vendor: slug });
+      return tx.save(next as ConnectorOauthApp);
+    });
 
     // Field NAMES only. This payload is durably audited and fans out to every
     // in-process listener, so a secret VALUE here would be a permanent leak.

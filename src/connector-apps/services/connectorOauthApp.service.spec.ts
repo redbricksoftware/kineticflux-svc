@@ -1,6 +1,6 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { setConnectorAppSnapshot, type ConnectorAppRecord } from '../connectorAppConfig.store.js';
 import { VaultOperationError, type AccessContext, type VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -10,11 +10,14 @@ const ACTOR = '11111111-1111-1111-1111-111111111111';
 
 // Fully typed mocks: a bare jest.fn() is `any`, which trips the repo's
 // type-aware lint rules at every call site.
-type MockRepo = {
-  findOne: jest.Mock<Promise<ConnectorOauthApp | null>, [unknown]>;
+type MockWrites = {
   save: jest.Mock<Promise<ConnectorOauthApp>, [ConnectorOauthApp]>;
-  softDelete: jest.Mock<Promise<{ affected: number }>, [unknown]>;
   restore: jest.Mock<Promise<{ affected: number }>, [unknown]>;
+};
+type MockRepo = MockWrites & {
+  findOne: jest.Mock<Promise<ConnectorOauthApp | null>, [unknown]>;
+  softDelete: jest.Mock<Promise<{ affected: number }>, [unknown]>;
+  manager: { transaction: jest.Mock<Promise<unknown>, [(m: EntityManager) => Promise<unknown>]> };
 };
 type MockReadRepo = { find: jest.Mock<Promise<ConnectorOauthApp[]>, [unknown]> };
 type MockVault = {
@@ -42,17 +45,38 @@ function buildRow(vendor: string, overrides: Partial<ConnectorOauthApp> = {}, st
 describe('ConnectorOauthAppService', () => {
   let svc: ConnectorOauthAppService;
   let repo: MockRepo;
+  /**
+   * The repository handed to the code INSIDE `manager.transaction`. Kept
+   * separate from `repo` so a test can tell the two apart: an op recorded on
+   * `repo` instead of here is an op that escaped the transaction.
+   */
+  let txRepo: MockWrites;
+  /** False while the transactional callback is in flight, and after it throws. */
+  let txCommitted: boolean;
   let readRepo: MockReadRepo;
   let vault: MockVault;
   let events: MockEvents;
 
   beforeEach(() => {
+    txRepo = { save: jest.fn() as MockWrites['save'], restore: jest.fn() as MockWrites['restore'] };
+    txCommitted = false;
     repo = {
       findOne: jest.fn() as MockRepo['findOne'],
       save: jest.fn() as MockRepo['save'],
       softDelete: jest.fn() as MockRepo['softDelete'],
       restore: jest.fn() as MockRepo['restore'],
+      manager: { transaction: jest.fn() as MockRepo['manager']['transaction'] },
     };
+    // Models the contract the atomicity fix relies on: work done inside the
+    // callback is only durable once the callback RESOLVES. A rejecting callback
+    // commits nothing, so `txCommitted` stays false and every write it made is
+    // rolled back.
+    repo.manager.transaction.mockImplementation(async (cb) => {
+      const manager = { getRepository: () => txRepo } as unknown as EntityManager;
+      const result = await cb(manager);
+      txCommitted = true;
+      return result;
+    });
     readRepo = { find: jest.fn() as MockReadRepo['find'] };
     vault = {
       read: jest.fn() as MockVault['read'],
@@ -61,15 +85,22 @@ describe('ConnectorOauthAppService', () => {
     };
     events = { emit: jest.fn() as MockEvents['emit'] };
     // save() echoes the row back with a server-set updatedDate, like TypeORM does.
-    repo.save.mockImplementation((row) => Promise.resolve({ ...row, standardFields: { ...row.standardFields, updatedDate: new Date('2026-08-21T00:00:00.000Z') } }));
+    txRepo.save.mockImplementation((row) => Promise.resolve({ ...row, standardFields: { ...row.standardFields, updatedDate: new Date('2026-08-21T00:00:00.000Z') } }));
+    txRepo.restore.mockResolvedValue({ affected: 1 });
     repo.softDelete.mockResolvedValue({ affected: 1 });
-    repo.restore.mockResolvedValue({ affected: 1 });
     vault.write.mockResolvedValue(undefined);
     vault.kvDeleteMetadata.mockResolvedValue(undefined);
     svc = new ConnectorOauthAppService(repo as unknown as Repository<ConnectorOauthApp>, readRepo as unknown as Repository<ConnectorOauthApp>, vault as unknown as VaultClient, events as unknown as KFEventEmitterV2);
   });
 
+  /**
+   * Every row write must go through the transactional repository — `repo.save`
+   * / `repo.restore` are negative controls, and a call landing on either means
+   * the write escaped the transaction.
+   */
   afterEach(() => {
+    expect(repo.save).not.toHaveBeenCalled();
+    expect(repo.restore).not.toHaveBeenCalled();
     setConnectorAppSnapshot(new Map());
   });
 
@@ -99,7 +130,7 @@ describe('ConnectorOauthAppService', () => {
       // Platform-scope write attributed to the acting admin.
       expect(vault.write.mock.calls[0][2]).toEqual({ organizationId: null, actorType: SecretAccessActorTypeENUM.USER, actorId: ACTOR, source: SecretAccessSourceENUM.SVC });
 
-      const saved = repo.save.mock.calls[0][0];
+      const saved = txRepo.save.mock.calls[0][0];
       expect(saved.vendor).toBe('monday');
       expect(saved.credentialsVaultPath).toBe('connector-apps/monday');
       expect(saved.updatedByUserId).toBe(ACTOR);
@@ -136,7 +167,7 @@ describe('ConnectorOauthAppService', () => {
 
       expect(vault.read).not.toHaveBeenCalled();
       expect(vault.write).not.toHaveBeenCalled();
-      const saved = repo.save.mock.calls[0][0];
+      const saved = txRepo.save.mock.calls[0][0];
       expect(saved.redirectUri).toBe('http://localhost:3000/cb');
       expect(saved.enabled).toBe(false);
       // The existing credential pointer survives a row-only write.
@@ -152,8 +183,11 @@ describe('ConnectorOauthAppService', () => {
       const view = await svc.upsert('monday', ACTOR, { clientSecret: 'fresh' });
 
       expect(repo.findOne).toHaveBeenCalledWith({ where: { vendor: 'monday' }, withDeleted: true });
-      expect(repo.restore).toHaveBeenCalledWith({ vendor: 'monday' });
-      const saved = repo.save.mock.calls[0][0];
+      // Restore and save are ONE transaction, both on the transactional repo.
+      expect(repo.manager.transaction).toHaveBeenCalledTimes(1);
+      expect(txRepo.restore).toHaveBeenCalledWith({ vendor: 'monday' });
+      expect(txCommitted).toBe(true);
+      const saved = txRepo.save.mock.calls[0][0];
       expect(saved.connectorOauthAppId).toBe('app-monday');
       // A re-create starts from DEFAULTS: `remove()` purged the Vault blob and
       // the deleted row's config is not what the admin is re-registering.
@@ -170,15 +204,32 @@ describe('ConnectorOauthAppService', () => {
 
       await svc.upsert('monday', ACTOR, { clientSecret: 'rotated' });
 
-      expect(repo.restore).not.toHaveBeenCalled();
-      expect(repo.save.mock.calls[0][0].connectorOauthAppId).toBe('app-monday');
+      expect(txRepo.restore).not.toHaveBeenCalled();
+      expect(txRepo.save.mock.calls[0][0].connectorOauthAppId).toBe('app-monday');
+    });
+
+    it('rolls the restore back when the row save fails, leaving the vendor deleted', async () => {
+      repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday' }, { deletedDate: new Date('2026-08-01T00:00:00.000Z') }));
+      txRepo.save.mockRejectedValue(new Error('constraint violation'));
+
+      await expect(svc.upsert('monday', ACTOR, { clientSecret: 'fresh' })).rejects.toThrow('constraint violation');
+
+      // Both writes were issued through the SAME transactional repository, so
+      // the failed save takes the restore down with it. Were the restore
+      // outside the transaction, the vendor would come back live — carrying its
+      // pre-delete config and pointing at the fresh blob written above — with no
+      // connector_app.updated event and no audit row to explain it.
+      expect(txRepo.restore).toHaveBeenCalledWith({ vendor: 'monday' });
+      expect(txCommitted).toBe(false);
+      expect(events.emit).not.toHaveBeenCalled();
     });
 
     it('rejects a malformed vendor slug before touching the DB, Vault, or the event bus', async () => {
       await expect(svc.upsert('Bad Vendor!', ACTOR, { clientSecret: 's3cr3t' })).rejects.toBeInstanceOf(BadRequestException);
 
       expect(repo.findOne).not.toHaveBeenCalled();
-      expect(repo.save).not.toHaveBeenCalled();
+      expect(repo.manager.transaction).not.toHaveBeenCalled();
+      expect(txRepo.save).not.toHaveBeenCalled();
       expect(vault.read).not.toHaveBeenCalled();
       expect(vault.write).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
@@ -191,7 +242,7 @@ describe('ConnectorOauthAppService', () => {
 
       expect(repo.findOne).toHaveBeenCalledWith({ where: { vendor: 'monday' }, withDeleted: true });
       expect(vault.write.mock.calls[0][0]).toBe('connector-apps/monday');
-      expect(repo.save.mock.calls[0][0].vendor).toBe('monday');
+      expect(txRepo.save.mock.calls[0][0].vendor).toBe('monday');
       expect(emitted('connector_app.updated')['vendor']).toBe('monday');
     });
 
@@ -213,7 +264,8 @@ describe('ConnectorOauthAppService', () => {
       // A body-only write here would have destroyed the clientId/signingSecret
       // that the failed read did not return.
       expect(vault.write).not.toHaveBeenCalled();
-      expect(repo.save).not.toHaveBeenCalled();
+      expect(repo.manager.transaction).not.toHaveBeenCalled();
+      expect(txRepo.save).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });
 
@@ -274,6 +326,8 @@ describe('ConnectorOauthAppService', () => {
 
       const views = await svc.listViews();
 
+      // Stable ordering — the admin page renders this list as-is.
+      expect(readRepo.find).toHaveBeenCalledWith({ order: { vendor: 'ASC' } });
       expect(views).toEqual([
         { vendor: 'zendesk', clientId: 'cid-z', redirectUri: 'http://cb', config: { subdomain: 'acme' }, enabled: true, hasClientSecret: true, hasSigningSecret: true, updatedAt: new Date('2026-08-20T12:00:00.000Z'), updatedByUserId: ACTOR },
         // Absent from the snapshot (Vault was down at boot) → degraded read:
