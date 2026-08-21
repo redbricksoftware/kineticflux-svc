@@ -38,9 +38,13 @@ import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
  *  5. DELETE → 204 and the vendor leaves the list; repeat DELETE still 204.
  *  6. Audit: `connector_app.updated` / `connector_app.deleted` rows land in
  *     platform_audit_logs with the changed field NAMES (never values).
- *  7. `updatedAt` is non-null on the PUT response — proves TypeORM populates
- *     the embedded StandardFields on the save() echo, which the T4 unit tests
- *     cannot (their mocked repo injects the value).
+ *  7. The row's update timestamp actually moves: `updatedAt` is non-null on a
+ *     PUT whose body changes no column, and `updatedDate` ADVANCES in the DB
+ *     across a pure secret rotation. Both guard the explicit
+ *     standardFields.updatedDate stamp in `upsert()` — TypeORM skips the
+ *     UPDATE outright for a body with no column diff, which would freeze the
+ *     very timestamp ConnectorAppConfigService uses to decide whether to
+ *     re-read Vault.
  */
 
 /** Client secret that must never appear in any response body. */
@@ -219,9 +223,14 @@ describeVault('Connector OAuth apps — /admin/connector-apps (e2e)', () => {
   afterAll(async () => {
     if (ds?.isInitialized) {
       await ds.getRepository(PlatformAuditLog).delete({ actorUserId: platformAdmin.user.userId });
-      // Platform-scope Vault audit rows have organizationId null, so they are
-      // not swept by deleteSeededOrg. Scope the delete to THIS suite's actors so
-      // sibling suites sharing the worker DB keep their rows.
+      // Platform-scope Vault audit rows have organizationId null, so
+      // deleteSeededOrg does not sweep them. Two actors produce them here: the
+      // admin (its own reads/writes/purge) and `connector-app-config` — NOT a
+      // fixture of this suite but T3's global system actor for the snapshot
+      // reload, whose only Vault reads in this worker DB are of rows this suite
+      // created. Deleted by actorId rather than a blanket `organizationId IS
+      // NULL` so sibling suites sharing the worker DB keep their own
+      // platform-scope rows.
       await ds.getRepository(SecretAccessLog).delete({ organizationId: IsNull(), actorId: In([platformAdmin.user.userId, 'connector-app-config']) });
       await ds.getRepository(ConnectorOauthApp).delete({ vendor: VENDOR });
 
@@ -263,11 +272,14 @@ describeVault('Connector OAuth apps — /admin/connector-apps (e2e)', () => {
       expectNoSecretLeak(res, CLIENT_SECRET_CANARY);
     });
 
-    it('populates updatedAt on the save() echo', async () => {
-      // The T4 unit tests cannot prove this: their mocked repository injects
-      // standardFields.updatedDate into the saved entity, so a service that
-      // read the field off a save() return value TypeORM never populates would
-      // still pass. Only a real save round-trip settles it.
+    it('reports a non-null updatedAt even when the body changes no column', async () => {
+      // `enabled` is already true, so this body changes nothing on the row —
+      // the same shape as a pure secret rotation, and precisely the case where
+      // TypeORM's save() diff comes back empty and it skips the UPDATE (and
+      // @UpdateDateColumn with it), then echoes back the plain object it was
+      // handed. upsert() therefore stamps standardFields.updatedDate itself;
+      // this test is the guard on that stamp, and fails without it. See the
+      // rationale at connectorOauthApp.service.ts's `next` payload.
       const res = await request(httpServer(app)).put(`/admin/connector-apps/${VENDOR}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ enabled: true }).expect(200);
 
       const body = jsonBody<ConnectorOauthAppViewDTO>(res);
@@ -319,12 +331,14 @@ describeVault('Connector OAuth apps — /admin/connector-apps (e2e)', () => {
 
       // A rotation that touches ONLY Vault leaves every column of this row
       // identical, so TypeORM's save() diff comes back empty and it skips the
-      // UPDATE — and with it @UpdateDateColumn. `updatedDate` is the token
-      // ConnectorAppConfigService's `vaultReadMarks` uses to decide whether to
-      // re-read Vault, so a row that does not advance here means the rotated
-      // credential is never picked up by the snapshot at all. Asserted against
-      // the DB, not the response: the response could report a timestamp the
-      // row does not actually carry.
+      // UPDATE — and @UpdateDateColumn with it. This advances ONLY because
+      // upsert() stamps standardFields.updatedDate explicitly; drop that stamp
+      // and this assertion fails. The timestamp is the token
+      // ConnectorAppConfigService's `vaultReadMarks` compares to decide whether
+      // to re-read Vault, so a frozen one means the rotated credential is never
+      // picked up by the snapshot at all. Asserted against the DB, not the
+      // response: the response could report a timestamp the row does not
+      // actually carry.
       expect(after.standardFields.updatedDate!.getTime()).toBeGreaterThan(before.standardFields.updatedDate!.getTime());
 
       const body = jsonBody<ConnectorOauthAppViewDTO>(res);
