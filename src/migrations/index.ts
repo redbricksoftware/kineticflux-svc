@@ -85,6 +85,7 @@ import { AddRolesRoleEnumUniqueIndex1780590000000 } from './1780590000000-AddRol
 import { TemplateBasedOnFkRestrict1780600000000 } from './1780600000000-TemplateBasedOnFkRestrict.js';
 import { WidenDurationMsToBigint1780610000000 } from './1780610000000-WidenDurationMsToBigint.js';
 import { AddOrgVaultSealedKDerived1780620000000 } from './1780620000000-AddOrgVaultSealedKDerived.js';
+import { CreateConnectorOauthApps1781200000000 } from './1781200000000-CreateConnectorOauthApps.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -180,4 +181,5 @@ export const MIGRATIONS = [
   TemplateBasedOnFkRestrict1780600000000,
   WidenDurationMsToBigint1780610000000,
   AddOrgVaultSealedKDerived1780620000000,
+  CreateConnectorOauthApps1781200000000,
 ];

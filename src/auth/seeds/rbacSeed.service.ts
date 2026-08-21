@@ -174,6 +174,11 @@ const PERMISSION_DEFS: Array<{
     description: 'Create, update, delete connector instances. Equivalent trust level to SECRET_MANAGE.',
   },
   {
+    permissionENUM: PermissionENUM.CONNECTOR_APP_CONFIGURE,
+    name: 'Configure Connector Apps',
+    description: 'Configure platform-wide connector OAuth app credentials (client id/secret, signing secret, redirect URI) via /admin/connector-apps. Secrets stored in Vault; PLATFORM_ADMIN-tier only.',
+  },
+  {
     permissionENUM: PermissionENUM.DASHBOARD_VIEW,
     name: 'View Dashboard',
     description: 'View the integration dashboard (KPI strip, throughput, connector health, recent alerts, top flows).',
@@ -419,6 +424,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
     PermissionENUM.CONNECTOR_MANAGE,
+    PermissionENUM.CONNECTOR_APP_CONFIGURE,
     PermissionENUM.TEMPLATE_CREATE_PLATFORM,
     PermissionENUM.TEMPLATE_CREATE_ORG,
     PermissionENUM.TEMPLATE_EDIT,
