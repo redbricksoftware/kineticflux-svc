@@ -295,8 +295,10 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       // mutating t.config: configHash (used by reconcile()'s change
       // detection above) was already computed from the pristine authored
       // config, and must keep describing only what the user configured, not
-      // this injected identity field.
-      const session = await fn({ vendor, componentName, config: { ...t.config, triggerId: t.triggerId } }, creds, {
+      // these injected identity fields.
+      // organizationId: the triggers of one organization share its part of the memory
+      // that the runner allows for Kafka replies.
+      const session = await fn({ vendor, componentName, config: { ...t.config, triggerId: t.triggerId, organizationId: t.organizationId } }, creds, {
         signal: managed.abort.signal,
         onMessage: async (msg) => {
           // Not ingested, so it stays with the vendor for the session that comes after.

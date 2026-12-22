@@ -60,13 +60,22 @@ describe('TriggerStreamRuntime', () => {
   // Without this, two identically-configured triggers on different flows
   // silently share ONE kafka consumer group and split the topic's messages
   // between them.
-  it('folds triggerId into the stream-function config, alongside — not replacing — the authored config', async () => {
+  it('folds triggerId and organizationId into the stream-function config, alongside — not replacing — the authored config', async () => {
     const { runtime } = makeDeps();
     const fn = jest.fn().mockResolvedValue(makeSession());
     runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
     await runtime.reconcile();
     const [cfg] = fn.mock.calls[0] as [{ vendor: string; componentName: string; config: Record<string, unknown> }];
-    expect(cfg.config).toEqual({ ...ROW.trigger_config, triggerId: ROW.trigger_triggerId });
+    // organizationId: the runner gives each organization its own share of the reply memory.
+    expect(cfg.config).toEqual({ ...ROW.trigger_config, triggerId: ROW.trigger_triggerId, organizationId: ROW.trigger_organizationId });
+  });
+
+  it('names the owner of the trigger, whatever the authored config says', async () => {
+    const { runtime } = makeDeps([{ ...ROW, trigger_config: { ...ROW.trigger_config, organizationId: 'org-of-somebody-else' } }] as never);
+    const fn = jest.fn().mockResolvedValue(makeSession());
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    expect((fn.mock.calls[0] as [{ config: Record<string, unknown> }])[0].config['organizationId']).toBe('org-1');
   });
 
   it('reconcile is idempotent — an unchanged trigger keeps its session', async () => {
