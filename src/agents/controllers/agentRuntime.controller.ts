@@ -220,7 +220,10 @@ export class AgentRuntimeController {
   // Wave 4.1b: agent connector-credential resolution
   // ---------------------------------------------------------------------------
 
+  // A read with a body, so 200. Without @HttpCode Nest answers a POST with 201,
+  // which runners up to and including 2026-12 reject. (runner-001-01)
   @Post(':flowRunId/resolve-credentials')
+  @HttpCode(200)
   @ApiOperation({
     summary: 'Resolve connector-instance credentials for an agent run',
     description:
@@ -231,6 +234,7 @@ export class AgentRuntimeController {
       "The lookup is also org-scoped (via the run's owning org) so a cross-org id 404s. " +
       'Credential access is audit-logged (actor + run + connectorInstanceId; values are never logged).',
   })
+  @ApiOkResponse({ description: 'The tagged `{ vendor?, authType, creds }` envelope.' })
   @ApiForbiddenResponse({ description: 'Run not assigned to this agent, or connectorInstanceId not referenced by the run graph.' })
   @ApiNotFoundResponse({ description: "FlowRun not found, or ConnectorInstance not found in the run's org." })
   agentResolveCredentials(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: AgentResolveCredentialsBody, @Req() req: RequestWithAgent): Promise<ResolvedConnectorCredentialsEnvelope> {
