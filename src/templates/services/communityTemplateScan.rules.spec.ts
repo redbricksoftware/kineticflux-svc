@@ -10,6 +10,7 @@ const dns = { lookup: jest.fn() };
 jestEsm.unstable_mockModule('node:dns/promises', () => ({ lookup: dns.lookup }));
 
 const { runDeterministicScan, SCANNER_VERSION, MAX_DNS_LOOKUPS_PER_SCAN } = await import('./communityTemplateScan.rules.js');
+const { MAX_FIELD_LENGTH, TemplateScanFindings } = await import('./templateScanFindings.js');
 
 /** A public, non-blocked IPv4 used to model a "resolves cleanly" DNS name. */
 const PUBLIC_IP = { address: '93.184.216.34', family: 4 };
@@ -293,6 +294,23 @@ describe('runDeterministicScan', () => {
       expect(findings.map((f) => f.code)).toEqual(['private_target']);
       expect(JSON.stringify(findings).length).toBeLessThan(2_000);
       expect(findings[0].detail).toContain('http://10.0.0.1/');
+    });
+
+    // The collector shortens too, so only what it is given shows a path that grows with
+    // each level: that is a long text per value, for thousands of values.
+    it.each([
+      ['objects', (inner: unknown) => ({ ['k'.repeat(50)]: inner })],
+      ['arrays', (inner: unknown) => [...Array.from({ length: 1_000 }, () => null), inner]],
+    ])('the path stays short on every level of nested %s', async (_label, wrap) => {
+      let value: unknown = 'a@b.co';
+      for (let i = 0; i < 29; i++) value = wrap(value);
+      const push = jest.spyOn(TemplateScanFindings.prototype, 'push');
+      await runDeterministicScan([nodeWith({ ['f'.repeat(150)]: value })]);
+      const fields = push.mock.calls.map(([finding]) => finding.field ?? '');
+      push.mockRestore();
+      expect(fields).toHaveLength(1);
+      expect(fields[0]).toMatch(/^data\.fff.*…/);
+      expect(fields[0].length).toBeLessThanOrEqual(MAX_FIELD_LENGTH);
     });
 
     it('many harmless findings do not hide a serious one', async () => {
