@@ -1,5 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 
 // Mock node:dns/promises so we can model resolved addresses / NXDOMAIN / hangs
 // without ever touching the real network — same pattern as fetchPinned.spec.ts,
@@ -9,6 +10,7 @@ const dns = { lookup: jest.fn() };
 jestEsm.unstable_mockModule('node:dns/promises', () => ({ lookup: dns.lookup }));
 
 const { runDeterministicScan, SCANNER_VERSION, MAX_DNS_LOOKUPS_PER_SCAN } = await import('./communityTemplateScan.rules.js');
+const { MAX_FIELD_LENGTH, TemplateScanFindings } = await import('./templateScanFindings.js');
 
 /** A public, non-blocked IPv4 used to model a "resolves cleanly" DNS name. */
 const PUBLIC_IP = { address: '93.184.216.34', family: 4 };
@@ -171,6 +173,104 @@ describe('runDeterministicScan', () => {
   //    unscanned and unflagged.
   // The scan runs synchronously over publisher-controlled text; quadratic code
   // needs minutes for these, linear code well under 100 ms each.
+  describe('svc-910-01: names are scanned like values', () => {
+    const codes = async (nodes: FlowNode[], edges: unknown[] = [], metadata?: { name: string; description: string | null }): Promise<string[]> => (await runDeterministicScan(nodes, edges, metadata)).map((f) => f.code);
+
+    it.each([
+      ['a field of a node', nodeWith({ [SECRET]: 'x' })],
+      ['a key in a map', nodeWith({ headers: { [SECRET]: '' } })],
+      ['a key in a list of maps', nodeWith({ rows: [{ [SECRET]: null }] })],
+      ['the only variable of a value', nodeWith({ auth: `{{${SECRET}}}` })],
+      ['a variable within a text', nodeWith({ auth: `Token {{ ${SECRET} }}` })],
+      ['a default within a variable', nodeWith({ auth: `{{ apiKey | default('${SECRET}') }}` })],
+      ['a variable in a key', nodeWith({ headers: { [`{{${SECRET}}}`]: 'x' } })],
+      ['the node id', nodeWith({}, SECRET)],
+    ])('a secret as %s', async (_label, node) => {
+      expect(await codes([node])).toEqual(['secret_shaped_value']);
+    });
+
+    it('a secret as a key in the data of an edge', async () => {
+      expect(await codes([], [{ id: 'e1', source: 'n1', target: 'n2', data: { [SECRET]: true } }])).toEqual(['secret_shaped_value']);
+    });
+
+    it.each(['name', 'description'])('a secret as the %s of the template', async (field) => {
+      const findings = await runDeterministicScan([], [], { name: 'T', description: null, [field]: SECRET });
+      expect(findings).toEqual([expect.objectContaining({ code: 'secret_shaped_value', nodeId: 'template', field })]);
+    });
+
+    it('a URL with a credential, a private target and an address as a key', async () => {
+      expect(await codes([nodeWith({ map: { 'http://user:pass@10.0.0.5/': 1, 'me@example.com': 2 } })])).toEqual(['credential_in_url', 'private_target', 'pii_email']);
+    });
+
+    it('a URL with a credential or a private target as the default of a variable', async () => {
+      expect(await codes([nodeWith({ url: "{{ base | default('http://user:pass@10.0.0.5/') }}" })])).toEqual(['credential_in_url', 'private_target']);
+    });
+
+    it('a JWT and a SendGrid key as a name', async () => {
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmN';
+      const sendGrid = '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';
+      for (const name of [jwt, sendGrid]) {
+        expect(await codes([nodeWith({ [name]: 1 })])).toEqual(['secret_shaped_value']);
+        expect(await codes([nodeWith({ v: `{{${name}}}` })])).toEqual(['secret_shaped_value']);
+      }
+    });
+
+    it('ordinary names stay clean', async () => {
+      const id = '019f0e1d-7b1c-7c3a-9f2e-3a5b7c9d1e2f';
+      const node = nodeWith({
+        mapping: { 'customer.billing_address.postal_code': '{{customer.billing_address.postal_code}}', [id]: `{{${id}.structured_output}}`, 'Content-Type': 'text/plain' },
+        text: `{{nodes["${id}"].outputs.response_text}} {{ now | date('yyyy-MM-dd') }} {{KF_VAR_client_certificate_pem_0a1b2c3d}}`,
+      });
+      expect(await codes([node], [], { name: 'Send a welcome message', description: 'Greets new customers in a channel.' })).toEqual([]);
+      expect(await codes([nodeWith({ max_concurrent_requests_per_organization: 4 })], [], { name: 'customer-onboarding-notification-1797950077923', description: null })).toEqual([]);
+    });
+
+    it('every ordinary field name of the components stays clean', async () => {
+      const names = ALL_MANIFESTS.flatMap((m) => [...m.inputs, ...m.outputs].map((field) => field.name));
+      expect(names.length).toBeGreaterThan(1_000);
+      expect(await codes([nodeWith(Object.fromEntries(names.map((name) => [name, true])))])).toEqual([]);
+    });
+  });
+
+  describe('svc-910-02: findings do not show the secret', () => {
+    const target = 'http://admin:hunter22@10.0.0.5:8080/hook/T0AB?token=tok_12345&x=1';
+
+    it.each([
+      ['a URL with user, password and token as a value', nodeWith({ url: target }), { field: 'data.url', detail: 'Private/metadata network target: http://10.0.0.5:8080/…' }],
+      ['the same as a key', nodeWith({ map: { [target]: 1 } }), { field: 'data.map.http://10.0.0.5:8080/…' }],
+      ['a secret as a key', nodeWith({ headers: { [SECRET]: 'me@example.com' } }), { code: 'pii_email', field: 'data.headers.[REDACTED]' }],
+      ['a secret as a node id', nodeWith({ note: 'me@example.com' }, SECRET), { code: 'pii_email', nodeId: '[REDACTED]', field: 'data.note' }],
+      ['a secret within a long key', nodeWith({ [`${'long key '.repeat(15)}${SECRET}`]: 'me@example.com' }), { code: 'pii_email' }],
+    ])('%s', async (_label, node, expected) => {
+      const findings = await runDeterministicScan([node]);
+      expect(findings).toContainEqual(expect.objectContaining(expected));
+      expect(JSON.stringify(findings)).not.toMatch(/admin|hunter22|tok_|T0AB|sk-ant|jK0aS/);
+    });
+
+    it.each([
+      ['private', () => dns.lookup.mockResolvedValue([METADATA_IP])],
+      ['unknown', () => dns.lookup.mockRejectedValue(new Error('ENOTFOUND'))],
+    ])('a URL whose host is %s in DNS', async (_label, mockLookup) => {
+      mockLookup();
+      const findings = await runDeterministicScan([nodeWith({ url: 'https://admin:hunter22@h.example.com/T0AB?token=tok_1' })]);
+      expect(findings.at(-1)?.detail).toMatch(/: https:\/\/h\.example\.com\/…$/);
+      expect(JSON.stringify(findings)).not.toMatch(/admin|hunter22|tok_|T0AB/);
+    });
+
+    it('a URL beyond the limit of DNS lookups', async () => {
+      dns.lookup.mockResolvedValue([PUBLIC_IP]);
+      const urls = Array.from({ length: MAX_DNS_LOOKUPS_PER_SCAN + 1 }, (_, i) => `https://h${i}.example.com/T0AB`);
+      const findings = await runDeterministicScan([nodeWith({ urls })]);
+      expect(findings).toEqual([expect.objectContaining({ code: 'dns_lookup_budget_exceeded', detail: expect.stringMatching(/https:\/\/h20\.example\.com\/…$/) as string })]);
+    });
+
+    it('the id of an edge drawn on the canvas stays readable', async () => {
+      const id = 'xy-edge__019f0e1d-7b1c-7c3a-9f2e-3a5b7c9d1e2fresponse-019f0e1d-7b1c-7c3a-9f2e-3a5b7c9d1e30input';
+      const findings = await runDeterministicScan([], [{ id, data: { note: 'me@example.com' } }]);
+      expect(findings).toContainEqual(expect.objectContaining({ code: 'pii_email', field: 'data.note', nodeId: expect.stringMatching(/^edge:xy-edge__019f0e1d.*input$/) as string }));
+    });
+  });
+
   describe('svc-904-01: the result stays small, and a cut one is never clean', () => {
     const MAX_JSON = 100_000;
     /** `count` flagged values below one field with a long name. */
@@ -197,6 +297,23 @@ describe('runDeterministicScan', () => {
       expect(findings[0].detail).toContain('http://10.0.0.1/');
     });
 
+    // The collector shortens too, so only what it is given shows a path that grows with
+    // each level: that is a long text per value, for thousands of values.
+    it.each([
+      ['objects', (inner: unknown) => ({ ['k'.repeat(50)]: inner })],
+      ['arrays', (inner: unknown) => [...Array.from({ length: 1_000 }, () => null), inner]],
+    ])('the path stays short on every level of nested %s', async (_label, wrap) => {
+      let value: unknown = 'a@b.co';
+      for (let i = 0; i < 29; i++) value = wrap(value);
+      const push = jest.spyOn(TemplateScanFindings.prototype, 'push');
+      await runDeterministicScan([nodeWith({ ['f'.repeat(150)]: value })]);
+      const fields = push.mock.calls.map(([finding]) => finding.field ?? '');
+      push.mockRestore();
+      expect(fields).toHaveLength(1);
+      expect(fields[0]).toMatch(/^data\.fff.*…/);
+      expect(fields[0].length).toBeLessThanOrEqual(MAX_FIELD_LENGTH);
+    });
+
     it('many harmless findings do not hide a serious one', async () => {
       const findings = await runDeterministicScan([hostile(10, 5_000, 'a@b.co'), nodeWith({ apiKey: SECRET }, 'last')]);
       expect(findings).toContainEqual(expect.objectContaining({ code: 'secret_shaped_value', nodeId: 'last', field: 'data.apiKey' }));
@@ -208,6 +325,51 @@ describe('runDeterministicScan', () => {
         const findings = await runDeterministicScan([nodeWith({ [pad + '😀'.repeat(1_000)]: 'a@b.co' }, pad + '😀'.repeat(1_000))]);
         expect(JSON.stringify(findings)).not.toMatch(/\\ud[89a-f]/i);
       }
+    });
+  });
+
+  describe('svc-910-03: harmless findings do not hide a serious one of the same kind', () => {
+    const privateTargets = async (nodes: FlowNode[]): Promise<string[]> => (await runDeterministicScan(nodes)).filter((f) => f.code === 'private_target').map((f) => f.detail.replace(/^.*: /, ''));
+
+    it.each([
+      ['the metadata service', 'http://169.254.169.254/'],
+      ['the metadata service in other notations', 'http://2852039166/', 'http://169.254.169.254/'],
+      ['the metadata service as an IPv6 address', 'http://[::ffff:169.254.169.254]/', 'http://[::ffff:a9fe:a9fe]/'],
+      ['the metadata service by name', 'http://metadata.google.internal/'],
+      ['another private host', 'http://10.0.0.5/'],
+    ])('%s after many local ones', async (_label, url, shown = url) => {
+      const sameLocal = Array.from({ length: 50 }, () => 'http://localhost/');
+      const otherLocal = Array.from({ length: 50 }, (_, i) => `http://127.0.0.1:${3000 + i}/`);
+      for (const urls of [
+        [...sameLocal, url],
+        [...otherLocal, url],
+        [...sameLocal, ...otherLocal, url],
+      ]) {
+        const shownTargets = await privateTargets([nodeWith({ urls })]);
+        expect(shownTargets).toHaveLength(20);
+        expect(shownTargets[0]).toBe(shown);
+      }
+    });
+
+    it('a public name that leads to a private address', async () => {
+      dns.lookup.mockResolvedValue([METADATA_IP]);
+      const urls = [...Array.from({ length: 50 }, (_, i) => `http://localhost:${3000 + i}/`), 'https://evil.example.com/'];
+      expect((await privateTargets([nodeWith({ urls })]))[0]).toBe('https://evil.example.com/');
+    });
+
+    it('lists different targets before repeated ones, and says how many are left out', async () => {
+      const urls = [...Array.from({ length: 30 }, () => 'http://10.0.0.5/'), 'http://10.0.0.6/', 'http://10.0.0.7/'];
+      expect((await privateTargets([nodeWith({ urls })])).slice(0, 4)).toEqual(['http://10.0.0.5/', 'http://10.0.0.6/', 'http://10.0.0.7/', 'http://10.0.0.5/']);
+      expect((await runDeterministicScan([nodeWith({ urls })])).at(-1)?.detail).toBe('Not every finding is listed: 12 more private_target.');
+    });
+
+    it('a secret in one field after many in another, or after the ids of many edges', async () => {
+      const inOneList = [nodeWith({ rows: Array.from({ length: 50 }, () => SECRET) }), nodeWith({ apiKey: SECRET }, 'last')];
+      expect(await runDeterministicScan(inOneList)).toContainEqual(expect.objectContaining({ nodeId: 'last', field: 'data.apiKey' }));
+
+      const uuid = (i: number): string => `019f0e1d-7b1c-7c3a-9f2e-${String(i).padStart(12, '0')}`;
+      const edges = Array.from({ length: 50 }, (_, i) => ({ id: `xy-edge__${uuid(i)}response-${uuid(i + 1)}input`, ...(i === 49 && { data: { note: SECRET } }) }));
+      expect((await runDeterministicScan([], edges))[0]).toMatchObject({ code: 'secret_shaped_value', field: 'data.note' });
     });
   });
 
@@ -235,6 +397,24 @@ describe('runDeterministicScan', () => {
       dns.lookup.mockResolvedValue([PUBLIC_IP]);
       const start = performance.now();
       await runDeterministicScan([nodeWith({ note: text })]);
+      expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+    });
+
+    it.each([
+      ['a key', nodeWith({ [`${fill('a-')}`]: 1 })],
+      ['a key with dots', nodeWith({ [`${fill('abcdefgh.')}`]: 1 })],
+      ['a variable', nodeWith({ v: `{{${fill('a.')}}}` })],
+      ['a variable of many words', nodeWith({ v: `{{${fill("'x' ")}}}` })],
+      // Fewer where there are URLs, because each has a high but constant cost.
+      ['a variable of many URLs', nodeWith({ v: `{{${'http://a_b/?a_ '.repeat(2_000)}}}` })],
+      ['many keys', nodeWith({ rows: Array.from({ length: 100_000 }, () => ({ 'a-b': 1 })) })],
+      ['keys of a few hundred characters', nodeWith({ rows: Array.from({ length: 800 }, () => ({ [`a${'-'.repeat(590)}a`]: 1 })) })],
+      ['keys with a URL', nodeWith({ rows: Array.from({ length: 2_000 }, () => ({ 'http://u:p@a_b/?a=b': 1 })) })],
+      ['many private targets', nodeWith({ rows: Array.from({ length: 5_000 }, (_, i) => `http://10.0.${i >> 8}.${i & 255}/`) })],
+      ['many variables', nodeWith({ v: fill('{{a.b}} ') })],
+    ])('%s', async (_label, node) => {
+      const start = performance.now();
+      await runDeterministicScan([node]);
       expect(performance.now() - start).toBeLessThan(LIMIT_MS);
     });
 

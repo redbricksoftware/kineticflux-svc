@@ -1,5 +1,6 @@
 import type {} from 'node:fs/promises';
 import { jest as jestEsm } from '@jest/globals';
+import { HttpException, InternalServerErrorException, Logger } from '@nestjs/common';
 
 // Mock fs/promises at the module level so jest can intercept the named import
 // inside vaultTokenProvider.ts
@@ -19,6 +20,8 @@ describe('StaticTokenProvider', () => {
   it('throws on forceRefresh()', async () => {
     const p = new StaticTokenProvider('hvs.test-token');
     await expect(p.forceRefresh()).rejects.toThrow(/cannot refresh/i);
+    // svc-910-05: Vault refused the token, so this is an error of Vault, like a failed login.
+    await expect(p.forceRefresh()).rejects.toBeInstanceOf(InternalServerErrorException);
   });
 
   it('stop() is a no-op and idempotent', async () => {
@@ -103,6 +106,38 @@ describe('AppRoleTokenProvider', () => {
     await p.stop();
   });
 
+  describe('svc-910-05: a failed login is an error of Vault, not an unknown one', () => {
+    const answer = (status: number) => () => Promise.resolve({ ok: false, status, text: () => Promise.resolve('internal detail') });
+
+    it.each([
+      ['a refusal', answer(403), 500, /login failed \(403\)/],
+      ['a sealed Vault', answer(503), 503, /login failed \(503\)/],
+      ['a timeout', () => Promise.reject(Object.assign(new Error('aborted'), { name: 'TimeoutError' })), 503, /timed out/],
+      ['no connection', () => Promise.reject(new TypeError('fetch failed')), 503, /could not reach Vault/],
+    ])('%s', async (_label, login, httpStatus, message) => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      fetchSpy.mockImplementationOnce(login);
+      const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+      const err = await p.forceRefresh().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(HttpException);
+      expect((err as HttpException).getStatus()).toBe(httpStatus);
+      expect((err as HttpException).message).toMatch(message);
+      // The message can reach a client; Vault's own answer goes to the log only.
+      expect((err as HttpException).message).not.toContain('internal detail');
+      warn.mockRestore();
+      await p.stop();
+    });
+
+    it('an unreadable secret_id file', async () => {
+      readFileMock.mockRejectedValueOnce(new Error("ENOENT: no such file or directory, open '/etc/secret-id'"));
+      const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+      const err = await p.getToken().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InternalServerErrorException);
+      expect((err as Error).message).not.toContain('/etc');
+      await p.stop();
+    });
+  });
+
   // SVC-PERF-002: the login fetch must carry an AbortSignal so a hung Vault
   // socket can't pin the cold-cache request path until the OS TCP timeout.
   it('bounds the login fetch with an AbortSignal (default budget)', async () => {
@@ -124,7 +159,7 @@ describe('AppRoleTokenProvider', () => {
     await p.stop();
   });
 
-  it('propagates non-timeout fetch failures unchanged', async () => {
+  it('keeps the cause of a non-timeout fetch failure in the message', async () => {
     fetchSpy.mockRejectedValueOnce(new Error('ECONNREFUSED'));
     const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
     await expect(p.getToken()).rejects.toThrow(/ECONNREFUSED/);

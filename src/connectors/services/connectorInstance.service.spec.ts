@@ -513,6 +513,8 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
 const VAULT_REFUSALS: Array<[string, Error]> = [
   ['a 403 that stays after a new login', new InternalServerErrorException('Vault auth failed (403)')],
   ['another 4xx', new VaultOperationError('Vault failed (400)', 400)],
+  ['a login that is refused', new InternalServerErrorException('Vault AppRole login failed (403)')],
+  ['a login that Vault cannot serve', new VaultUnavailableException('Vault AppRole login failed (503)', 503)],
 ];
 const CREDENTIALS_503 = (code: string) => ({ status: 503, response: { code, message: expect.stringMatching(/nothing was saved.*try again/i) as string, retryAfterSeconds: expect.any(Number) as number } });
 
@@ -4493,6 +4495,24 @@ describe('ConnectorInstanceService', () => {
 
       expect(err).toBeInstanceOf(ConflictException);
       expect((err as { response?: { code?: string } }).response?.code).toBe('CONNECTOR_INSTANCE_NAME_CONFLICT');
+    });
+
+    it.each(VAULT_REFUSALS)('svc-910-05: answers 503 when Vault refuses the credentials, and saves nothing: %s', async (_label, vaultErr) => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+      (secretRefService.create as jest.Mock).mockRejectedValueOnce(vaultErr);
+      await expect(svc.create(ORG_A, s3Dto(), ACTOR)).rejects.toMatchObject(CREDENTIALS_503('CREDENTIALS_NOT_STORED'));
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a locked vault', new ConflictException('VAULT_LOCKED')],
+      ['a database error', new QueryFailedError('INSERT INTO secret_refs', [], new Error('deadlock detected'))],
+    ])('svc-910-05: passes on %s', async (_label, cause) => {
+      const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+      instanceWrite.findOne.mockResolvedValue(null);
+      (secretRefService.create as jest.Mock).mockRejectedValueOnce(cause);
+      await expect(svc.create(ORG_A, s3Dto(), ACTOR)).rejects.toBe(cause);
     });
 
     it('propagates a non-uniqueness save failure unchanged', async () => {
