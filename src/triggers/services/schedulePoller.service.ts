@@ -2,13 +2,17 @@
  * SchedulePollerService — the exactly-once core of the Scheduled Flow Runs feature.
  *
  * The per-trigger `nextFireAt` column IS the lease. Every svc pod runs a
- * ~10s interval tick (env `SCHEDULE_POLL_INTERVAL_SECONDS`). Each tick:
+ * ~10s interval tick (env `SCHEDULE_POLL_INTERVAL_SECONDS`); a tick is skipped
+ * while the previous one still runs. Each tick:
  *   1. CHEAP UNLOCKED read of due candidates (`pickDueScheduleTriggers`).
- *   2. For each candidate, a per-trigger CLAIM transaction (`claimAndFire`):
+ *   2. For each candidate, the credit check, once per organization and outside
+ *      any transaction. Without an answer the candidate is NOT claimed: it stays
+ *      due, so the fire happens, late, once token-svc answers again.
+ *   3. A per-trigger CLAIM transaction (`claimAndFire`):
  *      `SELECT ... FOR UPDATE SKIP LOCKED` + re-check `nextFireAt <= now`, then
  *      advance `nextFireAt` (via `cronNext`) AND insert the FlowRun in the SAME
  *      transaction.
- *   3. BullMQ enqueue happens POST-commit (back in `runOnce`).
+ *   4. BullMQ enqueue happens POST-commit (back in `runOnce`).
  *
  * The atomic `nextFireAt` advance under the row lock is what guarantees
  * exactly-once across horizontally-scaled pods: two pods can't both claim the
@@ -38,9 +42,12 @@ const OVERLAP_LOOKBACK_MS = posIntEnv(process.env.SCHEDULE_OVERLAP_LOOKBACK_MS, 
 const POLL_INTERVAL_SECONDS = posIntEnv(process.env.SCHEDULE_POLL_INTERVAL_SECONDS, 10);
 const POLLER_NAME = 'schedule-poller';
 
+type CreditBlockReason = Awaited<ReturnType<RunsEnqueueService['creditBlockReason']>>;
+
 @Injectable()
 export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('SchedulePoller');
+  private running = false;
 
   constructor(
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
@@ -66,20 +73,52 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * One poll cycle: read due candidates unlocked, then claim+fire each in its own
+   * One poll cycle. Never throws: the interval has nobody to catch it, and an
+   * unhandled rejection ends the whole svc process (svc-115-01).
+   */
+  async runOnce(now: Date = new Date()): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      await this.runCycle(now);
+    } catch (err) {
+      this.log.error(`schedule poll cycle failed (retry next tick): ${(err as Error).message}`);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /**
+   * Read due candidates unlocked, then claim+fire each in its own
    * transaction, then enqueue the resulting BullMQ job POST-commit. A claim/fire
    * failure for one trigger is logged and retried on the next tick — it never
    * aborts the whole cycle.
    */
-  async runOnce(now: Date = new Date()): Promise<void> {
+  private async runCycle(now: Date): Promise<void> {
     const candidates = await this.pickDueScheduleTriggers(now);
+    const creditBlocks = new Map<string, CreditBlockReason>();
+    let deferred = 0;
     for (const c of candidates) {
       try {
-        const descriptor = await this.claimAndFire(c.triggerId, now);
+        let creditBlock = creditBlocks.get(c.organizationId);
+        if (creditBlock === undefined) {
+          creditBlock = await this.enqueue.creditBlockReason(c.organizationId);
+          creditBlocks.set(c.organizationId, creditBlock);
+        }
+        // Fail closed on admission, but keep the fire: `nextFireAt` is untouched,
+        // so the trigger is still due on the next tick.
+        if (creditBlock === 'BUDGET_CHECK_UNAVAILABLE') {
+          deferred++;
+          continue;
+        }
+        const descriptor = await this.claimAndFire(c.triggerId, now, creditBlock);
         if (descriptor) await this.enqueue.enqueueRun(descriptor);
       } catch (err) {
         this.log.warn(`schedule claim/fire failed (retry next tick): trigger=${c.triggerId} ${(err as Error).message}`);
       }
+    }
+    if (deferred > 0) {
+      this.log.warn(`schedule fires deferred: credit check unavailable (token-svc degraded) — still due, the next tick retries. deferred=${deferred} due=${candidates.length}`);
     }
   }
 
@@ -87,7 +126,7 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
    * Cheap UNLOCKED candidate read. SCHEDULE-kind, enabled, due, on a published +
    * not-soft-deleted flow. KEEP the `flow.deletedDate IS NULL` join.
    */
-  async pickDueScheduleTriggers(now: Date = new Date()): Promise<Array<{ triggerId: string }>> {
+  async pickDueScheduleTriggers(now: Date = new Date()): Promise<Array<{ triggerId: string; organizationId: string }>> {
     const rows = await this.triggersRead
       .createQueryBuilder('trigger')
       // System poller intentionally scans ALL orgs for due triggers — no
@@ -102,9 +141,9 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
       .andWhere('trigger.nextFireAt <= :now', { now })
       .orderBy('trigger.nextFireAt', 'ASC')
       .limit(CANDIDATE_LIMIT)
-      .select(['trigger.triggerId'])
-      .getRawMany<{ trigger_triggerId: string }>();
-    return rows.map((r) => ({ triggerId: r.trigger_triggerId }));
+      .select(['trigger.triggerId', 'trigger.organizationId'])
+      .getRawMany<{ trigger_triggerId: string; trigger_organizationId: string }>();
+    return rows.map((r) => ({ triggerId: r.trigger_triggerId, organizationId: r.trigger_organizationId }));
   }
 
   /**
@@ -113,7 +152,7 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
    * Returns a QueueDescriptor on a successful fire (caller enqueues post-commit),
    * or null when the trigger was claimed by a peer / disabled / skipped.
    */
-  private async claimAndFire(triggerId: string, now: Date): Promise<QueueDescriptor | null> {
+  private async claimAndFire(triggerId: string, now: Date, creditBlock: CreditBlockReason): Promise<QueueDescriptor | null> {
     return this.dataSource.transaction(async (em): Promise<QueueDescriptor | null> => {
       const row = await em
         .createQueryBuilder(Trigger, 'trigger')
@@ -164,23 +203,16 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
             triggerId: row.triggerId,
             reason: resolution.reason,
           });
-        } else if (resolution.reason === 'BUDGET_CHECK_UNAVAILABLE') {
-          // SVC-SEC-054 ruling #18. The other exception to the "somebody chose
-          // this" rule above: token-svc could not be reached, so the tick was
-          // skipped rather than fired unmetered. Deliberately NOT logged as
-          // OVER_BUDGET — during an outage that would read as every org
-          // simultaneously running out of credits. Counted on
-          // `kf.budget_gate.fail_closed_total` inside BudgetGate; the WARN is
-          // what ties a silent schedule to the incident in the logs.
-          this.log.warn(`schedule fire skipped: credit check unavailable (token-svc degraded) — the next tick will retry`, {
-            organizationId: row.organizationId,
-            flowId: row.flowId,
-            triggerId: row.triggerId,
-            reason: resolution.reason,
-          });
         } else {
           this.log.log(`schedule fire skipped: trigger=${row.triggerId} reason=${resolution.reason}`);
         }
+        return null;
+      }
+
+      // Exhausted credits or an inactive subscription: this fire is skipped, like a
+      // disabled flow, and the schedule goes on with its next instant.
+      if (creditBlock) {
+        this.log.log(`schedule fire skipped: trigger=${row.triggerId} reason=${creditBlock}`);
         return null;
       }
 

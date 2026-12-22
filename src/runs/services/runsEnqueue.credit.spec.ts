@@ -16,7 +16,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
@@ -345,7 +345,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
     });
   });
 
-  describe('resolveScheduledKickoffInput', () => {
+  describe('creditBlockReason', () => {
     let service: RunsEnqueueService;
     const budgetGateMock = { assertCreditsAvailable: jest.fn() };
     const queues = {
@@ -356,21 +356,6 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
     const events = { sendMessage: jest.fn() };
     const mockDataSource = { transaction: jest.fn(), query: jest.fn() };
     const stubRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
-    const TRIGGER_ID = 'trigger-credit-1';
-    const VERTEX_ID = 'vertex-credit-1';
-    const SCHEDULED_FOR = new Date('2026-07-10T12:00:00Z');
-    const TIMEZONE = 'UTC';
-
-    function buildEmMock(entityResults: { org?: Organization | null; flow?: Flow | null; version?: FlowVersion | null }): EntityManager {
-      const repoMock = (entity: unknown) => {
-        if (entity === Organization) return { findOne: jest.fn().mockResolvedValue(entityResults.org ?? null) };
-        if (entity === Flow) return { findOne: jest.fn().mockResolvedValue(entityResults.flow ?? null) };
-        if (entity === FlowVersion) return { findOne: jest.fn().mockResolvedValue(entityResults.version ?? null) };
-        return { findOne: jest.fn().mockResolvedValue(null) };
-      };
-      return { getRepository: jest.fn(repoMock) } as unknown as EntityManager;
-    }
-
     beforeEach(async () => {
       budgetGateMock.assertCreditsAvailable.mockReset();
       budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
@@ -403,91 +388,28 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       service = moduleRef.get(RunsEnqueueService);
     });
 
-    it('calls assertCreditsAvailable exactly once for a cost-incurring flow on the fire path', async () => {
-      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
-
-      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-      expect(result.fire).toBe(true);
+    it('is null when the organization may start a run', async () => {
+      await expect(service.creditBlockReason(ORG_ID)).resolves.toBeNull();
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledTimes(1);
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
     });
 
-    it('checks credits for a non-cost-incurring flow', async () => {
-      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: NON_COST_FLOW_DATA }) });
-
-      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-      expect(result.fire).toBe(true);
-      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
-    });
-
-    /**
-     * A scheduled tick reports instead of throwing, so an exhausted balance has
-     * to reach the caller as a skipped fire — the same shape an exhausted cents
-     * budget already produced. If this leaked the exception instead, the poller
-     * would log a claim/fire failure and retry the trigger every 10 seconds.
-     */
-    it('returns fire:false reason:OVER_BUDGET for a credit-exhausted org on a non-cost-incurring flow', async () => {
+    it('reports OVER_BUDGET for genuine credit exhaustion (blockedBy=CREDITS)', async () => {
       budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
-      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: NON_COST_FLOW_DATA }) });
-
-      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-      expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
+      await expect(service.creditBlockReason(ORG_ID)).resolves.toBe('OVER_BUDGET');
     });
 
-    it('returns fire:false reason:OVER_BUDGET (non-throwing) when assertCreditsAvailable rejects on a cost-incurring flow', async () => {
-      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
-      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
-
-      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-      expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
-    });
-
-    /**
-     * runsenq-5. A BILLING-blocked budget error (SUSPENDED / CANCELED subscription)
-     * is NOT credit exhaustion. The old catch mapped every non-unavailable rejection
-     * to OVER_BUDGET, so an operator reading the poller logs saw "over budget" when
-     * the org's subscription was inactive. The catch now distinguishes it.
-     * (Mutation check: collapsing the catch back to a bare `return OVER_BUDGET`
-     * turns this RED.)
-     */
-    it('returns fire:false reason:SUBSCRIPTION_INACTIVE — NOT OVER_BUDGET — when the budget error is BILLING-blocked', async () => {
+    // runsenq-5: a SUSPENDED or CANCELED subscription is not credit exhaustion.
+    it('reports SUBSCRIPTION_INACTIVE, not OVER_BUDGET, when the refusal is BILLING-blocked', async () => {
       budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(billingInactive);
-      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
-
-      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-      expect(result).toEqual({ fire: false, reason: 'SUBSCRIPTION_INACTIVE' });
-      expect(result).not.toEqual({ fire: false, reason: 'OVER_BUDGET' });
+      await expect(service.creditBlockReason(ORG_ID)).resolves.toBe('SUBSCRIPTION_INACTIVE');
     });
 
-    it('still returns OVER_BUDGET for genuine credit exhaustion (blockedBy=CREDITS), preserving the existing contract', async () => {
-      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
-      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
-
-      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-      expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
-    });
-
-    /**
-     * SVC-SEC-054 ruling #18. The tick still skips rather than throwing — the
-     * poller must not roll back its claim transaction — but under a DIFFERENT
-     * reason. The old bare `catch` reported every refusal as OVER_BUDGET, which
-     * during a token-svc outage would have told an operator reading the logs
-     * that every org's balance was exhausted.
-     */
-    it('returns a DISTINCT reason when the credit check is unavailable — not OVER_BUDGET', async () => {
+    // SVC-SEC-054 ruling #18: a token-svc outage must not read as every
+    // organization running out of credits at once, and callers keep the work.
+    it('reports a DISTINCT reason when the credit check is unavailable', async () => {
       budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(new BudgetGateUnavailableException('credit_check'));
-      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
-
-      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-      expect(result).toEqual({ fire: false, reason: 'BUDGET_CHECK_UNAVAILABLE' });
-      expect(result).not.toEqual({ fire: false, reason: 'OVER_BUDGET' });
+      await expect(service.creditBlockReason(ORG_ID)).resolves.toBe('BUDGET_CHECK_UNAVAILABLE');
     });
   });
 });

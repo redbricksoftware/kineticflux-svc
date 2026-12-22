@@ -82,7 +82,7 @@ export const KF_TIER_ON_PREM_MESSAGE = 'This flow uses a KF capability tier on a
  * contains a KF-tier LLM vertex — the one combination no on-prem agent can
  * ever service (KF tiers resolve JIT platform credentials the cloud worker
  * holds). Single predicate shared by every run-creation entry point
- * (enqueue, enqueuePartial, kickoffWithinTransaction, resolveScheduledKickoffInput)
+ * (enqueue, enqueuePartial, kickoffWithinTransaction, resolvePublishedForTrigger)
  * so the condition can never drift between call sites.
  */
 export function violatesKfTierOnPremGuard(executionTargetAgentId: string | null | undefined, data: FlowGraph): boolean {
@@ -571,10 +571,7 @@ export class RunsEnqueueService {
     // enqueuePartial's pre-transaction guard and enqueueSingleVertex (runsenq-4).
     // Full / single-vertex / schedule / template runs carry a snapshot that already
     // IS the unit of execution, so they validate it whole (unchanged).
-    const guardGraph =
-      input.kind === FlowRunKindENUM.PARTIAL && input.targetVertexId
-        ? sliceToUpstreamCone(input.flowSnapshot as FlowGraph, input.targetVertexId)
-        : (input.flowSnapshot as FlowGraph);
+    const guardGraph = input.kind === FlowRunKindENUM.PARTIAL && input.targetVertexId ? sliceToUpstreamCone(input.flowSnapshot as FlowGraph, input.targetVertexId) : (input.flowSnapshot as FlowGraph);
     if (violatesKfTierOnPremGuard(input.executionTargetAgentId, guardGraph)) {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
@@ -1127,11 +1124,105 @@ export class RunsEnqueueService {
   }
 
   /**
+   * Everything except credits that decides whether a trigger may start a run of
+   * the PUBLISHED version. Reports instead of throwing. Shared by the schedule
+   * poller and {@link messageTriggerBlockReason}.
+   */
+  private async resolvePublishedForTrigger(
+    em: EntityManager,
+    organizationId: string,
+    flowId: string,
+    vertexId: string,
+  ): Promise<{ ok: true; org: Organization; flow: Flow & { publishedVersionId: string }; version: FlowVersion } | { ok: false; reason: string }> {
+    const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
+    if (!org) return { ok: false, reason: 'ORG_NOT_FOUND' };
+    // An inactive organization keeps its data and its sign-in, but starts no runs.
+    if (!org.isActive) return { ok: false, reason: 'ORG_INACTIVE' };
+
+    const flow = await em.getRepository(Flow).findOne({ where: { flowId, organizationId } });
+    if (!flow) return { ok: false, reason: 'FLOW_NOT_FOUND' };
+
+    if (!flow.isActive) return { ok: false, reason: 'FLOW_DISABLED' };
+
+    if (!flow.publishedVersionId) return { ok: false, reason: 'FLOW_NOT_PUBLISHED' };
+
+    const version = await em.getRepository(FlowVersion).findOne({ where: { flowVersionId: flow.publishedVersionId, organizationId } });
+    if (!version) return { ok: false, reason: 'FLOW_VERSION_MISSING' };
+
+    // Empty-graph / stale-trigger-vertex guardrail (bug 1c root cause): triggers
+    // are provisioned from the DRAFT on save (TriggerSyncService.rebuildForFlow),
+    // but scheduled runs execute the PUBLISHED version — the two can diverge (a
+    // flow with steps only in the draft, or a schedule node deleted/recreated in
+    // the draft before publish). Firing against either produces a run that fails
+    // instantly at the runner with EMPTY_GRAPH/SOURCE_EMPTY and no vertex results.
+    // Non-throwing (same skip-reason pattern as every other check here) so a
+    // misconfigured schedule doesn't roll back the poller's claim transaction.
+    const publishedNodes = version.data?.nodes ?? [];
+    if (publishedNodes.length === 0) return { ok: false, reason: 'PUBLISHED_GRAPH_EMPTY' };
+    if (!publishedNodes.some((n) => n.id === vertexId)) return { ok: false, reason: 'TRIGGER_VERTEX_NOT_PUBLISHED' };
+
+    // KF-tier / on-prem guardrail: a KF-tier LLM vertex resolves JIT platform
+    // credentials only the cloud worker can reach — never fire a scheduled run
+    // for that combination. Non-throwing (same skip-reason pattern as every
+    // other check here) so a misconfigured schedule doesn't roll back the
+    // poller's claim transaction; kickoffWithinTransaction still backstops this
+    // for any caller that skips resolveScheduledKickoffInput's gate.
+    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
+      return { ok: false, reason: 'KF_TIER_ON_PREM_AGENT' };
+    }
+
+    // Artifact-destination guardrail: a scheduled run pointed at a destination
+    // the target runner can't service (e.g. LOCAL_FS on a cloud runner) would
+    // enqueue and then fail at the worker. Same non-throwing skip-reason
+    // discipline as the KF-tier gate above — so a misconfigured schedule skips
+    // the tick rather than throwing and rolling back the poller's claim
+    // transaction into a hot re-fire loop. kickoffWithinTransaction still
+    // backstops this by THROWING for any caller that skips this gate. Runs
+    // before the network budget gate (a cheap, deterministic local check).
+    // Inert in Phase 1 (LOCAL_FS blocked at the DTO layer).
+    const scheduledArtifactValidation = await this.artifactValidation.validateForEnqueue(version.data, null);
+    if (scheduledArtifactValidation.errors.length > 0) {
+      return { ok: false, reason: 'ARTIFACT_DESTINATION_UNSUPPORTED' };
+    }
+
+    return { ok: true, org, flow: { ...flow, publishedVersionId: flow.publishedVersionId }, version };
+  }
+
+  /**
+   * The credits gate of enqueue() for callers that report rather than throw: null
+   * when the organization may start a run, otherwise the reason it may not.
+   *
+   * ADMISSION → 'deny' (SVC-SEC-054 ruling #18): nothing has been minted yet. The
+   * refusals get DISTINCT reasons, because they need opposite handling:
+   *  - BUDGET_CHECK_UNAVAILABLE: token-svc gave no answer. Nobody chose that, so
+   *    the caller must keep the work and ask again.
+   *  - SUBSCRIPTION_INACTIVE (runsenq-5): blockedBy=BILLING, a suspended or ended
+   *    subscription, not an exhausted balance.
+   *  - OVER_BUDGET: the balance is exhausted, and any other rejection.
+   */
+  async creditBlockReason(organizationId: string): Promise<'BUDGET_CHECK_UNAVAILABLE' | 'SUBSCRIPTION_INACTIVE' | 'OVER_BUDGET' | null> {
+    try {
+      await this.budgetGate.assertCreditsAvailable(organizationId, 'deny');
+      return null;
+    } catch (err) {
+      if (err instanceof BudgetGateUnavailableException) return 'BUDGET_CHECK_UNAVAILABLE';
+      if (err instanceof BudgetExceededException && (err.getResponse() as { blockedBy?: TokenBudgetBlockerENUM }).blockedBy === TokenBudgetBlockerENUM.BILLING) {
+        return 'SUBSCRIPTION_INACTIVE';
+      }
+      return 'OVER_BUDGET';
+    }
+  }
+
+  /**
    * Read-only resolution for the scheduler: resolve the PUBLISHED version, gate on
    * isActive + published-graph-non-empty + trigger-vertex-published + KF-tier +
-   * artifact-destination + budget + interface, and build the KickoffTransactionInput. Returns a
+   * artifact-destination + interface, and build the KickoffTransactionInput. Returns a
    * skip reason for every EXPECTED non-fire — it never throws on those, so a
    * misconfigured flow does not roll back the poller's claim transaction.
+   *
+   * It does NOT check credits. That is a network call, and this method runs while
+   * the claim holds a row lock and a writer connection (svc-115-02). The caller
+   * asks {@link creditBlockReason} before it opens the transaction.
    *
    * The poller calls this inside its own claim transaction, then calls
    * kickoffWithinTransaction(em, input) itself after confirming fire===true.
@@ -1146,54 +1237,9 @@ export class RunsEnqueueService {
     timezone: string,
     vertexId: string,
   ): Promise<{ fire: true; input: KickoffTransactionInput } | { fire: false; reason: string }> {
-    const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
-    if (!org) return { fire: false, reason: 'ORG_NOT_FOUND' };
-
-    const flow = await em.getRepository(Flow).findOne({ where: { flowId, organizationId } });
-    if (!flow) return { fire: false, reason: 'FLOW_NOT_FOUND' };
-
-    if (!flow.isActive) return { fire: false, reason: 'FLOW_DISABLED' };
-
-    if (!flow.publishedVersionId) return { fire: false, reason: 'FLOW_NOT_PUBLISHED' };
-
-    const version = await em.getRepository(FlowVersion).findOne({ where: { flowVersionId: flow.publishedVersionId, organizationId } });
-    if (!version) return { fire: false, reason: 'FLOW_VERSION_MISSING' };
-
-    // Empty-graph / stale-trigger-vertex guardrail (bug 1c root cause): triggers
-    // are provisioned from the DRAFT on save (TriggerSyncService.rebuildForFlow),
-    // but scheduled runs execute the PUBLISHED version — the two can diverge (a
-    // flow with steps only in the draft, or a schedule node deleted/recreated in
-    // the draft before publish). Firing against either produces a run that fails
-    // instantly at the runner with EMPTY_GRAPH/SOURCE_EMPTY and no vertex results.
-    // Non-throwing (same skip-reason pattern as every other check here) so a
-    // misconfigured schedule doesn't roll back the poller's claim transaction.
-    const publishedNodes = version.data?.nodes ?? [];
-    if (publishedNodes.length === 0) return { fire: false, reason: 'PUBLISHED_GRAPH_EMPTY' };
-    if (!publishedNodes.some((n) => n.id === vertexId)) return { fire: false, reason: 'TRIGGER_VERTEX_NOT_PUBLISHED' };
-
-    // KF-tier / on-prem guardrail: a KF-tier LLM vertex resolves JIT platform
-    // credentials only the cloud worker can reach — never fire a scheduled run
-    // for that combination. Non-throwing (same skip-reason pattern as every
-    // other check here) so a misconfigured schedule doesn't roll back the
-    // poller's claim transaction; kickoffWithinTransaction still backstops this
-    // for any caller that skips resolveScheduledKickoffInput's gate.
-    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
-      return { fire: false, reason: 'KF_TIER_ON_PREM_AGENT' };
-    }
-
-    // Artifact-destination guardrail: a scheduled run pointed at a destination
-    // the target runner can't service (e.g. LOCAL_FS on a cloud runner) would
-    // enqueue and then fail at the worker. Same non-throwing skip-reason
-    // discipline as the KF-tier gate above — so a misconfigured schedule skips
-    // the tick rather than throwing and rolling back the poller's claim
-    // transaction into a hot re-fire loop. kickoffWithinTransaction still
-    // backstops this by THROWING for any caller that skips this gate. Runs
-    // before the network budget gate (a cheap, deterministic local check).
-    // Inert in Phase 1 (LOCAL_FS blocked at the DTO layer).
-    const scheduledArtifactValidation = await this.artifactValidation.validateForEnqueue(version.data, null);
-    if (scheduledArtifactValidation.errors.length > 0) {
-      return { fire: false, reason: 'ARTIFACT_DESTINATION_UNSUPPORTED' };
-    }
+    const admission = await this.resolvePublishedForTrigger(em, organizationId, flowId, vertexId);
+    if (!admission.ok) return { fire: false, reason: admission.reason };
+    const { org, flow, version } = admission;
 
     // If the flow declares a typed I/O contract, verify that a schedule-triggered
     // run (which carries no caller-supplied inputs) can satisfy it with defaults only.
@@ -1217,39 +1263,6 @@ export class RunsEnqueueService {
       const derived = deriveFlowInputSchema(version.flowInterface);
       if (!derived.ok) return { fire: false, reason: 'FLOW_INTERFACE_SCHEMA_ERROR' };
       if (!derived.zod.safeParse({}).success) return { fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' };
-    }
-
-    // Same unconditional credits gate as enqueue(), but a scheduled tick reports
-    // rather than throws: an exhausted balance skips this fire and lets the next
-    // tick try again.
-    //
-    // ADMISSION → 'deny' (SVC-SEC-054 ruling #18): the tick has minted nothing
-    // yet. Skipping a tick is the mildest possible expression of the ruling —
-    // the schedule simply retries on its next tick, with no user-visible error
-    // at all.
-    //
-    // The two denials get DISTINCT reasons on purpose. The old bare `catch`
-    // reported every refusal as OVER_BUDGET, which would have told an operator
-    // reading the logs during a token-svc outage that customers' balances were
-    // exhausted. BUDGET_CHECK_UNAVAILABLE says what actually happened, and the
-    // poller escalates it to a WARN because — unlike every other skip reason
-    // here — it is not a state anybody chose.
-    try {
-      await this.budgetGate.assertCreditsAvailable(organizationId, 'deny');
-    } catch (err) {
-      if (err instanceof BudgetGateUnavailableException) return { fire: false, reason: 'BUDGET_CHECK_UNAVAILABLE' };
-      // BILLING vs OVER_BUDGET (runsenq-5): assertCreditsAvailable throws a
-      // BudgetExceededException with blockedBy=BILLING for a SUSPENDED, or CANCELED
-      // past currentPeriodEnd, subscription (budgetGate.service.ts creditExceeded) —
-      // an inactive-subscription state, NOT credit exhaustion. Mapping it to
-      // OVER_BUDGET (the old catch-all) would tell an operator reading the poller
-      // logs that the org ran out of credits when its billing is the real cause.
-      // Genuine credit exhaustion (blockedBy=CREDITS) and any other rejection keep
-      // OVER_BUDGET, preserving the documented poller skip-reason contract.
-      if (err instanceof BudgetExceededException && (err.getResponse() as { blockedBy?: TokenBudgetBlockerENUM }).blockedBy === TokenBudgetBlockerENUM.BILLING) {
-        return { fire: false, reason: 'SUBSCRIPTION_INACTIVE' };
-      }
-      return { fire: false, reason: 'OVER_BUDGET' };
     }
 
     const tier = tierOverride ?? org.runsPriorityTier;

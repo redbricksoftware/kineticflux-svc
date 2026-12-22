@@ -29,6 +29,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { SchedulePollerService } from './schedulePoller.service.js';
@@ -245,7 +246,9 @@ describe('SchedulePollerService — exactly-once integration', () => {
     const now = new Date();
     await stage({ nextFireAt: new Date(now.getTime() - 1000) });
 
-    await Promise.all([poller.runOnce(now), poller.runOnce(now)]);
+    // A second pod: the in-flight guard would skip a second call on one instance.
+    const otherPod = new SchedulePollerService(triggerRepo, moduleRef.get<DataSource>(getDataSourceToken()), moduleRef.get(RunsEnqueueService), moduleRef.get(SchedulerRegistry));
+    await Promise.all([poller.runOnce(now), otherPod.runOnce(now)]);
 
     expect(await countRuns()).toBe(1);
     const advanced = await freshNextFireAt();
@@ -312,5 +315,23 @@ describe('SchedulePollerService — exactly-once integration', () => {
     const advanced = await freshNextFireAt();
     expect(advanced.getTime()).toBeGreaterThan(now.getTime());
     expect(advanced.getTime()).toBeLessThanOrEqual(now.getTime() + 5 * 60 * 1000 + 1000);
+  });
+
+  // svc-115-03: a daily fire must survive a token-svc outage.
+  it('case 6: no credit answer -> no run and nextFireAt untouched; the next tick fires it once', async () => {
+    const now = new Date();
+    const due = new Date(now.getTime() - 1000);
+    await stage({ nextFireAt: due, cron: '0 0 * * *' });
+    budgetGateStub.assertCreditsAvailable.mockRejectedValueOnce(new BudgetGateUnavailableException('credit_check'));
+
+    await poller.runOnce(now);
+    expect(await countRuns()).toBe(0);
+    expect((await freshNextFireAt()).getTime()).toBe(due.getTime());
+
+    await poller.runOnce(now);
+    expect(await countRuns()).toBe(1);
+    const run = await runRepo.findOneOrFail({ where: { triggerId, organizationId: orgId } });
+    expect(run.inputs).toEqual({ 'sched-trigger': { scheduledFor: due.toISOString(), timezone: 'UTC' } });
+    expect((await freshNextFireAt()).getTime()).toBeGreaterThan(now.getTime());
   });
 });

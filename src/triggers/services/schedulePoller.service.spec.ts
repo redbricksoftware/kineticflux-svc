@@ -145,11 +145,11 @@ describe('SchedulePollerService.pickDueScheduleTriggers', () => {
   });
 
   it('returns mapped { triggerId } rows from raw query results', async () => {
-    capturedRawResult = [{ trigger_triggerId: TRIGGER_ID }];
+    capturedRawResult = [{ trigger_triggerId: TRIGGER_ID, trigger_organizationId: 'org-1' }];
 
     const result = await service.pickDueScheduleTriggers();
 
-    expect(result).toEqual([{ triggerId: TRIGGER_ID }]);
+    expect(result).toEqual([{ triggerId: TRIGGER_ID, organizationId: 'org-1' }]);
   });
 
   it('returns empty array when no due triggers exist', async () => {
@@ -190,5 +190,112 @@ describe('SchedulePollerService poller registration', () => {
     jest.advanceTimersByTime(10_000);
     expect(runOnce).toHaveBeenCalledTimes(1);
     svc.onModuleDestroy();
+  });
+});
+
+describe('SchedulePollerService.runOnce', () => {
+  type CreditBlock = Awaited<ReturnType<RunsEnqueueService['creditBlockReason']>>;
+  const NOW = new Date('2026-12-21T12:00:00Z');
+  const DUE = new Date('2026-12-21T11:59:59Z');
+
+  function build(due: Array<{ triggerId: string; organizationId: string }>) {
+    const order: string[] = [];
+    const getRawMany = jest.fn().mockResolvedValue(due.map((d) => ({ trigger_triggerId: d.triggerId, trigger_organizationId: d.organizationId })));
+    const qb: Record<string, jest.Mock> = { getRawMany };
+    for (const m of ['comment', 'innerJoin', 'where', 'andWhere', 'orderBy', 'limit', 'select', 'setLock', 'setOnLocked']) qb[m] = jest.fn().mockReturnValue(qb);
+
+    const row = { triggerId: 't-1', organizationId: 'org-1', flowId: 'f-1', vertexId: 'v-1', nextFireAt: DUE, config: { cron: '0 0 * * *', timezone: 'UTC', overlapPolicy: 'ALLOW' } };
+    qb.getOne = jest.fn().mockResolvedValue(row);
+    const update = jest.fn().mockResolvedValue(undefined);
+    const em = { createQueryBuilder: jest.fn().mockReturnValue(qb), update };
+    const transaction = jest.fn((fn: (e: unknown) => Promise<unknown>) => {
+      order.push('transaction');
+      return fn(em);
+    });
+    const creditBlockReason = jest.fn((_org: string): Promise<CreditBlock> => {
+      order.push('credit');
+      return Promise.resolve(null);
+    });
+    const enqueue = {
+      creditBlockReason,
+      resolveScheduledKickoffInput: jest.fn().mockResolvedValue({ fire: true, input: {} }),
+      kickoffWithinTransaction: jest.fn().mockResolvedValue({ queueDescriptor: { flowRunId: 'r-1' } }),
+      enqueueRun: jest.fn().mockResolvedValue(undefined),
+    };
+    const scheduler = { addInterval: jest.fn(), deleteInterval: jest.fn() };
+    const svc = new SchedulePollerService(
+      { createQueryBuilder: jest.fn().mockReturnValue(qb) } as unknown as Repository<Trigger>,
+      { transaction } as unknown as DataSource,
+      enqueue as unknown as RunsEnqueueService,
+      scheduler as unknown as SchedulerRegistry,
+    );
+    return { svc, getRawMany, transaction, enqueue, update, order };
+  }
+
+  const T1 = { triggerId: 't-1', organizationId: 'org-1' };
+
+  // svc-115-01: the interval has nobody to catch a rejection, and process-guards
+  // exits the process on an unhandled one.
+  it('resolves when the candidate read fails, and works again on the next tick', async () => {
+    const { svc, getRawMany, enqueue } = build([T1]);
+    getRawMany.mockRejectedValueOnce(new Error('read replica unreachable'));
+
+    await expect(svc.runOnce(NOW)).resolves.toBeUndefined();
+    expect(enqueue.enqueueRun).not.toHaveBeenCalled();
+
+    await svc.runOnce(NOW);
+    expect(enqueue.enqueueRun).toHaveBeenCalledTimes(1);
+  });
+
+  // svc-115-02
+  it('skips a tick while the previous cycle still runs', async () => {
+    const { svc, getRawMany } = build([]);
+    let finish!: (rows: unknown[]) => void;
+    getRawMany.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+
+    const first = svc.runOnce(NOW);
+    await svc.runOnce(NOW);
+    expect(getRawMany).toHaveBeenCalledTimes(1);
+
+    finish([]);
+    await first;
+    await svc.runOnce(NOW);
+    expect(getRawMany).toHaveBeenCalledTimes(2);
+  });
+
+  // svc-115-02
+  it('asks for credits before it opens the claim transaction, once per organization', async () => {
+    const { svc, order } = build([T1, { triggerId: 't-2', organizationId: 'org-1' }, { triggerId: 't-3', organizationId: 'org-2' }]);
+    await svc.runOnce(NOW);
+    expect(order).toEqual(['credit', 'transaction', 'transaction', 'credit', 'transaction']);
+  });
+
+  // svc-115-03, svc-097-03
+  it('keeps the fire due while the credit check gives no answer, then fires it with its original due time', async () => {
+    const { svc, enqueue, transaction, update } = build([T1]);
+    enqueue.creditBlockReason.mockResolvedValueOnce('BUDGET_CHECK_UNAVAILABLE');
+
+    await svc.runOnce(NOW);
+    expect(transaction).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+
+    await svc.runOnce(NOW);
+    expect(enqueue.enqueueRun).toHaveBeenCalledTimes(1);
+    expect((enqueue.resolveScheduledKickoffInput.mock.calls[0] as unknown[])[5]).toBe(DUE);
+  });
+
+  it('does not hold back other organizations when one gets no answer', async () => {
+    const { svc, enqueue } = build([{ triggerId: 't-0', organizationId: 'org-0' }, T1]);
+    enqueue.creditBlockReason.mockResolvedValueOnce('BUDGET_CHECK_UNAVAILABLE');
+    await svc.runOnce(NOW);
+    expect(enqueue.enqueueRun).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['OVER_BUDGET', 'SUBSCRIPTION_INACTIVE'] as const)('skips the fire on %s but advances the schedule', async (reason) => {
+    const { svc, enqueue, update } = build([T1]);
+    enqueue.creditBlockReason.mockResolvedValueOnce(reason);
+    await svc.runOnce(NOW);
+    expect(enqueue.kickoffWithinTransaction).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(Trigger, { triggerId: 't-1' }, { nextFireAt: new Date('2026-12-22T00:00:00Z'), lastTriggeredAt: NOW });
   });
 });
