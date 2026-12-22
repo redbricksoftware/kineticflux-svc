@@ -49,13 +49,14 @@ describe('Membership privilege-escalation guard — SVC-SEC-002 (e2e)', () => {
     return u.userId;
   }
 
-  /** Poll for a membership.grant_blocked audit row (write() is async fire-and-forget). */
-  async function waitForBlockedAudit(actorUserId: string): Promise<PlatformAuditLog | null> {
-    for (let i = 0; i < 25; i++) {
-      const row = await ds.getRepository(PlatformAuditLog).findOne({
-        where: { action: 'membership.grant_blocked', actorUserId, targetOrgId: orgId },
-        order: { createdAt: 'DESC' },
-      });
+  /**
+   * Poll for the membership.grant_blocked audit row of ONE attempt. write() is async
+   * fire-and-forget, so the row of an earlier test can still arrive after this one starts.
+   */
+  async function waitForBlockedAudit(actorUserId: string, attempt: Record<string, unknown>): Promise<PlatformAuditLog | null> {
+    for (let i = 0; i < 125; i++) {
+      const rows = await ds.getRepository(PlatformAuditLog).find({ where: { action: 'membership.grant_blocked', actorUserId, targetOrgId: orgId } });
+      const row = rows.find((r) => Object.entries(attempt).every(([key, value]) => r.metadata?.[key] === value));
       if (row) return row;
       await new Promise((r) => setTimeout(r, 40));
     }
@@ -114,7 +115,7 @@ describe('Membership privilege-escalation guard — SVC-SEC-002 (e2e)', () => {
   it('BLOCKS a platform admin self-granting org ADMIN (403) and writes a grant_blocked audit row', async () => {
     await request(httpServer(app)).post(`/organizations/${orgId}/memberships`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ userId: platformAdmin.user.userId, roleENUM: RoleENUM.ADMIN }).expect(403);
 
-    const audit = await waitForBlockedAudit(platformAdmin.user.userId);
+    const audit = await waitForBlockedAudit(platformAdmin.user.userId, { operation: 'create', attemptedRoleENUM: RoleENUM.ADMIN });
     expect(audit).not.toBeNull();
     expect(audit?.targetResourceType).toBe('role_membership');
     expect(audit?.targetResourceId).toBe(platformAdmin.user.userId);
@@ -154,11 +155,10 @@ describe('Membership privilege-escalation guard — SVC-SEC-002 (e2e)', () => {
   const isActive = async (roleMembershipId: string) => (await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId })).isActive;
 
   it.each([RoleENUM.ADMIN, RoleENUM.OWNER])('BLOCKS a platform admin reactivating their own removed %s membership (403) and audits it', async (role) => {
-    await ds.getRepository(PlatformAuditLog).delete({ targetOrgId: orgId });
     const membershipId = await makeRemovedMembership(platformAdmin.user.userId, role);
     await reactivate(orgId, membershipId, platformAdmin).expect(403);
     expect(await isActive(membershipId)).toBe(false);
-    expect((await waitForBlockedAudit(platformAdmin.user.userId))?.metadata).toMatchObject({ attemptedRoleENUM: role, operation: 'update' });
+    expect((await waitForBlockedAudit(platformAdmin.user.userId, { roleMembershipId: membershipId }))?.metadata).toMatchObject({ attemptedRoleENUM: role, operation: 'update' });
   });
 
   it('BLOCKS a platform admin reactivating the removed ADMIN membership of another account (403)', async () => {
@@ -196,7 +196,13 @@ describe('Membership privilege-escalation guard — SVC-SEC-002 (e2e)', () => {
   it('a GENUINE org ADMIN can still reactivate a removed ADMIN (200)', async () => {
     const membershipId = await makeRemovedMembership(await makeTargetUser(), RoleENUM.ADMIN);
     await reactivate(orgId, membershipId, orgAdmin).expect(200);
-    expect(await isActive(membershipId)).toBe(true);
+    expect(await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId: membershipId })).toMatchObject({ isActive: true, deactivatedAt: null });
+  });
+
+  it.each([{ isActive: null }, { roleENUM: null }, { roleENUM: null, isActive: true }])('answers 400 to %j and changes nothing', async (body) => {
+    const membershipId = await makeRemovedMembership(await makeTargetUser(), RoleENUM.MEMBER);
+    await request(httpServer(app)).patch(`/organizations/${orgId}/memberships/${membershipId}`).set('Authorization', `Bearer ${orgAdmin.accessToken}`).send(body).expect(400);
+    expect(await isActive(membershipId)).toBe(false);
   });
 
   it('a platform admin can still reactivate a removed MEMBER, and deactivate an ADMIN (200)', async () => {

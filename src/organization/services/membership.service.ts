@@ -202,6 +202,10 @@ export class MembershipService {
   }
 
   async update(organizationId: string, roleMembershipId: string, dto: UpdateMembershipDTO, actorUserId: string): Promise<RoleMembership> {
+    // The DTO's @IsOptional also lets an explicit null through.
+    if (dto.roleENUM === null || dto.isActive === null) {
+      throw new BadRequestException('roleENUM and isActive cannot be null. Leave out the one that does not change.');
+    }
     // PATTERN-ORGSCOPE: org-scope the lookup directly (predicate in the WHERE,
     // not a post-fetch code check) so a bare-PK match can't surface another
     // org's row.
@@ -212,7 +216,7 @@ export class MembershipService {
       throw new NotFoundException(`Membership not found: ${roleMembershipId}`);
     }
 
-    const patch: { roleId?: string; isActive?: boolean; deactivatedAt?: Date } = {};
+    const patch: { roleId?: string; isActive?: boolean; deactivatedAt?: Date | (() => string) } = {};
     let roleChanged = false;
     if (dto.roleENUM !== undefined) {
       if (PLATFORM_ROLES.has(dto.roleENUM)) {
@@ -244,8 +248,8 @@ export class MembershipService {
     let deactivated = false;
     if (dto.isActive !== undefined) {
       patch.isActive = dto.isActive;
+      patch.deactivatedAt = dto.isActive ? () => 'NULL' : new Date();
       if (!dto.isActive) {
-        patch.deactivatedAt = new Date();
         deactivated = m.isActive; // only counts as a deactivation if it was active
       }
     }
