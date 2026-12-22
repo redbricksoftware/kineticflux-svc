@@ -197,6 +197,17 @@ function makeGrantRepo(store: Map<string, OAuthConsentGrant>) {
       store.set(k, merged);
       return Promise.resolve({ identifiers: [{ consentGrantId: merged.consentGrantId }], generatedMaps: [], raw: [] });
     }),
+    // The one DELETE: a revoked consent makes room for a new one with its own id.
+    delete: jest.fn((where: { userId: string; clientId: string; mcpServerId: string }) => {
+      const k = key(where.userId, where.clientId, where.mcpServerId);
+      if (store.get(k)?.revokedAt) store.delete(k);
+      return Promise.resolve({ raw: [] });
+    }),
+    // The one raw query: the consent in force, `FOR SHARE` (its locking is proven in connected-apps.e2e-spec).
+    query: jest.fn((_sql: string, [userId, clientId, mcpServerId, organizationId]: string[]) => {
+      const row = store.get(key(userId, clientId, mcpServerId));
+      return Promise.resolve(row && !row.revokedAt && row.organizationId === organizationId ? [{ consentGrantId: row.consentGrantId }] : []);
+    }),
     findOne: jest.fn(({ where }: { where: { userId: string; clientId: string; mcpServerId: string } }) => {
       return Promise.resolve(store.get(key(where.userId, where.clientId, where.mcpServerId)) ?? null);
     }),
@@ -232,7 +243,6 @@ describe('OAuthAuthorizationService', () => {
         { provide: getRepositoryToken(OAuthAuthorizationCode), useValue: codeRepo },
         { provide: getRepositoryToken(OAuthAuthorizationCode, 'read'), useValue: codeRepo },
         { provide: getRepositoryToken(OAuthConsentGrant), useValue: grantRepo },
-        { provide: getRepositoryToken(OAuthConsentGrant, 'read'), useValue: grantRepo },
         { provide: McpServerLookupService, useValue: { resolveResource } },
         { provide: 'MembershipService', useValue: { isMember } },
         { provide: OauthAuditService, useValue: audit },
@@ -464,8 +474,8 @@ describe('OAuthAuthorizationService', () => {
       await expect(service.approve(raw, makeUser())).rejects.toBeInstanceOf(ConflictException);
     });
 
-    it('atomically upserts — a revoked grant is refreshed in place (revokedAt cleared, scopes updated, no new row)', async () => {
-      seedGrant({ scopes: ['old'], revokedAt: new Date() });
+    it('atomically upserts — a standing grant is refreshed in place (scopes updated, same consent)', async () => {
+      seedGrant({ scopes: ['old'] });
       const raw = await createTicket({ scopes: ['mcp', 'new'] });
       await service.approve(raw, makeUser());
       expect(grantStore.size).toBe(1); // ON CONFLICT update, not a second INSERT
@@ -473,6 +483,15 @@ describe('OAuthAuthorizationService', () => {
       expect(grant.consentGrantId).toBe('cg-seed'); // same row, not a new insert
       expect(grant.revokedAt).toBeNull();
       expect(grant.scopes).toEqual(['mcp', 'new']);
+    });
+
+    it('consent after a revocation is a new consent with its own id, so tokens of the old one stay dead', async () => {
+      seedGrant({ revokedAt: new Date() });
+      await service.approve(await createTicket(), makeUser());
+      expect(grantStore.size).toBe(1);
+      const grant = grantStore.get(`${USER_ID}|${CLIENT_ID}|${SERVER_ID}`)!;
+      expect(grant.revokedAt).toBeNull();
+      expect(grant.consentGrantId).not.toBe('cg-seed');
     });
 
     it('preserves an existing query component in a registered redirect_uri (no double-?)', async () => {
@@ -553,19 +572,19 @@ describe('OAuthAuthorizationService', () => {
     });
   });
 
-  describe('hasUnrevokedConsent', () => {
-    it('returns true when an unrevoked grant exists for the triple', async () => {
+  describe('consentInForce', () => {
+    it('returns the id when an unrevoked grant exists for the triple', async () => {
       seedGrant();
-      await expect(service.hasUnrevokedConsent(USER_ID, CLIENT_ID, SERVER_ID)).resolves.toBe(true);
+      await expect(service.consentInForce({ userId: USER_ID, clientId: CLIENT_ID, mcpServerId: SERVER_ID, organizationId: ORG })).resolves.toBe('cg-seed');
     });
 
-    it('returns false when the grant is revoked', async () => {
+    it('returns null when the grant is revoked', async () => {
       seedGrant({ revokedAt: new Date() });
-      await expect(service.hasUnrevokedConsent(USER_ID, CLIENT_ID, SERVER_ID)).resolves.toBe(false);
+      await expect(service.consentInForce({ userId: USER_ID, clientId: CLIENT_ID, mcpServerId: SERVER_ID, organizationId: ORG })).resolves.toBeNull();
     });
 
-    it('returns false when no grant exists for the triple', async () => {
-      await expect(service.hasUnrevokedConsent(USER_ID, CLIENT_ID, SERVER_ID)).resolves.toBe(false);
+    it('returns null when no grant exists for the triple', async () => {
+      await expect(service.consentInForce({ userId: USER_ID, clientId: CLIENT_ID, mcpServerId: SERVER_ID, organizationId: ORG })).resolves.toBeNull();
     });
   });
 
@@ -618,7 +637,6 @@ describe('OAuthAuthorizationService', () => {
           { provide: getRepositoryToken(OAuthAuthorizationCode), useValue: writeCodeRepo },
           { provide: getRepositoryToken(OAuthAuthorizationCode, 'read'), useValue: laggingReadCodeRepo },
           { provide: getRepositoryToken(OAuthConsentGrant), useValue: makeGrantRepo(localGrantStore) },
-          { provide: getRepositoryToken(OAuthConsentGrant, 'read'), useValue: makeGrantRepo(localGrantStore) },
           { provide: McpServerLookupService, useValue: { resolveResource } },
           { provide: 'MembershipService', useValue: { isMember } },
           { provide: OauthAuditService, useValue: audit },

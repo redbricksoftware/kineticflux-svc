@@ -10,6 +10,7 @@ export const OAUTH_EVENTS = {
   CLIENT_DISABLED: 'oauth.client.disabled', // admin disable of a client
   CONSENT_GRANTED: 'oauth.consent.granted',
   CONSENT_DENIED: 'oauth.consent.denied',
+  CONSENT_REVOKED: 'oauth.consent.revoked', // the user, or an admin of the organization, cut off a connected app
   TOKEN_ISSUED: 'oauth.token.issued',
   TOKEN_REFUSED: 'oauth.token.refused',
   REFRESH_REUSE_DETECTED: 'oauth.refresh.reuse_detected', // genuine replay of a spent token — family revoked
