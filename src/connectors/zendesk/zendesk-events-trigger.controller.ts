@@ -10,7 +10,7 @@ import { TriggerMessageIngest } from '../../triggers/services/triggerMessageInge
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
-import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
+import { awaitsVendorSecret, matchesEventTypeFilter, normalizeEventType, normalizeEventTypes } from '../../triggers/services/connectorWebhookTriggers.js';
 
 /**
  * SECURITY (svc-15-F4): Validate the Zendesk timestamp BEFORE any DB or Vault
@@ -27,6 +27,65 @@ function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boo
   const ts = new Date(timestamp).getTime();
   if (Number.isNaN(ts)) return false;
   return Math.abs(now.getTime() - ts) / 1000 <= ZENDESK_MAX_AGE_SEC;
+}
+
+/**
+ * What a flow saved with version 2 of the trigger or earlier may hold: names that Zendesk
+ * never sends, with the types they stand for. The same as FORMER_EVENT_TYPES of the runner's
+ * trigger. A list and not "starts with ticket.", for with a type that the runner does
+ * not know the run would have empty outputs.
+ * https://developer.zendesk.com/api-reference/webhooks/event-types/ticket-events/
+ */
+const FORMER_EVENT_TYPES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['comment.created', ['ticket.comment_added']],
+  [
+    'ticket.updated',
+    [
+      'ticket.comment_added',
+      'ticket.status_changed',
+      'ticket.agent_assignment_changed',
+      'ticket.attachment_linked_to_comment',
+      'ticket.attachment_redacted_from_comment',
+      'ticket.brand_changed',
+      'ticket.comment_made_private',
+      'ticket.comment_redacted',
+      'ticket.csat_received',
+      'ticket.csat_requested',
+      'ticket.custom_field_changed',
+      'ticket.custom_status_changed',
+      'ticket.description_changed',
+      'ticket.email_ccs_changed',
+      'ticket.external_id_changed',
+      'ticket.followers_changed',
+      'ticket.form_changed',
+      'ticket.group_assignment_changed',
+      'ticket.marked_as_spam',
+      'ticket.merged',
+      'ticket.next_sla_breach_changed',
+      'ticket.ola_policy_changed',
+      'ticket.organization_changed',
+      'ticket.permanently_deleted',
+      'ticket.priority_changed',
+      'ticket.problem_link_changed',
+      'ticket.requester_changed',
+      'ticket.schedule_changed',
+      'ticket.sla_policy_changed',
+      'ticket.soft_deleted',
+      'ticket.subject_changed',
+      'ticket.submitter_changed',
+      'ticket.tags_changed',
+      'ticket.task_due_at_changed',
+      'ticket.type_changed',
+      'ticket.undeleted',
+    ],
+  ],
+]);
+
+function withCurrentEventTypes(config: ZendeskTriggerConfig): ZendeskTriggerConfig {
+  const selected = normalizeEventTypes(config.eventTypes);
+  const single = normalizeEventType(config.eventType);
+  if (selected.length === 0 && single !== null) selected.push(single);
+  return { ...config, eventTypes: [...new Set(selected.flatMap((type) => FORMER_EVENT_TYPES.get(type) ?? type))] };
 }
 
 interface ZendeskTriggerConfig {
@@ -257,7 +316,7 @@ export class ZendeskEventsTriggerController {
     // is array-first. The signature + replay-window checks above still gate
     // every delivery; this decides only which VERIFIED deliveries are
     // interesting.
-    if (!matchesEventTypeFilter(cfg, payloadEventType)) {
+    if (!matchesEventTypeFilter(withCurrentEventTypes(cfg), payloadEventType)) {
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 204 so Zendesk does not retry.
       return;

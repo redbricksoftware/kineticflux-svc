@@ -610,6 +610,31 @@ describe('ZendeskEventsTriggerController', () => {
   // Disabled trigger → 410 (after signature verification)
   // -------------------------------------------------------------------------
 
+  // Up to version 2 the trigger offered two names that Zendesk never sends.
+  describe('a flow saved with a former event name', () => {
+    it.each([
+      ['comment.created', 'ticket.comment_added', 1],
+      ['comment.created', 'ticket.status_changed', 0],
+      ['ticket.updated', 'ticket.status_changed', 1],
+      ['ticket.updated', 'ticket.comment_added', 1],
+      ['ticket.updated', 'ticket.created', 0],
+      // A type of the future, which the runner does not know either.
+      ['ticket.updated', 'ticket.teleported', 0],
+      ['ticket.updated', 'user.created', 0],
+    ])('%s: %s starts %i run(s)', async (saved, sent, expected) => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      const timestamp = new Date().toISOString();
+      const body = ticketEventBody(sent);
+      for (const config of [{ eventTypes: [saved] }, { eventTypes: ['user.deleted', ` ${saved} `] }, { eventTypes: [], eventType: saved }, { eventType: ` ${saved} ` }]) {
+        reserved.clear();
+        runs.enqueue.mockClear();
+        triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger', ...config } }));
+        await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(timestamp, body), timestamp);
+        expect(runs.enqueue).toHaveBeenCalledTimes(expected);
+      }
+    });
+  });
+
   describe('disabled trigger', () => {
     it('throws GoneException (410) when trigger.enabled is false and signature is valid', async () => {
       jest.useFakeTimers();
