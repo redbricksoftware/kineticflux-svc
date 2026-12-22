@@ -145,10 +145,10 @@ const CALL_SITES: CallSiteRow[] = [
     op: 'credit_check',
   },
   {
-    site: 'runsEnqueue.resolveScheduledKickoffInput (schedule poller)',
+    site: 'runsEnqueue.creditBlockReason (schedule and message pollers)',
     klass: 'admission',
     posture: 'deny',
-    because: 'the tick has minted nothing; skipping simply retries next tick',
+    because: 'nothing is minted yet; the fire stays due and the message stays in its queue',
     invoke: (g) => g.assertCreditsAvailable(ORG, 'deny'),
     degrades: 'creditCheck',
     op: 'credit_check',

@@ -3,7 +3,6 @@ import { Inject, Module, OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { makeRedisClient } from '../../shared/redisClientFactory.js';
 import { forceDisconnectClient } from '../../shared/redisShutdownGuard.js';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
@@ -37,7 +36,7 @@ import { VaultProbe } from './probes/vault.probe.js';
 const ENTITIES = [PlatformHealthTransition, RoleMembership];
 
 @Module({
-  imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [PlatformHealthController],
   providers: [
     PlatformAdminGuard,

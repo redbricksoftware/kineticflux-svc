@@ -1,9 +1,21 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
-import { Job } from 'bullmq';
+import { DelayedError, Job } from 'bullmq';
 import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollJobData } from '../services/triggerPollScheduler.service.js';
+import { TriggerPollGate, type PollAdmission } from '../services/triggerPollGate.service.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
+import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
+
+/**
+ * Polls one pod runs at the same time. A long poll on an empty queue takes up to
+ * 20 s, so at BullMQ's default of 1 a few idle triggers delay everyone else's
+ * (runner-110-02).
+ */
+const POLL_CONCURRENCY = posIntEnv(process.env.TRIGGER_POLL_CONCURRENCY, 10);
+
+/** How soon a job asks again when its organization is at its limit. */
+const WAIT_RETRY_MS = 2_000;
 
 /**
  * BullMQ processor for the `trigger-poll` queue.
@@ -11,17 +23,22 @@ import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
  * Each job encapsulates a single POLLING trigger's execution cycle:
  * resolve credentials → call vendor poll function → enqueue flow runs → advance cursor.
  *
+ * TriggerPollGate decides first: a trigger that is being polled is skipped, and a
+ * job over its organization's limit goes back to the queue instead of waiting in
+ * a worker slot that another organization needs.
+ *
  * Failures are logged but NOT re-thrown to BullMQ — a transient poll failure
  * (rate limit, temporary API outage) should not stall the queue and cause
  * exponential backoff. The trigger will fire again on its next repeatable interval.
  */
-@Processor(TRIGGER_POLL_QUEUE)
+@Processor(TRIGGER_POLL_QUEUE, { concurrency: POLL_CONCURRENCY })
 @Injectable()
 export class TriggerPollProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly logger = new Logger(TriggerPollProcessor.name);
 
   constructor(
     private readonly scheduler: TriggerPollScheduler,
+    private readonly gate: TriggerPollGate,
     private readonly shutdownCoordinator: ShutdownCoordinator,
   ) {
     super();
@@ -33,14 +50,28 @@ export class TriggerPollProcessor extends WorkerHost implements OnApplicationBoo
     this.shutdownCoordinator.register(workerCloseable(this.worker, TRIGGER_POLL_QUEUE));
   }
 
-  async process(job: Job<PollJobData>): Promise<void> {
+  async process(job: Job<PollJobData>, token?: string): Promise<void> {
     const { triggerId, organizationId } = job.data;
+    let admission: PollAdmission;
+    try {
+      admission = await this.gate.enter(organizationId, triggerId, String(job.id));
+    } catch (err) {
+      this.logger.warn('Poll skipped: Redis gives no answer', { err, triggerId, organizationId });
+      return;
+    }
+    if (admission.outcome === 'SKIP') return;
+    if (admission.outcome === 'WAIT') {
+      await job.moveToDelayed(Date.now() + WAIT_RETRY_MS, token);
+      throw new DelayedError();
+    }
     try {
       await this.scheduler.executePoll(triggerId, organizationId);
     } catch (err) {
       // Do not re-throw: transient poll failures should not retry via BullMQ.
       // The next repeatable firing will attempt again.
       this.logger.error('Unhandled error in poll job execution', { err, triggerId, organizationId, jobId: job.id });
+    } finally {
+      await admission.release();
     }
   }
 }

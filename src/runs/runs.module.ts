@@ -1,6 +1,5 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../shared/shared.constants.js';
@@ -55,7 +54,6 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     // time-debit to token-svc at run terminal, and FlowComputeSweepSchedule
     // re-drives whatever that missed — hence SchedulerRegistry.
     TokenSvcModule,
-    ScheduleModule.forRoot(),
     TypeOrmModule.forFeature([...ENTITIES, ...WRITER_ONLY_ENTITIES]),
     TypeOrmModule.forFeature([...ENTITIES, ...READ_ONLY_ENTITIES], 'read'),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),

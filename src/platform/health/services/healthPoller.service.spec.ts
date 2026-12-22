@@ -165,4 +165,46 @@ describe('HealthPollerService', () => {
     await expect(svc.runOnce()).resolves.toBeUndefined();
     expect((probe as unknown as { probe: jest.Mock }).probe).not.toHaveBeenCalled();
   });
+
+  describe('one cycle at a time', () => {
+    const build = (probes: HealthProbe[]) => {
+      const lock = makeLeaderLock(true);
+      const svc = new HealthPollerService(new HealthProbeRegistry(probes), state as unknown as HealthStateService, writer as unknown as HealthTransitionWriterService, lock as unknown as RedisLeaderLockService);
+      return { svc, lock };
+    };
+    afterEach(() => jest.useRealTimers());
+
+    it('skips a tick while the previous cycle still runs', async () => {
+      let release!: () => void;
+      state.recordProbe.mockReturnValueOnce(new Promise((resolve) => (release = () => resolve(null))));
+      const { svc, lock } = build([fakeProbe('a', 'up')]);
+      const first = svc.runOnce();
+      await new Promise((resolve) => setImmediate(resolve));
+      await svc.runOnce();
+      expect(state.recordProbe).toHaveBeenCalledTimes(1);
+      // The skipped tick still renews: otherwise a peer takes over in mid-cycle.
+      expect(lock.acquireOrRenew).toHaveBeenCalledTimes(2);
+      release();
+      await first;
+      await svc.runOnce();
+      expect(state.recordProbe).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up a stuck cycle, and that cycle records nothing over newer results when it comes back', async () => {
+      jest.useFakeTimers();
+      let release!: () => void;
+      state.recordProbe.mockReturnValueOnce(new Promise((resolve) => (release = () => resolve({ entityId: 'a' }))));
+      const { svc } = build([fakeProbe('a', 'up'), fakeProbe('b', 'up')]);
+      const stuck = svc.runOnce();
+      await jest.advanceTimersByTimeAsync(60_000);
+      await stuck;
+
+      await svc.runOnce();
+      expect(state.recordProbe.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a', 'a', 'b']);
+      release();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(state.recordProbe).toHaveBeenCalledTimes(3);
+      expect(writer.write).not.toHaveBeenCalled();
+    });
+  });
 });

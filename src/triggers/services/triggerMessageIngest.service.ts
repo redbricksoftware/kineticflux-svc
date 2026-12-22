@@ -1,24 +1,33 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
-import { RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { RunPriorityTierENUM, RunTriggerENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
+import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 /**
- * Redis key prefix for per-message dedup markers. A SET NX on
- * `${POLL_DEDUP_KEY_PREFIX}${triggerId}:${messageId}` gates enqueue so a
- * re-fetched / redelivered message (overlapping polls, a crash before offsets
- * advanced, streaming redelivery after a failed ingest) does not create
- * duplicate FlowRuns. Env-overridable so a shared dev Redis can be namespaced.
+ * Redis key prefix for the run id reserved for a message. The value of
+ * `${POLL_DEDUP_KEY_PREFIX}${triggerId}:${messageId}` is the id its flow run has
+ * or will have, so every delivery of the message (a redelivery after a crash,
+ * overlapping polls, another pod) works towards the SAME run. Env-overridable so
+ * a shared dev Redis can be namespaced.
  */
 export const POLL_DEDUP_KEY_PREFIX = process.env.POLL_DEDUP_KEY_PREFIX ?? 'kf:poll-dedup:';
 
 /**
- * TTL (seconds) for a dedup marker. Must comfortably exceed the longest
- * plausible redelivery window; capped so the keyspace self-cleans.
+ * How long a message is remembered after it was last seen. Must comfortably
+ * exceed the longest plausible gap between two deliveries; capped so the keyspace
+ * self-cleans, and because Kafka ids (topic-partition-offset) repeat when a topic
+ * is recreated.
  */
 export const POLL_DEDUP_TTL_SECONDS = 86_400;
+
+/** Counts deliveries of a message that did not end in its removal from the source. */
+export const POLL_ATTEMPTS_KEY_PREFIX = `${POLL_DEDUP_KEY_PREFIX}attempts:`;
+
+/** Marker written by releases before run ids were reserved. It says "seen", not which run. */
+const LEGACY_MARKER = '1';
 
 export interface IngestTriggerRef {
   triggerId: string;
@@ -36,11 +45,16 @@ export interface IngestMessage {
 export type IngestOutcome = 'ENQUEUED' | 'DUPLICATE';
 
 /**
- * Shared per-message ingest path for polling AND streaming triggers:
- * Redis SET-NX dedup marker → one FlowRun enqueue → marker release on enqueue
- * failure so redelivery retries it. Extracted from
- * TriggerPollScheduler.executePoll (RUNNER-PERF-007) so the stream runtime
+ * Shared per-message ingest path for polling AND streaming triggers. Extracted
+ * from TriggerPollScheduler.executePoll (RUNNER-PERF-007) so the stream runtime
  * reuses identical semantics.
+ *
+ * Exactly one run per message, over at-least-once delivery: Redis only hands out
+ * the run id, and Postgres decides whether that run exists. A crash at any point
+ * is therefore safe. Before the commit there is no run, so the redelivery creates
+ * it; after the commit the redelivery finds it. (A plain "seen" marker cannot
+ * tell the two apart, and lost the message when the crash came between the
+ * marker and the commit.)
  */
 @Injectable()
 export class TriggerMessageIngest {
@@ -52,28 +66,23 @@ export class TriggerMessageIngest {
   ) {}
 
   /**
-   * Throws when no run was created (after best-effort marker release) — the
-   * caller decides whether that holds a cursor (polling) or an offset
-   * (streaming).
+   * Resolves only when the message has its run, so the caller may acknowledge it
+   * or move its cursor or offset. Throws when no run was created.
    */
   async ingest(trigger: IngestTriggerRef, message: IngestMessage, triggeredBy: RunTriggerENUM): Promise<IngestOutcome> {
-    const dedupKey = `${POLL_DEDUP_KEY_PREFIX}${trigger.triggerId}:${message.id}`;
-    try {
-      // NX => only sets (returns 'OK') the first time; null on a repeat.
-      const claimed = await this.redis.set(dedupKey, '1', 'EX', POLL_DEDUP_TTL_SECONDS, 'NX');
-      if (claimed !== 'OK') {
-        return 'DUPLICATE';
-      }
-    } catch (err) {
-      // If the dedup check itself fails, fall through and enqueue: at-least-once
-      // delivery is safer than silently dropping a message on a Redis hiccup.
-      this.logger.warn('Dedup check failed; enqueuing without dedup', { err, triggerId: trigger.triggerId, messageId: message.id });
+    const reservation = await this.reserveRunId(trigger.triggerId, message.id);
+    if (reservation === 'SEEN') return 'DUPLICATE';
+    // Checked before enqueue() and its gates: a message whose run exists is done,
+    // even if the flow has been disabled or the credits have run out since.
+    if (reservation?.seenBefore && (await this.enqueue.runExists(trigger.organizationId, reservation.flowRunId))) {
+      return 'DUPLICATE';
     }
 
     try {
       await this.enqueue.enqueue({
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
+        flowRunId: reservation?.flowRunId,
         triggeredBy,
         triggerId: trigger.triggerId,
         triggerVertexId: trigger.vertexId,
@@ -88,17 +97,58 @@ export class TriggerMessageIngest {
       });
       return 'ENQUEUED';
     } catch (err) {
+      // Another delivery of this message committed the run while we were at it.
+      if (err instanceof RunAlreadyExistsError) return 'DUPLICATE';
       // The run IS committed; only its queue hand-off failed, and the runs
-      // reconciler re-enqueues it. Releasing the marker (or rethrowing, which
-      // makes the source redeliver) would create a second run for this message.
+      // reconciler re-enqueues it.
       if (err instanceof PostCommitEnqueueError) {
-        this.logger.warn(`Run ${err.flowRunId} committed but its queue hand-off failed; keeping the dedup marker, the reconciler will enqueue it`, { triggerId: trigger.triggerId, messageId: message.id });
+        this.logger.warn(`Run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`, { triggerId: trigger.triggerId, messageId: message.id });
         return 'ENQUEUED';
       }
-      // Release the claimed marker so redelivery retries this message rather
-      // than treating the failed enqueue as "seen".
-      await this.redis.del(dedupKey).catch(() => undefined);
       throw err;
+    }
+  }
+
+  /**
+   * Count one more delivery that left the message in its source, and return the
+   * total. 0 when Redis is unavailable: the count only drives a warning.
+   */
+  async countUnsettledDelivery(triggerId: string, messageId: string): Promise<number> {
+    const key = `${POLL_ATTEMPTS_KEY_PREFIX}${triggerId}:${messageId}`;
+    try {
+      const attempts = await this.redis.incr(key);
+      await this.redis.expire(key, POLL_DEDUP_TTL_SECONDS);
+      return attempts;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Reserve a run id for this message, or read the one an earlier delivery
+   * reserved. Null when Redis is unavailable: the run is then created without
+   * dedup, because a possible second run is better than holding up the source.
+   */
+  private async reserveRunId(triggerId: string, messageId: string): Promise<{ flowRunId: string; seenBefore: boolean } | 'SEEN' | null> {
+    const key = `${POLL_DEDUP_KEY_PREFIX}${triggerId}:${messageId}`;
+    const flowRunId = uuidv7();
+    try {
+      // A second round only when the key expires between the two commands.
+      for (let round = 0; round < 2; round++) {
+        // NX => only sets (returns 'OK') the first time; null on a repeat.
+        if ((await this.redis.set(key, flowRunId, 'EX', POLL_DEDUP_TTL_SECONDS, 'NX')) === 'OK') {
+          return { flowRunId, seenBefore: false };
+        }
+        // GETEX restarts the clock, so a message that keeps coming back because it
+        // cannot be acknowledged is never forgotten in between.
+        const reserved = await this.redis.getex(key, 'EX', POLL_DEDUP_TTL_SECONDS);
+        if (reserved === LEGACY_MARKER) return 'SEEN';
+        if (reserved) return { flowRunId: reserved, seenBefore: true };
+      }
+      throw new Error('reservation expired twice');
+    } catch (err) {
+      this.logger.warn('Dedup check failed; enqueuing without dedup', { err, triggerId, messageId });
+      return null;
     }
   }
 }

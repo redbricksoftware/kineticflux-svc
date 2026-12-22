@@ -176,6 +176,12 @@ export const KFMetrics = {
   flowInterfaceUnderivable: meter.createCounter('kf.flow_interface.underivable_total', {
     description: 'Uses of a published flow interface that could not be derived to a schema, by surface',
   }),
+  // Polls that did not touch the customer's queue because no run could be started
+  // (RUN-BUG-021). `reason` is a fixed set: FLOW_DISABLED, OVER_BUDGET, … A
+  // sustained BUDGET_CHECK_UNAVAILABLE means every queue trigger is waiting.
+  triggerPollBlocked: meter.createCounter('kf.trigger_poll.blocked_total', {
+    description: 'Queue-trigger polls skipped because the flow may not start runs, by reason',
+  }),
   // The tool-name reservation write is best-effort on a read path. A sustained
   // non-zero rate means names are NOT being frozen, so the de-dup suffixes can
   // still reshuffle under MCP clients — the exact failure reservations exist

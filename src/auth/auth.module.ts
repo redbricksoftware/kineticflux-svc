@@ -3,7 +3,6 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { DiscoveryModule } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
 import { MailModule } from '../mail/mail.module.js';
@@ -28,7 +27,7 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
 
 @Module({
-  imports: [ConfigModule, DiscoveryModule, PassportModule, JwtModule.register({}), ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), MailModule],
+  imports: [ConfigModule, DiscoveryModule, PassportModule, JwtModule.register({}), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), MailModule],
   providers: [
     RolesAndPermissionService,
     UserService,

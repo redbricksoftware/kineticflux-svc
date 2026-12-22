@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
@@ -45,6 +44,7 @@ import { StripeSignatureStrategy } from './strategies/stripe.strategy.js';
 import { ZoomSignatureStrategy } from './strategies/zoom.strategy.js';
 import { FlowDeletedTriggerConsumer } from './eventControllers/flow-deleted.consumer.js';
 import { TriggerPollProcessor } from './processors/triggerPoll.processor.js';
+import { TriggerPollGate } from './services/triggerPollGate.service.js';
 import { SchedulePollerService } from './services/schedulePoller.service.js';
 
 const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef, Organization];
@@ -55,10 +55,6 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     ConnectorsModule,
     RunsModule,
     SecretRefsModule,
-    // SCHEDULE-trigger poller (SchedulePollerService registers a setInterval via
-    // SchedulerRegistry in onModuleInit). forRoot() provides SchedulerRegistry;
-    // calling it again here is idempotent across modules.
-    ScheduleModule.forRoot(),
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: TRIGGER_POLL_QUEUE }),
@@ -94,6 +90,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     TriggerMessageIngest,
     TriggerStreamRuntime,
     TriggerPollProcessor,
+    TriggerPollGate,
     TriggerSyncService,
     KFEventEmitterV2,
     WebhookRateLimitGuard,

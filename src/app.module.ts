@@ -3,6 +3,7 @@ import { KFLoggerModule } from '@kineticflux/logger';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
+import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { BullModule } from '@nestjs/bullmq';
@@ -73,6 +74,7 @@ import { TiersModule } from './tiers/tiers.module.js';
 import { SharedModule } from './shared/shared.module.js';
 import { ThrottlerRedisStorage } from './shared/throttlerRedisStorage.js';
 import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, pgSessionExtra, poolConnectionTimeoutMs, poolMax, poolMin } from './shared/config/dbPoolConfig.js';
+import { pgPoolGuards } from './shared/config/pgQueryDeadline.js';
 import { buildPgConnection } from './shared/config/dbConnection.js';
 
 // Re-export ENTITIES so existing code that imports from app.module.ts continues to work.
@@ -90,6 +92,10 @@ export { ENTITIES } from './entities.js';
       // and no emitter in this codebase does that.
       wildcard: true,
     }),
+    // The ONLY forRoot() of ScheduleModule in the app. It is global and finds the
+    // @Cron/@Interval handlers of every module by itself; a second call registers
+    // all of them once more, so each job would run twice per tick.
+    ScheduleModule.forRoot(),
     SharedModule,
     // SECURITY (audit C2 + W10): default rate-limit applied to ALL routes. The
     // global limit is generous (300 req / minute / IP). Auth routes carry
@@ -147,6 +153,8 @@ export { ENTITIES } from './entities.js';
         // RES-SVC-8: default server-side statement_timeout. Transaction-scoped
         // overrides (SET LOCAL) still win locally.
         ...pgSessionExtra(process.env.DB_STATEMENT_TIMEOUT_MS),
+        // Client-side bound for connections that stop answering.
+        ...pgPoolGuards(process.env.DB_STATEMENT_TIMEOUT_MS, process.env.DB_QUERY_DEADLINE_MS),
       },
     }),
     TypeOrmModule.forRoot({
@@ -171,6 +179,8 @@ export { ENTITIES } from './entities.js';
         max: poolMax(process.env.DB_READ_POOL_MAX ?? process.env.DB_POOL_MAX, 10),
         connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_READ_POOL_CONNECTION_TIMEOUT_MS ?? process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
         ...pgSessionExtra(process.env.DB_STATEMENT_TIMEOUT_MS),
+        // Client-side bound for connections that stop answering.
+        ...pgPoolGuards(process.env.DB_STATEMENT_TIMEOUT_MS, process.env.DB_QUERY_DEADLINE_MS),
       },
     }),
     // Health-probe pools (svc-qa-p2, follow-up to BUG-QA-5 / SVC-PERF-056):

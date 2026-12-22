@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { JwtModule } from '@nestjs/jwt';
-import { ScheduleModule } from '@nestjs/schedule';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthPendingAuthorization } from '@kineticflux/shared-dto/oauth/oauthPendingAuthorization.entity';
@@ -45,10 +44,6 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     // default secret is ever used. (EventEmitter2 for KFEventEmitterV2 comes
     // from the global EventEmitterModule.forRoot() in app.module.)
     JwtModule.register({}),
-    // ScheduleModule powers OauthGcService's daily @Cron sweep (cluster-leased via
-    // the @Global SharedModule's RedisLeaderLockService). forRoot() is the same
-    // per-feature-module convention every other cron host (auth, artifacts, …) uses.
-    ScheduleModule.forRoot(),
     // OrganizationModule provides MembershipService (re-exposed below under the
     // 'MembershipService' string token, mirroring McpModule) — OAuthAuthorizationService
     // uses it to confirm active org membership before serving/approving consent.

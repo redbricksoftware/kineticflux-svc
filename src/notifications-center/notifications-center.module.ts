@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { RoleMembership, User } from '@kineticflux/shared-dto';
@@ -23,10 +22,8 @@ const FEATURE_ENTITIES = [Notification, BillingEventDelivery];
 // isn't re-exported by AuthModule) — mirrors FlowsModule/BudgetModule.
 const READ_ONLY_ENTITIES = [RoleMembership, User];
 
-// ScheduleModule powers BillingEventDeliveriesPruneScheduler's hourly @Cron
-// retention sweep (leader-locked, one replica per tick).
 @Module({
-  imports: [TypeOrmModule.forFeature(FEATURE_ENTITIES), TypeOrmModule.forFeature([...FEATURE_ENTITIES, ...READ_ONLY_ENTITIES], 'read'), ScheduleModule.forRoot(), AuthModule, MailModule],
+  imports: [TypeOrmModule.forFeature(FEATURE_ENTITIES), TypeOrmModule.forFeature([...FEATURE_ENTITIES, ...READ_ONLY_ENTITIES], 'read'), AuthModule, MailModule],
   controllers: [NotificationController, InternalBillingEventController],
   providers: [NotificationService, NotificationSseService, KFEventEmitterV2, BillingEventDeliveriesPruneScheduler],
   exports: [NotificationService, NotificationSseService],
