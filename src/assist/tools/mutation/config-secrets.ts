@@ -1,6 +1,6 @@
 import { AssistToolNameENUM, InputTypeENUM } from '@kineticflux/shared-dto';
 import type { AssistToolWorkingFlowData } from '../types.js';
-import { hasSecretForm, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind } from './secret-pattern-detector.js';
+import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
 
 /**
  * Secrets in the configuration of a step, told apart from ordinary values (svc-016-02, svc-023-02).
@@ -10,13 +10,23 @@ import { hasSecretForm, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, r
  * credentials have, a literal under a credential's name, and random characters where neither the
  * name nor the text itself explains them. The spreadsheet of a step and the `key` of an S3 object pass.
  *
+ * Only the name of an input that a manifest declares is trusted that far. The names inside a value,
+ * those of headers or of what a vendor answers, come from anywhere: for them the strict rule of
+ * `isSensitiveKey` applies, with the exceptions listed here (svc-926-01, svc-926-03).
+ *
  * What cannot be told apart passes: a credential without any form of its own (32 hex digits, say)
- * in a field that is named like an identifier.
+ * in a field that is named like an identifier, and one that is split over two fields.
  */
 
 interface ConfigInput {
   name: string;
   type: unknown;
+}
+
+/** What stands beside a value: a name, and whether a manifest declares it. */
+interface Label {
+  name: string;
+  declared: boolean;
 }
 
 const segmentsOf = (name: string): string[] =>
@@ -27,12 +37,14 @@ const segmentsOf = (name: string): string[] =>
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
 
-/** The words that make a credential of a `key`. Without one it names a thing: an object, an issue, a partition. */
-const KEY_OF_CREDENTIAL = new Set(['api', 'access', 'secret', 'private', 'encryption', 'signing', 'auth', 'master', 'account', 'service', 'shared', 'subscription', 'license', 'app', 'application', 'client', 'admin', 'deploy', 'ssh']);
-/** The words that make a place in a list, or a number, of a `token`. */
-const TOKEN_OF_LIST = new Set(['page', 'next', 'continuation', 'sync', 'cursor', 'count', 'limit', 'max', 'min', 'cap', 'idempotency', 'type']);
+const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
 
-/** Whether a field of this name holds a credential: `apiKey` and `authToken` do, `issueKey` and `pageToken` do not. */
+/** The words that make a credential of a declared `key`. Without one it names a thing: an object, an issue, a partition. */
+const KEY_OF_CREDENTIAL = words('api access secret private encryption signing auth master account service shared subscription license app application client admin deploy ssh');
+/** The words that make a place in a list, or a number, of a declared `token`. */
+const TOKEN_OF_LIST = words('page next continuation sync cursor count limit max min cap idempotency type');
+
+/** Whether an input that a manifest declares under this name holds a credential: `apiKey` and `authToken` do, `issueKey` and `pageToken` do not. */
 export function isCredentialName(name: string): boolean {
   if (!isSensitiveKey(name)) return false;
   const segments = segmentsOf(name);
@@ -41,10 +53,36 @@ export function isCredentialName(name: string): boolean {
   return segments.includes('token') ? !rest.some((s) => TOKEN_OF_LIST.has(s)) : rest.some((s) => KEY_OF_CREDENTIAL.has(s));
 }
 
-const IDENTIFIER_WORDS = new Set(
-  'id ids key token cursor arn urn url uri link path hash sha checksum etag digest ref guid uuid name file folder directory bucket object sid model version range table dataset topic queue channel prefix filename slug'.split(' '),
+/** The exceptions to `isSensitiveKey` inside a value. Every other word of the name has to be one of these. */
+const HARMLESS_KEY = words('issue project epic partition sort routing primary foreign object idempotency');
+const HARMLESS_TOKEN = words('page next previous prev continuation sync type count limit max min');
+/** The things of which a random identifier is ordinary. Not a session, a link or a device. */
+const THINGS = words(
+  'spreadsheet sheet drive file folder document doc database source page block parent calendar event message thread record table base view form template project issue task order customer invoice product item flow run vertex node workspace team channel space site list board card contact company deal campaign commit build job object asset image video media',
 );
-const isIdentifierName = (name: string | undefined): boolean => name !== undefined && segmentsOf(name).some((s) => IDENTIFIER_WORDS.has(s));
+const PLACES = words('next previous prev start end after before page cursor');
+
+const restOf = (name: string, last: ReadonlySet<string>): string[] | null => {
+  const segments = segmentsOf(name);
+  return last.has(segments.at(-1) ?? '') ? segments.slice(0, -1) : null;
+};
+const isOnly = (rest: string[] | null, allowed: ReadonlySet<string>): boolean => rest !== null && rest.length > 0 && rest.every((s) => allowed.has(s));
+const isListToken = (name: string): boolean => isOnly(restOf(name, words('token')), HARMLESS_TOKEN);
+
+function holdsCredential({ name, declared }: Label): boolean {
+  if (declared) return isCredentialName(name);
+  // A bare `key` is judged with its text, see `isSecretText`.
+  return isSensitiveKey(name.replace(INVISIBLE, '')) && !isListToken(name) && !isOnly(restOf(name, words('key')), HARMLESS_KEY) && !['key', 'token type'].includes(segmentsOf(name).join(' '));
+}
+
+const IDENTIFIER_WORDS = words('id ids key token cursor arn urn url uri link path hash sha checksum etag digest ref guid uuid name file folder directory bucket object sid model version range table dataset topic queue channel prefix filename slug');
+
+/** Whether random characters are ordinary under this name. */
+function namesIdentifier({ name, declared }: Label): boolean {
+  if (declared) return segmentsOf(name).some((s) => IDENTIFIER_WORDS.has(s));
+  const thing = restOf(name, words('id ids sha hash etag checksum'));
+  return segmentsOf(name).every((s) => PLACES.has(s)) || isListToken(name) || thing?.length === 0 || isOnly(thing, THINGS) || name === 'model';
+}
 
 const WORD = /^(?:[A-Z]?[a-z]{1,20}|[A-Z]{1,20})?\d{0,4}$|^\d+(?:[a-z]{1,2})?$/;
 /** Words and numbers, as in a path or a slug, not random characters. */
@@ -55,6 +93,9 @@ function isMadeOfWords(text: string): boolean {
     .filter(Boolean);
   return parts.every((p) => WORD.test(p)) && parts.join('').length / parts.length >= 3;
 }
+
+/** The `key` of an S3 object, a Jira issue or project, not that of a credential. */
+const KEY_OF_THING = /^(?:[^\s:]*[/.][^\s:]*|[A-Z]{2,10}|[A-Z][A-Z0-9_]{1,9}-\d+)$/;
 
 const withoutTemplates = (text: string): string => text.replace(/\{\{[^{}]*\}\}/g, '');
 
@@ -68,47 +109,78 @@ function isLiteral(text: string): boolean {
 
 /** base64 of `user:password`. */
 function isBasicCredential(text: string): boolean {
-  return /^[\x20-\x7e]*:[\x20-\x7e]+$/.test(Buffer.from(text, 'base64').toString('latin1'));
+  return /^[\x20-\x39\x3b-\x7e]*:[\x20-\x7e]+$/.test(Buffer.from(text, 'base64').toString('latin1'));
 }
 
-function isSecretText(raw: string, name: string | undefined, formsOnly: boolean): boolean {
-  if (name !== undefined && isCredentialName(name) && isLiteral(raw)) return true;
-  const text = withoutTemplates(raw);
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text)) return true;
-  if (/\b(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{16,}/i.test(text)) return true;
+const hasLetterAndDigit = (text: string): boolean => /\d/.test(text) && /[a-z]/i.test(text);
+
+/** Credentials that a mark beside or around them gives away. Each has to be linear in the length of the text: it is applied to what a vendor or a webhook sends. */
+const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> = [
+  [/-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g],
+  [/\b(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{16,}/gi],
   // The password of a URL or connection string.
-  if (/[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]{0,200}:[^\s/@]{1,200}@/i.test(text)) return true;
-  for (const [, value] of text.matchAll(/\b(?:api_?key|access_?token|client_?secret|password|pwd)=([^\s&;"',]{8,})/gi)) if (/\d/.test(value) && /[a-z]/i.test(value)) return true;
-  for (const [, scheme, token] of text.matchAll(/\b(bearer|basic)\s+([A-Za-z0-9+/=_~.-]{8,})/gi)) {
-    if (scheme.toLowerCase() === 'basic' ? isBasicCredential(token) : looksLikeBearerToken(token.replace(/\.+$/, ''))) return true;
-  }
+  [/[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]{0,200}:[^\s/@]{1,200}@/gi],
+  // Who has the address of a webhook may post there.
+  [/\bhooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9]+\/[A-Za-z0-9/]{8,}/gi],
+  [/\bdiscord(?:app)?\.com\/api\/(?:v\d{1,2}\/)?webhooks\/\d{10,25}\/[A-Za-z0-9_-]{20,}/gi],
+  [/\bwebhook\.office\.com\/webhookb2\/[^\s"']{20,}/gi],
+  // Telegram bot.
+  [/(?<![A-Za-z0-9])(?:bot)?\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g],
+  [/\b(?:api_?key|access_?token|client_?secret|password|pwd)=([^\s&;"',]{8,})/gi, hasLetterAndDigit],
+  [/[?&](?:token|sig|signature|x-amz-signature|auth|secret)=([^\s&#"'<>]{16,})/gi, hasLetterAndDigit],
+  [
+    /(?:password|passwort|kennwort|passwd|passphrase|passcode|mot de passe|contrase(?:ñ|n)a|senha|wachtwoord|parola|has(?:ł|l)o|l(?:ö|o)senord|пароль|密码|密碼|パスワード|비밀번호|(?:ş|s)ifre)["']?\s{0,3}[:=：]\s{0,3}["']?([^\s"'`,;<>]{6,200})/giu,
+    hasLetterAndDigit,
+  ],
+  [/\bbasic\s+([A-Za-z0-9+/=]{8,})/gi, isBasicCredential],
+  [/\bbearer\s+([A-Za-z0-9+/=_~.-]{8,})/gi, (token) => looksLikeBearerToken(splitTrailing(token, '.')[0])],
+];
+
+/** No credential is longer. Of a longer run the start decides: whatever follows is of the same characters. */
+const LONGEST = 16_384;
+
+function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean): boolean {
+  if (label && holdsCredential(label) && isLiteral(raw)) return true;
+  const text = withoutTemplates(raw.replace(INVISIBLE, ''));
+  if (MARKED.some(([form, holds]) => (holds ? [...text.matchAll(form)].some(([, value]) => holds(value)) : text.search(form) >= 0))) return true;
   for (const run of text.match(/[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g) ?? []) {
-    const word = run.replace(/[.~-]+$/, '');
-    if ([word, ...word.split('/')].some(hasSecretForm)) return true;
+    const [word] = splitTrailing(run, '.~-');
+    if ([word, ...word.split('/')].some((part) => hasSecretForm(part.slice(0, LONGEST)))) return true;
     // An AWS secret access key has no prefix, but always this length and all kinds of characters.
     if (/^[A-Za-z0-9+/]{40}$/.test(word) && /\d/.test(word) && /[a-z]/.test(word) && /[A-Z]/.test(word) && !isMadeOfWords(word)) return true;
   }
   if (formsOnly) return false;
-  const isRandom = secretKind(text) === 'entropy' || (/^[0-9a-f]{32,}$/i.test(text.trim()) && /\d/.test(text) && /[a-f]/i.test(text));
-  return isRandom && !isIdentifierName(name) && !isMadeOfWords(text.trim());
+  const trimmed = text.trim();
+  // Inside a value a bare `key` is a credential to `isSensitiveKey`, unless the text is that of a thing.
+  if (label && !label.declared && segmentsOf(label.name).join() === 'key' && isLiteral(raw) && !KEY_OF_THING.test(trimmed)) return true;
+  const isRandom = secretKind(text) === 'entropy' || (/^[0-9a-f]{32,}$/i.test(trimmed) && /\d/.test(trimmed) && /[a-f]/i.test(trimmed));
+  return isRandom && !(label && namesIdentifier(label)) && !isMadeOfWords(trimmed);
 }
 
-/** A copy of an ordinary field's value with each secret in it replaced, and whether there was one. */
-function hideKnownSecrets(value: unknown, name: string | undefined, formsOnly = false, depth = 0): { hidden: unknown; found: boolean } {
-  if (depth > 64) return { hidden: SECRET_REDACTION_SENTINEL, found: true };
+/** A copy of a value with each secret in it replaced, and whether there was one. */
+function hideKnownSecrets(value: unknown, label: Label | undefined, formsOnly = false, parents: readonly object[] = []): { hidden: unknown; found: boolean } {
   if (typeof value === 'string' || typeof value === 'number') {
-    const found = typeof value === 'string' ? isSecretText(value, name, formsOnly) : name !== undefined && isCredentialName(name);
+    const found = typeof value === 'string' ? isSecretText(value, label, formsOnly) : label !== undefined && holdsCredential(label);
     return { hidden: found ? SECRET_REDACTION_SENTINEL : value, found };
   }
   if (typeof value !== 'object' || value === null || isOpaqueBuiltin(value)) return { hidden: value, found: false };
+  if (parents.length > 64 || parents.includes(value)) return { hidden: SECRET_REDACTION_SENTINEL, found: true };
+  const path = [...parents, value];
   if (Array.isArray(value)) {
-    const items = value.map((v) => hideKnownSecrets(v, name, formsOnly, depth + 1));
+    const items = value.map((v) => hideKnownSecrets(v, label, formsOnly, path));
     return { hidden: items.map((i) => i.hidden), found: items.some((i) => i.found) };
   }
-  // A row such as { key: 'X-Api-Key', value: '…' }: the name of the value stands beside it.
   const row = value as Record<string, unknown>;
+  // A row such as { key: 'X-Api-Key', value: '…' }: the name of the value stands beside it. With a `displayName` it is an input of a manifest.
+  const declared = typeof row.displayName === 'string';
   const rowName = [row.key, row.name, row.header, row.fieldName].find((n) => typeof n === 'string');
-  const entries = Object.entries(row).map(([k, v]) => [k, hideKnownSecrets(v, k === 'value' && rowName !== undefined ? rowName : k, formsOnly, depth + 1)] as const);
+  const isRow = 'value' in row || 'equals' in row || declared;
+  const labelOf = (key: string): Label | undefined => {
+    if (key === 'value' && rowName !== undefined) return { name: rowName, declared };
+    // The `key` of a row is a name itself, and a name is no credential's name.
+    return isRow && (key === 'key' || key === 'fieldKey') ? undefined : { name: key, declared: false };
+  };
+  const entries = Object.entries(row).map(([k, v]) => [k, hideKnownSecrets(v, labelOf(k), formsOnly, path)] as const);
   return { hidden: Object.fromEntries(entries.map(([k, h]) => [k, h.hidden])), found: entries.some(([, h]) => h.found) };
 }
 
@@ -121,7 +193,7 @@ export function hideSecretsInField(input: ConfigInput | undefined, value: unknow
     // It takes a reference. Any other text in it is the secret, whatever it looks like.
     return typeof value === 'string' && value !== '' && !REFERENCE.test(value) ? { hidden: SECRET_REDACTION_SENTINEL, found: true } : broad(value);
   }
-  if (!isCredentialName(input.name)) return hideKnownSecrets(value, input.name);
+  if (!isCredentialName(input.name)) return hideKnownSecrets(value, { name: input.name, declared: true });
   // An ordinary input that holds a credential all the same, such as the `apiKey` of the webhook trigger. No name excuses its value.
   const known = hideKnownSecrets(value, undefined);
   return known.found ? known : broad(value);
@@ -129,9 +201,11 @@ export function hideSecretsInField(input: ConfigInput | undefined, value: unknow
 
 /** The check for a value of which nothing is known. */
 function broad(value: unknown): { hidden: unknown; found: boolean } {
-  const hidden = redactSecretsDeep(value);
+  const hidden = hideKnownSecrets(redactSecretsDeep(value), undefined).hidden;
   return { hidden, found: JSON.stringify(hidden) !== JSON.stringify(value) };
 }
+
+const withoutSecrets = (value: unknown): unknown => broad(value).hidden;
 
 /**
  * A copy without the secrets of a value that comes with no manifest, such as the result of a tool or
@@ -139,7 +213,7 @@ function broad(value: unknown): { hidden: unknown; found: boolean } {
  * that nothing names at all, the free inputs of a run: random text in them is not taken for a secret.
  */
 export function hideSecretsInValue(value: unknown, name?: string, formsOnly = false): unknown {
-  return hideKnownSecrets(value, name, formsOnly).hidden;
+  return hideKnownSecrets(value, name === undefined ? undefined : { name, declared: false }, formsOnly).hidden;
 }
 
 const RUN_INPUTS_SHOWN = 2_000;
@@ -170,42 +244,42 @@ export function holdsSentinel(value: unknown): boolean {
  */
 export function hideSecretsInToolArgs(toolName: string, args: unknown, flow: AssistToolWorkingFlowData | undefined, components: unknown): unknown {
   const edit = args as Record<string, unknown> | null;
-  if (typeof edit !== 'object' || edit === null) return redactSecretsDeep(args);
+  if (typeof edit !== 'object' || edit === null) return withoutSecrets(args);
   if (toolName === (AssistToolNameENUM.RUN_FLOW as string) || toolName === (AssistToolNameENUM.RUN_FLOW_BY_ID as string)) {
     const { inputs, ...rest } = edit;
-    return { ...(redactSecretsDeep(rest) as object), ...(inputs === undefined ? {} : { inputs: hideSecretsInValue(inputs, undefined, true) }) };
+    return { ...(withoutSecrets(rest) as object), ...(inputs === undefined ? {} : { inputs: hideSecretsInValue(inputs, undefined, true) }) };
   }
-  if (!flow) return redactSecretsDeep(args);
+  if (!flow) return withoutSecrets(args);
   const inputOf = (componentId: unknown, field: unknown) =>
     (components as { listManifests: () => ReadonlyArray<{ componentId: string; inputs: ConfigInput[] }> })
       .listManifests()
       .find((m) => m.componentId === componentId)
       ?.inputs.find((i) => i.name === field);
   const setField = (change: unknown): unknown => {
-    if (typeof change !== 'object' || change === null || !('value' in change)) return redactSecretsDeep(change);
+    if (typeof change !== 'object' || change === null || !('value' in change)) return withoutSecrets(change);
     const { value, ...rest } = change as { vertexId?: unknown; fieldName?: unknown; value: unknown };
     const componentId = (flow.nodes.find((n) => n.id === rest.vertexId)?.data as { componentId?: unknown } | undefined)?.componentId;
-    return { ...(redactSecretsDeep(rest) as object), value: hideSecretsInField(inputOf(componentId, rest.fieldName), value).hidden };
+    return { ...(withoutSecrets(rest) as object), value: hideSecretsInField(inputOf(componentId, rest.fieldName), value).hidden };
   };
   const config = (node: unknown, key: 'config' | 'initialConfig'): unknown => {
     const { [key]: values, ...rest } = (node ?? {}) as Record<string, unknown>;
-    if (typeof values !== 'object' || values === null || Array.isArray(values)) return redactSecretsDeep(node);
+    if (typeof values !== 'object' || values === null || Array.isArray(values)) return withoutSecrets(node);
     const hidden = Object.entries(values as Record<string, unknown>).map(([field, value]) => {
       const input = inputOf(rest.componentId, field);
-      return [field, input ? hideSecretsInField(input, value).hidden : (redactSecretsDeep({ [field]: value }) as Record<string, unknown>)[field]];
+      return [field, input ? hideSecretsInField(input, value).hidden : (withoutSecrets({ [field]: value }) as Record<string, unknown>)[field]];
     });
-    return { ...(redactSecretsDeep(rest) as object), [key]: Object.fromEntries(hidden) as unknown };
+    return { ...(withoutSecrets(rest) as object), [key]: Object.fromEntries(hidden) as unknown };
   };
   switch (toolName as AssistToolNameENUM) {
     case AssistToolNameENUM.SET_FIELD_VALUE:
       return setField(edit);
     case AssistToolNameENUM.PROPOSE_FLOW_FIX:
-      return Array.isArray(edit.changes) ? { ...(redactSecretsDeep({ ...edit, changes: null }) as object), changes: edit.changes.map(setField) } : redactSecretsDeep(args);
+      return Array.isArray(edit.changes) ? { ...(withoutSecrets({ ...edit, changes: null }) as object), changes: edit.changes.map(setField) } : withoutSecrets(args);
     case AssistToolNameENUM.ADD_NODE:
       return config(edit, 'initialConfig');
     case AssistToolNameENUM.GENERATE_FLOW:
-      return Array.isArray(edit.nodes) ? { ...(redactSecretsDeep({ ...edit, nodes: null }) as object), nodes: edit.nodes.map((n) => config(n, 'config')) } : redactSecretsDeep(args);
+      return Array.isArray(edit.nodes) ? { ...(withoutSecrets({ ...edit, nodes: null }) as object), nodes: edit.nodes.map((n) => config(n, 'config')) } : withoutSecrets(args);
     default:
-      return redactSecretsDeep(args);
+      return withoutSecrets(args);
   }
 }

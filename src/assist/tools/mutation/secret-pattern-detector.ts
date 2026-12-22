@@ -56,6 +56,9 @@ const PATTERNS: RegExp[] = [
   // the Shannon-entropy heuristic below (which requires >3.5 bits/char).
 ];
 
+/** Characters that nobody sees. Between those of a credential they would hide it from every check. */
+export const INVISIBLE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
+
 /** Three long parts with dots between. A JWT, but also a table (`warehouse.customers.addresses`) or a host. */
 const THREE_PARTS = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
 
@@ -197,7 +200,7 @@ export function looksLikeSecret(value: string): boolean {
 /** Which layer of `looksLikeSecret` matches: a known form is certain, high entropy is a guess. */
 export function secretKind(value: string): 'pattern' | 'entropy' | null {
   if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
+  const trimmed = value.replace(INVISIBLE, '').trim();
   // O4 HIGH-1: a canonical UUID is an org-owned identifier, never a credential —
   // exempt it BEFORE the entropy check so a flowId/flowRunId is never redacted.
   if (CANONICAL_UUID.test(trimmed)) return null;
@@ -247,7 +250,7 @@ const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
 const BEARER_TRAILING_PUNCT = `"'.,;:!?)]}`;
 
 /** Split off the longest end of `text` made of `chars`. A regex anchored at `$` takes quadratic time on runs that are not at the end. */
-function splitTrailing(text: string, chars: string): [core: string, trailing: string] {
+export function splitTrailing(text: string, chars: string): [core: string, trailing: string] {
   let end = text.length;
   while (end > 0 && chars.includes(text[end - 1])) end--;
   return [text.slice(0, end), text.slice(end)];

@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { AssistToolNameENUM, type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { ConnectorRegistryService } from '../../../../connectors/services/connectorRegistry.service.js';
 import type { AssistToolContext } from '../../types.js';
 import { addNodeTool } from '../add-node.tool.js';
 import { applySetField } from '../apply-set-field.js';
 import { runFlowByIdTool } from '../../org/run-flow-by-id.tool.js';
 import { runFlowTool } from '../../run/run-flow.tool.js';
+import { isSensitiveKey } from '../secret-pattern-detector.js';
 import { describeRunInputs, hideSecretsInField, hideSecretsInToolArgs, hideSecretsInValue, isCredentialName } from '../config-secrets.js';
 
 /** svc-016-02, svc-023-02. Every value is made up: it has the form of a real one and was never issued. */
@@ -60,6 +62,19 @@ const SECRETS: Record<string, string> = {
   Databricks: `dapi${random('M', 32, HEX)}`,
   npm: `npm_${random('N', 36, ALNUM)}`,
   JWT: `${b64('{"alg":"HS256","typ":"JWT"}')}.${b64('{"sub":"1234567890"}').replace(/=/g, '')}.${random('O', 43, URLSAFE)}`,
+  'Slack webhook': `https://hooks.slack.com/services/T${random('R', 10, UPPER + DIGITS)}/B${random('S', 10, UPPER + DIGITS)}/${random('T', 24, ALNUM)}`,
+  'Discord webhook': `https://discord.com/api/webhooks/${random('U', 19, DIGITS)}/${random('V', 68, URLSAFE)}`,
+  Telegram: `123456789:AA${random('W', 33, URLSAFE)}`,
+  'Telegram address': `https://api.telegram.org/bot123456789:AA${random('W', 33, URLSAFE)}/sendMessage`,
+  'PGP key': `-----BEGIN PGP PRIVATE KEY BLOCK-----\n${random('X', 64, BASE64)}\n-----END PGP PRIVATE KEY BLOCK-----`,
+  'signed address': `https://files.example.com/a.pdf?sv=2024&sig=${random('Y', 43, ALNUM)}%3D`,
+  'address with a token': `https://app.example.com/reset?token=${random('Z', 24, ALNUM)}`,
+  'password in a text': 'password: hunter2',
+  'password in German': 'Passwort: hunter2',
+  'password in French': 'Mot de passe : hunter2',
+  'password in Japanese': 'パスワード：hunter2',
+  'password in JSON': '{"password": "hunter2"}',
+  'token with an invisible character': `xoxb-123456789012-\u200b123456789012-${random('w', 24, ALNUM)}`,
   'private key': `-----BEGIN RSA PRIVATE KEY-----\n${random('P', 64, BASE64)}\n-----END RSA PRIVATE KEY-----`,
   'database URL': 'postgres://report:hunter2@db.example.com:5432/sales',
   'bearer header': `Bearer ${random('Q', 24, ALNUM)}`,
@@ -83,9 +98,19 @@ const ORDINARY: Record<string, string[]> = {
   table: ['warehouse_production.customer_addresses.shipping_history'],
   topicArn: ['arn:aws:sns:eu-central-1:123456789012:customer-notifications-production'],
   url: ['https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0', 'https://api.example.com/v2/customers?page_size=100'],
-  text: ['Your password reset is done. Bearer authentication is required.', 'customer-subscription-updated-notification-europe', 'Hello {{trigger.body.name}}, token: {{auth.access_token}}'],
+  text: [
+    'Your password reset is done. Bearer authentication is required.',
+    'Password: required, Passwort: siehe Anlage, password: {{vault.password}}',
+    'https://example.com/list?token=next&page=2',
+    'at 12:30, order 1234567890:42',
+    'customer-subscription-updated-notification-europe',
+    'Hello {{trigger.body.name}}, token: {{auth.access_token}}',
+  ],
   subject: ['CustomerExportDailyBucketProductionEurope'],
 };
+
+/** What main refused by its name in headers and passes now. */
+const LET_THROUGH = ['continuationToken', 'issueKey', 'nextContinuationToken', 'nextPageToken', 'nextToken', 'next_page_token', 'pageToken', 'partitionKey', 'projectKey', 'routingKey'];
 
 const TOKEN_OF_SLACK = SECRETS['Slack bot'];
 const CREDENTIAL_ID = '3f0c2a4e-6d1b-4c8f-9a57-2e9d1b7c4a10';
@@ -146,6 +171,135 @@ it('tells the names of credentials from other keys and tokens', () => {
   expect(names.filter((n) => !isCredentialName(n))).toEqual([]);
   const others = ALL_MANIFESTS.flatMap((m) => m.inputs.filter((i) => ![InputTypeENUM.SECRET, InputTypeENUM.SECRET_FILE, InputTypeENUM.CONNECTOR_INSTANCE, InputTypeENUM.HANDLE].includes(i.type)).map((i) => i.name));
   expect([...new Set(others.filter(isCredentialName))].sort()).toEqual(['apiKey', 'verifyToken']);
+});
+
+describe('the names inside a value', () => {
+  const OPAQUE = random('t4', 43, URLSAFE);
+  const isHidden = (name: string, value: string) => {
+    const inHeaders = hideSecretsInField({ name: 'headers', type: InputTypeENUM.DATA }, { [name]: value }).found;
+    // The rows of a table, and what a vendor answers, follow the same rule.
+    expect([name, hideSecretsInField({ name: 'headers', type: InputTypeENUM.DATA }, [{ key: name, value }]).found]).toEqual([name, inHeaders]);
+    expect([name, hideSecretsInValue({ data: [{ [name]: value }] })]).toEqual([name, { data: [{ [name]: inHeaders ? '[REDACTED]' : value }] }]);
+    return inHeaders;
+  };
+
+  it('all that main refused by its name is still refused, but for a short list (svc-926-01)', () => {
+    const before = 'x functions consumer session stripe openai sendgrid security webhook tenant stream api access secret private account storage event license user admin db master'.split(' ');
+    const built = [...before, ...ALL_MANIFESTS.map((m) => m.componentId.split('.')[0])].flatMap((w) => ['key', 'token', 'secret'].flatMap((s) => [`${w}_${s}`, `${w}${s[0].toUpperCase()}${s.slice(1)}`, `x-${w}-${s}`]));
+    const names = [
+      ...new Set([
+        ...built,
+        ...ALL_MANIFESTS.flatMap((m) => [...m.inputs, ...m.outputs].map((i) => i.name)),
+        'x-functions-key',
+        'X-Tenant-Key',
+        'password',
+        'Authorization',
+        'credential',
+        'apikey',
+        'client_secret',
+        'x-goog-api-key',
+        'Ocp-Apim-Subscription-Key',
+      ]),
+    ];
+    const refusedByMain = names.filter((n) => isSensitiveKey(n));
+    expect(refusedByMain.length).toBeGreaterThan(500);
+    expect(refusedByMain.filter((n) => !isHidden(n, 'part 1')).sort()).toEqual(LET_THROUGH);
+  });
+
+  it('random characters are ordinary only for a thing', () => {
+    for (const name of ['X-Session-Id', 'session_id', 'sessionKey', 'consumerKey', 'streamKey', 'reset_link', 'link', 'path', 'deviceId', 'key', 'note', 'webhookUrl']) expect([name, isHidden(name, OPAQUE)]).toEqual([name, true]);
+    for (const name of ['id', 'spreadsheetId', 'file_id', 'parentFolderIds', 'databaseId', 'nextPageToken', 'next_cursor', 'commitSha', 'etag']) expect([name, isHidden(name, OPAQUE)]).toEqual([name, false]);
+  });
+
+  it('the schemas of the components and of the credentials stay as they are (svc-065-02)', () => {
+    for (const { componentId, inputs, outputs } of ALL_MANIFESTS) expect(hideSecretsInValue({ componentId, inputs, outputs })).toEqual({ componentId, inputs, outputs });
+    const registry = new ConnectorRegistryService({} as never);
+    const vendors = [...new Set(ALL_MANIFESTS.flatMap((m) => m.inputs.map((i) => (i as { vendor?: string }).vendor)))].filter((v): v is string => !!v);
+    const schemas = vendors.flatMap((v) => {
+      try {
+        return [registry.getSchema(v)];
+      } catch {
+        return [];
+      }
+    });
+    expect(schemas.length).toBeGreaterThan(50);
+    for (const schema of schemas) expect(hideSecretsInValue(schema)).toEqual(schema);
+  });
+
+  it('a `key` is that of a thing when it looks like one', () => {
+    for (const value of ['reports/2026.csv', 'PROJ-1234', 'PROJ', 'readme.txt']) expect([value, isHidden('key', value)]).toEqual([value, false]);
+    for (const value of ['hunter2', 'part-1', 'Abc123']) expect([value, hideSecretsInField({ name: 'headers', type: InputTypeENUM.DATA }, { key: value }).found]).toEqual([value, true]);
+  });
+
+  it('dates stay, and a value that contains itself ends (svc-926-03)', () => {
+    const run = { startedAt: new Date(0), nested: [{ lastUsedAt: new Date(1) }] };
+    expect(hideSecretsInValue(run)).toEqual(run);
+    const loop: Record<string, unknown> = { a: 1 };
+    Object.assign(loop, { b: loop, c: [loop, loop] });
+    expect(hideSecretsInValue(loop)).toEqual({ a: 1, b: '[REDACTED]', c: ['[REDACTED]', '[REDACTED]'] });
+  });
+});
+
+describe('2 MB of the worst text take less than a second (svc-926-02)', () => {
+  const SIZE = 2_000_000;
+  const fill = (part: string, end = '') => part.repeat(Math.ceil(SIZE / part.length)) + end;
+  const worst: Record<string, string> = {
+    dots: fill('.', 'x'),
+    dashes: fill('-', 'x'),
+    tildes: fill('~', 'x'),
+    'a word and dots': `a${fill('.', '/')}`,
+    'a word and dashes': `a${fill('-', '=')}`,
+    'words with dots': fill('a.', '!'),
+    'dots in runs': fill(`a${'.'.repeat(5_000)} `),
+    'bearer and dots': `Bearer ${fill('.', '!')}`,
+    'bearer, a word and dots': `Bearer a${fill('.', '=')}!`,
+    bearers: fill('bearer '),
+    'bearer and spaces': `bearer${fill(' ')}`,
+    'basic and colons': `basic ${b64(fill(':', '\u0000')).slice(0, SIZE)}`,
+    'PEM heads': fill('-----BEGIN '),
+    'PEM in capitals': `-----BEGIN ${fill('A ')}`,
+    'PEM with PRIVATE': `-----BEGIN ${fill('PRIVATE ')}`,
+    schemes: fill('a://'),
+    'a long scheme': fill('a'),
+    'user of a URL': fill('http://a'),
+    'password of a URL': fill('http://a:b'),
+    colons: fill('a://b:', '@'),
+    'Slack addresses': fill('hooks.slack.com/services/a/'),
+    'Discord addresses': fill('discord.com/api/webhooks/1234567890/'),
+    'Office addresses': fill('webhook.office.com/webhookb2/'),
+    digits: fill('1'),
+    'digits and colons': fill('123456789:'),
+    'account keys': fill('AccountKey='),
+    assignments: fill('password='),
+    'password and spaces': `password${fill(' ')}`,
+    passwords: fill('password:'),
+    'password, quoted': fill('password": "a'),
+    'query tokens': fill('?token='),
+    'one query token': `?token=${fill('a')}`,
+    braces: fill('{'),
+    'open templates': fill('{{a'),
+    'open template': `{{${fill('a')}`,
+    spaces: fill(' ', 'x'),
+    slashes: fill('/a'),
+    'long parts': fill(`${'a'.repeat(40)}/`),
+    letters: fill('aB'),
+    hex: fill('0a'),
+    JWT: `eyJ${'a'.repeat(SIZE / 2)}.${'a'.repeat(SIZE / 2)}!`,
+    invisible: fill('\u200b'),
+    'token and spaces': `token${fill(' ')}`,
+    'Azure secrets': fill('a8Q~'),
+    GitLab: `glpat-${fill('a.')}!`,
+  };
+  it.each(Object.entries(worst))('%s', (_name, text) => {
+    // Time of this process, as other tests run on the same machine.
+    const seconds = (check: () => unknown) => {
+      const start = process.cpuUsage();
+      check();
+      return process.cpuUsage(start).user / 1e6;
+    };
+    for (const value of [{ note: text }, { key: text }, { [text.slice(0, 200_000)]: 'x' }]) expect(seconds(() => hideSecretsInValue(value))).toBeLessThan(1);
+    expect(seconds(() => hideSecretsInField(undefined, text))).toBeLessThan(1);
+  });
 });
 
 describe('values without a manifest', () => {
