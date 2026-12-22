@@ -25,6 +25,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { CommunityTemplateLlmScreen } from '../src/templates/services/communityTemplateLlmScreen.service.js';
+import type { AdminCommunityTemplateDetailDTO } from '../src/templates/dto/communityTemplateReview.dto.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from './helpers/seedFixtures.js';
 import { prodValidationPipe } from './helpers/validationPipe.js';
@@ -776,7 +777,15 @@ describe('Community Templates (e2e)', () => {
     });
 
     it('approve -> LIVE, visible to org B', async () => {
-      const res = await request(httpServer(app)).post(`/admin/templates/review/${pendingId}/approve`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).expect(201);
+      // svc-107-02: the moderator opens the content, then approves exactly that.
+      await request(httpServer(app)).get(`/admin/templates/review/${pendingId}`).set('Authorization', `Bearer ${publisherA.accessToken}`).expect(403);
+      const detail = await request(httpServer(app)).get(`/admin/templates/review/${pendingId}`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).expect(200);
+      const { current, staged, contentVersion } = jsonBody<AdminCommunityTemplateDetailDTO>(detail);
+      expect(Array.isArray(current.nodes)).toBe(true);
+      expect(staged).toBeNull();
+      const approve = (version: string) => request(httpServer(app)).post(`/admin/templates/review/${pendingId}/approve`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).send({ contentVersion: version });
+      await approve('0'.repeat(64)).expect(409);
+      const res = await approve(contentVersion).expect(201);
       expect(jsonBody<Template>(res).reviewStatus).toBe(TemplateReviewStatusENUM.LIVE);
 
       const listRes = await request(httpServer(app)).get(communityUrl(orgB.org.organizationId, '?limit=100')).set('Authorization', `Bearer ${memberB.accessToken}`).expect(200);
@@ -959,11 +968,14 @@ describe('Community Templates (e2e)', () => {
     });
 
     it('approve now succeeds -> promotes the pending graph, clears pending columns', async () => {
-      const res = await request(httpServer(app)).post(`/admin/templates/review/${templateId}/approve`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).expect(201);
+      const detail = async () => jsonBody<AdminCommunityTemplateDetailDTO>(await request(httpServer(app)).get(`/admin/templates/review/${templateId}`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).expect(200));
+      const { staged, contentVersion } = await detail();
+      expect(staged).not.toBeNull();
+      const res = await request(httpServer(app)).post(`/admin/templates/review/${templateId}/approve`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).send({ contentVersion }).expect(201);
       const body = jsonBody<Template>(res);
       expect(body.reviewStatus).toBe(TemplateReviewStatusENUM.LIVE);
       expect(body.pendingReviewStatus).toBeNull();
-      expect(body.pendingNodes).toBeNull();
+      expect(await detail()).toMatchObject({ staged: null, current: staged });
     });
   });
 });
