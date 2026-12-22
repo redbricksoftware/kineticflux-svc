@@ -1,6 +1,6 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph } from '@kineticflux/shared-dto';
+import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph, type ValidationError } from '@kineticflux/shared-dto';
 import { EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { computeFlowInterface } from './flowInterface.util.js';
 
@@ -73,6 +73,9 @@ export class FlowVersionService {
       versionNumber = Number(result[0]?.next ?? 1);
     }
 
+    // A draft may be incomplete, but a connection that is being deleted would break the insert of its usage below.
+    await this.lockConnectorInstances(em, input.organizationId, input.data);
+
     const { interface: flowInterface, normalizedData } = computeFlowInterface(input.data);
 
     const version = em.create(FlowVersion, {
@@ -132,18 +135,24 @@ export class FlowVersionService {
   /**
    * Keeps the connector instances of a graph from being deleted until the caller's
    * transaction ends; a delete that is already going on is awaited. Call it before the
-   * graph goes live. Returns the vertices whose instance does not exist (any more).
+   * graph is saved or goes live. Answers 422, with the steps concerned, when an instance
+   * does not exist (any more).
    */
-  async lockConnectorInstances(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<ConnectorVertex[]> {
+  async lockConnectorInstances(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<void> {
     const vertices = connectorVertices(graph);
-    if (vertices.length === 0) return [];
+    if (vertices.length === 0) return;
     // KEY SHARE conflicts with the FOR UPDATE of ConnectorInstanceService.delete, but not with edits.
     const found = await em.query<{ connectorInstanceId: string }[]>(`SELECT "connectorInstanceId" FROM connector_instances WHERE "organizationId" = $1 AND "connectorInstanceId" = ANY($2::uuid[]) ORDER BY "connectorInstanceId" FOR KEY SHARE`, [
       organizationId,
       vertices.map((v) => v.connectorInstanceId),
     ]);
     const ids = new Set(found.map((row) => row.connectorInstanceId));
-    return vertices.filter((v) => !ids.has(v.connectorInstanceId.toLowerCase()));
+    const missing = vertices.filter((v) => !ids.has(v.connectorInstanceId.toLowerCase()));
+    if (missing.length === 0) return;
+    throw new UnprocessableEntityException({
+      message: `Flow graph invalid: the connection of ${missing.map((v) => `"${v.vertexName}"`).join(', ')} no longer exists. Choose another one there.`,
+      errors: missing.map(({ vertexId }): ValidationError => ({ code: 'MISSING_REQUIRED_INPUT', nodeId: vertexId, inputName: 'connectorInstanceId' })),
+    });
   }
 
   /**
