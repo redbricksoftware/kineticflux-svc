@@ -1,9 +1,10 @@
-import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger, PayloadTooLargeException } from '@nestjs/common';
+import { ArgumentsHost, BadRequestException, Catch, ExceptionFilter, HttpException, HttpStatus, Logger, PayloadTooLargeException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { STATUS_CODES } from 'node:http';
+import { QueryFailedError } from 'typeorm';
 import { isKFError } from '@kineticflux/shared-dto/errors/kf-error';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
-import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailableError, retryAfterSecondsOf } from './shared/errors/infraUnavailable.js';
+import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailableError, retryAfterSecondsOf, sqlState } from './shared/errors/infraUnavailable.js';
 
 // Widened to `number` so it can be compared against `HttpException.getStatus()`,
 // which is a plain number and not the enum type.
@@ -12,6 +13,14 @@ const TOO_MANY_REQUESTS: number = HttpStatus.TOO_MANY_REQUESTS;
 
 function isBodyTooLarge(err: unknown): boolean {
   return err instanceof Error && (err as { type?: unknown }).type === 'entity.too.large';
+}
+
+/**
+ * Text that Postgres refuses to hold or compare: a NUL (`?search=%00`), as text
+ * (22021) or in JSON (22P05). It fails the same way every time, so not a 500.
+ */
+function isTextNotStorable(err: unknown): boolean {
+  return err instanceof QueryFailedError && ['22021', '22P05'].includes(sqlState(err) ?? '');
 }
 
 @Catch()
@@ -66,7 +75,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     // body-parser rejects an over-limit body with its own error type, before any
     // controller runs. As an unknown error it became a 500, which clients retry
     // with the same body; a 413 tells them to send less. (runner-001-02, svc-003-07)
-    const exception = isBodyTooLarge(thrown) ? new PayloadTooLargeException('Request body is too large.') : thrown;
+    const exception = isBodyTooLarge(thrown) ? new PayloadTooLargeException('Request body is too large.') : isTextNotStorable(thrown) ? new BadRequestException('The request contains a character that is not allowed, such as NUL.') : thrown;
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();

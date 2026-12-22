@@ -478,6 +478,12 @@ describe('AdminUserService', () => {
     expect(events.emit).toHaveBeenCalledWith('user.updated', expect.objectContaining({ userId: 'u1', isAccountActive: false }));
   });
 
+  it('sendSetPasswordLink locks the row before it looks at the password, so that one set at this moment is not wiped (svc-911-04)', async () => {
+    const { sut, txnEm } = build();
+    await expect(sut.sendSetPasswordLink('u1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(txnEm.findOne).toHaveBeenCalledWith(User, { where: { userId: 'u1' }, lock: { mode: 'pessimistic_write' } });
+  });
+
   it('grantPlatformRole rejects org-scoped role with BadRequest', async () => {
     const u: User = { userId: 'u1' } as User;
     const { sut } = build([u]);

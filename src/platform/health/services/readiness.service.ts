@@ -1,23 +1,23 @@
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { withTimeout } from '../../../shared/withTimeout.js';
 import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
-import type { HealthStatus } from '../probes/healthProbe.interface.js';
+import type { HealthStatus, ProbeResult } from '../probes/healthProbe.interface.js';
 import { HealthStateService, type EntityState } from './healthState.service.js';
 
 /**
- * Dependencies whose observed failure makes this pod unfit to serve traffic.
+ * The one dependency without which this pod is unfit to serve traffic.
  *
- * Deliberately short. The house posture is stay-up-and-degrade: a Vault or
- * token-svc outage disables specific features and must NOT shed the pod, which
- * would take flow CRUD, run history and auth down with it.
- *
- * The other critical dependency, Redis, is not listed here because it is
- * checked first-hand rather than read from polled state — see `check()`.
+ * Readiness can only take a pod OUT of rotation, so a dependency belongs here if
+ * that helps: nothing works without it, and this pod may be the only one that
+ * cannot reach it. The house posture for all others is stay-up-and-degrade: a
+ * Vault, token-svc or Redis outage hits all pods alike and disables specific
+ * features, and must not take sign-in, flow CRUD and run history down with it.
+ * For Redis see ruling D42 (svc-911-01).
  */
-const CRITICAL_PROBE_IDS = ['postgres-primary'] as const;
+const CRITICAL_PROBE_ID = 'postgres-primary';
 
 /**
- * Whole-call bound on the readiness state read. Below the 3s `commandTimeout`
+ * Bound on each of the two reads, which run side by side. Below the 3s `commandTimeout`
  * on HEALTH_REDIS so the endpoint answers quickly either way — an orchestrator
  * probe that hangs is indistinguishable from a failing one, but far slower to
  * act on.
@@ -48,6 +48,8 @@ export interface ReadinessReport {
   checkedAt: string;
   /** Why the pod is not ready. Empty when ready. */
   reasons: string[];
+  /** What does not work although the pod is ready, or would not if it were. */
+  degraded: string[];
   dependencies: Record<string, DependencyReadiness>;
 }
 
@@ -60,22 +62,21 @@ export interface ReadinessReport {
  * while a pod restarting behind a slow dependency gets killed and restarted
  * forever.
  *
- * Two different kinds of evidence feed the verdict:
+ * Two different kinds of evidence feed the report:
  *
- *  - **Redis** is checked FIRST-HAND. Reading the shared probe-state hash is
- *    itself a Redis round-trip, so a failure or timeout there is direct
- *    evidence that this pod cannot reach Redis.
- *  - **Everything else** comes from the last-known probe states the leader pod
- *    writes every 10s. Only an EXPLICIT `down` counts. Missing/`unknown`/stale
- *    entries are reported but never fail readiness — otherwise a stalled health
- *    poller (or the 60s TTL lapsing during a leader handover) would take the
- *    whole fleet out of rotation, which is a far worse failure than the one the
- *    probe is meant to catch.
+ *  - **Postgres and Redis** are checked FIRST-HAND, for this pod: Postgres with
+ *    its probe, Redis by reading the shared probe-state hash. Only Postgres
+ *    decides. The shared state must not: it says what the ONE polling pod sees,
+ *    so a local fault of that pod would take the whole fleet out of rotation.
+ *  - **Everything else** comes from those last-known states, which the leader pod
+ *    writes every 10s, and is only reported. Missing or stale entries are
+ *    `unknown`.
  */
 @Injectable()
 export class ReadinessService implements OnApplicationBootstrap {
   private readonly log = new Logger(ReadinessService.name);
   private bootComplete = false;
+  private postgresProbe: Promise<ProbeResult> | null = null;
 
   constructor(
     private readonly registry: HealthProbeRegistry,
@@ -96,32 +97,36 @@ export class ReadinessService implements OnApplicationBootstrap {
     const reasons: string[] = [];
     if (!this.bootComplete) reasons.push('boot has not completed');
 
-    const read = await withTimeout<StateRead>(
-      this.state.readAllStates().then((states) => ({ reachable: true as const, states })),
-      READINESS_STATE_TIMEOUT_MS,
-      () => UNREACHABLE,
-    ).catch(() => UNREACHABLE);
+    const degraded: string[] = [];
+
+    const [read, postgres] = await Promise.all([
+      withTimeout<StateRead>(
+        this.state.readAllStates().then((states) => ({ reachable: true as const, states })),
+        READINESS_STATE_TIMEOUT_MS,
+        () => UNREACHABLE,
+      ).catch(() => UNREACHABLE),
+      this.checkPostgres(),
+    ]);
 
     const known: Record<string, EntityState> = read.reachable ? read.states : {};
-    const redisReachable = read.reachable;
-    if (!redisReachable) {
-      reasons.push('redis is unreachable from this pod');
+    if (!read.reachable) {
+      degraded.push('redis is unreachable from this pod');
       this.log.warn(`readiness: event=redis_unreachable timeout_ms=${READINESS_STATE_TIMEOUT_MS} — health state hash could not be read`);
     }
 
     const dependencies: Record<string, DependencyReadiness> = {
       redis: {
-        status: redisReachable ? 'up' : 'down',
+        status: read.reachable ? 'up' : 'down',
         displayName: 'Redis',
-        critical: true,
+        critical: false,
         lastCheckAt: new Date().toISOString(),
-        lastErrorSummary: redisReachable ? null : `health state read exceeded ${READINESS_STATE_TIMEOUT_MS}ms`,
+        lastErrorSummary: read.reachable ? null : `health state read failed or exceeded ${READINESS_STATE_TIMEOUT_MS}ms`,
       },
     };
 
     for (const probe of this.registry.all()) {
-      const critical = (CRITICAL_PROBE_IDS as readonly string[]).includes(probe.id);
-      const entry = known[probe.id];
+      const critical = probe.id === CRITICAL_PROBE_ID;
+      const entry = critical ? { status: postgres.status, lastCheckAt: new Date().toISOString(), lastErrorSummary: postgres.errorSummary } : known[probe.id];
       const status: HealthStatus = entry?.status ?? 'unknown';
       dependencies[probe.id] = {
         status,
@@ -130,9 +135,8 @@ export class ReadinessService implements OnApplicationBootstrap {
         lastCheckAt: entry?.lastCheckAt ?? null,
         lastErrorSummary: entry?.lastErrorSummary ?? null,
       };
-      // Only an observed `down` sheds the pod — see the class doc.
-      if (critical && status === 'down') {
-        reasons.push(`${probe.displayName} is down: ${entry?.lastErrorSummary ?? 'no detail'}`);
+      if (status === 'down') {
+        (critical ? reasons : degraded).push(`${probe.displayName} is down: ${entry?.lastErrorSummary ?? 'no detail'}`);
       }
     }
 
@@ -141,7 +145,19 @@ export class ReadinessService implements OnApplicationBootstrap {
       bootComplete: this.bootComplete,
       checkedAt: new Date().toISOString(),
       reasons,
+      degraded,
       dependencies,
     };
+  }
+
+  /** The endpoint is public and the probe has a single connection, so callers at the same time share one query. */
+  private checkPostgres(): Promise<ProbeResult> {
+    const probe = this.registry.all().find(({ id }) => id === CRITICAL_PROBE_ID);
+    if (!probe) return Promise.resolve({ status: 'unknown' });
+    this.postgresProbe ??= probe.probe().finally(() => (this.postgresProbe = null));
+    return withTimeout<ProbeResult>(this.postgresProbe, READINESS_STATE_TIMEOUT_MS, () => ({ status: 'down', errorSummary: `no answer within ${READINESS_STATE_TIMEOUT_MS}ms` })).catch((err: unknown) => ({
+      status: 'down',
+      errorSummary: err instanceof Error ? err.message : String(err),
+    }));
   }
 }

@@ -59,7 +59,7 @@ const CONNECT_PHASE_TIMEOUT_MESSAGE = 'Connection terminated due to connection t
  */
 const TRANSPORT_ERRNO_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EPIPE', 'EAI_AGAIN']);
 
-function sqlState(err: object): string | undefined {
+export function sqlState(err: object): string | undefined {
   const code = (err as { code?: unknown }).code;
   if (typeof code === 'string') return code;
   // TypeORM's QueryFailedError keeps the pg error under `driverError`.

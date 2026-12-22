@@ -164,7 +164,8 @@ export class PlatformImpersonationService {
   }
 
   async getCurrent(adminUserId: string): Promise<ImpersonationCurrentDTO | null> {
-    const active = await this.sessionsReader.createQueryBuilder('s').where('s.adminUserId = :adminUserId', { adminUserId }).andWhere('s.endedAt IS NULL').getOne();
+    // As in ImpersonationContextMiddleware: a session that ran out counts no more, though the sweeper closes it only later.
+    const active = await this.sessionsReader.createQueryBuilder('s').where('s.adminUserId = :adminUserId', { adminUserId }).andWhere('s.endedAt IS NULL').andWhere('s.expiresAt > NOW()').getOne();
     if (!active) return null;
 
     const [target, org] = await Promise.all([this.users.findOne({ where: { userId: active.targetUserId } }), this.orgs.findOne({ where: { organizationId: active.targetOrgId } })]);

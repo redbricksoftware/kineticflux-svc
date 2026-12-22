@@ -17,7 +17,10 @@ export async function newPasswordLinkCode(ttlMs: number): Promise<PasswordLinkCo
   return { plaintext, stored: { passwordResetCodeHash, passwordResetCodeExpiresAt: new Date(Date.now() + ttlMs) } };
 }
 
-/** The page asks for the password and sends it with POST. Opening the link, as a mail scanner does, uses nothing up. */
+/**
+ * The page asks for the password and sends it with POST. Opening the link, as a mail scanner does, uses nothing up.
+ * The code is in the fragment, which a browser sends to no server, so it is in no access log.
+ */
 export function passwordLinkUrl(webBaseUrl: string, userId: string, code: PasswordLinkCode): string {
-  return `${webBaseUrl}/reset?token=${userId}.${code.plaintext}`;
+  return `${webBaseUrl}/reset#token=${userId}.${code.plaintext}`;
 }

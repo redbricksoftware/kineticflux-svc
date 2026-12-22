@@ -142,9 +142,17 @@ function repoStub<T extends object>(rows: T[]): RepoStub<T> {
       }
       return Promise.resolve({ affected: before - rows.length });
     }),
-    update: jest.fn(() => Promise.resolve({ affected: 1 })),
+    // Row-aware where a test has the row, for the same contract as `delete`.
+    update: jest.fn((where: WhereClause, patch: object) => {
+      if (!('refreshTokenSessionId' in where)) return Promise.resolve({ affected: 1 });
+      const hit = rows.filter((r) => matches(asRec(r), where));
+      hit.forEach((r) => (rows[rows.indexOf(r)] = { ...r, ...patch }));
+      return Promise.resolve({ affected: hit.length });
+    }),
     // Chained query builder for `repo.createQueryBuilder().delete().where(...).execute()`
     createQueryBuilder: jest.fn(() => ({ delete: jest.fn(() => dqb) })),
+    // Inside a transaction the stubs are used as they are.
+    manager: { transaction: (work: (em: unknown) => unknown) => Promise.resolve(work({ withRepository: (repo: unknown) => repo })) },
   };
   return out as unknown as RepoStub<T>;
 }
@@ -159,10 +167,11 @@ describe('AuthService.login', () => {
     isAccountActive: true,
   } as User;
 
-  function build() {
+  /** `stored`: the row in the writer database, if it is no longer what the sign-in has read. */
+  function build(stored: User = u) {
     const userSvc = new FakeUserService();
     const sessionRepo = repoStub<RefreshTokenSession>([]);
-    const userRepo = repoStub<User>([]);
+    const userRepo = repoStub<User>([stored]);
     const jwt = {
       signAsync: jest.fn((payload: object, opts?: { secret?: string }) => Promise.resolve(`signed:${JSON.stringify(payload)}:${opts?.secret}`)),
     } as unknown as JwtService;
@@ -212,6 +221,20 @@ describe('AuthService.login', () => {
     await expect(sut.login({ emailOrUserName: 'no@b', password: 'x' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
+  // svc-911-02: a set-password link, a reset or a closed account ends all sessions
+  // while bcrypt compares the password; the session of this sign-in must not survive it.
+  it.each([
+    ['its password was taken away', { hashedPassword: undefined, tokenVersion: 1 }],
+    ['the account was closed', { isAccountActive: false }],
+  ])('opens no session if meanwhile %s', async (_what, change) => {
+    const { sut, userSvc, sessionRepo, userRepo } = build({ ...u, ...change });
+    userSvc.user = u;
+    await expect(sut.login({ emailOrUserName: 'a@b', password: 'right-password' })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(sessionRepo.rows).toEqual([]);
+    // Without the lock the change could come between this check and the new session.
+    expect(userRepo.findOne).toHaveBeenCalledWith({ where: { userId: 'u1', isAccountActive: true }, lock: { mode: 'pessimistic_read' } });
+  });
+
   // SVC-TEST-002: the security-relevant cost-upgrade-on-login path (svc-M2).
   describe('bcrypt cost-upgrade on login (svc-M2 / SVC-TEST-002)', () => {
     it('upgrades a below-target bcrypt cost hash on successful login', async () => {
@@ -222,7 +245,7 @@ describe('AuthService.login', () => {
 
       expect(fakeBcrypt.getRounds).toHaveBeenCalledWith(TEST_PWHASH);
       expect(fakeBcrypt.hash).toHaveBeenCalledWith('right-password', 12);
-      expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'hashed:right-password' });
+      expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1', tokenVersion: 0 }, { hashedPassword: 'hashed:right-password' });
     });
 
     it('does NOT rehash when the stored cost already meets the target', async () => {
@@ -346,9 +369,10 @@ describe('AuthService.refresh', () => {
 
     expect(out.response.accessToken).toBe('new-token');
     expect(out.refreshToken).toBe('new-token');
-    expect(sessionRepo.delete).toHaveBeenCalledWith({
-      refreshTokenSessionId: 's1',
-    });
+    // The same row, found by the used code: deleted and inserted anew, a sign-out at this moment would miss it.
+    expect(sessionRepo.update).toHaveBeenCalledWith({ refreshTokenSessionId: 's1', jtiSha256: hashJti('theJti') }, expect.objectContaining({ expiresAt: expect.any(Date) as Date }));
+    expect(sessionRepo.rows).toHaveLength(1);
+    expect(sessionRepo.rows[0].jtiSha256).not.toBe(hashJti('theJti'));
   });
 
   it('only one of two concurrent refreshes of the same token succeeds (M3)', async () => {
@@ -400,6 +424,68 @@ describe('AuthService.refresh', () => {
       'http://test.local', // 11th: webBaseUrl
     );
     await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
+
+// The answer to a refresh can be slower than a sign-out or a sign-in as somebody else.
+// The browser then takes its cookie last, and that cookie must be worth nothing (web-904).
+describe('AuthService: a refresh whose answer comes after the end of the session', () => {
+  const person = (userId: string) => ({ userId, emailOrUserName: userId, name: userId, hashedPassword: TEST_PWHASH, tokenVersion: 0, isAccountActive: true }) as User;
+
+  function build() {
+    const userSvc = new FakeUserService();
+    const sessionRepo = repoStub<RefreshTokenSession>([]);
+    let n = 0;
+    sessionRepo.create.mockImplementation((dto: object) => ({ ...dto, refreshTokenSessionId: `s${++n}` }));
+    const jwt = {
+      signAsync: jest.fn((payload: object) => Promise.resolve(JSON.stringify(payload))),
+      verifyAsync: jest.fn((token: string) => Promise.resolve().then(() => JSON.parse(token) as object)),
+    };
+    const users = repoStub<User>([person('anna'), person('ben')]);
+    const sut = new AuthService(userSvc as unknown as UserService, users, sessionRepo, jwt as unknown as JwtService, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
+    const as = (userId: string) => (userSvc.user = person(userId));
+    const read = (token: string) => JSON.parse(token) as { sub: string; jti: string; sid: string };
+    const signIn = (userId: string, cookie?: string) => {
+      as(userId);
+      return sut.login({ emailOrUserName: userId, password: 'right-password' }, cookie);
+    };
+    return { sut, sessionRepo, jwt, as, read, signIn };
+  }
+
+  beforeEach(() => {
+    fakeBcrypt.compare.mockReset();
+    fakeBcrypt.compare.mockImplementation((plain: string) => Promise.resolve(plain === 'right-password'));
+  });
+
+  it('is of no use after a sign-out with the cookie from before the refresh', async () => {
+    const { sut, sessionRepo, read, signIn } = build();
+    const before = read((await signIn('anna')).refreshToken);
+    const late = read((await sut.refresh(before)).refreshToken);
+    await sut.logout(before);
+    expect(sessionRepo.rows).toEqual([]);
+    await expect(sut.refresh(late)).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('is of no use after somebody else signed in in the same browser', async () => {
+    const { sut, read, signIn, as } = build();
+    const before = (await signIn('anna')).refreshToken;
+    const late = read((await sut.refresh(read(before))).refreshToken);
+    const ben = read((await signIn('ben', before)).refreshToken);
+    as('anna');
+    await expect(sut.refresh(late)).rejects.toBeInstanceOf(UnauthorizedException);
+    as('ben');
+    await expect(sut.refresh(ben)).resolves.toBeDefined();
+  });
+
+  it('a sign-in ends no session if the password is wrong, if it is the same person or if the cookie is not ours', async () => {
+    const { sut, sessionRepo, jwt, signIn } = build();
+    const cookie = (await signIn('anna')).refreshToken;
+    await expect(sut.login({ emailOrUserName: 'anna', password: 'wrong' }, cookie)).rejects.toBeInstanceOf(UnauthorizedException);
+    await signIn('anna', cookie);
+    expect(sessionRepo.rows).toHaveLength(2);
+    await signIn('ben', 'not a token');
+    expect(sessionRepo.rows).toHaveLength(3);
+    expect(jwt.verifyAsync).toHaveBeenCalledWith(cookie, { secret: 'refresh', algorithms: ['HS256'] });
   });
 });
 
@@ -484,11 +570,11 @@ describe('AuthService.changePassword', () => {
   it('clears mustChangePassword, bumps tokenVersion, purges sessions, and returns a fresh session (PL-1 D5)', async () => {
     const userSvc = new FakeUserService();
     userSvc.user = u;
-    const findSpy = jest.spyOn(userSvc, 'findActiveById');
-    const userRepo = repoStub<User>([u]);
+    const userRepo = repoStub<User>([{ ...u }]);
+    userRepo.update.mockImplementation((_where: unknown, patch: Partial<User>) => Promise.resolve((Object.assign(userRepo.rows[0], patch), { affected: 1 })));
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const jwt = {
-      signAsync: jest.fn(() => Promise.resolve('new-access-token')),
+      signAsync: jest.fn((_payload: object) => Promise.resolve('new-access-token')),
     } as unknown as JwtService;
     const sut = new AuthService(
       userSvc as unknown as UserService,
@@ -509,18 +595,29 @@ describe('AuthService.changePassword', () => {
       newPassword: 'correct-horse-battery-staple-92',
     });
 
-    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false });
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1', tokenVersion: 3 }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false });
     expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalled();
     // D5: the caller just proved the new password — mint them a fresh session
     // rather than forcing a separate login round-trip.
     expect(session.response.accessToken).toBeDefined();
     expect(session.response.accessToken).toBe('new-access-token');
-    // The user MUST be re-read after the tokenVersion-bumping update, or the
-    // minted access token carries the stale tokenVersion and the strategy's
-    // DB check rejects every subsequent request. Collapsing this into a
-    // single read (an "optimization") is the regression this guards against.
-    expect(findSpy).toHaveBeenCalledTimes(2);
+    // The access token MUST carry the bumped tokenVersion, or the strategy's
+    // DB check rejects every subsequent request.
+    expect(jwt.signAsync).toHaveBeenCalledWith(expect.objectContaining({ sub: 'u1', tokenVersion: 4 }), expect.anything());
+  });
+
+  it('changes nothing if the old password was changed or taken away since it was checked (svc-911-02)', async () => {
+    const userSvc = new FakeUserService();
+    userSvc.user = u;
+    const userRepo = repoStub<User>([{ ...u, tokenVersion: 4 }]);
+    userRepo.update.mockResolvedValue({ affected: 0 });
+    const sessionRepo = repoStub<RefreshTokenSession>([]);
+    const jwt = { signAsync: jest.fn() } as unknown as JwtService;
+    const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
+    await expect(sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'correct-horse-battery-staple-92' })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(sessionRepo.deleteQueryBuilder.execute).not.toHaveBeenCalled();
+    expect(sessionRepo.rows).toEqual([]);
   });
 
   it('throws BadRequest when new password is too weak (zxcvbn gate, R-6.3)', async () => {
@@ -699,7 +796,7 @@ describe('AuthService.requestPasswordReset', () => {
     const params = callArg<{ to: string; subject: string; body: string }>(mailer.send, 0);
     expect(params.to).toBe('a@b');
     expect(params.subject).toContain('Reset');
-    expect(params.body).toMatch(/http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/);
+    expect(params.body).toMatch(/http:\/\/test\.local\/reset#token=u1\.[0-9a-f-]{36}/);
     expect(params.body).toContain('expires in 1 hour');
   });
 

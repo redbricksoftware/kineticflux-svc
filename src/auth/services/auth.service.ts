@@ -21,7 +21,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy.js';
-import { REFRESH_TOKEN_SECRET_INJECT } from '../strategies/refreshToken.strategy.js';
+import { REFRESH_TOKEN_SECRET_INJECT, type RefreshTokenPayload } from '../strategies/refreshToken.strategy.js';
 import { MailService } from '../../mail/mail.service.js';
 import { UserService } from './user.service.js';
 import { newPasswordLinkCode, type PasswordLinkCode, passwordLinkUrl } from '../utils/passwordLink.util.js';
@@ -101,7 +101,8 @@ export class AuthService {
     @Inject(WEB_BASE_URL_INJECT) private readonly webBaseUrl: string,
   ) {}
 
-  async login(dto: LoginDTO): Promise<BuiltSession> {
+  /** `replacedToken`: the refresh token that the browser holds, if any. The new one takes its place. */
+  async login(dto: LoginDTO, replacedToken?: string | null): Promise<BuiltSession> {
     const user = await this.userService.findActiveByEmail(dto.emailOrUserName);
     // SECURITY (audit M6): run a real bcrypt.compare against a dummy hash when
     // the user is missing or has no password, so the unknown-user branch costs
@@ -121,17 +122,19 @@ export class AuthService {
       const storedRounds = bcrypt.getRounds(user.hashedPassword);
       if (storedRounds < PASSWORD_HASH_TARGET_ROUNDS) {
         const upgraded = await bcrypt.hash(dto.password, PASSWORD_HASH_TARGET_ROUNDS);
-        await this.userRepo.update({ userId: user.userId }, { hashedPassword: upgraded });
+        // Not if the password was changed or taken away meanwhile, or this would restore it.
+        await this.userRepo.update({ userId: user.userId, tokenVersion: user.tokenVersion }, { hashedPassword: upgraded });
       }
     } catch (err) {
       // Never block login on a rehash bookkeeping error — but surface it.
       // Identifiers only (PATTERN-NOLOG-SECRET — no password / hash).
       this.logger.warn(`bcrypt rehash on login skipped for userId=${user.userId}: ${err instanceof Error ? err.message : 'unknown error'}`);
     }
-    return this.buildSession(user);
+    if (replacedToken) await this.endReplacedSession(replacedToken, user.userId);
+    return this.buildSession(user.userId, ({ tokenVersion }) => tokenVersion === user.tokenVersion);
   }
 
-  async refresh(payload: { sub: string; jti: string }): Promise<BuiltSession> {
+  async refresh(payload: RefreshTokenPayload): Promise<BuiltSession> {
     const user = await this.userService.findActiveById(payload.sub);
     if (!user) throw new UnauthorizedException();
 
@@ -142,14 +145,11 @@ export class AuthService {
     // requests presenting the same refresh token can both pass the lookup
     // above (read-then-delete is not atomic), and naively both would mint a
     // fresh session — a stolen-and-replayed token would silently succeed.
-    // `delete` on the PK is atomic in Postgres, so exactly one concurrent
-    // caller observes affected===1; the loser sees 0 and is rejected. This
-    // makes the rotation a compare-and-swap on the session row.
-    const deleted = await this.sessionRepo.delete({
-      refreshTokenSessionId: matched.refreshTokenSessionId,
-    });
-    if (deleted.affected !== 1) throw new UnauthorizedException();
-    return this.buildSession(user);
+    // The update of the row with the used jti is atomic in Postgres, so exactly
+    // one concurrent caller observes affected===1; the loser is rejected. The row
+    // stays the same one, so that whatever ends the session ends it also when the
+    // browser has not yet got the answer to this refresh (see `logout`).
+    return this.buildSession(user.userId, () => true, matched);
   }
 
   async changePassword(userId: string, dto: ChangePasswordDTO): Promise<BuiltSession> {
@@ -160,15 +160,15 @@ export class AuthService {
 
     assertPasswordStrength(dto.newPassword, [user.emailOrUserName, user.name]);
     const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
-    await this.userRepo.update({ userId }, { hashedPassword, tokenVersion: user.tokenVersion + 1, mustChangePassword: false });
+    // Not if the old password was changed or taken away since it was checked above.
+    const { affected } = await this.userRepo.update({ userId, tokenVersion: user.tokenVersion }, { hashedPassword, tokenVersion: user.tokenVersion + 1, mustChangePassword: false });
+    if (affected !== 1) throw new UnauthorizedException();
     await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
     // D5: the caller just proved the new password in an authenticated request —
     // mint them a fresh session on the spot. Every OTHER session stays dead
-    // (tokenVersion bump + purge above). MUST re-read the user so the new
-    // access token carries tokenVersion+1, or the strategy's DB check rejects it.
-    const refreshed = await this.userService.findActiveById(userId);
-    if (!refreshed) throw new UnauthorizedException();
-    return this.buildSession(refreshed);
+    // (tokenVersion bump + purge above). buildSession reads the user again, so
+    // the new access token carries tokenVersion+1, which the strategy's DB check wants.
+    return this.buildSession(userId, ({ tokenVersion }) => tokenVersion === user.tokenVersion + 1);
   }
 
   private parseResetToken(token: string): {
@@ -254,13 +254,30 @@ export class AuthService {
     await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
   }
 
-  async logout(payload: { sub: string; jti: string }): Promise<void> {
+  async logout(payload: RefreshTokenPayload): Promise<void> {
+    // By the session, not by the jti: a refresh that is still on its way to the
+    // browser has replaced that, and its cookie would sign the person in again.
+    if (payload.sid) {
+      await this.sessionRepo.delete({ refreshTokenSessionId: payload.sid });
+      return;
+    }
     const matched = await this.findSessionByJti(payload.sub, payload.jti);
     if (matched) {
       await this.sessionRepo.delete({
         refreshTokenSessionId: matched.refreshTokenSessionId,
       });
     }
+  }
+
+  /** As `logout`, when somebody else signs in without a sign-out before it. */
+  private async endReplacedSession(token: string, newUserId: string): Promise<void> {
+    let payload: RefreshTokenPayload;
+    try {
+      payload = await this.jwt.verifyAsync<RefreshTokenPayload>(token, { secret: this.refreshSecret, algorithms: ['HS256'] });
+    } catch {
+      return; // expired or not ours: it opens nothing
+    }
+    if (payload.sub !== newUserId) await this.logout(payload);
   }
 
   private async findSessionByJti(userId: string, jti: string): Promise<RefreshTokenSession | null> {
@@ -273,8 +290,31 @@ export class AuthService {
     return session ?? null;
   }
 
-  async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<BuiltSession> {
-    const userPermissions = await this.userService.computeUserPermissions(user.userId);
+  /**
+   * Opens a session if `mayOpen` still holds. Whatever ends all sessions of a
+   * person changes the user row and deletes the sessions. With that row locked,
+   * a session is opened either before, and is deleted, or not at all (svc-911-02).
+   * With `renewed` that session goes on, if its jti was not used meanwhile.
+   */
+  private async buildSession(userId: string, mayOpen: (user: User) => boolean, renewed?: RefreshTokenSession): Promise<BuiltSession> {
+    const userPermissions = await this.userService.computeUserPermissions(userId);
+    const jti = randomUUID();
+    const refreshMaxAgeMs = expiresInToMs(this.refreshExpiresIn);
+
+    const { user, sid } = await this.sessionRepo.manager.transaction(async (em) => {
+      const sessions = em.withRepository(this.sessionRepo);
+      const row = await em.withRepository(this.userRepo).findOne({ where: { userId, isAccountActive: true }, lock: { mode: 'pessimistic_read' } });
+      if (!row || !mayOpen(row)) throw new UnauthorizedException();
+      const fields = { jtiSha256: hashJti(jti), expiresAt: new Date(Date.now() + refreshMaxAgeMs), lastUsed: new Date() };
+      if (renewed) {
+        const { refreshTokenSessionId, jtiSha256 } = renewed;
+        const { affected } = await sessions.update({ refreshTokenSessionId, jtiSha256 }, fields);
+        if (affected !== 1) throw new UnauthorizedException();
+        return { user: row, sid: refreshTokenSessionId };
+      }
+      const { refreshTokenSessionId } = await sessions.save(sessions.create({ ...fields, platform: 'web', user: row }));
+      return { user: row, sid: refreshTokenSessionId };
+    });
 
     const accessToken = await this.jwt.signAsync(
       {
@@ -289,24 +329,10 @@ export class AuthService {
       } as JwtSignOptions,
     );
 
-    const jti = randomUUID();
-    const refreshToken = await this.jwt.signAsync({ sub: user.userId, jti }, {
+    const refreshToken = await this.jwt.signAsync({ sub: user.userId, jti, sid } satisfies RefreshTokenPayload, {
       secret: this.refreshSecret,
       expiresIn: this.refreshExpiresIn,
     } as JwtSignOptions);
-
-    const refreshMaxAgeMs = expiresInToMs(this.refreshExpiresIn);
-    const expiresAt = new Date(Date.now() + refreshMaxAgeMs);
-    await this.sessionRepo.save(
-      this.sessionRepo.create({
-        jtiSha256: hashJti(jti),
-        platform,
-        deviceInfo,
-        expiresAt,
-        lastUsed: new Date(),
-        user,
-      }),
-    );
 
     return {
       response: {
