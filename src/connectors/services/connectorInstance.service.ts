@@ -971,7 +971,7 @@ export class ConnectorInstanceService {
 
   /**
    * Uses by the version a flow has published and by its draft. The rows of older
-   * versions stay in the table, but no longer count.
+   * versions and of deleted flows stay in the table, but no longer count.
    */
   private currentUsage(manager: EntityManager, organizationId: string, connectorInstanceIds: string[]): Promise<CurrentUsageRow[]> {
     const sql = `
@@ -986,6 +986,7 @@ export class ConnectorInstanceService {
       WHERE u."organizationId" = $1
         AND u."connectorInstanceId" = ANY($2::uuid[])
         AND u."flowVersionId" IN (f."publishedVersionId", f."draftVersionId")
+        AND f."deletedDate" IS NULL
     `;
     return manager.query<CurrentUsageRow[]>(sql, [organizationId, connectorInstanceIds]);
   }

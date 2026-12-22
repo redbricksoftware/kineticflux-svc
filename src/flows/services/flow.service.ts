@@ -726,6 +726,14 @@ export class FlowService {
         throw new NotFoundException(`Draft FlowVersion ${flow.draftVersionId} not found`);
       }
       await this.validateGraphFull(draftVersion.data, organizationId, em);
+      // A forced delete may take a connection away from a draft, but not from a live flow (D19).
+      const withoutConnection = await this.flowVersionService.lockConnectorInstances(em, organizationId, draftVersion.data);
+      if (withoutConnection.length > 0) {
+        throw new UnprocessableEntityException({
+          message: 'Flow graph invalid',
+          errors: withoutConnection.map(({ vertexId }): ValidationError => ({ code: 'MISSING_REQUIRED_INPUT', nodeId: vertexId, inputName: 'connectorInstanceId' })),
+        });
+      }
 
       await em.update(Flow, { flowId, organizationId }, { publishedVersionId: flow.draftVersionId });
       const now = new Date();
@@ -790,6 +798,9 @@ export class FlowService {
       if (!version) throw new NotFoundException(`FlowVersion ${flowVersionId} not found`);
 
       const fromVersionId = flow.publishedVersionId;
+
+      // Like publish(), but a connection that is already gone does not stop the user from getting the old graph back.
+      await this.flowVersionService.lockConnectorInstances(em, organizationId, version.data);
 
       // Repoint BOTH pointers at the reverted version IN THE SAME TRANSACTION.
       // Repointing draftVersionId is the actual bug fix: without it (a) the
