@@ -1,55 +1,15 @@
-import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { OrganizationVault, OrgVaultStatusENUM, PermissionENUM, PlatformAuditLog, RoleENUM, SecretAccessLog } from '@kineticflux/shared-dto';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from './helpers/seedFixtures.js';
+import { SwitchedRedis } from './helpers/switchedRedis.js';
 import { prodValidationPipe } from './helpers/validationPipe.js';
-
-/** Redis behind a switch: `up`, `refusing` connections, or `silent` (accepts, never answers). */
-class SwitchedRedis {
-  private mode: 'up' | 'refusing' | 'silent' = 'up';
-  private readonly sockets = new Set<Socket>();
-  private readonly server: Server;
-
-  constructor(target: URL) {
-    this.server = createServer((client) => {
-      this.track(client);
-      if (this.mode === 'refusing') return void client.destroy();
-      const upstream = this.track(connect(Number(target.port), target.hostname));
-      client.on('data', (d) => this.mode === 'up' && upstream.write(d));
-      upstream.on('data', (d) => this.mode === 'up' && client.write(d));
-      client.on('close', () => upstream.destroy());
-      upstream.on('close', () => client.destroy());
-    });
-  }
-
-  async listen(): Promise<string> {
-    await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
-    return `redis://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
-  }
-
-  set(mode: 'up' | 'refusing' | 'silent'): void {
-    const wasSilent = this.mode === 'silent';
-    this.mode = mode;
-    if (mode === 'refusing' || wasSilent) for (const s of this.sockets) s.destroy();
-  }
-
-  close(): void {
-    this.set('refusing');
-    this.server.close();
-  }
-
-  private track(socket: Socket): Socket {
-    this.sockets.add(socket);
-    socket.on('error', () => undefined).on('close', () => this.sockets.delete(socket));
-    return socket;
-  }
-}
 
 /** The lock is decided by a row in Postgres, so it has to work when Redis does not (svc-903-05). */
 describe('Locking a vault without Redis (e2e)', () => {
@@ -106,6 +66,27 @@ describe('Locking a vault without Redis (e2e)', () => {
     expect(res.headers['x-ratelimit-limit']).toBe('300');
   });
 
+  it.each(['organization', 'platform'] as const)('the %s lock is refused once its limit is used up', async (who) => {
+    const orgId = org.org.organizationId;
+    const lock = (): request.Test => (who === 'platform' ? post(`/admin/organizations/${orgId}/vault/lock`, staff) : post(`/organizations/${orgId}/vault/lock`, owner));
+    const client = new Redis(process.env.REDIS_URL!);
+    try {
+      for (const key of await client.keys('kf:throttle:*')) await client.del(key);
+      await lock().expect(200);
+      const [counter] = await client.keys('kf:throttle:*');
+      expect(await client.get(counter)).toBe('1');
+      await client.set(counter, '299', 'KEEPTTL');
+      await ds.getRepository(OrganizationVault).update({ organizationId: orgId }, { status: OrgVaultStatusENUM.ACTIVE });
+      await lock().expect(200);
+      await ds.getRepository(OrganizationVault).update({ organizationId: orgId }, { status: OrgVaultStatusENUM.ACTIVE });
+      await lock().expect(429);
+      expect(await status()).toBe('ACTIVE');
+    } finally {
+      for (const key of await client.keys('kf:throttle:*')) await client.del(key);
+      client.disconnect();
+    }
+  });
+
   describe.each(['refusing', 'silent'] as const)('while Redis is %s', (mode) => {
     it.each(['organization', 'platform'] as const)('the %s lock locks', async (who) => {
       redis.set(mode);
@@ -126,7 +107,7 @@ describe('Locking a vault without Redis (e2e)', () => {
     it('no other route is let through without its rate limit', async () => {
       redis.set(mode);
       await post(`/organizations/${org.org.organizationId}/vault/verify-token`, owner).send({ token: 'x' }).expect(500);
-      await post('/auth/login').send({ emailOrUserName: 'a@e2e.test', password: 'x' }).expect(500);
+      await post('/auth/password-reset/request').send({ emailOrUserName: 'a@e2e.test' }).expect(500);
     });
   });
 });
