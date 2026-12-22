@@ -1,12 +1,14 @@
 import type { Redis } from 'ioredis';
 
 /**
- * "The user asked to cancel this run", for a run that an on-prem agent executes.
+ * "The user asked to cancel this run". RunsCancelService writes it.
  *
- * A cloud worker hears of a cancel over Redis pub/sub. An agent only ever calls
- * svc, so the request has to wait here until its next heartbeat. RunsCancelService
- * writes it and AgentRuntimeService reads it, both over SHARED_REDIS_CLIENT.
- * (svc-003-04)
+ * An on-prem agent only ever calls svc, so the request has to wait here until its
+ * next heartbeat, where AgentRuntimeService reads it. (svc-003-04)
+ *
+ * A cloud worker hears of a cancel over Redis pub/sub, which reaches only those who
+ * listen already. It reads this record right after it has subscribed, for a Stop that
+ * came before. Key and env name are the same in runner src/worker/redisKeys.ts.
  */
 const KEY_PREFIX = process.env.KF_RUN_CANCEL_REQUEST_KEY_PREFIX ?? 'kf:run:cancel-requested:';
 

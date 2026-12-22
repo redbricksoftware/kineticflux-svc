@@ -616,11 +616,15 @@ describe('AgentRuntimeService', () => {
       expect(patch.finishedAt).toBeInstanceOf(Date);
       expect(patch.result).toEqual({ out: 1 });
 
-      const [whereSql, params] = qbMock.where.mock.calls[0] as [string, { flowRunId: string; orgId: string; terminal: string[] }];
-      expect(whereSql).toContain('status NOT IN (:...terminal)');
+      const [whereSql, params] = qbMock.where.mock.calls[0] as [string, { flowRunId: string; orgId: string; running: string; expectedWorkerId: string }];
+      // Stricter than `status NOT IN (terminal)`: only an attempt that runs on this agent.
+      expect(whereSql).toContain('status = :running');
+      expect(whereSql).toContain('"workerId" = :expectedWorkerId');
+      expect(whereSql).not.toContain('attempt'); // not sent: an old agent
       expect(params.flowRunId).toBe('run-1');
       expect(params.orgId).toBe('org-1');
-      expect(params.terminal).toEqual(expect.arrayContaining([RunStatusENUM.CANCELLED, RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]));
+      expect(params.running).toBe(RunStatusENUM.RUNNING);
+      expect(params.expectedWorkerId).toBe('agent:agent-1');
     });
 
     it('emits run.completed on terminal write', async () => {
@@ -900,7 +904,7 @@ describe('AgentRuntimeService', () => {
       });
 
       it.each([RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT])('does not queue a retry after %s', async (status) => {
-        await svc.applyTerminal('run-1', agentCtx, { status } as RunTerminalDto);
+        await svc.applyTerminal('run-1', agentCtx, { status, retryable: true } as AgentRunTerminalDto);
         expect(terminalSetPatch()).toMatchObject({ status });
         expect(events.emit).not.toHaveBeenCalledWith('run.retrying', expect.anything());
       });

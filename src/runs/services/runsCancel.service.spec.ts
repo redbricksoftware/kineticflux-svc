@@ -287,10 +287,20 @@ describe('RunsCancelService', () => {
     await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ServiceUnavailableException);
   });
 
-  it('records nothing for a cloud run, whose worker listens on the channel', async () => {
+  // A worker that has taken the run subscribes only a moment later. It then reads the record.
+  it('cloud run: records the request BEFORE the publish, for a worker that does not listen yet', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
     await service.cancel('org-1', 'fr-1');
-    expect(sharedRedis.set).not.toHaveBeenCalled();
+    expect(sharedRedis.set).toHaveBeenCalledWith(runCancelRequestKey('fr-1'), '1', 'EX', RUN_CANCEL_REQUEST_TTL_SECONDS);
+    expect(sharedRedis.set.mock.invocationCallOrder[0]).toBeLessThan(redisClient.publish.mock.invocationCallOrder[0]);
+  });
+
+  it('RUNNING cloud run: a request that could not be recorded is published all the same, and reported', async () => {
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+    runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
+    sharedRedis.set.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ServiceUnavailableException);
+    expect(redisClient.publish).toHaveBeenCalledTimes(1);
   });
 
   it('survives queue.remove rejecting (job already active, etc.)', async () => {

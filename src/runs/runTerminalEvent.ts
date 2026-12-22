@@ -11,8 +11,12 @@ export interface RunEndedEventPayload extends RunTerminalEventPayload {
   runFinishedSent?: boolean;
 }
 
-/** `errorType`s with which the runner ends a run whose engine never came to its end, so without `run-finished`. */
-const ENDED_WITHOUT_RUN_FINISHED: ReadonlySet<string> = new Set(['worker_lost', 'AgentExecutionMisroute', 'OrganizationNotFound']);
+/**
+ * `errorType`s with which the runner ends a run whose engine never came to its end, so
+ * without `run-finished`: from its reaper, its sweeper, and the worker before it starts
+ * the engine. A new one in the runner must be added here.
+ */
+export const ENDED_WITHOUT_RUN_FINISHED: ReadonlySet<string> = new Set(['worker_lost', 'enqueue_lost', 'AgentExecutionMisroute', 'OrganizationNotFound']);
 
 export function workerSentRunFinished(errorType: string | null | undefined): boolean {
   return !errorType || !ENDED_WITHOUT_RUN_FINISHED.has(errorType);
