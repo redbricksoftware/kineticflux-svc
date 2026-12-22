@@ -325,7 +325,89 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     await expectAllReadable(o, generatedToken!);
   });
 
-  it('a secret that cannot be decrypted stops the rotation before anything is given up, and names itself (svc-075-02)', async () => {
+  it('a run gets the new value of a secret at once, also on the instance that has the old one in memory (svc-075-03, svc-077-06)', async () => {
+    const o = await org(1);
+    const run = await runningRun(o);
+    const [[id, value]] = [...o.values];
+    const inRun = async () => (await b.vault.resolveSecretsForRun(run, [id], {})).secrets[id];
+    expect(await inRun()).toBe(value);
+    await b.secrets.update(o.orgId, id, { value: 'second' }, o.userId);
+    expect(await inRun()).toBe('second');
+    await a.secrets.update(o.orgId, id, { value: 'third' }, o.userId);
+    expect(await inRun()).toBe('third');
+  });
+
+  it('a preview that nobody commits disables nothing for good, and can be cancelled (svc-077-08)', async () => {
+    const o = await org(2, { totalShares: 3, threshold: 2 });
+    await a.vault.rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
+    b.forget();
+    for (const [id, value] of o.values) await expect(b.secrets.resolve(o.orgId, id)).resolves.toBe(value);
+    const from = a.events.length;
+    await a.vault.migrate(o.orgId, o.userId);
+    await taskEnd(a, from);
+    await expect(b.vault.cancelRotation(o.orgId, { currentToken: OLD }, o.userId)).resolves.toMatchObject({ kekVersion: 1 });
+    await expect(a.vault.addRecoveryShares(o.orgId, { orgToken: OLD, totalShares: 3, threshold: 2 }, o.userId)).resolves.toMatchObject({ threshold: 2 });
+    await expectAllReadable(o, OLD);
+  });
+
+  it('a preview after a commit that stopped half-way returns the token of that change instead of replacing it (svc-077-05)', async () => {
+    const o = await org(12);
+    const first = await a.vault.rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
+    let n = 0;
+    a.setHook(({ kind, what }) => {
+      if (kind === 'vault' && what === 'transitDecrypt' && ++n > 22) throw new Error('Vault is down');
+    });
+    const from = a.events.length;
+    await a.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: first.newToken }, o.userId);
+    await expect(taskEnd(a, from)).rejects.toThrow();
+    a.setHook(undefined);
+    await expect(a.vault.cancelRotation(o.orgId, { currentToken: OLD }, o.userId)).rejects.toMatchObject({ status: 409 });
+    const again = await b.vault.rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
+    expect(again.newToken).toBe(first.newToken);
+    const from2 = b.events.length;
+    await b.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken: again.newToken }, o.userId);
+    await taskEnd(b, from2);
+    await expectAllReadable(o, first.newToken);
+  });
+
+  it('the old token is verified during a commit: the vault still unseals itself afterwards (svc-077-09)', async () => {
+    const o = await org(4);
+    const { newToken } = await a.vault.rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
+    let n = 0;
+    a.setHook(async ({ kind, what }, when) => {
+      if (kind !== 'vault' || what !== 'transitDecrypt' || when !== 'after' || ++n !== 2) return;
+      a.setHook(undefined);
+      await a.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId);
+    });
+    const from = a.events.length;
+    await a.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken }, o.userId);
+    await taskEnd(a, from);
+    b.forget();
+    for (const [id, value] of o.values) await expect(b.secrets.resolve(o.orgId, id)).resolves.toBe(value);
+    await expectAllReadable(o, newToken);
+  });
+
+  it('recovery shares work, whichever operation gave them out, and only the last ones (svc-076-04, svc-076-08, svc-077-07)', async () => {
+    const o = await org(2, { totalShares: 3, threshold: 2 });
+    const added = (await a.vault.addRecoveryShares(o.orgId, { orgToken: OLD, totalShares: 5, threshold: 3 }, o.userId)).shares;
+    expect(added).toHaveLength(5);
+    // Any three of the five, on a locked vault: it is unlocked too.
+    await b.lock.lock(o.orgId);
+    const first = await a.vault.recover(o.orgId, { shares: [added[4], added[0], added[2]] }, o.userId);
+    await expect(ds.getRepository(OrganizationVault).findOneByOrFail({ organizationId: o.orgId })).resolves.toMatchObject({ status: 'ACTIVE', kekVersion: 2 });
+    b.forget();
+    for (const [id, value] of o.values) await expect(b.secrets.resolve(o.orgId, id)).resolves.toBe(value);
+    await expectAllReadable(o, first.generatedToken!);
+    // The token has been used, so the shares before are worth nothing now.
+    await expect(a.vault.recover(o.orgId, { shares: added.slice(0, 3) }, o.userId)).rejects.toMatchObject({ status: 422 });
+    const second = await a.vault.recover(o.orgId, { shares: first.newShares!.slice(2) }, o.userId);
+    await expectAllReadable(o, second.generatedToken!);
+    const rotated = await a.vault.rotate(o.orgId, { currentToken: second.generatedToken!, newToken: NEW }, o.userId);
+    const third = await a.vault.recover(o.orgId, { shares: rotated.newShares!.slice(0, 3) }, o.userId);
+    await expectAllReadable(o, third.generatedToken!);
+  });
+
+  it('a secret that cannot be decrypted stops the rotation before anything is given up, and names itself', async () => {
     const o = await org(3);
     const [bad, ...good] = [...o.values.keys()];
     await ds.query(`UPDATE "secret_refs" SET "wrappedDek" = (SELECT "wrappedDek" FROM "secret_refs" WHERE "secretRefId" = $1) WHERE "secretRefId" = $2`, [good[0], bad]);
