@@ -1608,6 +1608,54 @@ describe('AssistService — sendUserMessage', () => {
       expect(persistedBlocks.filter((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toHaveLength(1);
       expect(sink.events.at(-1)?.type).toBe('done');
     });
+
+    // The conversation keeps the calls of finished rounds, so the flow must too.
+    describe('a later round fails', () => {
+      const cutOff = asyncIterable([{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Now I will' } }]);
+      const savedUrl = (updateData: jest.Mock) => ((updateData.mock.calls.at(-1) as unknown[])[2] as { nodes: Array<{ data: { url?: string } }> }).nodes[0].data.url;
+
+      it.each([
+        ['the stream ends without a stop reason', () => cutOff],
+        ['the provider returns an error', (sink: ReturnType<typeof fakeSink>) => (void sink, { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('overloaded')) }) })],
+        ['the client disconnects', (sink: ReturnType<typeof fakeSink>) => abortingStream(sink)],
+      ])('saves the edits of the finished rounds when %s', async (_name, failingRound) => {
+        const updateData = jest.fn().mockResolvedValue([]);
+        const svc2 = buildSvc2(updateData);
+        const sink = fakeSink();
+        spyBuildClient(svc2, { messages: { stream: jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(failingRound(sink)) } });
+
+        await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, sink).catch(() => undefined);
+
+        expect(updateData).toHaveBeenCalledTimes(1);
+        expect(savedUrl(updateData)).toBe('https://example.com');
+      });
+
+      it('tries once more to save when the round that was to repair the flow fails', async () => {
+        const invalid = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', componentId: 'http.request' }] });
+        const updateData = jest.fn().mockRejectedValueOnce(invalid).mockResolvedValueOnce([]);
+        const svc2 = buildSvc2(updateData);
+        const stream = jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(textOnlyStream('Done.')).mockReturnValueOnce(setFieldValueStream('tu-2')).mockReturnValueOnce(cutOff);
+        spyBuildClient(svc2, { messages: { stream } });
+
+        await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink()).catch(() => undefined);
+
+        expect(stream).toHaveBeenCalledTimes(4);
+        expect(updateData).toHaveBeenCalledTimes(2);
+      });
+
+      it('tries once more to save when the round that was to repair the flow is refused', async () => {
+        const invalid = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', componentId: 'http.request' }] });
+        const updateData = jest.fn().mockRejectedValueOnce(invalid).mockResolvedValueOnce([]);
+        const svc2 = buildSvc2(updateData);
+        const refused = asyncIterable([{ type: 'message_delta', delta: { stop_reason: 'refusal' }, usage: { input_tokens: 5, output_tokens: 1 } }]);
+        const stream = jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(textOnlyStream('Done.')).mockReturnValueOnce(setFieldValueStream('tu-2')).mockReturnValueOnce(refused);
+        spyBuildClient(svc2, { messages: { stream } });
+
+        await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink());
+
+        expect(updateData).toHaveBeenCalledTimes(2);
+      });
+    });
   });
 
   // ---- FLOWIO-TYPES-FU (e): confirm-resume 422 repair note ----

@@ -1037,10 +1037,10 @@ export class AssistService {
       // Q4 (FLOWIO-TYPES-FU): one-shot per dispatch — set the first (and only) time
       // the end-of-turn flow-save repair note fires below (mirrors settleNudgeUsed).
       let flowSaveRepairUsed = false;
-      // Set once the natural-settle branch has attempted the end-of-turn persist
-      // (success, repair-note-and-retry, or a final non-422 failure) — the
-      // after-loop fallback below then skips a redundant second attempt. Stays
-      // false only when the loop instead exits via the MAX_DISPATCH_LOOPS cap.
+      // Set once the natural-settle branch has finished the end-of-turn persist
+      // (saved, or failed for good) — the after-loop fallback below then skips a
+      // redundant second attempt. False while a repair is still under way, so a
+      // turn that ends before the repair settles still gets its last attempt.
       let endOfTurnPersisted = false;
 
       // ─── Confirmation resume pre-step ───────────────────────────────────────
@@ -1221,6 +1221,7 @@ export class AssistService {
             // the client is gone and the sink is already closed (emits are no-ops).
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             if (blocks.length > 0) {
+              await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
               await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             } else {
               await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
@@ -1245,6 +1246,8 @@ export class AssistService {
           // after earlier dispatch iterations COMPLETED must not orphan the placeholder
           // assistant row empty. Persist whatever was produced (+ an error block) and
           // finalize with the accumulated totals BEFORE rethrowing to the controller.
+          // That includes the flow: the conversation keeps the calls of the finished
+          // iterations, so their edits have to be saved with it.
           // Best-effort: a finalize failure must not mask the original provider error.
           //
           // The token counts land on the assist_messages row, but — like the abort
@@ -1252,6 +1255,7 @@ export class AssistService {
           // is recorded and not billed. Same accepted gap, same reason.
           try {
             if (currentText) blocks.push({ kind: 'text', text: currentText });
+            await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
             blocks.push({ kind: 'error', code: 'provider_stream_error', message: redactSecretsFromText(err.message) });
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
           } catch (finalizeErr) {
@@ -1310,7 +1314,7 @@ export class AssistService {
           // fires (endOfTurnPersisted) so a cap-exhaustion exit never double-persists.
           if (onEndOfTurn) {
             const repairNote = await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, flowSaveRepairUsed);
-            endOfTurnPersisted = true;
+            endOfTurnPersisted = repairNote === undefined;
             if (repairNote) {
               flowSaveRepairUsed = true;
               // No text means no assistant message to send: vendors reject an empty one.
@@ -1408,8 +1412,8 @@ export class AssistService {
       // (which would lose the whole assistant message from history) — surface it
       // as an error block instead and still close the turn cleanly. Skipped when
       // the natural-settle branch above already attempted it (endOfTurnPersisted)
-      // — this fallback only fires on a MAX_DISPATCH_LOOPS cap exit, which never
-      // reaches that branch. `repairAlreadyUsed` is forced `true` here regardless
+      // — this fallback only fires when the turn ends some other way: the
+      // MAX_DISPATCH_LOOPS cap, or a refused or cut-off response. `repairAlreadyUsed` is forced `true` here regardless
       // of `flowSaveRepairUsed`: there is no loop left to continue on a 422, so a
       // repair note would otherwise be silently discarded instead of surfaced —
       // this keeps a cap-exhaustion 422 on today's unchanged error-block path.
