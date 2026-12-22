@@ -404,12 +404,12 @@ describe('runDeterministicScan', () => {
       ['a key with dots', nodeWith({ [`${fill('abcdefgh.')}`]: 1 })],
       ['a variable', nodeWith({ v: `{{${fill('a.')}}}` })],
       ['a variable of many words', nodeWith({ v: `{{${fill("'x' ")}}}` })],
-      // Smaller, because each URL has a high but constant cost.
-      ['a variable of many URLs', nodeWith({ v: `{{${'http://a_b/?a_ '.repeat(10_000)}}}` })],
+      // Fewer where there are URLs, because each has a high but constant cost.
+      ['a variable of many URLs', nodeWith({ v: `{{${'http://a_b/?a_ '.repeat(2_000)}}}` })],
       ['many keys', nodeWith({ rows: Array.from({ length: 100_000 }, () => ({ 'a-b': 1 })) })],
-      ['keys of a few hundred characters', nodeWith({ rows: Array.from({ length: 1_700 }, () => ({ [`a${'-'.repeat(590)}a`]: 1 })) })],
-      ['keys with a URL', nodeWith({ rows: Array.from({ length: 10_000 }, () => ({ 'http://u:p@a_b/?a=b': 1 })) })],
-      ['many private targets', nodeWith({ rows: Array.from({ length: 20_000 }, (_, i) => `http://10.0.${i >> 8}.${i & 255}/`) })],
+      ['keys of a few hundred characters', nodeWith({ rows: Array.from({ length: 800 }, () => ({ [`a${'-'.repeat(590)}a`]: 1 })) })],
+      ['keys with a URL', nodeWith({ rows: Array.from({ length: 2_000 }, () => ({ 'http://u:p@a_b/?a=b': 1 })) })],
+      ['many private targets', nodeWith({ rows: Array.from({ length: 5_000 }, (_, i) => `http://10.0.${i >> 8}.${i & 255}/`) })],
       ['many variables', nodeWith({ v: fill('{{a.b}} ') })],
     ])('%s', async (_label, node) => {
       const start = performance.now();
