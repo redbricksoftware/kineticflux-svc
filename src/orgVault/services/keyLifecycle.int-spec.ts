@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
-import { FlowRun, OrganizationVault, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, FlowRun, OrganizationVault, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
+import { ConnectorCategoryENUM } from '@kineticflux/shared-dto/enums/connectorCategory.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { type SeededFixture, deleteSeededOrg, seedOrgAndFlow } from '../../../test/helpers/seedFixtures.js';
 import { startControl, startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
@@ -10,6 +11,8 @@ import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
 
 import { VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { RotatedSecretStore } from '../../connectors/internal/credentials/rotatedSecret.store.js';
+import { reissueOAuthSecretAndUpsertInstance } from '../../connectors/services/reissueOAuthInstance.util.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { encryptValue, sealUnderKey } from '../utils/envelope.util.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
 import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
@@ -884,7 +887,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
       const { oldData } = await b.vault.getStatus(o.orgId);
       expect(oldData).toMatchObject({ values: 1, plaintextValues: 0, oldKeyUsable: true });
-      expect((oldData!.destroyedBy!.getTime() - Date.now()) / 86_400_000).toBeCloseTo(7, 1);
+      expect((oldData.destroyedBy!.getTime() - Date.now()) / 86_400_000).toBeCloseTo(7, 1);
       expect(await minVersion(o.orgId)).toBe(1);
       await later(o.orgId, '7 days');
       await b.sweeper.sweep();
@@ -1080,4 +1083,44 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await expectAllReadable(o, OLD);
     });
   });
+
+  it('30 OAuth connections are renewed at once, by one instance with its pool of 10 (svc-919-08)', async () => {
+    const vendor = `vendor-${randomUUID()}`;
+    const { connectorId } = await ds.getRepository(Connector).save({ vendor, displayName: vendor, category: ConnectorCategoryENUM.OTHER, authType: ConnectorAuthTypeENUM.OAUTH2, allowedAuthTypes: [ConnectorAuthTypeENUM.OAUTH2] });
+    try {
+      const orgs = await Promise.all([org(1), org(1), org(1)]);
+      const deps = { secretRefService: a.secrets, events: { emit: () => true } as unknown as KFEventEmitterV2 };
+      const connect = async (round: string) => {
+        const done = await Promise.allSettled(
+          Array.from({ length: 30 }, async (_, i) => {
+            const o = orgs[i % orgs.length];
+            const secretValue = `${round}-${i}`;
+            const { connectorInstanceId, secretRefId } = await reissueOAuthSecretAndUpsertInstance(deps, {
+              organizationId: o.orgId,
+              userId: o.userId,
+              connectorId,
+              account: { id: `account-${i}` },
+              secretName: `${vendor} — account-${i}`,
+              secretValue,
+              instanceName: `account ${i}`,
+              authType: ConnectorAuthTypeENUM.OAUTH2,
+              metadata: {},
+              eventSource: 'test',
+            });
+            o.values.set(secretRefId!, secretValue);
+            return connectorInstanceId;
+          }),
+        );
+        expect(done.filter((r) => r.status === 'rejected').map((r) => String(r.reason))).toEqual([]);
+        return done.map((r) => (r as PromiseFulfilledResult<string>).value);
+      };
+      const made = await connect('first');
+      for (const o of orgs) o.values.clear(); // renewing replaces the secrets
+      expect(await connect('second')).toEqual(made);
+      for (const o of orgs) await expectAllReadable(o, OLD);
+    } finally {
+      await ds.query(`DELETE FROM "connector_instances" WHERE "connectorId" = $1`, [connectorId]);
+      await ds.query(`DELETE FROM "connectors" WHERE "connectorId" = $1`, [connectorId]);
+    }
+  }, 180_000);
 });

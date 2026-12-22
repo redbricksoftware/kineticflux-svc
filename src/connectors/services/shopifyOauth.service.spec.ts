@@ -7,6 +7,7 @@ import type { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { Redis } from 'ioredis';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const CLIENT_SECRET = 'shpss_test_client_secret_abc';
 
@@ -66,7 +67,7 @@ function buildSvc(opts: { redisSetResult?: string | null } = {}) {
 
   const secretRefService = {
     // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
-    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }),
+    reissueActive: fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id' }),
   };
 
   const events = { emit: jest.fn() };
@@ -75,7 +76,7 @@ function buildSvc(opts: { redisSetResult?: string | null } = {}) {
     set: jest.fn().mockResolvedValue(opts.redisSetResult !== undefined ? opts.redisSetResult : 'OK'),
   } as unknown as Redis;
 
-  const svc = new ShopifyOauthService(connectorRead, instanceWrite as unknown as Repository<ConnectorInstance>, secretRefService as unknown as SecretRefService, events as unknown as KFEventEmitterV2, redis);
+  const svc = new ShopifyOauthService(connectorRead, secretRefService as unknown as SecretRefService, events as unknown as KFEventEmitterV2, redis);
   return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
 }
 
@@ -95,7 +96,7 @@ function shopifyHmacRef(params: Record<string, string>, secret = CLIENT_SECRET):
 }
 
 function makeService(): ShopifyOauthService {
-  return new ShopifyOauthService({} as unknown as Repository<Connector>, {} as unknown as Repository<ConnectorInstance>, {} as unknown as SecretRefService, {} as unknown as KFEventEmitterV2, {} as unknown as Redis);
+  return new ShopifyOauthService({} as unknown as Repository<Connector>, {} as unknown as SecretRefService, {} as unknown as KFEventEmitterV2, {} as unknown as Redis);
 }
 
 describe('ShopifyOauthService.validateShopifyHmac', () => {

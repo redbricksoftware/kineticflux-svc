@@ -2,11 +2,12 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
-import { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
+import { Connector } from '@kineticflux/shared-dto';
 import { PinterestOauthService } from './pinterestOauth.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const mockConnectorRead = { findOne: jest.fn() };
 const mockInstanceWrite = {
@@ -27,7 +28,7 @@ const mockInstanceWrite = {
   },
 };
 // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
-const mockSecretRefService = { reissueActive: jest.fn() };
+const mockSecretRefService = { reissueActive: fakeReissueActive(mockInstanceWrite.manager.transaction, { secretRefId: 'secret-1' }) };
 const mockEvents = { emit: jest.fn() };
 const mockRedis = { set: jest.fn() };
 
@@ -72,7 +73,6 @@ describe('PinterestOauthService', () => {
       providers: [
         PinterestOauthService,
         { provide: getRepositoryToken(Connector, 'read'), useValue: mockConnectorRead },
-        { provide: getRepositoryToken(ConnectorInstance), useValue: mockInstanceWrite },
         { provide: SecretRefService, useValue: mockSecretRefService },
         { provide: KFEventEmitterV2, useValue: mockEvents },
         { provide: IB_REDIS_CLIENT, useValue: mockRedis },
@@ -204,7 +204,6 @@ describe('PinterestOauthService', () => {
       mockRedis.set.mockResolvedValueOnce('OK');
       mockConnectorRead.findOne.mockResolvedValueOnce({ connectorId: 'conn-1', vendor: 'pinterest' });
       mockInstanceWrite.findOne.mockResolvedValueOnce(null); // no existing instance → first-connect INSERT path
-      mockSecretRefService.reissueActive.mockResolvedValueOnce({ secretRefId: 'secret-1' });
       mockInstanceWrite.create.mockReturnValueOnce({ name: 'Pinterest — testuser' });
       mockInstanceWrite.save.mockResolvedValueOnce({ connectorInstanceId: 'inst-1' });
       mockEvents.emit.mockResolvedValueOnce(undefined);

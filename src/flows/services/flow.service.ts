@@ -28,6 +28,7 @@ import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import { TEMPLATE_INSTALLED } from '../../templates/events/template.events.js';
 import { FlowGraphValidator } from './flowGraph.validator.js';
@@ -104,6 +105,7 @@ export class FlowService {
     private readonly artifactValidation: ArtifactValidationService,
     private readonly triggerSync: TriggerSyncService,
     private readonly staticNeedValidation: StaticNeedValidationService,
+    private readonly secretRefs: SecretRefService,
   ) {}
 
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<Flow> {
@@ -491,7 +493,7 @@ export class FlowService {
    * patches). Callers MUST treat the plaintext as reveal-once.
    */
   async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string): Promise<UpdateFlowResult> {
-    const { result, events } = await this.dataSource.transaction(async (em) => {
+    const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId ?? 'system', async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
@@ -619,7 +621,7 @@ export class FlowService {
         // rebuildForFlow emits nothing itself — its trigger.created/disabled
         // events join `pending` and flush with ours after this transaction
         // commits.
-        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, organizationId, flow.flowId, patch.data, resolvedCreatedBy);
+        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flow.flowId, patch.data, resolvedCreatedBy);
         triggerSecrets = triggerReconcile.secrets;
 
         pending.push(...bindingEvents, ...triggerReconcile.events);
@@ -785,7 +787,7 @@ export class FlowService {
   }
 
   async revert(organizationId: string, flowId: string, flowVersionId: string, actorUserId: string): Promise<RevertResult> {
-    const { result, events } = await this.dataSource.transaction(async (em) => {
+    const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
@@ -839,7 +841,7 @@ export class FlowService {
       // deliberately never flips it back on for either caller; that's a
       // pre-existing rebuildForFlow limitation shared by update(), not
       // something specific to revert(), and is out of scope here.
-      const triggerReconcile = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, version.data, actorUserId);
+      const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flowId, version.data, actorUserId);
       const triggerSecrets = triggerReconcile.secrets;
 
       // F2 (roulette): binding diffs + trigger reconcile events + the domain

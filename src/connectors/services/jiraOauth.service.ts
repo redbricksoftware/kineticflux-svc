@@ -2,7 +2,7 @@ import { BadRequestException, Inject, Injectable, ServiceUnavailableException } 
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -64,8 +64,6 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
   constructor(
     @InjectRepository(Connector, 'read')
     private readonly connectorRead: Repository<Connector>,
-    @InjectRepository(ConnectorInstance)
-    private readonly instanceWrite: Repository<ConnectorInstance>,
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly secretRefService: SecretRefService,
@@ -158,7 +156,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
     // (else UQ_secret_refs_org_name / UQ_connector_instances_org_name 500 the reconnect).
     // cloudId is non-sensitive metadata so the resolver can build the per-site API host.
     const saved = await reissueOAuthSecretAndUpsertInstance(
-      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      { secretRefService: this.secretRefService, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,

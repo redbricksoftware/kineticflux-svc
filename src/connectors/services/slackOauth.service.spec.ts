@@ -6,6 +6,7 @@ import type { Redis } from 'ioredis';
 import { SlackOauthService } from './slackOauth.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -51,10 +52,6 @@ function build() {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'slack' }),
   };
 
-  const secretRefService = {
-    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Slack OAuth — Acme (T123)' }),
-  };
-
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
@@ -73,14 +70,11 @@ function build() {
     save: jest.fn((e: Partial<ConnectorInstance>) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   };
   const instanceWrite = { manager: { transaction: jest.fn((cb: (m: unknown) => Promise<unknown>) => cb(em)) } };
+  const secretRefService = {
+    reissueActive: fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id', name: 'Slack OAuth — Acme (T123)' }),
+  };
 
-  const svc = new SlackOauthService(
-    connectorRead as unknown as Repository<Connector>,
-    instanceWrite as unknown as Repository<ConnectorInstance>,
-    secretRefService as unknown as SecretRefService,
-    events as unknown as KFEventEmitterV2,
-    redis as unknown as Redis,
-  );
+  const svc = new SlackOauthService(connectorRead as unknown as Repository<Connector>, secretRefService as unknown as SecretRefService, events as unknown as KFEventEmitterV2, redis as unknown as Redis);
   return { svc, connectorRead, secretRefService, events, redis, em };
 }
 
@@ -227,7 +221,7 @@ describe('SlackOauthService', () => {
       expect(fetchSpy).toHaveBeenCalledWith('https://slack.com/api/oauth.v2.access', expect.objectContaining({ method: 'POST' }));
       const nameMatcher: unknown = expect.stringContaining('Slack OAuth — Acme Inc');
       // svc-040-01: the envelope of a pasted bot token, which the resolver can read.
-      expect(secretRefService.reissueActive).toHaveBeenCalledWith(ORG, expect.objectContaining({ value: JSON.stringify({ botToken: 'xoxb-real-bot-token-1234' }), name: nameMatcher }), USER, em);
+      expect(secretRefService.reissueActive).toHaveBeenCalledWith(ORG, expect.objectContaining({ value: JSON.stringify({ botToken: 'xoxb-real-bot-token-1234' }), name: nameMatcher }), USER, expect.any(Function));
       const metadataMatcher: unknown = expect.objectContaining({ workspaceId: 'T123', workspaceName: 'Acme Inc', botUserId: 'U-BOT' });
       // Instance name now includes workspaceId suffix to avoid collision on reconnect (svc-14-F1).
       expect(em.create).toHaveBeenCalledWith(

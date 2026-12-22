@@ -73,6 +73,34 @@ interface EncryptedValue {
   kekVersion: number;
 }
 
+/** What a transaction needs to create its secrets: {@link SecretRefService.transactionWithNewSecrets}. */
+export interface NewSecrets {
+  /** Name all secrets that the transaction will create besides the `wanted` ones, by a key each. For a key that is known already nothing changes, also not its value. */
+  require(more: Record<string, CreateSecretRefDTO>): void;
+  /** Insert one. Returns the value too, because it is the one of the first run. */
+  create(key: string): Promise<{ ref: SecretRef; value: string }>;
+}
+
+/** A value that is stored, for a secret that has no row yet. */
+interface PreparedSecret {
+  secretRefId: string;
+  dto: CreateSecretRefDTO;
+  /** The vault it was prepared for. */
+  orgVault: OrganizationVault | null;
+  /** Null: stored as plaintext. */
+  encrypted: EncryptedValue | null;
+  vaultPath: string;
+}
+
+class MoreSecretsWanted extends Error {
+  constructor(readonly missing: Array<[string, CreateSecretRefDTO]>) {
+    super('the transaction begins again with more secrets');
+  }
+}
+
+/** The vault has changed, or the value was destroyed because it took too long: it has to be prepared again. */
+class PreparedForAnotherVault extends Error {}
+
 /** A read that failed. `audit` is recorded only when the read is not tried again. */
 class ReadFailure extends Error {
   constructor(
@@ -202,48 +230,65 @@ export class SecretRefService {
     }));
   }
 
-  async create(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string, em?: EntityManager): Promise<SecretRef> {
-    const secretRefId = uuidv7();
+  async create(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
+    return this.transactionWithNewSecrets(organizationId, { it: dto }, actorUserId, async (_em, secrets) => (await secrets.create('it')).ref, ipAddress);
+  }
 
-    // Determine if this org has Phase 2 vault initialized. SVC-BUG-009: read the
-    // gating vault row from the WRITER — a create landing right after a rotation/lock
-    // must not wrap under a stale kekVersion or mis-fire the LOCKED gate off the replica.
-    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId } });
-
-    // SVC-BUG-313: a persisted-LOCKED vault is a Phase-2 vault that has been locked
-    // (adminLock sets status=LOCKED in the row). It must NEVER accept a plaintext
-    // Phase-1 write. Genuine Phase-1 is only "no vault" or UNINITIALIZED.
-    if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
-      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+  /**
+   * A transaction of the caller that creates secrets, so that these exist exactly
+   * if the rest of it does.
+   *
+   * To encrypt and store a value takes Vault and further connections to the
+   * database. A transaction that waits for a second connection while it holds one
+   * can wait for ever when enough others do the same (svc-919-08), so all of that
+   * is done before the transaction begins. `wanted` has what is known by then.
+   * If `body` finds out that it needs more, it says so with
+   * {@link NewSecrets.require}; then, and when the vault has changed since the
+   * values were encrypted, the transaction is rolled back and begins again.
+   *
+   * So `body` can run more than once: it must use `em` for all it does, open no
+   * other connection, and change nothing outside that a second run cannot repeat.
+   */
+  async transactionWithNewSecrets<T>(organizationId: string, wanted: Record<string, CreateSecretRefDTO>, actorUserId: string, body: (em: EntityManager, secrets: NewSecrets) => Promise<T>, ipAddress?: string): Promise<T> {
+    const wantedNow = new Map(Object.entries(wanted));
+    const prepared = new Map<string, PreparedSecret>();
+    for (let attempt = 0; attempt < MAX_ATTEMPTS;) {
+      for (const [key, dto] of wantedNow) if (!prepared.has(key)) prepared.set(key, await this.prepare(organizationId, dto, actorUserId, ipAddress));
+      const created: string[] = [];
+      const secretsOf = (em: EntityManager): NewSecrets => ({
+        require: (more) => {
+          const missing = Object.entries(more).filter(([key]) => !wantedNow.has(key));
+          if (missing.length > 0) throw new MoreSecretsWanted(missing);
+        },
+        create: async (key) => {
+          const secret = prepared.get(key);
+          if (!secret) throw new Error(`secret "${key}" was not required before it was created`);
+          const ref = await this.insertPrepared(em, organizationId, secret, actorUserId);
+          created.push(ref.secretRefId);
+          return { ref, value: secret.dto.value };
+        },
+      });
+      try {
+        const result = await this.dataSource.transaction((em) => body(em, secretsOf(em)));
+        // secretrefser-1-3: consumers run synchronously on connections of their own, so only after the commit.
+        for (const secretRefId of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+        return result;
+      } catch (err) {
+        if (err instanceof MoreSecretsWanted) {
+          for (const [key, dto] of err.missing) wantedNow.set(key, dto);
+        } else if (err instanceof PreparedForAnotherVault) {
+          prepared.clear();
+          attempt++;
+        } else rethrowSecretRefNameCollision(err);
+      }
     }
-    // svc-100-05 / svc-101-06: the same goes for a STRANDED one. The organization
-    // chose encryption, so a plaintext secret must not appear without a word.
-    this.assertNotStranded(orgVault);
-
-    const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
-
-    if (isPhase2) {
-      return this.createPhase2(organizationId, secretRefId, dto, actorUserId, em);
-    }
-
-    // Phase 1 fallback: write plaintext to Vault KV.
-    return this.createPhase1(organizationId, secretRefId, dto, actorUserId, ipAddress, em);
+    throw this.keepsChanging();
   }
 
   private assertNotStranded(orgVault: OrganizationVault | null): void {
     if (orgVault?.status === OrgVaultStatusENUM.STRANDED) {
       throw new ConflictException("VAULT_STRANDED — the organization's KEK is gone from Vault; secrets cannot be written (see runbooks/vault-dev-reinit.md)");
     }
-  }
-
-  /** The vault row for a PHASE2 write, from the writer, or a refusal. */
-  private async readWritableVault(organizationId: string): Promise<OrganizationVault> {
-    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId } });
-    this.assertNotStranded(orgVault);
-    if (!orgVault || orgVault.status === OrgVaultStatusENUM.UNINITIALIZED || (await this.isLockedForCaller(orgVault))) {
-      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
-    }
-    return orgVault;
   }
 
   /**
@@ -287,66 +332,36 @@ export class SecretRefService {
   }
 
   /**
-   * Phase 2 create. The value is written to a reserved path first; the row, its
-   * audit entry and the claim on the path are one transaction, so whatever
-   * fails, there is either a readable secret or nothing (SecretValuePurgeService).
-   *
-   * When `em` is provided, that transaction is the caller's (used by
-   * ConnectorInstanceService.update to make a rotation atomic with the
-   * ConnectorInstance row save). If it rolls back, the path is still listed and
-   * is destroyed by the sweep.
+   * Store a value at a reserved path, encrypted if the organization has a vault.
+   * Until a transaction has given the path to a secret, the value is nobody's, and
+   * the sweep destroys it (SecretValuePurgeService).
    */
-  private async createPhase2(organizationId: string, secretRefId: string, dto: CreateSecretRefDTO, actorUserId: string, em?: EntityManager): Promise<SecretRef> {
+  private async prepare(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string): Promise<PreparedSecret> {
+    const secretRefId = uuidv7();
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const orgVault = await this.readWritableVault(organizationId);
-      const encrypted = await this.encrypt(orgVault, dto.value);
-      if (!encrypted) continue;
-      const { stored, wrappedDek, kekVersion } = encrypted;
+      // SVC-BUG-009: from the WRITER, because it decides whether and how to encrypt.
+      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId } });
+      // SVC-BUG-313, svc-100-05, svc-101-06: a LOCKED or STRANDED vault NEVER takes a
+      // plaintext write. Plaintext is only for "no vault" and UNINITIALIZED.
+      this.assertNotStranded(orgVault);
+      if (orgVault?.status === OrgVaultStatusENUM.LOCKED) throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+      const encrypted = orgVault?.status === OrgVaultStatusENUM.ACTIVE ? await this.encrypt(orgVault, dto.value) : null;
+      if (encrypted === undefined) continue;
       const vaultPath = await this.values.reserve(organizationId);
-      await this.vault.kvWriteVersion(vaultPath, stored);
-
-      const insert = async (m: EntityManager): Promise<SecretRef | undefined> => {
-        if (!(await this.vaultUnchanged(m, orgVault, organizationId)) || !(await this.values.claim(m, organizationId, vaultPath))) return undefined;
-        const row = await m.save(SecretRef, { secretRefId, organizationId, name: dto.name, kind: dto.kind, vaultPath, wrappedDek, kekVersion, migrationState: SecretRefMigrationStateENUM.PHASE2, isActive: true });
-        await m.save(SecretAccessLog, this.dekWrapAudit(organizationId, secretRefId, actorUserId));
-        return row;
-      };
-      const saved = await this.insertRow(insert, organizationId, secretRefId, em);
-      if (saved) return saved;
+      if (encrypted) await this.vault.kvWriteVersion(vaultPath, encrypted.stored);
+      else await this.vault.write(vaultPath, dto.value, { organizationId, secretRefId, actorType: SecretAccessActorTypeENUM.USER, actorId: actorUserId, source: SecretAccessSourceENUM.SVC, ipAddress });
+      return { secretRefId, dto, orgVault, encrypted, vaultPath };
     }
     throw this.keepsChanging();
   }
 
-  /** Phase 1 create: the value is stored in Vault KV as it is. Otherwise like {@link createPhase2}. */
-  private async createPhase1(organizationId: string, secretRefId: string, dto: CreateSecretRefDTO, actorUserId: string, ipAddress?: string, em?: EntityManager): Promise<SecretRef> {
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const vaultPath = await this.values.reserve(organizationId);
-      await this.vault.write(vaultPath, dto.value, { organizationId, secretRefId, actorType: SecretAccessActorTypeENUM.USER, actorId: actorUserId, source: SecretAccessSourceENUM.SVC, ipAddress });
-      const insert = async (m: EntityManager): Promise<SecretRef | undefined> => {
-        if (!(await this.values.claim(m, organizationId, vaultPath))) return undefined;
-        return m.save(SecretRef, { secretRefId, organizationId, name: dto.name, kind: dto.kind, vaultPath, migrationState: SecretRefMigrationStateENUM.PHASE1, isActive: true });
-      };
-      const saved = await this.insertRow(insert, organizationId, secretRefId, em);
-      if (saved) return saved;
-    }
-    throw this.keepsChanging();
-  }
-
-  private async insertRow(insert: (m: EntityManager) => Promise<SecretRef | undefined>, organizationId: string, secretRefId: string, em?: EntityManager): Promise<SecretRef | undefined> {
-    let saved: SecretRef | undefined;
-    try {
-      saved = await (em ? insert(em) : this.dataSource.transaction(insert));
-    } catch (err) {
-      rethrowSecretRefNameCollision(err);
-    }
-    // secretrefser-1-3: emit secretref.created INLINE only on the standalone
-    // (self-committing) path. When `em` is supplied we are inside the caller's
-    // STILL-OPEN outer transaction (reissueActive → reissueOAuthInstance.util),
-    // and KFEventEmitterV2 dispatches @OnEvent consumers SYNCHRONOUSLY on their
-    // own connections — so emitting here lets a consumer durably record a create
-    // that a later step then rolls back. The transaction OWNER emits it AFTER
-    // commit instead (reissueActive for its own txn; the util for the caller's).
-    if (saved && !em) await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+  /** The row, its audit entry and the claim on its path. */
+  private async insertPrepared(em: EntityManager, organizationId: string, { secretRefId, dto, orgVault, encrypted, vaultPath }: PreparedSecret, actorUserId: string): Promise<SecretRef> {
+    if (!(await this.vaultUnchanged(em, orgVault, organizationId)) || !(await this.values.claim(em, organizationId, vaultPath))) throw new PreparedForAnotherVault();
+    const row = { secretRefId, organizationId, name: dto.name, kind: dto.kind, vaultPath, isActive: true };
+    if (!encrypted) return em.save(SecretRef, { ...row, migrationState: SecretRefMigrationStateENUM.PHASE1 });
+    const saved = await em.save(SecretRef, { ...row, wrappedDek: encrypted.wrappedDek, kekVersion: encrypted.kekVersion, migrationState: SecretRefMigrationStateENUM.PHASE2 });
+    await em.save(SecretAccessLog, this.dekWrapAudit(organizationId, secretRefId, actorUserId));
     return saved;
   }
 
@@ -379,46 +394,19 @@ export class SecretRefService {
    * MUST flip `isActive=false` before the new INSERT runs, otherwise two active
    * rows would momentarily share `(org, name)` and the partial index rejects the
    * insert (a write left OUTSIDE the txn is the exact failure mode this guards).
-   * When the caller supplies an `EntityManager` the work joins their outer txn;
-   * otherwise this opens its own `dataSource.transaction`. Vault writes still
-   * happen outside the txn (Vault is external); a value whose row never commits
-   * is destroyed by the sweep of SecretValuePurgeService.
-   *
-   * Mirrors `SlackOauthService`'s markInactive+create pattern and
-   * `ConnectorInstanceService.update`'s rotation txn. Purely ADDITIVE — it
-   * composes the existing `create()` + `markInactive()` and does NOT alter
-   * `create`'s LOCKED-gate / phase routing, `resolve`, or `softDelete`.
+   * `inTransaction` is what the caller has to do with the new ref in that same
+   * transaction. It may run more than once: {@link transactionWithNewSecrets}.
    */
-  async reissueActive(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, em?: EntityManager): Promise<SecretRef> {
-    const run = async (mgr: EntityManager): Promise<SecretRef> => {
+  async reissueActive<T>(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, inTransaction: (em: EntityManager, secret: SecretRef) => Promise<T>): Promise<T> {
+    return this.transactionWithNewSecrets(organizationId, { it: dto }, actorUserId, async (em, secrets) => {
       // Two reconnects at once would both find the same prior ref, or none, and the second
       // insert would fail with "A secret with that name already exists". Held to the end of the txn.
-      await mgr.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`secret-ref-reissue:${organizationId}`]);
-      // Locate any prior ACTIVE ref for this exact (org, name) slot — the columns
-      // of the partial unique index. Read through the txn manager so it sees the
-      // latest committed state on the write connection.
-      const prior = await mgr.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true } });
-      if (prior) {
-        // Free the (org, name) slot in the SAME txn as the create below.
-        await this.markInactive(mgr, organizationId, prior.secretRefId, actorUserId);
-      }
-      // create() threads `mgr` into the row insert + audit so they commit
-      // atomically with the markInactive above. Because it runs on the em path it
-      // does NOT emit secretref.created inline (secretrefser-1-3); the transaction
-      // owner emits that AFTER commit.
-      return this.create(organizationId, dto, actorUserId, undefined, mgr);
-    };
-    // secretrefser-1-3: when the CALLER owns the transaction (em supplied), the
-    // caller owns the post-commit secretref.created emission too — see
-    // reissueOAuthInstance.util, which emits it alongside connector_instance.* after
-    // ITS commit. When we open our OWN transaction here, emit AFTER it commits so a
-    // rolled-back reissue never fires a phantom created event.
-    if (em) {
-      return run(em);
-    }
-    const created = await this.dataSource.transaction(run);
-    await this.events.sendMessage('secretref.created', { secretRefId: created.secretRefId, organizationId });
-    return created;
+      await em.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`secret-ref-reissue:${organizationId}`]);
+      // The prior ACTIVE ref for this exact (org, name) slot — the columns of the partial unique index.
+      const prior = await em.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true } });
+      if (prior) await this.markInactive(em, organizationId, prior.secretRefId, actorUserId);
+      return inTransaction(em, (await secrets.create('it')).ref);
+    });
   }
 
   /**

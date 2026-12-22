@@ -7,6 +7,7 @@ import type { Redis } from 'ioredis';
 import { XeroOauthService } from './xeroOauth.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -72,7 +73,7 @@ function build() {
 
   const secretRefService = {
     // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
-    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Xero OAuth — ${TENANT_ID}` }),
+    reissueActive: fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id', name: `Xero OAuth — ${TENANT_ID}` }),
   } as unknown as SecretRefService;
 
   const events = {
@@ -86,7 +87,7 @@ function build() {
 
   // ConfigService reads live process.env at call time (no cache), so the env
   // vars set by setEnv() resolve through it exactly as before.
-  const svc = new XeroOauthService(connectorRead, instanceWrite, secretRefService, events, redis as unknown as Redis, new ConfigService());
+  const svc = new XeroOauthService(connectorRead, secretRefService, events, redis as unknown as Redis, new ConfigService());
   return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
 }
 

@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -94,7 +94,6 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
 
   constructor(
     protected readonly connectorRead: Repository<Connector>,
-    protected readonly instanceWrite: Repository<ConnectorInstance>,
     protected readonly secretRefService: SecretRefService,
     protected readonly events: KFEventEmitterV2,
     protected readonly redis: Redis,
@@ -214,7 +213,7 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
     };
     const accountId = this.accountId(tokens.id_token, payload);
     const saved = await reissueOAuthSecretAndUpsertInstance(
-      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      { secretRefService: this.secretRefService, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,

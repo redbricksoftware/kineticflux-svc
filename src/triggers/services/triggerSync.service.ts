@@ -1,9 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
-import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, Organization, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type ComponentNodeData, type CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, Organization, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { PendingEmit } from '../../shared/events/pendingEmit.js';
+import type { NewSecrets } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { CONNECTOR_MANAGED_SIGNATURE_KEYS, CONNECTOR_WEBHOOK_TRIGGER_INDEX, buildConnectorWebhookExtraConfig, buildConnectorWebhookSignatureConfig, resolveConnectorManagedValue } from './connectorWebhookTriggers.js';
 
@@ -83,7 +84,7 @@ export class TriggerSyncService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ secrets: TriggerSecretReveal[]; events: PendingEmit[] }> {
+  async rebuildForFlow(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ secrets: TriggerSecretReveal[]; events: PendingEmit[] }> {
     const webhookVertices = this.extractWebhookVertices(graph);
     const manualVertexIds = this.extractManualVertexIds(graph);
     const connectorWebhookVertices = this.extractConnectorWebhookVertices(graph);
@@ -101,6 +102,7 @@ export class TriggerSyncService {
 
     const result: TriggerSecretReveal[] = [];
     const events: PendingEmit[] = [];
+    const newTriggers: Array<{ vertexId: string; config: WebhookTriggerConfig }> = [];
 
     // For each generic webhook vertex: insert a new row if missing, or reconcile the
     // existing row's auth-config slice with the canvas toggle.
@@ -109,13 +111,7 @@ export class TriggerSyncService {
       const existing = existingByVertex.get(vertexId);
 
       if (!existing) {
-        const initialConfig: WebhookTriggerConfig = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, ...desired };
-        const { signingSecret, pollingSecret, events: createdEvents } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig);
-        events.push(...createdEvents);
-        const entry: TriggerSecretReveal = { vertexId };
-        if (signingSecret) entry.signingSecret = signingSecret;
-        if (pollingSecret) entry.pollingSecret = pollingSecret;
-        result.push(entry);
+        newTriggers.push({ vertexId, config: { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, ...desired } });
         continue;
       }
 
@@ -143,12 +139,7 @@ export class TriggerSyncService {
           // controllers can distinguish connector triggers from generic ones.
           componentId,
         };
-        const { signingSecret, pollingSecret, events: createdEvents } = await this.crud.createForVertex(em, organizationId, flowId, vertexId, actorUserId, initialConfig);
-        events.push(...createdEvents);
-        const entry: TriggerSecretReveal = { vertexId };
-        if (signingSecret) entry.signingSecret = signingSecret;
-        if (pollingSecret) entry.pollingSecret = pollingSecret;
-        result.push(entry);
+        newTriggers.push({ vertexId, config: initialConfig });
         continue;
       }
 
@@ -211,6 +202,17 @@ export class TriggerSyncService {
         existing.config = nextCfg;
         await em.save(Trigger, existing);
       }
+    }
+
+    // The secrets of all of them at once: their values are made outside this transaction, which begins again for it.
+    secrets.require(Object.assign({}, ...newTriggers.map(({ vertexId, config }) => this.crud.secretsForVertex(flowId, vertexId, config))) as Record<string, CreateSecretRefDTO>);
+    for (const { vertexId, config } of newTriggers) {
+      const { signingSecret, pollingSecret, events: createdEvents } = await this.crud.createForVertex(em, secrets, organizationId, flowId, vertexId, actorUserId, config);
+      events.push(...createdEvents);
+      const entry: TriggerSecretReveal = { vertexId };
+      if (signingSecret) entry.signingSecret = signingSecret;
+      if (pollingSecret) entry.pollingSecret = pollingSecret;
+      result.push(entry);
     }
 
     // For each generic schedule_trigger vertex: insert a new row if missing, or

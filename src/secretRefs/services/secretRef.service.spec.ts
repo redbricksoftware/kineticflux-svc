@@ -485,7 +485,7 @@ describe('SecretRefService', () => {
   // -------------------------------------------------------------------------
 
   describe('the vault changes while a secret is written', () => {
-    /** What the vault row is for each read of it: routing, encryption, commit, encryption again, ... */
+    /** What the vault row is for each read of it: encryption, commit, encryption again, ... */
     function vaultReads(...states: Array<Partial<OrganizationVault>>): void {
       let call = 0;
       h.repos.orgVaultWrite.findOne.mockImplementation(() => Promise.resolve(makeActiveVault(states[Math.min(call++, states.length - 1)])));
@@ -494,7 +494,7 @@ describe('SecretRefService', () => {
     }
 
     it('create() — encrypts again under the version that is current at the commit', async () => {
-      vaultReads({ kekVersion: 1 }, { kekVersion: 1 }, { kekVersion: 2 });
+      vaultReads({ kekVersion: 1 }, { kekVersion: 2 });
       const ref = await h.service.create(ORG_ID, BASE_DTO, USER_ID);
       expect(ref.kekVersion).toBe(2);
       expect(h.repos.secretRefWrite.save).toHaveBeenCalledTimes(1);
@@ -528,16 +528,16 @@ describe('SecretRefService', () => {
     });
 
     it('a lock at the commit refuses the write', async () => {
-      vaultReads({}, {}, { status: OrgVaultStatusENUM.LOCKED });
+      vaultReads({}, { status: OrgVaultStatusENUM.LOCKED });
       await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(/VAULT_LOCKED/i);
       expect(h.repos.secretRefWrite.save).not.toHaveBeenCalled();
     });
 
     it('a vault that is STRANDED before the encryption or at the commit refuses the write', async () => {
-      vaultReads({}, { status: OrgVaultStatusENUM.STRANDED });
+      vaultReads({ status: OrgVaultStatusENUM.STRANDED });
       await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(/VAULT_STRANDED/i);
       expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
-      vaultReads({}, {}, { status: OrgVaultStatusENUM.STRANDED });
+      vaultReads({}, { status: OrgVaultStatusENUM.STRANDED });
       await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(/VAULT_STRANDED/i);
       expect(h.repos.secretRefWrite.save).not.toHaveBeenCalled();
     });
@@ -1865,7 +1865,7 @@ describe('SecretRefService', () => {
     it('no prior active ref → opens its own txn and plain-creates (no markInactive)', async () => {
       h.em.findOne.mockResolvedValue(null);
 
-      const ref = await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID);
+      const ref = await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
 
       // Opened its own transaction.
       expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
@@ -1879,7 +1879,7 @@ describe('SecretRefService', () => {
     it('the (org, name) lookup keys on the EXACT partial-unique-index columns', async () => {
       h.em.findOne.mockResolvedValue(null);
 
-      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID);
+      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
 
       expect(h.em.findOne).toHaveBeenCalledWith(SecretRef, {
         where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
@@ -1890,7 +1890,7 @@ describe('SecretRefService', () => {
       const prior = { secretRefId: 'old-ref-id', organizationId: ORG_ID, name: BASE_DTO.name, isActive: true } as SecretRef;
       h.em.findOne.mockResolvedValue(prior);
 
-      const ref = await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID);
+      const ref = await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
 
       // Old ref flipped inactive on the SAME em (joins the create txn).
       expect(h.em.update).toHaveBeenCalledWith(SecretRef, { secretRefId: 'old-ref-id', organizationId: ORG_ID }, { isActive: false });
@@ -1902,29 +1902,23 @@ describe('SecretRefService', () => {
       expect(ref.secretRefId).toBeDefined();
     });
 
-    it('when the caller supplies an EntityManager it joins that txn (does NOT open its own)', async () => {
-      const callerFindOne = jest.fn().mockResolvedValue(null);
-      const callerUpdate = jest.fn().mockResolvedValue({ affected: 1 });
-      const callerSave = jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' }));
-      const callerEm = { query: jest.fn(), findOne: callerFindOne, update: callerUpdate, save: callerSave } as unknown as EntityManager;
+    it('the caller does its part in the same transaction, after the new row, and its failure undoes both', async () => {
+      h.em.findOne.mockResolvedValue(null);
+      const part = jest.fn((_em: EntityManager, _secret: SecretRef) => Promise.reject(new Error('repoint failed')));
 
-      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, callerEm);
+      await expect(h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, part)).rejects.toThrow('repoint failed');
 
-      // Joined the caller's txn — no fresh dataSource.transaction, and the
-      // caller's em (not the harness em) did the work.
-      expect(h.dataSource.transaction).not.toHaveBeenCalled();
-      expect(callerFindOne).toHaveBeenCalledWith(SecretRef, {
-        where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
-      });
-      expect(h.em.save).not.toHaveBeenCalled();
+      expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
+      expect(part).toHaveBeenCalledWith(h.em, expect.objectContaining({ name: BASE_DTO.name }));
+      expect(emSaveOrder(SecretRef)).toBeLessThan(part.mock.invocationCallOrder[0]);
+      expect(h.events.sendMessage).not.toHaveBeenCalled();
     });
   });
 
   // -------------------------------------------------------------------------
   // secretrefser-1-3 (LOW) — secretref.created must NOT be emitted while the
-  // caller's outer transaction is still open (a rollback then fires a phantom
-  // event synchronous @OnEvent consumers act on). createPhase1/2 defer the emit
-  // on the em path; the transaction owner emits it post-commit.
+  // transaction is still open (a rollback then fires a phantom event synchronous
+  // @OnEvent consumers act on).
   // -------------------------------------------------------------------------
   describe('reissueActive — secretref.created emit timing (secretrefser-1-3)', () => {
     beforeEach(() => {
@@ -1937,43 +1931,25 @@ describe('SecretRefService', () => {
       return (h.events.sendMessage.mock.calls as ReadonlyArray<readonly [string, unknown]>).filter(([name]) => name === 'secretref.created');
     }
 
-    it('own-txn path (no em): emits exactly one secretref.created AFTER the transaction commits', async () => {
+    it('emits exactly one secretref.created AFTER the transaction commits', async () => {
       h.em.findOne.mockResolvedValue(null);
 
-      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID);
+      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
 
-      // One created event, emitted by reissueActive after its own commit —
-      // createPhase1 (em path) did NOT emit it inline.
       expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID }));
       expect(createdEmits()).toHaveLength(1);
     });
 
-    it('own-txn path: a rolled-back transaction (cb runs, then commit fails) emits NO secretref.created', async () => {
+    it('a rolled-back transaction (cb runs, then commit fails) emits NO secretref.created', async () => {
       h.em.findOne.mockResolvedValue(null);
-      // Run the create body inside the txn (em path), THEN fail the commit — the
-      // exact "em-path create whose outer txn rolls back" scenario.
+      // Run the create body inside the txn, THEN fail the commit.
       h.dataSource.transaction.mockImplementationOnce(async (cb: (mgr: typeof h.em) => Promise<unknown>) => {
         await cb(h.em);
         throw new Error('commit failed');
       });
 
-      await expect(h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow('commit failed');
+      await expect(h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret))).rejects.toThrow('commit failed');
 
-      expect(createdEmits()).toHaveLength(0);
-    });
-
-    it('caller-em path (em supplied): does NOT emit secretref.created — the caller owns the post-commit emit', async () => {
-      const callerEm = {
-        query: jest.fn(),
-        findOne: jest.fn().mockResolvedValue(null),
-        update: jest.fn().mockResolvedValue({ affected: 1 }),
-        save: jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' })),
-      } as unknown as EntityManager;
-
-      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, callerEm);
-
-      // No inline emit anywhere on the em path (reissueOAuthInstance.util emits it
-      // post-commit — covered in reissueOAuthInstance.util.spec).
       expect(createdEmits()).toHaveLength(0);
     });
   });

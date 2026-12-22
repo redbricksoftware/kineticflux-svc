@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
+import { Connector } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -35,14 +35,8 @@ const POWER_BI_RESOURCE: MicrosoftOauthResourceConfig = {
 export class PowerBiOauthService extends MicrosoftOauthBaseService {
   protected readonly resource = POWER_BI_RESOURCE;
 
-  constructor(
-    @InjectRepository(Connector, 'read') connectorRead: Repository<Connector>,
-    @InjectRepository(ConnectorInstance) instanceWrite: Repository<ConnectorInstance>,
-    secretRefService: SecretRefService,
-    events: KFEventEmitterV2,
-    @Inject(IB_REDIS_CLIENT) redis: Redis,
-  ) {
-    super(connectorRead, instanceWrite, secretRefService, events, redis);
+  constructor(@InjectRepository(Connector, 'read') connectorRead: Repository<Connector>, secretRefService: SecretRefService, events: KFEventEmitterV2, @Inject(IB_REDIS_CLIENT) redis: Redis) {
+    super(connectorRead, secretRefService, events, redis);
   }
 
   buildAuthorizeUrl(organizationId: string, userId: string): string {

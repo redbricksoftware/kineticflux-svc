@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { LinearClient } from '@linear/sdk';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -51,8 +51,6 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
   constructor(
     @InjectRepository(Connector, 'read')
     private readonly connectorRead: Repository<Connector>,
-    @InjectRepository(ConnectorInstance)
-    private readonly instanceWrite: Repository<ConnectorInstance>,
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly secretRefService: SecretRefService,
@@ -136,7 +134,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
     // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
     // workspace; both tokens are stored so svc can renew the access token.
     const saved = await reissueOAuthSecretAndUpsertInstance(
-      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      { secretRefService: this.secretRefService, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,

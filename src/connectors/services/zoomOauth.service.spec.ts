@@ -7,6 +7,7 @@ import type { Redis } from 'ioredis';
 import { ZoomOauthService } from './zoomOauth.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -62,7 +63,7 @@ function build() {
 
   const secretRefService = {
     // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
-    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zoom OAuth — ${ZOOM_USER_ID}` }),
+    reissueActive: fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id', name: `Zoom OAuth — ${ZOOM_USER_ID}` }),
   };
 
   const events = {
@@ -76,7 +77,6 @@ function build() {
 
   const svc = new ZoomOauthService(
     connectorRead as unknown as Repository<Connector>,
-    instanceWrite as unknown as Repository<ConnectorInstance>,
     secretRefService as unknown as SecretRefService,
     events as unknown as KFEventEmitterV2,
     redis as unknown as Redis,

@@ -6,6 +6,7 @@ import type { Redis } from 'ioredis';
 import { ZendeskOauthService } from './zendeskOauth.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -63,7 +64,7 @@ function build() {
 
   const secretRefService = {
     // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
-    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zendesk OAuth — ${SUBDOMAIN}` }),
+    reissueActive: fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id', name: `Zendesk OAuth — ${SUBDOMAIN}` }),
   };
 
   const events = {
@@ -77,13 +78,7 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new ZendeskOauthService(
-    connectorRead as unknown as Repository<Connector>,
-    instanceWrite as unknown as Repository<ConnectorInstance>,
-    secretRefService as unknown as SecretRefService,
-    events as unknown as KFEventEmitterV2,
-    redis as unknown as Redis,
-  );
+  const svc = new ZendeskOauthService(connectorRead as unknown as Repository<Connector>, secretRefService as unknown as SecretRefService, events as unknown as KFEventEmitterV2, redis as unknown as Redis);
   return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
 }
 

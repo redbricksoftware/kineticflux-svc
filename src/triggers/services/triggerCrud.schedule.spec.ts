@@ -4,6 +4,7 @@ import { DEFAULT_SCHEDULE_TRIGGER_CONFIG, Flow, Organization, Trigger, TriggerKi
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
+import { fakeTransactionWithNewSecrets } from '../../../test/helpers/newSecrets.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -42,6 +43,7 @@ type RepoMock<T extends object> = {
 };
 type EmMock = { save: jest.Mock<Promise<Trigger>, unknown[]> };
 type SecretRefsMock = {
+  transactionWithNewSecrets: jest.Mock;
   create: jest.Mock<Promise<{ secretRefId: string }>, unknown[]>;
   softDelete: jest.Mock<Promise<{ hardDeleted: boolean }>, unknown[]>;
 };
@@ -95,6 +97,10 @@ describe('TriggerCrudService — SCHEDULE create', () => {
     };
 
     secretRefsService = {
+      transactionWithNewSecrets: fakeTransactionWithNewSecrets(
+        (work) => work(em),
+        () => Promise.resolve({ secretRefId: 'new-ref-1' }),
+      ),
       create: jest.fn<Promise<{ secretRefId: string }>, unknown[]>().mockResolvedValue({ secretRefId: 'new-ref-1' }),
       softDelete: jest.fn<Promise<{ hardDeleted: boolean }>, unknown[]>().mockResolvedValue({ hardDeleted: false }),
     };

@@ -173,8 +173,8 @@ describe('createForVertex — rollback leaves nothing behind (roulette 2-1/2-2, 
     const secretsBefore = await secretRefRepo.count({ where: { organizationId: orgId } });
 
     await expect(
-      ds.transaction(async (em) => {
-        await crud.createForVertex(em, orgId, flowId, 'v-rollback', userId);
+      realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, async (em, secrets) => {
+        await crud.createForVertex(em, secrets, orgId, flowId, 'v-rollback', userId);
         throw new Error('later step in the graph save failed');
       }),
     ).rejects.toThrow('later step in the graph save failed');
@@ -188,8 +188,8 @@ describe('createForVertex — rollback leaves nothing behind (roulette 2-1/2-2, 
 
   it('emits NOTHING when the enclosing transaction rolls back', async () => {
     await expect(
-      ds.transaction(async (em) => {
-        await crud.createForVertex(em, orgId, flowId, 'v-rollback-evt', userId);
+      realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, async (em, secrets) => {
+        await crud.createForVertex(em, secrets, orgId, flowId, 'v-rollback-evt', userId);
         throw new Error('boom');
       }),
     ).rejects.toThrow('boom');
@@ -202,8 +202,8 @@ describe('createForVertex — rollback leaves nothing behind (roulette 2-1/2-2, 
     const secretsBefore = await secretRefRepo.count({ where: { organizationId: orgId } });
 
     await expect(
-      ds.transaction(async (em) => {
-        await sync.rebuildForFlow(em, orgId, flowId, webhookGraph(['wh-a', 'wh-b']), userId);
+      realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, async (em, secrets) => {
+        await sync.rebuildForFlow(em, secrets, orgId, flowId, webhookGraph(['wh-a', 'wh-b']), userId);
         // Stands in for anything that can fail later in FlowService.update's
         // transaction (the response reload, a bad schedule vertex, …).
         throw new Error('graph save failed after trigger sync');
@@ -218,7 +218,7 @@ describe('createForVertex — rollback leaves nothing behind (roulette 2-1/2-2, 
   it('NEGATIVE CONTROL — the same sync on a COMMITTED transaction does persist rows and secrets', async () => {
     // Without this, the three rollback assertions above would pass just as well
     // against a createForVertex that silently wrote nothing at all.
-    const reconcile = await ds.transaction((em) => sync.rebuildForFlow(em, orgId, flowId, webhookGraph(['wh-c']), userId));
+    const reconcile = await realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, (em, secrets) => sync.rebuildForFlow(em, secrets, orgId, flowId, webhookGraph(['wh-c']), userId));
 
     expect(await allTriggerRows()).toHaveLength(1);
     expect(await secretRefRepo.count({ where: { organizationId: orgId } })).toBe(2); // signing + polling
@@ -286,7 +286,7 @@ describe('softDelete — the vertex is released for a fresh trigger (roulette 2-
     // with no trigger row and provisions a fresh one — the failure mode a TOTAL
     // unique constraint would have produced here is a 23505 aborting the whole
     // graph save.
-    const reconcile = await ds.transaction((em) => sync.rebuildForFlow(em, orgId, flowId, webhookGraph(['v-resync']), userId));
+    const reconcile = await realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, (em, secrets) => sync.rebuildForFlow(em, secrets, orgId, flowId, webhookGraph(['v-resync']), userId));
 
     expect(reconcile.secrets).toHaveLength(1);
     const live = await triggerRepo.find({ where: { organizationId: orgId, flowId } });
@@ -303,7 +303,7 @@ describe('duplicate vertex — a REAL unique violation surfaces as 409 (roulette
 
     // Bypasses the precheck to reach the INSERT exactly as the loser of a race
     // does — the window the precheck can never close on its own.
-    await expect(ds.transaction((em) => crud.createForVertex(em, orgId, flowId, 'v-race', userId))).rejects.toBeInstanceOf(ConflictException);
+    await expect(realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, (em, secrets) => crud.createForVertex(em, secrets, orgId, flowId, 'v-race', userId))).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('the precheck itself still answers 409 for the ordinary (non-raced) duplicate', async () => {

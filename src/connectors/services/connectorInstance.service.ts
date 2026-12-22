@@ -347,20 +347,14 @@ export class ConnectorInstanceService {
     // they just failed to create. update() already wraps its rotation for this
     // same atomicity class; create() now matches.
     //
-    // Vault itself is not transactional: a rollback after secretRefService.create
-    // has written the KV path leaves that value orphaned. That is the same
-    // accepted trade-off the rotation path documents — an unreferenced KV entry
-    // is background cleanup, whereas the active ROW was a hard block.
+    // Vault itself is not transactional: the value is written before the
+    // transaction, and destroyed by a sweep when that rolls back.
     let instance: ConnectorInstance;
     try {
-      instance = await this.dataSource.transaction(async (em) => {
-        let secretRefId = callerSecretRefId;
-        if (pendingVaultJson !== null) {
-          const secretRef = await this.storeCredentials(organizationId, dto.name, pendingVaultJson, actorUserId, em);
-          secretRefId = secretRef.secretRefId;
-        }
-        return em.save(ConnectorInstance, buildRow(secretRefId));
-      });
+      instance =
+        pendingVaultJson === null
+          ? await this.dataSource.transaction((em) => em.save(ConnectorInstance, buildRow(callerSecretRefId)))
+          : await this.withStoredCredentials(organizationId, dto.name, pendingVaultJson, actorUserId, async (em, store) => em.save(ConnectorInstance, buildRow(await store())));
     } catch (err) {
       rethrowInstanceNameCollision(err, dto.name);
     }
@@ -810,7 +804,7 @@ export class ConnectorInstanceService {
     // Persist. Two paths:
     //
     //   - Rotation path (`pendingRotation` set by the credsJson / credsJsonPatch
-    //     rotate arms above): wrap markInactive(old) + secretRefService.create(new)
+    //     rotate arms above): wrap markInactive(old) + the insert of the new ref
     //     + instance save in a single dataSource.transaction. The old ref must
     //     flip to isActive=false in the SAME txn the new ref is inserted,
     //     otherwise the partial unique index UQ_secret_refs_org_name rejects
@@ -820,12 +814,8 @@ export class ConnectorInstanceService {
     //     lastTestStatus, rename, fast-path credsJsonPatch that only mutates
     //     metadata, etc.): simple instanceWrite.save as today.
     //
-    // SecretRef.create's vault write happens INSIDE the txn callback today
-    // (createPhase1 writes plaintext, createPhase2 writes ciphertext, both
-    // before the em.save). That's fine — vault is external and the failure
-    // mode (vault unreachable) cancels the txn cleanly because we never reach
-    // the em.save call. The compensating vault delete on insert failure stays
-    // wired up inside createPhase1.
+    // The value is in Vault before the transaction begins, so an outage of Vault
+    // changes nothing here.
     // Is the ref being rotated out one WE minted, or the user's own secret
     // linked in via dto.secretRefId? Everything below that retires the old ref
     // — the in-txn markInactive and the post-commit softDelete — applies only to
@@ -842,7 +832,7 @@ export class ConnectorInstanceService {
     if (pendingRotation) {
       const rotationVaultJson = pendingRotation.vaultJson;
       try {
-        saved = await this.dataSource.transaction(async (em) => {
+        saved = await this.withStoredCredentials(organizationId, instance.name, rotationVaultJson, actorUserId, async (em, store) => {
           // 1. Flip the old SecretRef inactive inside the txn (skipped when
           //    there is none, or when it is the user's own secret). This frees
           //    up the (orgId, name) slot under the partial unique index.
@@ -850,25 +840,14 @@ export class ConnectorInstanceService {
             await this.secretRefService.markInactive(em, organizationId, oldSecretRefId, actorUserId);
           }
 
-          // 2. Insert the new SecretRef (vault write + row insert + audit).
-          //    The em is threaded through so the row insert and audit log
-          //    join this txn.
-          const newSecretRef = await this.storeCredentials(organizationId, instance.name, rotationVaultJson, actorUserId, em);
-
+          // 2. Insert the new SecretRef (row + audit; the value is in Vault already).
           // 3. Repoint the in-memory instance at the new secret and save.
-          instance.secretRefId = newSecretRef.secretRefId;
+          instance.secretRefId = await store();
           return em.save(ConnectorInstance, instance);
         });
       } catch (err) {
-        // Txn rolled back — both the old ref's isActive flip and the new ref's
-        // row insert are gone. The vault write inside secretRefService.create
-        // already self-compensates on insert failure; if the failure happened
-        // AFTER the new row was inserted (e.g., the ConnectorInstance.save
-        // failed), the vault entry for the new ref is now an orphan. Best-
-        // effort delete-by-name lookup is awkward (we don't have the new
-        // secretRefId outside the txn), and the row never landed so the only
-        // observable effect is a stale vault entry — log and rethrow.
-        this.logger.error(`ConnectorInstanceService.update: rotation txn failed; old SecretRef ${oldSecretRefId} remains active. New vault entry (if any) may be orphaned. Error: ${(err as Error).message}`, {
+        // Txn rolled back: the old ref is still active, and the new value is swept.
+        this.logger.error(`ConnectorInstanceService.update: rotation txn failed; old SecretRef ${oldSecretRefId} remains active. Error: ${(err as Error).message}`, {
           connectorInstanceId,
           organizationId,
           oldSecretRefId,
@@ -1642,14 +1621,16 @@ export class ConnectorInstanceService {
   }
 
   /**
-   * Stores the credentials of a new or changed connection, inside the transaction of
-   * `em`. A refusal or an outage of Vault becomes a retryable 503 (svc-910-05): the
-   * transaction rolls back, and a retry writes to a path of its own. A locked vault
-   * (409) and a database error keep their own answer.
+   * A transaction that stores the credentials of a new or changed connection:
+   * `store` inserts their secret and returns its id. `body` may run more than once
+   * (SecretRefService.transactionWithNewSecrets). A refusal or an outage of Vault
+   * becomes a retryable 503 (svc-910-05): nothing was changed, and a retry writes to
+   * a path of its own. A locked vault (409) and a database error keep their own answer.
    */
-  private async storeCredentials(organizationId: string, instanceName: string, vaultJson: Record<string, unknown>, actorUserId: string, em: EntityManager): Promise<{ secretRefId: string }> {
+  private async withStoredCredentials<T>(organizationId: string, instanceName: string, vaultJson: Record<string, unknown>, actorUserId: string, body: (em: EntityManager, store: () => Promise<string>) => Promise<T>): Promise<T> {
+    const credentials = { name: instanceSecretRefName(instanceName), kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultJson) };
     try {
-      return await this.secretRefService.create(organizationId, { name: instanceSecretRefName(instanceName), kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultJson) }, actorUserId, undefined, em);
+      return await this.secretRefService.transactionWithNewSecrets(organizationId, { credentials }, actorUserId, (em, secrets) => body(em, async () => (await secrets.create('credentials')).ref.secretRefId));
     } catch (err) {
       if (!(err instanceof InternalServerErrorException || err instanceof VaultUnavailableException)) throw err;
       this.logger.warn(`could not store the credentials of connection "${instanceName}" in organization ${organizationId}: ${err.message}`);

@@ -34,6 +34,8 @@ import { FlowVersionService } from './flowVersion.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
+import { fakeTransactionWithNewSecrets } from '../../../test/helpers/newSecrets.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
 const EMPTY_GRAPH: FlowGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
 
@@ -62,13 +64,7 @@ const stubStaticNeed = { validateForPublish: async () => [] } as unknown as Stat
 /** createNewVersion → a REAL flow_versions insert on the transaction's em, so it commits/rolls back with the txn. */
 const realFlowVersionService = {
   createNewVersion: async (em: EntityManager, o: { organizationId: string; flowId: string; createdByUserId: string; data: FlowGraph; overrideVersionNumber?: number }) => {
-    const next =
-      o.overrideVersionNumber ??
-      (await em
-        .createQueryBuilder(FlowVersion, 'v')
-        .select('COALESCE(MAX(v.versionNumber), 0) + 1', 'n')
-        .where('v.flowId = :flowId', { flowId: o.flowId })
-        .getRawOne<{ n: number }>())!.n;
+    const next = o.overrideVersionNumber ?? (await em.createQueryBuilder(FlowVersion, 'v').select('COALESCE(MAX(v.versionNumber), 0) + 1', 'n').where('v.flowId = :flowId', { flowId: o.flowId }).getRawOne<{ n: number }>())!.n;
     return em.save(FlowVersion, { organizationId: o.organizationId, flowId: o.flowId, versionNumber: Number(next), data: o.data, createdByUserId: o.createdByUserId });
   },
 } as unknown as FlowVersionService;
@@ -76,17 +72,12 @@ const realFlowVersionService = {
 function makeSut(overrides: { events?: { emit: jest.Mock; sendMessage: jest.Mock }; triggerSync?: { rebuildForFlow: jest.Mock } } = {}) {
   const events = overrides.events ?? { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) };
   const triggerSync = overrides.triggerSync ?? { rebuildForFlow: jest.fn().mockResolvedValue({ secrets: [], events: [] }) };
-  const sut = new FlowService(
-    flowRepo,
-    versionRepo,
-    ds,
-    stubValidator(),
-    events as unknown as KFEventEmitterV2,
-    realFlowVersionService,
-    stubArtifact,
-    triggerSync as unknown as TriggerSyncService,
-    stubStaticNeed,
-  );
+  const sut = new FlowService(flowRepo, versionRepo, ds, stubValidator(), events as unknown as KFEventEmitterV2, realFlowVersionService, stubArtifact, triggerSync as unknown as TriggerSyncService, stubStaticNeed, {
+    transactionWithNewSecrets: fakeTransactionWithNewSecrets(
+      (work) => ds.transaction(work),
+      () => Promise.reject(new Error('no secrets here')),
+    ),
+  } as unknown as SecretRefService);
   return { sut, events, triggerSync };
 }
 

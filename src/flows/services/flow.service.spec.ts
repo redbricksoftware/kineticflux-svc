@@ -8,6 +8,8 @@ import type { FlowGraphValidator } from './flowGraph.validator.js';
 import type { FlowVersionService } from './flowVersion.service.js';
 import type { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import type { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
+import { fakeTransactionWithNewSecrets } from '../../../test/helpers/newSecrets.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
 // Inject a fake manifest with a SECRET input so the unit test can exercise the
 // rebuildBindings event-emission path without depending on runner's real manifests.
@@ -20,6 +22,15 @@ jestEsm.unstable_mockModule('@kineticflux/runner/manifests', () => ({
     },
   ],
 }));
+
+/** Its transactions are those of `dataSource`; triggers, and so their secrets, are mocked. */
+const secretRefsWith = (dataSource: Pick<DataSource, 'transaction'>): SecretRefService =>
+  ({
+    transactionWithNewSecrets: fakeTransactionWithNewSecrets(
+      (work) => dataSource.transaction(work),
+      () => Promise.reject(new Error('no secrets here')),
+    ),
+  }) as unknown as SecretRefService;
 
 const { FlowService } = await import('./flow.service.js');
 
@@ -253,6 +264,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     mockArtifactValidation,
     triggerSync as unknown as TriggerSyncService,
     staticNeedValidation as unknown as StaticNeedValidationService,
+    secretRefsWith(dataSource),
   );
 
   return { sut, dataSource, em, flowReadRepo, versionRead, owningOrgQb, events, validator, flowVersionService, triggerSync, staticNeedValidation, installQb, templateRepo };
@@ -801,6 +813,7 @@ describe('FlowService.update scalar-only patch', () => {
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     await expect(sut.update(ORG, FLOW_ID, { name: 'x' }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
@@ -1059,7 +1072,7 @@ describe('FlowService.revert', () => {
 
     await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
 
-    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), ORG, FLOW_ID, revertedGraph, ACTOR);
+    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), expect.anything(), ORG, FLOW_ID, revertedGraph, ACTOR);
   });
 
   it('SVC-BUG-003: threads triggerSecrets from rebuildForFlow into the revert result (one-time reveal, mirrors update())', async () => {
@@ -1120,6 +1133,7 @@ describe('FlowService.disable', () => {
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -1147,6 +1161,7 @@ describe('FlowService.disable', () => {
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -1178,6 +1193,7 @@ describe('FlowService.enable', () => {
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     const result = await sut.enable(ORG, FLOW_ID, ACTOR);
@@ -1423,6 +1439,7 @@ describe('FlowService.deleteFlow', () => {
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     await sut.deleteFlow(ORG, FLOW_ID, ACTOR);
@@ -1454,6 +1471,7 @@ describe('FlowService.deleteFlow', () => {
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     await expect(sut.deleteFlow(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
@@ -1486,6 +1504,7 @@ describe('FlowService.deleteFlow', () => {
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     await sut.deleteFlow(ORG, FLOW_ID, ACTOR);
@@ -1509,6 +1528,7 @@ describe('FlowService.deleteFlow', () => {
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     const OTHER_ORG = '12345678-1234-1234-1234-123456789012';
@@ -1593,6 +1613,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -1623,6 +1644,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
       { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
+      secretRefsWith(dataSource),
     );
 
     await sut.enable(ORG, FLOW_ID, ACTOR);

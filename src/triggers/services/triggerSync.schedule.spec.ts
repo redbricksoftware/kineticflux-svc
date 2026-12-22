@@ -3,6 +3,8 @@ import { Trigger, TriggerKindENUM, type FlowGraph, type ScheduleTriggerConfig } 
 import { EntityManager, Repository } from 'typeorm';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { TriggerSyncService } from './triggerSync.service.js';
+import type { NewSecrets } from '../../secretRefs/services/secretRef.service.js';
+import { fakeNewSecrets } from '../../../test/helpers/newSecrets.js';
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const FLOW_ID = '33333333-3333-3333-3333-333333333333';
@@ -40,6 +42,7 @@ function makeScheduleRow(vertexId: string, config: Partial<ScheduleTriggerConfig
 interface CrudMock {
   compileAndSeedSchedule: jest.Mock<{ config: ScheduleTriggerConfig; nextFireAt: Date }, [Record<string, unknown>, number]>;
   createScheduleForVertex: jest.Mock<Promise<{ row: Trigger; events: { via: 'send' | 'emit'; name: string; payload: unknown }[] }>, [EntityManager, string, string, string, string, ScheduleTriggerConfig, Date]>;
+  secretsForVertex: jest.Mock;
   createForVertex: jest.Mock;
 }
 
@@ -48,6 +51,8 @@ interface EmMock {
   save: jest.Mock<Promise<Trigger>, [unknown, Trigger]>;
   getRepository: jest.Mock;
 }
+
+const secrets: NewSecrets = fakeNewSecrets(() => Promise.reject(new Error('createForVertex is a mock here')));
 
 describe('TriggerSyncService — schedule trigger', () => {
   let sync: TriggerSyncService;
@@ -96,6 +101,7 @@ describe('TriggerSyncService — schedule trigger', () => {
           events: [{ via: 'send' as const, name: 'trigger.created', payload: { triggerId: row.triggerId, organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID } }],
         });
       }),
+      secretsForVertex: jest.fn().mockReturnValue({}),
       createForVertex: jest.fn().mockResolvedValue({ row: {}, signingSecret: null, pollingSecret: null, events: [] }),
     };
 
@@ -125,7 +131,7 @@ describe('TriggerSyncService — schedule trigger', () => {
   it('case 1: creates a SCHEDULE trigger row with compiled cron + future nextFireAt', async () => {
     const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC', overlapPolicy: 'SKIP' } }]);
 
-    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
     // compileAndSeedSchedule was called with the NESTED rawConfig shape
     expect(crud.compileAndSeedSchedule).toHaveBeenCalledWith(
@@ -161,7 +167,7 @@ describe('TriggerSyncService — schedule trigger', () => {
 
     const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '10:00', timezone: 'UTC', overlapPolicy: 'SKIP' } }]);
 
-    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
     // Row should be updated (em.save called), not createScheduleForVertex
     expect(crud.createScheduleForVertex).not.toHaveBeenCalled();
@@ -186,7 +192,7 @@ describe('TriggerSyncService — schedule trigger', () => {
 
     const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC', overlapPolicy: 'SKIP' } }]);
 
-    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
     // em.save may or may not be called (config update allowed), but nextFireAt must be preserved
     const savedCall = savedRows.find((r) => r.vertexId === 'sched1');
@@ -206,7 +212,7 @@ describe('TriggerSyncService — schedule trigger', () => {
     existingRows.push(makeScheduleRow('sched-orphan', { cron: '0 9 * * *', timezone: 'UTC' }, FIRE_AT_9AM));
 
     // Graph no longer contains that vertex
-    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, makeScheduleGraph([]), ACTOR_ID);
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, makeScheduleGraph([]), ACTOR_ID);
 
     const saved = savedRows.find((r) => r.vertexId === 'sched-orphan');
     expect(saved).toBeDefined();
@@ -228,7 +234,7 @@ describe('TriggerSyncService — schedule trigger', () => {
     const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'BAD_FREQ', atTime: 'not-a-time', timezone: 'UTC' } }]);
 
     // Must NOT throw — graph save proceeds
-    await expect(sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID)).resolves.not.toThrow();
+    await expect(sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graph, ACTOR_ID)).resolves.not.toThrow();
 
     // createScheduleForVertex must NOT be called (no bad row created)
     expect(crud.createScheduleForVertex).not.toHaveBeenCalled();
@@ -256,7 +262,7 @@ describe('TriggerSyncService — schedule trigger', () => {
       },
     ]);
 
-    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
     expect(crud.compileAndSeedSchedule).toHaveBeenCalledWith(
       {
@@ -284,7 +290,7 @@ describe('TriggerSyncService — schedule trigger', () => {
       },
     ]);
 
-    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
     expect(crud.compileAndSeedSchedule).toHaveBeenCalledWith(
       {
