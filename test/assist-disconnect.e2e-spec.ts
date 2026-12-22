@@ -9,8 +9,11 @@ import { AssistMessageRoleENUM, Flow, type FlowGraph, PermissionENUM, RoleENUM }
 import { AppModule } from '../src/app.module.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
+import { AssistTurnLease } from '../src/assist/entities/assist-turn-lease.entity.js';
 import type { LlmProvider, LlmStreamEvent } from '../src/assist/llm/types.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
+import { AssistTurnLock, TURN_LEASE_MS } from '../src/assist/services/assist-turn-lock.service.js';
+import { AssistUndoService } from '../src/assist/services/assist-undo.service.js';
 import type { AssistUsageInput } from '../src/assist/usage/assistUsageRecorder.service.js';
 import { AssistUsageRecorder } from '../src/assist/usage/assistUsageRecorder.service.js';
 import { ComponentAssistService } from '../src/component-assist/services/component-assist.service.js';
@@ -27,19 +30,25 @@ import { deleteSeededOrg, seedOrgAndFlow } from './helpers/seedFixtures.js';
  */
 
 const usage = (inputTokens: number, outputTokens: number): LlmStreamEvent => ({ type: 'usage', usage: { inputTokens, outputTokens, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 } });
+const set = (fieldName: string, value: string): LlmStreamEvent => ({ type: 'tool-call', id: `toolu_${randomUUID()}`, name: 'set_field_value', input: { vertexId: STEP, fieldName, value } });
+const calls = (...tools: LlmStreamEvent[]): LlmStreamEvent[] => [...tools, usage(100, 5), { type: 'stop', reason: 'complete' }];
+const says = (text: string): LlmStreamEvent[] => calls({ type: 'text-delta', text });
 const publishCall = [{ type: 'tool-call', id: 'toolu_publish', name: 'publish_flow', input: {} }, usage(100, 5), { type: 'stop', reason: 'complete' }] as LlmStreamEvent[];
 
 /** A model that says one word and then thinks until it is told to stop. */
 class SlowModel implements LlmProvider {
   calls = 0;
+  /** What the turns asked, as text. */
+  readonly asked: string[] = [];
   stopped = 0;
   /** Whether the vendor says what a stopped answer used. Anthropic does so for the input, OpenAI not at all. */
   reports = true;
   /** What the next requests answer at once. */
   readonly scripts: LlmStreamEvent[][] = [];
 
-  async *streamTurn(_req: unknown, signal: AbortSignal): AsyncIterable<LlmStreamEvent> {
+  async *streamTurn(req: unknown, signal: AbortSignal): AsyncIterable<LlmStreamEvent> {
     this.calls++;
+    this.asked.push(JSON.stringify(req));
     const script = this.scripts.shift();
     if (script) {
       yield* script;
@@ -128,13 +137,14 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
     const fixture = await seedOrgAndFlow(ds, { flowGraph: GRAPH });
     orgId = fixture.org.organizationId;
     flowId = fixture.flow.flowId;
-    const user = await bootstrapTestUser(ds, orgId, app.get(JwtService), [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH], RoleENUM.ADMIN);
+    const user = await bootstrapTestUser(ds, orgId, app.get(JwtService), [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
     users.push(user);
     token = user.accessToken;
     next = 0;
     for (const { model, billed } of servers) {
       model.calls = 0;
       model.stopped = 0;
+      model.asked.length = 0;
       model.scripts.length = 0;
       model.reports = true;
       billed.length = 0;
@@ -272,5 +282,180 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
     const results = (await answers()).flatMap((m) => m.blocks).filter((b) => b.kind === 'tool-result');
     expect(results).toEqual([expect.objectContaining({ callId: 'toolu_publish', result: expect.objectContaining({ publishedVersionId: after.publishedVersionId }) as object })]);
     expect(second.model.calls).toBe(0);
+  });
+
+  describe('one turn at a time (svc-926-05)', () => {
+    const leases = () => servers[0].ds.getRepository(AssistTurnLease);
+    const panel = () => `flows/${flowId}/assist/messages`;
+    const field = async (name: string): Promise<unknown> => {
+      const flow = await servers[0].ds.getRepository(Flow).findOneOrFail({ where: { flowId, organizationId: orgId }, relations: { draftVersion: true } });
+      return (flow.draftVersion!.data.nodes.find((n) => n.id === STEP)!.data as Record<string, unknown>)[name];
+    };
+    /** Holds back the next save of the first server until the returned function is called. */
+    const holdSave = () => {
+      const flows = servers[0].app.get(FlowService);
+      const save = flows.updateData.bind(flows);
+      const held = { reached: false, go: (): void => undefined };
+      const wait = new Promise<void>((resolve) => (held.go = resolve));
+      const spy = jest.spyOn(flows, 'updateData').mockImplementationOnce(async (...args) => {
+        held.reached = true;
+        await wait;
+        return save(...args);
+      });
+      return Object.assign(held, { restore: () => spy.mockRestore() });
+    };
+
+    afterEach(() => leases().delete({ organizationId: orgId }));
+
+    it('a message sent right after Stop starts from what the stopped turn saved, on another server', async () => {
+      const [first, second] = servers;
+      first.model.scripts.push(calls(set('url', 'https://one.example')));
+      second.model.scripts.push(calls(set('method', 'POST')), says('done'));
+      const save = holdSave();
+      const a = open(panel(), { text: 'first' });
+      await until('the first word', () => a.text().includes('Working'));
+      a.leave();
+      const b = open(panel(), { text: 'second' });
+      await until('the stopped turn saves', () => save.reached);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(second.model.calls).toBe(0);
+      save.go();
+
+      await until('the second answer', b.ended);
+      save.restore();
+      expect([await field('url'), await field('method')]).toEqual(['https://one.example', 'POST']);
+      expect(second.model.asked[0]).toContain('Working');
+      expect(await leases().countBy({ organizationId: orgId })).toBe(0);
+    });
+
+    it('the same for the assistant of the organization: the next answer knows the one before', async () => {
+      const [first, second] = servers;
+      const a = open('assist/messages', { text: 'first' });
+      await until('the first word', () => a.text().includes('Working'));
+      const conversationId = /"conversationId":"([^"]+)"/.exec(a.text())![1];
+      second.model.scripts.push(says('done'));
+      const b = open('assist/messages', { text: 'second', conversationId });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(second.model.calls).toBe(0);
+      a.leave();
+      await until('the second answer', b.ended);
+      expect(first.model.stopped).toBe(1);
+      expect(second.model.asked[0]).toContain('Working');
+    });
+
+    it('a turn that another one took over saves nothing more, and says so', async () => {
+      const [first] = servers;
+      first.model.scripts.push(calls(set('url', 'https://old.example')));
+      const a = open(panel(), { text: 'first' });
+      await until('the first word', () => a.text().includes('Working'));
+      // As when this server gave no sign of life for longer than the lease lasts.
+      await leases().update({ organizationId: orgId, subjectId: flowId }, { holder: randomUUID() });
+      a.leave();
+      await until('the turn ends', async () => (await answers()).some((m) => m.blocks.some((b) => b.kind === 'error')));
+      expect(await field('url')).toBe('https://example.com');
+      expect((await answers())[0].blocks.at(-1)).toMatchObject({ kind: 'error', message: expect.stringContaining('a newer message took its place') as string });
+      // The lease of the other one stays.
+      expect(await leases().countBy({ organizationId: orgId })).toBe(1);
+    });
+
+    it('a confirmed publish of a turn that was taken over does not write the draft and does not publish', async () => {
+      const [first, second] = servers;
+      first.model.scripts.push(publishCall);
+      const question = open(panel(), { text: 'publish it' });
+      await until('the question', question.ended);
+      const publish = jest.spyOn(second.app.get(FlowService), 'publish');
+      const flows = second.app.get(FlowService);
+      const save = flows.updateData.bind(flows);
+      const spy = jest.spyOn(flows, 'updateData').mockImplementationOnce(async (...args) => {
+        await leases().update({ organizationId: orgId, subjectId: flowId }, { holder: randomUUID() });
+        return save(...args);
+      });
+      const answer = open(panel(), { formSubmission: { callId: 'toolu_publish', values: { __confirmation: true, confirmed: true } } });
+      await until('the end', answer.ended);
+      expect(publish).not.toHaveBeenCalled();
+      expect(answer.text()).toContain('"code":"turn_taken_over"');
+      expect(second.model.calls).toBe(0);
+      publish.mockRestore();
+      spy.mockRestore();
+    });
+
+    it('the lease of a server that died is taken over when it runs out', async () => {
+      const [{ model }] = servers;
+      model.scripts.push(says('done'));
+      await leases().insert({ organizationId: orgId, subjectId: flowId, holder: randomUUID(), expiresAt: new Date(Date.now() + 1_500) });
+      const a = open(panel(), { text: 'hello' });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(model.calls).toBe(0);
+      await until('the answer', a.ended);
+      expect(a.text()).toContain('done');
+    });
+
+    it('a turn renews its lease while it runs, and is told when another one has it', async () => {
+      const ticks = jest.spyOn(globalThis, 'setInterval');
+      const seen: number[] = [];
+      const expiry = async () => (await leases().findOneByOrFail({ organizationId: orgId, subjectId: flowId })).expiresAt.getTime();
+      let lost = 0;
+      try {
+        await servers[0].app.get(AssistTurnLock).run(
+          orgId,
+          flowId,
+          new AbortController().signal,
+          () => lost++,
+          async (lease) => {
+            const tick = ticks.mock.calls.find(([, ms]) => ms === TURN_LEASE_MS / 3)![0] as () => void;
+            seen.push(await expiry());
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            tick();
+            await until('the renewal', async () => (await expiry()) > seen[0]);
+            expect([lost, lease.isLost()]).toEqual([0, false]);
+            await leases().update({ organizationId: orgId }, { holder: randomUUID() });
+            tick();
+            await until('the loss', () => lost === 1);
+            expect(lease.isLost()).toBe(true);
+          },
+        );
+      } finally {
+        ticks.mockRestore();
+      }
+    });
+
+    it('a message that waits can be stopped, and one that waits too long is refused with a clear text; neither is kept', async () => {
+      await leases().insert({ organizationId: orgId, subjectId: flowId, holder: randomUUID(), expiresAt: new Date(Date.now() + 600_000) });
+      const stopped = open(panel(), { text: 'stopped' });
+      const refused = open(panel(), { text: 'refused' });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      stopped.leave();
+      await until('the refusal', refused.ended, 25_000);
+      expect(refused.text()).toContain('"code":"turn_in_progress"');
+      expect(refused.text()).toContain('still finishing the previous message');
+      await leases().delete({ organizationId: orgId });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(servers.map((s) => s.model.calls)).toEqual([0, 0]);
+      expect(await servers[0].ds.getRepository(AssistMessage).countBy({ organizationId: orgId })).toBe(0);
+    }, 40_000);
+
+    it('requests that open a flow at the same moment share one conversation (svc-926-08)', async () => {
+      const services = servers.map(({ app }) => app.get(AssistService));
+      const opened = await Promise.all(Array.from({ length: 8 }, (_, i) => services[i % 2].loadConversation(orgId, flowId, users.at(-1)!.user.userId)));
+      expect(new Set(opened.map((c) => c.id)).size).toBe(1);
+    });
+  });
+
+  it('a test run saved the draft and the last save of the turn fails: what was saved can be undone (svc-926-04)', async () => {
+    const [{ app, model }] = servers;
+    const flows = app.get(FlowService);
+    const save = flows.updateData.bind(flows);
+    let saves = 0;
+    const spy = jest.spyOn(flows, 'updateData').mockImplementation((...args) => (++saves === 1 ? save(...args) : Promise.reject(new Error('the database is away'))));
+    model.scripts.push(calls(set('url', 'https://one.example'), { type: 'tool-call', id: 'toolu_run', name: 'run_flow', input: { mode: 'test' } }), calls(set('url', 'https://two.example')), says('done'));
+    const a = open(`flows/${flowId}/assist/messages`, { text: 'try it' });
+    await until('the answer', a.ended);
+    expect(saves).toBe(2);
+    spy.mockRestore();
+    const undo = app.get(AssistUndoService);
+    const urlOf = (graph: unknown) => ((graph as FlowGraph).nodes.find((n) => n.id === STEP)!.data as Record<string, unknown>).url;
+    const offered = await undo.getAvailability(orgId, flowId);
+    expect(offered.available).toBe(true);
+    expect(urlOf((await undo.undoLastChange(orgId, flowId, users.at(-1)!.user.userId)).revertedGraph)).toBe('https://example.com');
   });
 });

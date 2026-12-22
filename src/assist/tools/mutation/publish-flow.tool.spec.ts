@@ -30,10 +30,10 @@ describe('publish_flow tool', () => {
   it('flushes the working flow BEFORE publishing, then maps the result', async () => {
     const updateData = jest.fn().mockResolvedValue(undefined);
     const publish = jest.fn().mockResolvedValue({ flowId: 'f', publishedVersionId: 'ver-2', publishedVersionNumber: 2, publishedAt: new Date('2026-06-06T12:00:00.000Z') });
-    const ctx = buildCtx({ updateData, publish });
+    const ctx = { ...buildCtx({ updateData, publish }), guardSave: () => Promise.resolve() };
     const out = (await publishFlowTool.handler({}, ctx)) as { publishedVersionId: string; versionNumber: number; publishedAt: string };
     expect(out).toEqual({ publishedVersionId: 'ver-2', versionNumber: 2, publishedAt: '2026-06-06T12:00:00.000Z' });
-    expect(updateData).toHaveBeenCalledWith('org', 'f', ctx.workingFlowData, 'u');
+    expect(updateData).toHaveBeenCalledWith('org', 'f', ctx.workingFlowData, 'u', ctx.guardSave);
     // ordering: updateData invoked before publish
     expect(updateData.mock.invocationCallOrder[0]).toBeLessThan(publish.mock.invocationCallOrder[0]);
   });

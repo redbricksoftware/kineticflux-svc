@@ -355,8 +355,9 @@ export class FlowService {
     return { created, triggerSecrets: triggers.secrets, events: [...bindingEvents, ...triggers.events] };
   }
 
-  async findOne(organizationId: string, flowId: string): Promise<Flow> {
-    const flow = await this.flowReadRepo.findOne({
+  async findOne(organizationId: string, flowId: string, options: { fromWriter?: boolean } = {}): Promise<Flow> {
+    const repo = options.fromWriter ? this.dataSource.getRepository(Flow) : this.flowReadRepo;
+    const flow = await repo.findOne({
       where: { flowId, organizationId },
       relations: {
         draftVersion: true,
@@ -379,9 +380,10 @@ export class FlowService {
    * FlowService through a string-token injection contract. Returns a
    * minimal projection — `id` (== flowId), `data` (from draftVersion), and the
    * `basedOnTemplateId` linkage — without surfacing the full Flow row.
+   * `fromWriter` is for a caller that writes the graph back.
    */
-  async getById(organizationId: string, flowId: string): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
-    const flow = await this.findOne(organizationId, flowId);
+  async getById(organizationId: string, flowId: string, options?: { fromWriter?: boolean }): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
+    const flow = await this.findOne(organizationId, flowId, options);
     const draftData = flow.draftVersion?.data;
     const publishedData = flow.publishedVersion?.data;
     return {
@@ -396,10 +398,11 @@ export class FlowService {
    * through the validated `update` path so size limits + secret bindings stay
    * consistent. Returns the reveal-once triggerSecrets envelope so the Assist
    * turn can push a `trigger-secret` SSE event to the human (the plaintext is
-   * never put into the LLM context).
+   * never put into the LLM context). `guard` runs in the transaction of the save,
+   * with the flow locked, and refuses it by throwing.
    */
-  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string): Promise<TriggerSecretReveal[]> {
-    const { triggerSecrets } = await this.update(organizationId, flowId, { data }, actorUserId ?? 'system');
+  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>): Promise<TriggerSecretReveal[]> {
+    const { triggerSecrets } = await this.update(organizationId, flowId, { data }, actorUserId ?? 'system', guard);
     return triggerSecrets;
   }
 
@@ -502,13 +505,14 @@ export class FlowService {
    * patch did not introduce new webhook vertices (including all scalar-only
    * patches). Callers MUST treat the plaintext as reveal-once.
    */
-  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string): Promise<UpdateFlowResult> {
+  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>): Promise<UpdateFlowResult> {
     const { result, events } = await this.dataSource.transaction(async (em) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+      await guard?.(em);
 
       // Apply scalar (header) field updates. `scalarChanged` drives F3: a patch
       // that mutates ANY header field must produce a `flow.updated` audit row —

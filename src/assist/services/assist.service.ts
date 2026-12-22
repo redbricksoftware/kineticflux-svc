@@ -57,6 +57,7 @@ import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
+import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
 import { AssistUsageRecorder } from '../usage/assistUsageRecorder.service.js';
@@ -119,7 +120,8 @@ function isVariableNameRef(v: unknown): boolean {
  * so this turn's failure is self-correcting rather than a guess (FLOWIO-TYPES review).
  */
 export function describeFlowPersistError(e: unknown): string {
-  const errors = (e as { response?: { errors?: Array<{ code?: string; componentId?: string }> } })?.response?.errors;
+  const { code, errors } = (e as { response?: { code?: string; errors?: Array<{ code?: string; componentId?: string }> } })?.response ?? {};
+  if (code === TURN_TAKEN_OVER_CODE) return TURN_TAKEN_OVER_MESSAGE;
   if (Array.isArray(errors) && errors.length > 0) {
     const summary = errors
       .slice(0, 3)
@@ -249,9 +251,9 @@ export function endsInterrogative(text: string): boolean {
 // ─── Cross-module service contracts (string-token DI to avoid circular imports)
 
 interface FlowsServiceLike {
-  getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
+  getById: (orgId: string, flowId: string, options?: { fromWriter?: boolean }) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
   /** Persists mutated flow graph. Returns any freshly-minted trigger signing secrets. */
-  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string) => Promise<TriggerSecretReveal[]>;
+  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: TurnLease['guard']) => Promise<TriggerSecretReveal[]>;
   /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
   publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
 }
@@ -311,6 +313,8 @@ interface DispatchContext {
   stopped: AbortSignal;
   /** See RunTurnParams.onSaveForTool. */
   saveWorkingFlow?: () => Promise<void>;
+  /** See TurnLease. */
+  guardSave?: TurnLease['guard'];
 }
 
 // Outcome of dispatching a single tool call.
@@ -357,6 +361,8 @@ interface RunTurnParams {
   onSuspendPersist?: () => Promise<void>;
   /** FLOW only — save the working graph before a tool that runs the draft. */
   onSaveForTool?: () => Promise<void>;
+  /** FLOW only — see TurnLease. */
+  guardSave?: TurnLease['guard'];
   /** FLOW only — end-of-turn tail (unwired-flow lint + persist + undo snapshot). */
   onEndOfTurn?: (blocks: AssistMessageBlock[]) => Promise<void>;
 }
@@ -418,6 +424,7 @@ export class AssistService {
     private readonly orgTitle: OrgConversationTitleService,
     private readonly usageRecorder: AssistUsageRecorder,
     private readonly creditHeartbeat: CreditHoldHeartbeat,
+    private readonly turnLock: AssistTurnLock,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -635,22 +642,22 @@ export class AssistService {
    */
   private async loadMessagesForTurn(conv: AssistConversation, orgId: string): Promise<AssistMessage[]> {
     if (!conv.summarizedThroughMessageId) {
-      return this.msgRepoRead.find({
+      return this.msgRepo.find({
         where: { conversationId: conv.id, organizationId: orgId },
         order: { createdAt: 'ASC' },
       });
     }
-    const pointer = await this.msgRepoRead.findOne({
+    const pointer = await this.msgRepo.findOne({
       where: { id: conv.summarizedThroughMessageId, conversationId: conv.id, organizationId: orgId },
       select: { createdAt: true },
     });
     if (!pointer) {
-      return this.msgRepoRead.find({
+      return this.msgRepo.find({
         where: { conversationId: conv.id, organizationId: orgId },
         order: { createdAt: 'ASC' },
       });
     }
-    return this.msgRepoRead.find({
+    return this.msgRepo.find({
       where: { conversationId: conv.id, organizationId: orgId, createdAt: MoreThanOrEqual(pointer.createdAt) },
       order: { createdAt: 'ASC' },
     });
@@ -686,11 +693,7 @@ export class AssistService {
     let conv: AssistConversation;
     let isNewConversation = false;
     if (body.conversationId) {
-      const existing = await this.convRepo.findOne({
-        where: { id: body.conversationId, organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false, deletedAt: IsNull() },
-      });
-      if (!existing) throw new NotFoundException('Conversation not found.');
-      conv = existing;
+      conv = await this.ownOrgConversation(orgId, actorUserId, body.conversationId);
     } else {
       // Lazy create — the ONLY creation path; empty chats never hit the DB.
       // A form submission always resumes an existing conversation, so it must carry the id.
@@ -701,15 +704,45 @@ export class AssistService {
     // First frame: lets the client claim the lazily created conversation id.
     sink.emit({ type: 'conversation-meta', messageId: '', conversationId: conv.id });
     this.logger.log(`sendOrgUserMessage: conversation=${conv.id}`);
+    await this.turnLock.run(
+      orgId,
+      conv.id,
+      abortCtrl.signal,
+      () => this.endTakenOverTurn(sink),
+      async () => {
+        // While this one waited, the turn before may have moved the summary, and the conversation may have been deleted.
+        const current = isNewConversation ? conv : await this.ownOrgConversation(orgId, actorUserId, conv.id);
+        await this.runOrgTurn(orgId, actorUserId, body, sink, abortCtrl, current, isNewConversation, resolved, provider);
+      },
+    );
+  }
 
+  private async ownOrgConversation(orgId: string, actorUserId: string, id: string): Promise<AssistConversation> {
+    const conv = await this.convRepo.findOne({
+      where: { id, organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false, deletedAt: IsNull() },
+    });
+    if (!conv) throw new NotFoundException('Conversation not found.');
+    return conv;
+  }
+
+  private async runOrgTurn(
+    orgId: string,
+    actorUserId: string,
+    body: StartAssistMessageDTO,
+    sink: SseSink,
+    abortCtrl: AbortController,
+    conv: AssistConversation,
+    isNewConversation: boolean,
+    resolved: Awaited<ReturnType<AssistService['resolveOrThrow']>>,
+    provider: LlmProvider,
+  ): Promise<void> {
     // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
     const turnPerms = await this.userService.computeUserPermissions(actorUserId);
 
     // Persist the user-side block(s) (shared with the flow path).
     const persistedUserMessage = await this.persistInboundUserMessage(conv.id, orgId, body, sink);
 
-    // Load history from the read replica; defensively merge the just-persisted
-    // row in case the replica hasn't caught up (same lag guard as the flow path).
+    // The turn before this one may have written its answer just now, so the history comes from the writer.
     const dbMessages = await this.loadMessagesForTurn(conv, orgId);
     const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
 
@@ -772,9 +805,27 @@ export class AssistService {
     };
 
     this.logger.log(`sendUserMessage: orgId=${orgId} flowId=${flowId} kind=${body.text ? 'text' : 'formSubmission'} textLen=${body.text?.length ?? 0}`);
+    // By flow, not by conversation: a reset starts a new conversation on the same draft.
+    await this.turnLock.run(
+      orgId,
+      flowId,
+      abortCtrl.signal,
+      () => this.endTakenOverTurn(sink),
+      (lease) => this.runFlowTurn(orgId, flowId, actorUserId, body, sink, abortCtrl, lease),
+    );
+  }
+
+  /** Closing the sink ends the turn as Stop does. */
+  private endTakenOverTurn(sink: SseSink): void {
+    sink.emit({ type: 'error', messageId: '', code: TURN_TAKEN_OVER_CODE, message: TURN_TAKEN_OVER_MESSAGE });
+    sink.close();
+  }
+
+  private async runFlowTurn(orgId: string, flowId: string, actorUserId: string, body: StartAssistMessageDTO, sink: SseSink, abortCtrl: AbortController, lease: TurnLease): Promise<void> {
     const conv = await this.getOrCreateActive(orgId, flowId, actorUserId);
     this.logger.log(`sendUserMessage: conversation=${conv.id}`);
-    const flow = await this.flowsService.getById(orgId, flowId);
+    // From the writer: the turn before may have saved just now, and this one writes the whole graph back.
+    const flow = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
     const workingFlowData = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as AssistToolWorkingFlowData;
     // T2: untouched pre-turn graph for the undo snapshot (mutation tools never touch this clone).
     const preTurnGraph = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as FlowGraph;
@@ -786,6 +837,12 @@ export class AssistService {
     // the suspend path AND reaches the end-of-turn persist, so this must reflect
     // the latest write — not just the pre-turn baseline.
     let lastPersistedHash = stableGraphHash(preTurnGraph);
+    let lastSaved = preTurnGraph;
+    const save = async (into: AssistMessageBlock[], baselineHash?: string): Promise<void> => {
+      const graph = structuredClone(workingFlowData);
+      lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, into, lease.guard, baselineHash);
+      lastSaved = graph;
+    };
 
     // Compute the actor's permissions ONCE per turn (not per tool call). This is
     // the RBAC spine: tool handlers call svc services directly, bypassing the
@@ -805,10 +862,7 @@ export class AssistService {
     // in the template (mirrors flowTemplateContext / <template_context>).
     const availableTemplates = tpls.map((t) => `- ${xmlEscape(t.id)}: ${xmlEscape(t.name)}${t.aiSummary ? ` — ${xmlEscape(t.aiSummary)}` : ''}`).join('\n') || '(none)';
 
-    // Load history from the read replica, but defensively merge in the
-    // just-persisted user/tool message in case the replica hasn't caught up.
-    // Without this guard, replica lag would drop the latest turn from the
-    // LLM context and the model would respond to stale history.
+    // The turn before this one may have written its answer just now, so the history comes from the writer.
     const dbMessages = await this.loadMessagesForTurn(conv, orgId);
     const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
 
@@ -858,21 +912,22 @@ export class AssistService {
           // Suspend persist: always write (preserve the confirmed mutation), but
           // advance the tracker so the end-of-turn persist below can skip a
           // redundant write if nothing changed after this point (FU-8).
-          lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks);
+          await save(blocks);
         }
       },
       onSuspendPersist: async () => {
         // Suspend persist before a form-prompt pause: always write so the resumed
         // turn re-reads any mid-turn mutations (FU-8: no baseline → unconditional).
-        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks);
+        await save(blocks);
       },
       onSaveForTool: async () => {
         try {
-          lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks, lastPersistedHash);
+          await save(blocks, lastPersistedHash);
         } catch (e) {
           throw new Error(describeFlowPersistError(e), { cause: e });
         }
       },
+      guardSave: lease.guard,
       onEndOfTurn: async (finalBlocks) => {
         // End-of-turn lint: if this turn called add_node AND the resulting flow
         // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
@@ -894,10 +949,14 @@ export class AssistService {
         // (pure Q&A, or a publish that didn't touch the graph) skips the write —
         // no throwaway flow_versions row, no spurious FLOW_MUTATED, draft stays at
         // parity with published.
-        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, finalBlocks, lastPersistedHash);
-        // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
-        // didn't change the graph — captureIfChanged hash-compares pre vs post).
-        await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData);
+        try {
+          await save(finalBlocks, lastPersistedHash);
+        } finally {
+          // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
+          // didn't change the graph — captureIfChanged hash-compares pre vs post).
+          // Also when this save fails: a test run may have saved earlier in the turn.
+          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, lastSaved);
+        }
       },
     });
   }
@@ -933,6 +992,7 @@ export class AssistService {
       onConfirmResumePersist,
       onSuspendPersist,
       onSaveForTool,
+      guardSave,
       onEndOfTurn,
     } = params;
     // RES-SVC-15: the signal threaded into every provider call for this turn —
@@ -1132,6 +1192,7 @@ export class AssistService {
             autonomyOverrides,
             stopped: abortCtrl.signal,
             saveWorkingFlow: onSaveForTool,
+            guardSave,
           };
           const outcome = await this.dispatchOneTool(suspended, dctx);
           // outcome.kind is always 'result' here: confirmationStatus is
@@ -1391,6 +1452,7 @@ export class AssistService {
           autonomyOverrides,
           stopped: abortCtrl.signal,
           saveWorkingFlow: onSaveForTool,
+          guardSave,
         };
         const toolResults: Array<{ tool_use_id: string; content: string; isError?: boolean }> = [];
         for (const tu of toolUsesThisLoop) {
@@ -1766,6 +1828,7 @@ export class AssistService {
     sink: SseSink,
     messageId: string,
     blocks: AssistMessageBlock[],
+    guard: TurnLease['guard'],
     baselineHash?: string,
   ): Promise<string> {
     // FU-8: content-aware skip. When the caller passes the hash of what is
@@ -1793,7 +1856,7 @@ export class AssistService {
     );
     let revealed: TriggerSecretReveal[];
     try {
-      revealed = await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId);
+      revealed = await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId, guard);
     } catch (e) {
       // Log node/edge digest (ids + componentIds only) to keep validation failures
       // diagnosable without serializing input values or {variableName} refs into
@@ -1841,7 +1904,7 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, stopped, saveWorkingFlow } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, stopped, saveWorkingFlow, guardSave } = dctx;
     // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
     if (stopped.aborted) {
       const err = toToolFailure('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
@@ -1890,7 +1953,7 @@ export class AssistService {
       // quotes the org-resolved cap, not the platform default. Reused by the
       // self-driven-run backstop below.
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow, guardSave);
 
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
@@ -2139,15 +2202,23 @@ export class AssistService {
   }
 
   private async createConversation(orgId: string, flowId: string, actorUserId: string): Promise<AssistConversation> {
-    const saved = await this.convRepo.save({
-      id: uuidv7(),
-      organizationId: orgId,
-      flowId,
-      createdByUserId: actorUserId,
-      greeted: false,
-      archived: false,
-    } as Partial<AssistConversation>);
-    const created = saved;
+    let created: AssistConversation;
+    try {
+      created = await this.convRepo.save({
+        id: uuidv7(),
+        organizationId: orgId,
+        flowId,
+        createdByUserId: actorUserId,
+        greeted: false,
+        archived: false,
+      } as AssistConversation);
+    } catch (e) {
+      // Another request created the active conversation at the same moment: that one is ours too.
+      if ((e as { code?: string }).code !== '23505') throw e;
+      const other = await this.convRepo.findOne({ where: { organizationId: orgId, flowId, archived: false } });
+      if (!other) throw e;
+      return other;
+    }
     this.events.emit(ASSIST_EVENTS.CONVERSATION_CREATED, {
       conversationId: created.id,
       organizationId: orgId,
@@ -2550,6 +2621,7 @@ export class AssistService {
     autonomyCaps: AssistAutonomyCaps,
     signal: AbortSignal,
     saveWorkingFlow: (() => Promise<void>) | undefined,
+    guardSave: TurnLease['guard'] | undefined,
   ): AssistToolContext {
     return {
       organizationId: orgId,
@@ -2561,6 +2633,7 @@ export class AssistService {
       autonomyCaps,
       signal,
       saveWorkingFlow,
+      guardSave,
       emit: (e: AssistStreamEvent) => sink.emit(e),
       services: {
         components: this.componentsService,

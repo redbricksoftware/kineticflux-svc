@@ -114,12 +114,15 @@ function isBasicCredential(text: string): boolean {
 
 const hasLetterAndDigit = (text: string): boolean => /\d/.test(text) && /[a-z]/i.test(text);
 
+/** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
+const PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
+
 /** Credentials that a mark beside or around them gives away. Each has to be linear in the length of the text: it is applied to what a vendor or a webhook sends. */
 const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> = [
   [/-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g],
   [/\b(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{16,}/gi],
   // The password of a URL or connection string.
-  [/[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]{0,200}:[^\s/@]{1,200}@/gi],
+  [/[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]{0,200}:([^\s/@]{1,200})@/gi, (password) => !PLACEHOLDER.test(password)],
   // Who has the address of a webhook may post there.
   [/\bhooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9]+\/[A-Za-z0-9/]{8,}/gi],
   [/\bdiscord(?:app)?\.com\/api\/(?:v\d{1,2}\/)?webhooks\/\d{10,25}\/[A-Za-z0-9_-]{20,}/gi],
@@ -145,7 +148,7 @@ function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean)
   if (MARKED.some(([form, holds]) => (holds ? [...text.matchAll(form)].some(([, value]) => holds(value)) : text.search(form) >= 0))) return true;
   for (const run of text.match(/[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g) ?? []) {
     const [word] = splitTrailing(run, '.~-');
-    if ([word, ...word.split('/')].some((part) => hasSecretForm(part.slice(0, LONGEST)))) return true;
+    if ([word, ...word.split('/')].some((part) => part.length >= 8 && hasSecretForm(part.slice(0, LONGEST)))) return true;
     // An AWS secret access key has no prefix, but always this length and all kinds of characters.
     if (/^[A-Za-z0-9+/]{40}$/.test(word) && /\d/.test(word) && /[a-z]/.test(word) && /[A-Z]/.test(word) && !isMadeOfWords(word)) return true;
   }

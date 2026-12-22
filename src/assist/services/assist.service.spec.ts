@@ -28,6 +28,7 @@ import type { RunsQueryService } from '../../runs/services/runsQuery.service.js'
 import type { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import type { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import type { RunInspectorService } from '../../runs/services/runInspector.service.js';
+import type { AssistTurnLock, TurnLease } from './assist-turn-lock.service.js';
 import type { AssistUndoService } from './assist-undo.service.js';
 import type { AssistCompactionService } from './assist-compaction.service.js';
 import type { AssistUsageRecorder } from '../usage/assistUsageRecorder.service.js';
@@ -226,6 +227,10 @@ function fakeOrgTitleService(): OrgConversationTitleService {
 function fakeUsageRecorder(recordAssistUsage: jest.Mock = jest.fn().mockResolvedValue('posted')): AssistUsageRecorder {
   return { recordAssistUsage } as unknown as AssistUsageRecorder;
 }
+
+/** No other turn is running. The lock itself is tested in assist-turn-lock.int-spec.ts and assist-disconnect.e2e-spec.ts. */
+const noTakeover = () => Promise.resolve();
+const freeTurnLock = { run: (_org: string, _subject: string, _left: AbortSignal, _onLost: () => void, turn: (lease: TurnLease) => Promise<void>) => turn({ guard: noTakeover, isLost: () => false }) } as unknown as AssistTurnLock;
 
 /**
  * Default credit-heartbeat stub. Records which holds were started and how many
@@ -523,6 +528,7 @@ describe('AssistService — greet/load/reset', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
   });
 
@@ -597,6 +603,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
 
       // First greet creates the conversation.
@@ -664,6 +671,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -703,6 +711,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -750,6 +759,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -789,6 +799,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -959,6 +970,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -1370,6 +1382,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1456,6 +1469,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1555,6 +1569,7 @@ describe('AssistService — sendUserMessage', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
     }
 
@@ -1832,6 +1847,7 @@ describe('AssistService — sendUserMessage', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
       return { localSvc, repos };
     }
@@ -2087,6 +2103,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     spyBuildClient(svc2, anthropicMock);
 
@@ -2166,6 +2183,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -2711,6 +2729,7 @@ describe('AssistService — sendUserMessage', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
       spyBuildClient(s, anthropicMock);
       return s;
@@ -3037,6 +3056,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
 
     const anthropicMock2 = {
@@ -3175,6 +3195,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
 
     const anthropicMockResult = {
@@ -3339,6 +3360,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
 
     const anthropicMockSchema = {
@@ -3433,6 +3455,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
 
     const anthropicMockControl = {
@@ -3555,6 +3578,7 @@ describe('AssistService — config resolver gates', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
   });
 
@@ -3703,6 +3727,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       fakeOrgTitleService(),
       opts?.recorder ?? fakeUsageRecorder(),
       opts?.heartbeat ?? fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -4151,6 +4176,7 @@ describe('AssistService — turn usage metering (site A)', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(recordAssistUsage),
       heartbeat.asService,
+      freeTurnLock,
     );
     spyBuildClient(svc, anthropicMock);
     return { svc, recordAssistUsage, budgetGate, heartbeat };
@@ -4697,6 +4723,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
 
     const anthropicMockPerms = {
@@ -4812,6 +4839,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         fakeOrgTitleService(),
         fakeUsageRecorder(),
         fakeCreditHeartbeat().asService,
+        freeTurnLock,
       );
       return { localSvc, repos };
     });
@@ -4948,6 +4976,7 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
@@ -5053,6 +5082,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     return { localSvc, repos };
   }
@@ -5433,6 +5463,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
 
     // Fake LLM: emits run_flow{mode:'test'} 4 times (one per loop iteration).
@@ -5607,6 +5638,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     return { localSvc, repos };
   }
@@ -5932,6 +5964,7 @@ describe('AssistService — org surface (O4)', () => {
       orgTitle,
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
     if (opts?.anthropic) spyBuildClient(svc, opts.anthropic);
     return { svc, flowsService, undo, orgTitle };
@@ -6235,6 +6268,7 @@ describe('AssistService — org conversation list/get/delete (Task 3)', () => {
       fakeOrgTitleService(),
       fakeUsageRecorder(),
       fakeCreditHeartbeat().asService,
+      freeTurnLock,
     );
   }
 
@@ -6462,9 +6496,9 @@ interface SvcWithLoadMessagesForTurn {
 }
 
 describe('AssistService — bounded history load for turns (SVC-PERF-005)', () => {
-  function buildSvcWithMsgRepo(msgRepoRead: { find: jest.Mock; findOne: jest.Mock }): SvcWithLoadMessagesForTurn {
+  function buildSvcWithMsgRepo(msgRepo: { find: jest.Mock; findOne: jest.Mock }): SvcWithLoadMessagesForTurn {
     const nulls = Array.from({ length: 30 }, () => null) as unknown[];
-    nulls[3] = msgRepoRead; // constructor param index 3 = msgRepoRead
+    nulls[2] = msgRepo; // constructor param index 2 = msgRepo, the writer
     return new AssistService(...(nulls as ConstructorParameters<typeof AssistService>)) as unknown as SvcWithLoadMessagesForTurn;
   }
 

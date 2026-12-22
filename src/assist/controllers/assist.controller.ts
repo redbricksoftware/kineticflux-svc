@@ -10,6 +10,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { ASSIST_STREAM_STALLED_CODE, AssistService } from '../services/assist.service.js';
 import { AssistUndoService } from '../services/assist-undo.service.js';
+import { TURN_IN_PROGRESS_CODE, TURN_IN_PROGRESS_MESSAGE } from '../services/assist-turn-lock.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
 import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
 
@@ -26,6 +27,7 @@ const CLIENT_SAFE_CODES = new Set([
   'rate_limited',
   'tool_permission_denied',
   'already_answered',
+  TURN_IN_PROGRESS_CODE,
   'dispatch_error',
   ASSIST_STREAM_STALLED_CODE,
 ]);
@@ -192,7 +194,7 @@ export class AssistController {
       const clientCode = CLIENT_SAFE_CODES.has(rawCode) ? rawCode : 'dispatch_error';
       // Only surface a structured error list when the code is known-safe (graph
       // validation errors contain user-visible field names, which are benign).
-      const clientMessage = rawCode === 'flow_graph_invalid' && responseErrors !== undefined ? 'Flow graph invalid: see errors.' : 'An error occurred. Please try again.';
+      const clientMessage = rawCode === TURN_IN_PROGRESS_CODE ? TURN_IN_PROGRESS_MESSAGE : rawCode === 'flow_graph_invalid' && responseErrors !== undefined ? 'Flow graph invalid: see errors.' : 'An error occurred. Please try again.';
       sink.emit({
         type: 'error',
         messageId: '',

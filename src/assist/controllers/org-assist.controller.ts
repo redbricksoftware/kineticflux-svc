@@ -9,6 +9,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { ASSIST_STREAM_STALLED_CODE, AssistService } from '../services/assist.service.js';
+import { TURN_IN_PROGRESS_CODE, TURN_IN_PROGRESS_MESSAGE } from '../services/assist-turn-lock.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
 import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
 
@@ -24,6 +25,7 @@ const CLIENT_SAFE_CODES = new Set([
   'rate_limited',
   'tool_permission_denied',
   'already_answered',
+  TURN_IN_PROGRESS_CODE,
   'dispatch_error',
   ASSIST_STREAM_STALLED_CODE,
 ]);
@@ -143,7 +145,7 @@ export class OrgAssistController {
         this.logger.error(`[${turnId}] messages: dispatch_error code=${rawCode} msg=${err.message}`, err.stack);
       }
       const clientCode = CLIENT_SAFE_CODES.has(rawCode) ? rawCode : 'dispatch_error';
-      const clientMessage = 'An error occurred. Please try again.';
+      const clientMessage = rawCode === TURN_IN_PROGRESS_CODE ? TURN_IN_PROGRESS_MESSAGE : 'An error occurred. Please try again.';
       sink.emit({
         type: 'error',
         messageId: '',
