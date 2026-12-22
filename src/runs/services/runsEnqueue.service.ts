@@ -510,7 +510,7 @@ export class RunsEnqueueService {
     );
 
     // slack-1: the FlowRun row committed above; the queue hand-off is post-commit.
-    // If it fails (Redis blip / restart race) the row is durable and the boot-time
+    // If it fails (Redis blip / restart race) the row is durable and the
     // reconciler (RunsReconcilerService.reconcileStaleQueuedRuns) is the guaranteed
     // backstop that re-enqueues it — so do NOT let a raw throw here be read as "no
     // run was created". Signal it DISTINCTLY, carrying the committed flowRunId, so a
@@ -778,7 +778,7 @@ export class RunsEnqueueService {
 
     // Route through the shared transaction helper so the FlowRun commit and the
     // queue.add happen in the same atomic pattern as enqueue(): the row is never
-    // committed without a subsequent queue.add attempt, and the boot-time
+    // committed without a subsequent queue.add attempt, and the
     // reconciler handles the case where queue.add fails post-commit.
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
       this.kickoffWithinTransaction(

@@ -11,7 +11,7 @@
  *
  *  - PRE-commit failure → the run was NEVER created → RELEASE the claim so the
  *    vendor's retry can re-claim and create it.
- *  - POST-commit failure (this error) → the run EXISTS and the boot-time
+ *  - POST-commit failure (this error) → the run EXISTS and the
  *    reconciler (`RunsReconcilerService.reconcileStaleQueuedRuns`) is the
  *    guaranteed backstop that re-enqueues it → do NOT release the claim; CONFIRM
  *    it. Releasing here would let a delivery RETRY create a SECOND run for the

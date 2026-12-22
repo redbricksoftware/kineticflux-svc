@@ -544,7 +544,7 @@ export class SlackEventsTriggerController {
         // slack-1: WHERE the enqueue failed decides whether to release the claim.
         if (err instanceof PostCommitEnqueueError) {
           // The FlowRun IS durably committed — only the post-commit queue hand-off
-          // failed, and the boot-time reconciler (reconcileStaleQueuedRuns) is the
+          // failed, and the reconciler (reconcileStaleQueuedRuns) is the
           // guaranteed backstop that re-enqueues it. Releasing the claim here would
           // let Slack's retry create a SECOND run for the same event_id (double
           // LLM/credit spend) while the reconciler independently re-runs the first.
