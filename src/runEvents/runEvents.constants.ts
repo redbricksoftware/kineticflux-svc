@@ -23,6 +23,15 @@ import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
  */
 export const RUN_EVENTS_STREAM_KEY = process.env.RUN_EVENTS_STREAM_KEY ?? 'kf:run-events';
 
+/**
+ * The Redis connections of the two background stream readers (svc-905-03). Redis
+ * answers the commands of one connection in order, so a blocking read holds up
+ * everything behind it. Each loop therefore has a connection of its own, and neither
+ * shares `STREAM_REDIS_CLIENT`, on which browser streams block for up to 30 s.
+ */
+export const RUN_EVENTS_CONSUMER_REDIS_CLIENT = 'RUN_EVENTS_CONSUMER_REDIS_CLIENT';
+export const SSE_BRIDGE_REDIS_CLIENT = 'SSE_BRIDGE_REDIS_CLIENT';
+
 /** Persistence consumer group for the FlowRunVertexResult writer pipeline. */
 export const RUN_EVENTS_CONSUMER_GROUP = process.env.RUN_EVENTS_CONSUMER_GROUP ?? 'vertex-results-persistence';
 
@@ -30,10 +39,10 @@ export const RUN_EVENTS_CONSUMER_GROUP = process.env.RUN_EVENTS_CONSUMER_GROUP ?
  * Boot deadline for the `XGROUP CREATE` both stream consumers issue from
  * `onModuleInit` (RES-SVC-2).
  *
- * `STREAM_REDIS_CLIENT` is built with `maxRetriesPerRequest: null` and the
- * ioredis default `enableOfflineQueue: true`, and — correctly, because its read
- * loop issues a BLOCKing `XREADGROUP` — carries no `commandTimeout`. With Redis
- * unreachable a command on that client therefore parks in the offline queue and
+ * Their Redis clients are built with `maxRetriesPerRequest: null` and the
+ * ioredis default `enableOfflineQueue: true`, and — correctly, because the read
+ * loops issue a BLOCKing `XREADGROUP` — carry no `commandTimeout`. With Redis
+ * unreachable a command on such a client therefore parks in the offline queue and
  * its promise NEVER settles (ioredis only flushes the queue with an error when
  * `maxRetriesPerRequest` is a number: `built/redis/event_handler.js`).
  *

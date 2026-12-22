@@ -29,15 +29,20 @@ export function anthropicUsage(u: { input_tokens?: number; output_tokens?: numbe
  * Subtracting keeps the mapper's output disjoint like Anthropic's. `Math.max(0, …)`
  * guards a malformed vendor payload where cached > input (never observed, but a
  * negative token count would corrupt the cost math far more loudly than a zero).
+ *
+ * `cache_write_tokens` is a subset of `input_tokens` in the same way, and is
+ * priced above plain input on every GPT-6 model.
  */
-export function openaiResponsesUsage(u: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } } | undefined): LlmUsage {
+export function openaiResponsesUsage(u: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } } | undefined): LlmUsage {
   const rawInput = u?.input_tokens ?? 0;
   const cacheRead = u?.input_tokens_details?.cached_tokens ?? 0;
+  const cacheWrite = u?.input_tokens_details?.cache_write_tokens ?? 0;
   return {
     ...emptyUsage(),
-    inputTokens: Math.max(0, rawInput - cacheRead),
+    inputTokens: Math.max(0, rawInput - cacheRead - cacheWrite),
     outputTokens: u?.output_tokens ?? 0,
     cacheReadTokens: cacheRead,
+    cacheCreationTokens: cacheWrite,
     reasoningTokens: u?.output_tokens_details?.reasoning_tokens ?? 0,
   };
 }

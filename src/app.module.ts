@@ -5,7 +5,8 @@ import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { RateLimitGuard } from './shared/guards/rateLimit.guard.js';
 import { BullModule } from '@nestjs/bullmq';
 import { bullmqQueueShutdownGuardProvider } from './shared/bullmqShutdownGuard.js';
 import { AccessTokenGuard } from './auth/guards/accessToken.guard.js';
@@ -306,8 +307,8 @@ export { ENTITIES } from './entities.js';
     // SECURITY: global guard order matters — APP_GUARD providers run in
     // registration order, BEFORE any controller-scoped @UseGuards. The pipeline
     // is: rate-limit → authenticate (populate request.user) → authorize.
-    // 1) ThrottlerGuard — cheapest, reject floods before auth work.
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    // 1) RateLimitGuard (ThrottlerGuard) — cheapest, reject floods before auth work.
+    { provide: APP_GUARD, useClass: RateLimitGuard },
     // 2) AccessTokenGuard — authentication. Populates request.user from the JWT
     //    so the authz guard below can evaluate it. @Public() routes skip it.
     { provide: APP_GUARD, useClass: AccessTokenGuard },

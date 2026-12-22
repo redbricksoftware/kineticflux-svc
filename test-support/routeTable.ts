@@ -71,3 +71,27 @@ export async function collectRoutes(rootModule: unknown): Promise<RouteEntry[]> 
   }
   return routes;
 }
+
+/** The guards of a route: those of its controller and its own. */
+export function guardsOf({ controller, handler }: RouteEntry): unknown[] {
+  return [controller, handler].flatMap((target) => (Reflect.getMetadata('__guards__', target) as unknown[] | undefined) ?? []);
+}
+
+/** What Nest injects into a class, by constructor or by property. */
+function injectedInto(target: object): unknown[] {
+  const read = <T>(key: string): T[] => (Reflect.getMetadata(key, target) as T[] | undefined) ?? [];
+  const named = [...read<{ param: unknown }>('self:paramtypes').map((p) => p.param), ...read<{ type: unknown }>('self:properties_metadata').map((p) => p.type)];
+  return [...read<unknown>('design:paramtypes'), ...named.map((token) => (token as { forwardRef?: () => unknown } | null)?.forwardRef?.() ?? token)];
+}
+
+/**
+ * Whether a class is given `provider`, itself or through what it is given. Read
+ * from the same metadata as the routes, so it finds what a route CAN do whatever
+ * the route is called. It cannot see through a factory, a string token or ModuleRef.
+ */
+export function isGiven(target: unknown, provider: unknown, seen = new Set<unknown>()): boolean {
+  if (target === provider) return true;
+  if (typeof target !== 'function' || seen.has(target)) return false;
+  seen.add(target);
+  return injectedInto(target).some((dependency) => isGiven(dependency, provider, seen));
+}

@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Not, Repository } from 'typeorm';
+import { type EntityManager, IsNull, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -198,27 +198,30 @@ export class OAuthAuthorizationService {
       throw new ConflictException('Authorization request already handled');
     }
 
-    await this.upsertConsentGrant({
-      userId: user.sub,
-      clientId: consumed.clientId,
-      mcpServerId: consumed.mcpServerId,
-      organizationId: consumed.organizationId,
-      scopes: consumed.scopes,
-    });
-
+    // The consent and the code together: a revocation at this moment either waits
+    // for both and removes the code again, or comes first and has ended.
     const rawCode = newOpaqueHandle();
-    await this.codes.save({
-      codeSha256: sha256Hex(rawCode),
-      clientId: consumed.clientId,
-      userId: user.sub,
-      organizationId: consumed.organizationId,
-      mcpServerId: consumed.mcpServerId,
-      codeChallenge: consumed.codeChallenge,
-      redirectUri: consumed.redirectUri,
-      scopes: consumed.scopes,
-      resource: consumed.resource,
-      expiresAt: new Date(Date.now() + AUTHORIZATION_CODE_TTL_MS),
-    } as Partial<OAuthAuthorizationCode>);
+    await this.grants.manager.transaction(async (em) => {
+      await this.upsertConsentGrant(em, {
+        userId: user.sub,
+        clientId: consumed.clientId,
+        mcpServerId: consumed.mcpServerId,
+        organizationId: consumed.organizationId,
+        scopes: consumed.scopes,
+      });
+      await em.save(OAuthAuthorizationCode, {
+        codeSha256: sha256Hex(rawCode),
+        clientId: consumed.clientId,
+        userId: user.sub,
+        organizationId: consumed.organizationId,
+        mcpServerId: consumed.mcpServerId,
+        codeChallenge: consumed.codeChallenge,
+        redirectUri: consumed.redirectUri,
+        scopes: consumed.scopes,
+        resource: consumed.resource,
+        expiresAt: new Date(Date.now() + AUTHORIZATION_CODE_TTL_MS),
+      } as Partial<OAuthAuthorizationCode>);
+    });
 
     this.audit.record(OAUTH_EVENTS.CONSENT_GRANTED, {
       userId: user.sub,
@@ -375,33 +378,23 @@ export class OAuthAuthorizationService {
   }
 
   /**
-   * ATOMICALLY upserts the standing consent grant for (user, client, server).
-   * A single `INSERT … ON CONFLICT (userId,clientId,mcpServerId) DO UPDATE`
-   * (via TypeORM `upsert` on the existing composite unique index) — NOT a
-   * read-then-write — so two tickets for the same triple approved
-   * concurrently can't both read "none" and both INSERT (unique-constraint
-   * 500). On conflict it refreshes `scopes` + `grantedAt`.
+   * Records the consent for (user, client, server) in ONE statement, never a read
+   * and then a write: two tickets approved at once must not both insert, and a
+   * revocation must not slip in between.
+   *
+   * A consent that stands keeps its id. A revoked one is over, so the new one gets
+   * an id of its own: access tokens name the consent they belong to, and the old
+   * ones must stay dead. Postgres decides that on the row as it is once it holds
+   * the lock, so also when it had to wait for the revocation (svc-903-04).
    */
-  private async upsertConsentGrant(p: { userId: string; clientId: string; mcpServerId: string; organizationId: string; scopes: string[] }): Promise<void> {
-    // A revoked consent is over. The new one gets an id of its own, because access
-    // tokens name the consent they belong to, and the old ones must stay dead.
-    await this.grants.delete({ userId: p.userId, clientId: p.clientId, mcpServerId: p.mcpServerId, organizationId: p.organizationId, revokedAt: Not(IsNull()) });
-
-    // NOTE: no `as Partial<OAuthConsentGrant>` cast here (unlike `save`): `upsert`
-    // takes the stricter `QueryDeepPartialEntity`, which rejects an object typed
-    // to carry the entity's relation properties. This scalar/FK-only literal
-    // assigns directly.
-    await this.grants.upsert(
-      {
-        userId: p.userId,
-        clientId: p.clientId,
-        mcpServerId: p.mcpServerId,
-        organizationId: p.organizationId,
-        scopes: p.scopes,
-        grantedAt: new Date(),
-        revokedAt: null,
-      },
-      { conflictPaths: ['userId', 'clientId', 'mcpServerId'] },
+  private async upsertConsentGrant(em: EntityManager, p: { userId: string; clientId: string; mcpServerId: string; organizationId: string; scopes: string[] }): Promise<void> {
+    await em.query(
+      `INSERT INTO "oauth_consent_grants" AS g ("userId", "clientId", "mcpServerId", "organizationId", "scopes", "grantedAt")
+       VALUES ($1, $2, $3, $4, $5::jsonb, now())
+       ON CONFLICT ("userId", "clientId", "mcpServerId") DO UPDATE
+          SET "consentGrantId" = CASE WHEN g."revokedAt" IS NULL THEN g."consentGrantId" ELSE EXCLUDED."consentGrantId" END,
+              "organizationId" = EXCLUDED."organizationId", "scopes" = EXCLUDED."scopes", "grantedAt" = EXCLUDED."grantedAt", "revokedAt" = NULL`,
+      [p.userId, p.clientId, p.mcpServerId, p.organizationId, JSON.stringify(p.scopes)],
     );
   }
 }

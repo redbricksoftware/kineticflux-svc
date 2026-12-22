@@ -23,13 +23,13 @@ import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 import type { Redis } from 'ioredis';
 
-// BOOTSTRAP_PRICING for claude-sonnet-5: inputPerMtok=3.0, outputPerMtok=15.0
-// 1000 input * 3 + 500 output * 15 = 3000 + 7500 = 10500 micros
-const MODEL = 'claude-sonnet-5';
+// BOOTSTRAP_PRICING for claude-sonnet-5-6: inputPerMtok=2, outputPerMtok=10
+// 1000 input * 2 + 500 output * 10 = 2000 + 5000 = 7000 micros
+const MODEL = 'claude-sonnet-5-6';
 const PROVIDER = 'anthropic';
 const INPUT_TOKENS = 1000;
 const OUTPUT_TOKENS = 500;
-const EXPECTED_COST_MICROS = 10500n;
+const EXPECTED_COST_MICROS = 7_000n;
 
 const TOKEN_SVC_USAGE_PATH = '/v1/admin/usage';
 
@@ -239,7 +239,7 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
       // sweep finds (stale null-usageEventId rows from prior test runs in the same DB
       // would otherwise exhaust a single-use interceptor and throw Nock: No match).
       // afterEach's nock.cleanAll() removes unused interceptors after the test.
-      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).times(100).reply(201, { id: EVT_RETRY_WRITTEN_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).times(100).reply(201, { id: EVT_RETRY_WRITTEN_01, replayed: false, costCents: '0.7', costUsd: '0.00700000' });
 
       // Trigger the cron directly (don't wait 5 minutes)
       await retrySchedule.sweep();

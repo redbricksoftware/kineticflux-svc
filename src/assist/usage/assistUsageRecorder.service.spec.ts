@@ -14,7 +14,7 @@ function input(overrides: Partial<AssistUsageInput> = {}): AssistUsageInput {
     idempotencyKey: MESSAGE_ID,
     source: 'platform',
     provider: AssistProviderENUM.ANTHROPIC,
-    modelId: 'claude-sonnet-4-6',
+    modelId: 'claude-sonnet-5-6',
     usage: { inputTokens: 1200, outputTokens: 340, cacheCreationTokens: 88, cacheReadTokens: 9000 },
     occurredAt: new Date('2026-08-01T12:00:00.000Z'),
     ...overrides,
@@ -37,7 +37,7 @@ describe('buildAssistUsageBody', () => {
   it('lowercases the provider into `llm` and passes the model id through verbatim', () => {
     const body = buildAssistUsageBody(input({ provider: AssistProviderENUM.ANTHROPIC }));
     expect(body.llm).toBe('anthropic');
-    expect(body.model).toBe('claude-sonnet-4-6');
+    expect(body.model).toBe('claude-sonnet-5-6');
   });
 
   // token-svc prices the charge from its OWN catalog off these token counts.
@@ -169,7 +169,7 @@ describe('AssistUsageRecorder.recordAssistUsage', () => {
       await recorder.recordAssistUsage(input({ idempotencyKey: MESSAGE_ID }));
 
       const line = String((warn.mock.calls as unknown as unknown[][])[0][0]);
-      for (const fragment of [ORG_ID, 'assist_turn', MESSAGE_ID, 'source=platform', 'llm=anthropic', 'model=claude-sonnet-4-6', 'in=1200', 'out=340', 'cacheWrite=88', 'cacheRead=9000', '2026-08-01T12:00:00.000Z']) {
+      for (const fragment of [ORG_ID, 'assist_turn', MESSAGE_ID, 'source=platform', 'llm=anthropic', 'model=claude-sonnet-5-6', 'in=1200', 'out=340', 'cacheWrite=88', 'cacheRead=9000', '2026-08-01T12:00:00.000Z']) {
         expect(line).toContain(fragment);
       }
     } finally {

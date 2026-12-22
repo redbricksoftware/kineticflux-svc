@@ -39,7 +39,7 @@ const llmManifest = manifest(
   { kind: 'llmHandle', modelFrom: 'model' },
   {
     inputs: [
-      { kind: 'dropdown', name: 'model', displayName: 'Model', value: 'gpt-4o-mini' },
+      { kind: 'dropdown', name: 'model', displayName: 'Model', value: 'gpt-6-luna' },
       { kind: 'integer', name: 'maxTokens', displayName: 'Max Tokens', value: 1024 },
     ] as unknown as InputDefinitionDTO[],
     outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }] as unknown as OutputDefinitionDTO[],
@@ -85,7 +85,7 @@ describe('CostEstimatorService — llmCall', () => {
         {
           id: 'llm',
           position: { x: 0, y: 0 },
-          data: { componentId: 'kineticflux.llm', model: 'gpt-4o-mini', maxTokens: 1024 },
+          data: { componentId: 'kineticflux.llm', model: 'gpt-6-luna', maxTokens: 1024 },
         },
         {
           id: 'ext',
@@ -170,7 +170,7 @@ describe('CostEstimatorService — llmCall', () => {
     const customSvc = new CostEstimatorService(makeCache(), manifests);
     const flowData: FlowGraph = {
       nodes: [
-        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'gpt-4o-mini', maxTokens: 1024 } },
+        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'gpt-6-luna', maxTokens: 1024 } },
         { id: 'sum', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.summarizer', data: 'some text to summarize' } },
       ],
       edges: [{ id: 'e1', source: 'llm', target: 'sum', sourceHandle: 'llm', targetHandle: 'model' }],
@@ -178,7 +178,7 @@ describe('CostEstimatorService — llmCall', () => {
     };
     const result = customSvc.estimate({ flowData, sampleSizesByVertexId: {} });
     const entry = result.perVertex.find((v) => v.vertexId === 'sum')!;
-    expect(entry.resolvedModelId).toBe('gpt-4o-mini');
+    expect(entry.resolvedModelId).toBe('gpt-6-luna');
     expect(parseFloat(entry.expectedUsd)).toBeGreaterThan(0);
     expect(result.warnings.some((w) => /no LlmComponent/.test(w))).toBe(false);
   });

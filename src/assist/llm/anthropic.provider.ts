@@ -1,33 +1,65 @@
 import { Logger } from '@nestjs/common';
 import type Anthropic from '@anthropic-ai/sdk';
-import type { LlmProvider, LlmTurnRequest, LlmCompleteRequest, LlmCompleteResult, LlmStreamEvent, LlmMessage, LlmToolDef } from './types.js';
+import { LlmResponseError, readStopReason, type LlmProvider, type LlmTurnRequest, type LlmCompleteRequest, type LlmCompleteResult, type LlmStreamEvent, type LlmMessage, type LlmStopReason, type LlmToolCall, type LlmToolDef } from './types.js';
 import { anthropicUsage } from './usage.js';
-import { mergeAdjacentUserToolResultTurns, dropOrphanedToolResults, repairOrphanedToolUses } from '../services/anthropic-message-repair.js';
+import { pairToolCalls } from './tool-pairing.js';
 
 type AnthropicWireMessage = { role: string; content: unknown };
 
-// SVC-PERF-014: wall-clock cap for the non-streaming complete() path (streamTurn already
-// caps at 90s). Bounds the compaction summary / title / quote calls so a hung provider can't
-// hold a request for the SDK's ~10-min default.
-const ANTHROPIC_COMPLETE_TIMEOUT_MS = 60_000;
+// SVC-PERF-014: wall-clock cap for the non-streaming complete() path. Bounds the
+// compaction summary / title / quote / screen calls so a hung provider can't hold a
+// request for the SDK's ~10-min default. Reasoning happens inside this window, so it
+// is an outer bound; callers that need an answer sooner pass a shorter signal.
+const ANTHROPIC_COMPLETE_TIMEOUT_MS = 120_000;
+
+// The SDK clears its timeout once response headers arrive, so on a stream this bounds
+// only the wait for the stream to OPEN. A stalled stream is the caller's idle watchdog
+// (STREAM_IDLE_TIMEOUT_MS), and total time its turn budget.
+const ANTHROPIC_STREAM_OPEN_TIMEOUT_MS = 90_000;
+
+type AnthropicStreamUsage = NonNullable<Parameters<typeof anthropicUsage>[0]>;
+
+/** `ollama` is the Anthropic wire format spoken by an Ollama server, without the Claude-only fields. */
+export type AnthropicDialect = 'anthropic' | 'ollama';
+
+/** Vendor stop reason → neutral. An unknown one fails rather than passing as a good answer. */
+function toStopReason(raw: string): LlmStopReason {
+  switch (raw) {
+    case 'end_turn':
+    case 'tool_use':
+    case 'stop_sequence':
+      return 'complete';
+    case 'max_tokens':
+    case 'model_context_window_exceeded':
+      return 'max_tokens';
+    case 'refusal':
+      return 'refusal';
+    case 'schema_enforcement_failed':
+      return 'schema_enforcement_failed';
+    default:
+      throw new Error(`Anthropic response ended with an unexpected stop reason: ${raw}`);
+  }
+}
 
 /**
  * Anthropic adapter — wraps the `@anthropic-ai/sdk` Messages API behind the
- * neutral {@link LlmProvider} contract. This is the extraction of the Anthropic-
- * specific behavior that used to live inline in AssistService: the ephemeral
- * `cache_control` system block, the tool_use↔tool_result repair passes, and the
- * streaming event → {@link LlmStreamEvent} mapping. It MUST stay behavior-
- * identical — the existing Assist suite is the regression gate.
+ * neutral {@link LlmProvider} contract: the ephemeral `cache_control` system
+ * block, and the streaming event →
+ * {@link LlmStreamEvent} mapping.
+ *
+ * Server-side fallbacks stay off on purpose: they answer a refused request on a
+ * different model than the one svc prices.
  */
 export class AnthropicProvider implements LlmProvider {
   private readonly logger = new Logger(AnthropicProvider.name);
 
-  constructor(private readonly client: Anthropic) {}
+  constructor(
+    private readonly client: Anthropic,
+    private readonly dialect: AnthropicDialect = 'anthropic',
+  ) {}
 
   async *streamTurn(req: LlmTurnRequest, signal: AbortSignal): AsyncIterable<LlmStreamEvent> {
-    // Neutral messages → Anthropic wire, then backstop broken tool_use↔tool_result
-    // pairings in both directions (same order + rationale as the old send boundary).
-    const messages = repairOrphanedToolUses(dropOrphanedToolResults(mergeAdjacentUserToolResultTurns(toAnthropicWire(req.messages))));
+    const messages = toAnthropicWire(pairToolCalls(req.messages));
     const system = req.system.cacheable ? [{ type: 'text', text: req.system.text, cache_control: { type: 'ephemeral' } }] : [{ type: 'text', text: req.system.text }];
 
     const stream = this.client.messages.stream(
@@ -35,19 +67,19 @@ export class AnthropicProvider implements LlmProvider {
         model: req.modelId,
         max_tokens: req.maxOutputTokens,
         system: system as never,
-        tools: toAnthropicTools(req.tools) as never,
+        tools: this.wireTools(req.tools) as never,
         messages: messages as never,
+        ...this.effortParam(req.effort),
       },
-      // Wire the turn-level AbortController + SDK timeout, identical to the prior
-      // inline call (client disconnect terminates the stream; 90s caps wall-clock).
-      { signal, timeout: 90_000 },
+      // Wire the turn-level AbortController through, so a client disconnect
+      // terminates the vendor stream.
+      { signal, timeout: ANTHROPIC_STREAM_OPEN_TIMEOUT_MS },
     );
 
-    // Tool input arrives chunked: content_block_start seeds { id, name, input:{} },
-    // then input_json_delta carries partial JSON per index; we parse on
-    // content_block_stop. Some fakes/streams pass the full input on start (seed) or
-    // omit content_block_stop — both handled (seed fallback + end-of-stream flush).
-    const pending = new Map<number, { id: string; name: string; seedInput: unknown; partialJson: string; emitted: boolean }>();
+    // The message as it will be sent back, block by block. Tool input arrives as
+    // JSON fragments, parsed once the message is complete.
+    const blocks = new Map<number, WireBlock>();
+    const partialJson = new Map<number, string>();
 
     // Usage is delivered on message_start (input + cache tokens; output_tokens is
     // a placeholder 1) and finalized on message_delta (real output_tokens, plus
@@ -55,50 +87,66 @@ export class AnthropicProvider implements LlmProvider {
     // read ev.usage there, so it was always undefined → a zeroed usage event on
     // every streamed turn (the SSE cost meter AND svc's own token billing both
     // under-counted). Accumulate across both events and emit once, before stop.
-    let usageAcc: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number } | undefined;
+    let usageAcc: AnthropicStreamUsage | undefined;
+    let rawStopReason: string | null | undefined;
 
-    for await (const ev of stream as AsyncIterable<{ type: string; [k: string]: unknown }>) {
-      if (ev.type === 'content_block_delta' && (ev.delta as { type: string }).type === 'text_delta') {
-        yield { type: 'text-delta', text: (ev.delta as { text: string }).text };
-      } else if (ev.type === 'content_block_delta' && (ev.delta as { type: string }).type === 'input_json_delta') {
-        const idx = (ev.index as number | undefined) ?? 0;
-        const slot = pending.get(idx);
-        if (slot) slot.partialJson += (ev.delta as { partial_json?: string }).partial_json ?? '';
-      } else if (ev.type === 'content_block_start' && (ev.content_block as { type: string }).type === 'tool_use') {
-        const tu = ev.content_block as { id: string; name: string; input: unknown };
-        const idx = (ev.index as number | undefined) ?? pending.size;
-        pending.set(idx, { id: tu.id, name: tu.name, seedInput: tu.input, partialJson: '', emitted: false });
-      } else if (ev.type === 'content_block_stop') {
-        const idx = (ev.index as number | undefined) ?? -1;
-        const slot = pending.get(idx);
-        if (slot && !slot.emitted) {
-          slot.emitted = true;
-          yield { type: 'tool-call', id: slot.id, name: slot.name, input: this.resolveInput(slot) };
+    try {
+      for await (const ev of stream as AsyncIterable<{ type: string; index?: number; [k: string]: unknown }>) {
+        // The API always sends an index; without one, a start opens the next block and anything else belongs to the last.
+        const index = ev.index ?? (ev.type === 'content_block_start' ? blocks.size : Math.max(0, blocks.size - 1));
+        if (ev.type === 'content_block_delta') {
+          const delta = ev.delta as { type: string; text?: string; partial_json?: string; thinking?: string; signature?: string };
+          const block = blocks.get(index);
+          if (delta.type === 'text_delta') {
+            const text = delta.text ?? '';
+            if (block) block.text = `${block.text ?? ''}${text}`;
+            else blocks.set(index, { type: 'text', text });
+            yield { type: 'text-delta', text };
+            continue;
+          }
+          if (delta.type === 'input_json_delta') partialJson.set(index, (partialJson.get(index) ?? '') + (delta.partial_json ?? ''));
+          else if (delta.type === 'thinking_delta' && block) block.thinking = `${block.thinking ?? ''}${delta.thinking ?? ''}`;
+          else if (delta.type === 'signature_delta' && block) block.signature = delta.signature;
+        } else if (ev.type === 'content_block_start') {
+          blocks.set(index, { ...(ev.content_block as WireBlock) });
+        } else if (ev.type === 'message_start') {
+          const u = (ev.message as { usage?: AnthropicStreamUsage } | undefined)?.usage;
+          if (u) usageAcc = { ...u };
+        } else if (ev.type === 'message_delta') {
+          const u = ev.usage as AnthropicStreamUsage | undefined;
+          if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
+          rawStopReason = (ev.delta as { stop_reason?: string | null } | undefined)?.stop_reason ?? rawStopReason;
+        } else if (ev.type === 'message_stop') {
+          // Real Anthropic streams never carry usage on message_stop (it arrives on
+          // message_start + message_delta, above). We still merge it if a proxy or
+          // fixture surfaces it here — the provider stays liberal in what it accepts.
+          const u = ev.usage as AnthropicStreamUsage | undefined;
+          if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
         }
-      } else if (ev.type === 'message_start') {
-        const u = (ev.message as { usage?: typeof usageAcc } | undefined)?.usage;
-        if (u) usageAcc = { ...u };
-      } else if (ev.type === 'message_delta') {
-        const u = ev.usage as typeof usageAcc | undefined;
-        if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
-      } else if (ev.type === 'message_stop') {
-        // Real Anthropic streams never carry usage on message_stop (it arrives on
-        // message_start + message_delta, above). We still merge it if a proxy or
-        // fixture surfaces it here — the provider stays liberal in what it accepts.
-        const u = ev.usage as typeof usageAcc | undefined;
-        if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
+        yield { type: 'activity' };
       }
+    } catch (e) {
+      // Aborted, stalled or dropped: what the vendor reported so far is spent.
+      if (usageAcc) yield { type: 'usage', usage: anthropicUsage(usageAcc) };
+      throw e;
     }
 
-    // Flush any tool_use whose content_block_stop was omitted by the stream.
-    for (const slot of pending.values()) {
-      if (slot.emitted) continue;
-      slot.emitted = true;
-      yield { type: 'tool-call', id: slot.id, name: slot.name, input: this.resolveInput(slot) };
-    }
-
+    // Before anything that can throw: a refused or cut-off response is billed too.
     if (usageAcc) yield { type: 'usage', usage: anthropicUsage(usageAcc) };
-    yield { type: 'stop' };
+    // A dropped connection can end the iterator quietly. The message is then
+    // incomplete, and so may be the arguments of its last tool call.
+    if (!rawStopReason) throw new Error('Anthropic stream ended without a stop reason');
+    const reason = toStopReason(rawStopReason);
+    if (reason !== 'complete') {
+      yield { type: 'stop', reason };
+      return;
+    }
+
+    const items = [...blocks.entries()].sort(([a], [b]) => a - b).map(([index, block]) => (block.type === 'tool_use' ? { ...block, input: this.resolveInput(block, partialJson.get(index) ?? '') } : block));
+    for (const call of toolCallsOf(items)) yield { type: 'tool-call', ...call };
+    // The API rejects an empty text block, so one that came back empty is not sent again.
+    const sendable = items.filter((b) => b.type !== 'text' || b.text);
+    yield { type: 'stop', reason, ...(this.dialect === 'anthropic' && sendable.length > 0 ? { replay: { vendor: 'anthropic' as const, items: sendable } } : {}) };
   }
 
   async complete(req: LlmCompleteRequest, signal: AbortSignal): Promise<LlmCompleteResult> {
@@ -107,52 +155,76 @@ export class AnthropicProvider implements LlmProvider {
         model: req.modelId,
         max_tokens: req.maxOutputTokens,
         ...(req.system ? { system: req.system.text } : {}),
-        messages: toAnthropicWire(req.messages) as never,
-        ...(req.tools?.length ? { tools: toAnthropicTools(req.tools) as never } : {}),
-        // Only set tool_choice when a caller explicitly asks to force a call —
-        // leaving it unset preserves the SDK default ("auto") for every existing
-        // complete() caller (compaction summary, org-conversation titles,
-        // pro-service quote) that passes tools:undefined.
-        ...(req.forceToolUse === 'ANY' ? { tool_choice: { type: 'any' } as never } : {}),
+        messages: toAnthropicWire(pairToolCalls(req.messages)) as never,
+        ...(req.tools?.length ? { tools: this.wireTools(req.tools) as never } : {}),
+        // Left unset unless a caller asks for a tool call, which preserves the
+        // SDK default ("auto"). Current Claude models answer a forced call
+        // (`any` / `tool`) with a 400, so they get `auto`, the prompt and the
+        // strict schema do the steering, and the caller checks that a call came.
+        ...(req.forceToolUse === 'ANY' ? { tool_choice: { type: this.dialect === 'ollama' ? 'any' : 'auto' } as never } : {}),
+        ...this.effortParam(req.effort),
       },
-      // SVC-PERF-014: bound the single-shot completion (compaction summary, org-conversation
-      // titles, pro-service quote) — mirrors streamTurn's explicit cap so a hung provider can't
+      // SVC-PERF-014: bound the single-shot completion so a hung provider can't
       // pin a request for the SDK's ~10-min default. A caller-supplied signal still aborts too.
       { signal, timeout: ANTHROPIC_COMPLETE_TIMEOUT_MS },
     );
-    const content = (res as { content?: Array<{ type: string; text?: string; id?: string; name?: string; input?: unknown }> }).content ?? [];
+    const { content = [], stop_reason, usage } = res as unknown as { content?: WireBlock[]; stop_reason?: string | null; usage?: AnthropicStreamUsage };
+    const spent = anthropicUsage(usage);
+    if (!stop_reason) throw new LlmResponseError('Anthropic response has no stop reason', spent);
+    const stopReason = readStopReason(spent, () => toStopReason(stop_reason));
     const text = content
       .filter((b) => b.type === 'text')
       .map((b) => b.text ?? '')
       .join('');
-    const toolCalls = content.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id ?? '', name: b.name ?? '', input: b.input }));
-    return { text, usage: anthropicUsage((res as { usage?: Parameters<typeof anthropicUsage>[0] }).usage), toolCalls };
+    return { text, usage: spent, stopReason, toolCalls: stopReason === 'complete' ? toolCallsOf(content) : [] };
   }
 
-  private resolveInput(slot: { seedInput: unknown; partialJson: string; name: string }): unknown {
-    if (slot.partialJson.length === 0) return slot.seedInput;
+  private effortParam(effort: LlmTurnRequest['effort']): { output_config?: { effort: LlmTurnRequest['effort'] } } {
+    return this.dialect === 'anthropic' ? { output_config: { effort } } : {};
+  }
+
+  private wireTools(tools: LlmToolDef[]): unknown[] {
+    return toAnthropicTools(this.dialect === 'anthropic' ? tools : tools.map((t) => ({ ...t, strict: false })));
+  }
+
+  private resolveInput(block: WireBlock, partialJson: string): unknown {
+    if (partialJson.length === 0) return block.input;
     try {
-      return JSON.parse(slot.partialJson);
+      return JSON.parse(partialJson);
     } catch (e) {
       // SVC-XUX-006: log the length ONLY, never a content prefix. The accumulated
       // JSON is LLM-controlled and may echo a credential typed into the prompt, and
       // KFLogger does not scrub message strings.
-      this.logger.warn(`tool_use input_json_delta parse failed for ${slot.name}: ${(e as Error).message}; rawLen=${slot.partialJson.length}`);
+      this.logger.warn(`tool_use input_json_delta parse failed for ${block.name ?? ''}: ${(e as Error).message}; rawLen=${partialJson.length}`);
       return {};
     }
   }
 }
 
+interface WireBlock {
+  type: string;
+  text?: string;
+  thinking?: string;
+  signature?: string;
+  id?: string;
+  name?: string;
+  input?: unknown;
+}
+
+function toolCallsOf(content: WireBlock[]): LlmToolCall[] {
+  return content.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id ?? '', name: b.name ?? '', input: b.input }));
+}
+
 /**
  * Neutral {@link LlmMessage}[] → Anthropic wire messages. A user message that is
- * purely text emits a string `content` (matches the old toAnthropicMessages
- * output, which the repair passes' array-check depends on); a user message
- * carrying tool_result blocks emits an array, preserving any sibling `text`
+ * purely text emits a string `content`; a user message carrying tool_result
+ * blocks emits an array, preserving any sibling `text`
  * blocks alongside the `tool_result` blocks (FLOWIO-TYPES-FU (e): the
  * confirm-resume repair note rides with its tool_result in one user turn —
  * Anthropic's ContentBlockParam union allows text + tool_result together in a
  * single message; dropping the text here would silently discard the note).
- * Assistant messages emit text/tool_use block arrays.
+ * Assistant messages emit text/tool_use block arrays, or their same-turn replay
+ * unchanged when this vendor produced it.
  */
 export function toAnthropicWire(messages: LlmMessage[]): AnthropicWireMessage[] {
   return messages.map((m): AnthropicWireMessage => {
@@ -172,6 +244,7 @@ export function toAnthropicWire(messages: LlmMessage[]): AnthropicWireMessage[] 
         .join('\n');
       return { role: 'user', content: text };
     }
+    if (m.replay?.vendor === 'anthropic') return { role: 'assistant', content: m.replay.items };
     return {
       role: 'assistant',
       content: m.content.map((b) => {
@@ -185,5 +258,5 @@ export function toAnthropicWire(messages: LlmMessage[]): AnthropicWireMessage[] 
 
 /** Neutral tool defs → Anthropic tools (input_schema is the JSON Schema). */
 export function toAnthropicTools(tools: LlmToolDef[]): unknown[] {
-  return tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parametersJsonSchema }));
+  return tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parametersJsonSchema, ...(t.strict ? { strict: true } : {}) }));
 }

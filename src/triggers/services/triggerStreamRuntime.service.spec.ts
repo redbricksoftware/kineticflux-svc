@@ -25,6 +25,7 @@ function makeDeps(rows: Array<typeof ROW> = [ROW]) {
   const qb = {
     comment: jest.fn().mockReturnThis(),
     innerJoin: jest.fn().mockReturnThis(),
+    leftJoin: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
@@ -34,7 +35,7 @@ function makeDeps(rows: Array<typeof ROW> = [ROW]) {
   const connectorInternal = { resolveCredentialsEnvelope: jest.fn().mockResolvedValue({ authType: 'KAFKA_SASL', creds: {} }) };
   const ingest = { ingest: jest.fn().mockResolvedValue('ENQUEUED') };
   const coordinator = new ShutdownCoordinator();
-  const runtime = new TriggerStreamRuntime(triggersRead as never, connectorInternal as never, ingest as never, coordinator);
+  const runtime = new TriggerStreamRuntime(triggersRead as never, connectorInternal as never, ingest as never, coordinator, { subscribe: jest.fn(() => ({ unsubscribe: jest.fn() })) } as never);
   return { coordinator, qb, triggersRead, connectorInternal, ingest, runtime };
 }
 

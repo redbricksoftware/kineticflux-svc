@@ -1,9 +1,9 @@
 import { Inject, Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events';
-import { SHARED_RUN_EVENTS_STREAM_KEY, STREAM_REDIS_CLIENT, redactSecrets } from './runEvents.service.js';
+import { SHARED_RUN_EVENTS_STREAM_KEY, redactSecrets } from './runEvents.service.js';
 import { xreadgroup, xack } from './redisStreamHelpers.js';
-import { XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { SSE_BRIDGE_REDIS_CLIENT, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
 
@@ -39,7 +39,7 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
   private running = false;
 
   constructor(
-    @Inject(STREAM_REDIS_CLIENT) private readonly streamRedis: Redis,
+    @Inject(SSE_BRIDGE_REDIS_CLIENT) private readonly streamRedis: Redis,
     @Inject(PUBLISH_REDIS_CLIENT) private readonly publishRedis: Redis,
   ) {}
 

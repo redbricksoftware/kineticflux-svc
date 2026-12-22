@@ -12,8 +12,8 @@ describe('PricingCacheAdminController', () => {
     cache = {
       forceRefresh: jest.fn().mockResolvedValue(undefined),
       list: jest.fn().mockReturnValue([
-        { id: 'claude-opus-4-7', inputPerMtok: 5, outputPerMtok: 25 },
-        { id: 'claude-haiku-4-5', inputPerMtok: 1, outputPerMtok: 5 },
+        { id: 'claude-opus-5-6', inputPerMtok: 5, outputPerMtok: 25 },
+        { id: 'claude-haiku-5-5', inputPerMtok: 1, outputPerMtok: 5 },
       ]),
     };
 

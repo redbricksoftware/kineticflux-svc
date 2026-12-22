@@ -1,5 +1,6 @@
 import { TemplateAttributionENUM, type AdminCommunityTemplateRowDTO, type CommunityTemplateDetailDTO, type CommunityTemplateRowDTO, type Template, type TemplateReport, type TemplateReportRowDTO } from '@kineticflux/shared-dto';
 import { toCategoryRowDTO } from '../../categories/mappers/category.mapper.js';
+import { boundVerdict } from '../services/templateScanFindings.js';
 
 /**
  * Extra per-row values the mapper cannot derive from the `Template` entity
@@ -98,8 +99,8 @@ export function toAdminCommunityTemplateRowDTO(t: Template, extras: AdminCommuni
     attribution: t.attribution!,
     reviewStatus: t.reviewStatus!,
     pendingReviewStatus: t.pendingReviewStatus,
-    scanVerdict: t.scanVerdict,
-    pendingScanVerdict: t.pendingScanVerdict,
+    scanVerdict: boundVerdict(t.scanVerdict),
+    pendingScanVerdict: boundVerdict(t.pendingScanVerdict),
     // SVC-SEC-242: since the update path no longer publishes metadata ahead of
     // the scan, `name`/`description` above are the CURRENT LIVE text. The
     // proposed text a moderator is actually ruling on lives here. Admin-only,

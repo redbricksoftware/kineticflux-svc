@@ -171,6 +171,46 @@ describe('runDeterministicScan', () => {
   //    unscanned and unflagged.
   // The scan runs synchronously over publisher-controlled text; quadratic code
   // needs minutes for these, linear code well under 100 ms each.
+  describe('svc-904-01: the result stays small, and a cut one is never clean', () => {
+    const MAX_JSON = 100_000;
+    /** `count` flagged values below one field with a long name. */
+    const hostile = (nameLength: number, count: number, value: string): FlowNode => nodeWith({ ['k'.repeat(nameLength)]: Array.from({ length: count }, () => value) });
+
+    it.each([
+      ['email addresses', 'a@b.co'],
+      ['private targets', 'http://10.0.0.1/'],
+      ['URLs with a credential', 'http://u:p@10.0.0.1/'],
+      ['names that do not resolve', 'http://a.co'],
+    ])('many %s below a long field name', async (_label, value) => {
+      dns.lookup.mockRejectedValue(new Error('ENOTFOUND'));
+      const findings = await runDeterministicScan([hostile(100_000, 10_000, value)]);
+      expect(JSON.stringify(findings).length).toBeLessThan(MAX_JSON);
+      expect(findings.map((f) => f.code)).toContain('findings_truncated');
+    });
+
+    it('long names on every level, a long node id and a long URL', async () => {
+      let value: unknown = `http://10.0.0.1/${'x'.repeat(100_000)}`;
+      for (let i = 0; i < 25; i++) value = { ['k'.repeat(5_000)]: value };
+      const findings = await runDeterministicScan([nodeWith({ value }, 'n'.repeat(100_000))]);
+      expect(findings.map((f) => f.code)).toEqual(['private_target']);
+      expect(JSON.stringify(findings).length).toBeLessThan(2_000);
+      expect(findings[0].detail).toContain('http://10.0.0.1/');
+    });
+
+    it('many harmless findings do not hide a serious one', async () => {
+      const findings = await runDeterministicScan([hostile(10, 5_000, 'a@b.co'), nodeWith({ apiKey: SECRET }, 'last')]);
+      expect(findings).toContainEqual(expect.objectContaining({ code: 'secret_shaped_value', nodeId: 'last', field: 'data.apiKey' }));
+      expect(findings.at(-1)).toEqual({ code: 'findings_truncated', detail: 'Not every finding is listed: 4980 more pii_email.' });
+    });
+
+    it('does not cut a surrogate pair, which Postgres would refuse', async () => {
+      for (const pad of ['', 'x']) {
+        const findings = await runDeterministicScan([nodeWith({ [pad + '😀'.repeat(1_000)]: 'a@b.co' }, pad + '😀'.repeat(1_000))]);
+        expect(JSON.stringify(findings)).not.toMatch(/\\ud[89a-f]/i);
+      }
+    });
+  });
+
   describe('hostile input takes linear time', () => {
     const SIZE = 1_000_000;
     const LIMIT_MS = 2_000;

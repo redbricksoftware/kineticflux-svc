@@ -59,7 +59,18 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
 
   const seedRbac = (ds: DataSource): Promise<void> => new RbacSeedService(ds.getRepository(Role), ds.getRepository(Permission), ds.getRepository(RolePermission)).onApplicationBootstrap();
   const superAdminSeed = (ds: DataSource): SuperAdminSeedService => new SuperAdminSeedService(ds.getRepository(User), ds.getRepository(Role), ds.getRepository(RoleMembership));
-  const adminUsers = (ds: DataSource): AdminUserService => new AdminUserService(ds.getRepository(User), ds.getRepository(User), ds.getRepository(Role), ds.getRepository(RoleMembership), ds.getRepository(RoleMembership), ds, events as never);
+  const adminUsers = (ds: DataSource): AdminUserService =>
+    new AdminUserService(
+      ds.getRepository(User),
+      ds.getRepository(User),
+      ds.getRepository(Role),
+      ds.getRepository(RoleMembership),
+      ds.getRepository(RoleMembership),
+      ds,
+      events as never,
+      { send: jest.fn(() => Promise.resolve()) } as never,
+      'https://app.test',
+    );
   const memberships = (ds: DataSource): MembershipService =>
     new MembershipService(ds.getRepository(RoleMembership), ds.getRepository(RoleMembership), ds.getRepository(Organization), ds.getRepository(User), ds.getRepository(User), ds.getRepository(Role), events as never);
 

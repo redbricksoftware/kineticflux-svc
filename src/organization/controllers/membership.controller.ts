@@ -1,11 +1,12 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateMembershipDTO, PermissionENUM, RoleMembership, UpdateMembershipDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
-import { MembershipService, OrgMembershipResponse } from '../services/membership.service.js';
+import { ListMembershipsQueryDTO } from '../dto/listMemberships.dto.js';
+import { MembershipService, type OrgMembershipPage } from '../services/membership.service.js';
 
 @ApiTags('Memberships')
 @ApiBearerAuth()
@@ -18,48 +19,58 @@ export class MembershipController {
   @Get()
   @ApiOperation({
     summary: 'List memberships for an organization',
-    description: 'Returns all role memberships in the org with the joined user (id/email/name/active) and role (id/name/enum). Requires MEMBERSHIP_MANAGE scoped to the orgId.',
+    description:
+      'Returns one page of the role memberships in the org, active ones first and removed ones included, with the joined user (id/email/name/active) and role (id/name/enum). Supports search and a role filter. Requires MEMBERSHIP_MANAGE scoped to the orgId.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
   @ApiOkResponse({
-    description: 'Memberships in the organization, with joined user and role info.',
+    description: 'Page of memberships matching the filters, with joined user and role info.',
     schema: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          roleMembershipId: { type: 'string', format: 'uuid', example: '4d3b1f2a-9b1c-4f3e-8d6e-1c2a3b4c5d6e' },
-          userId: { type: 'string', format: 'uuid', example: '4d3b1f2a-9b1c-4f3e-8d6e-1c2a3b4c5d6e' },
-          user: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          items: {
             type: 'object',
             properties: {
-              userId: { type: 'string', format: 'uuid' },
-              emailOrUserName: { type: 'string', format: 'email' },
-              name: { type: 'string' },
-              isAccountActive: { type: 'boolean' },
-            },
-          },
-          roleId: { type: 'string', format: 'uuid' },
-          role: {
-            type: 'object',
-            properties: {
+              roleMembershipId: { type: 'string', format: 'uuid', example: '4d3b1f2a-9b1c-4f3e-8d6e-1c2a3b4c5d6e' },
+              userId: { type: 'string', format: 'uuid', example: '4d3b1f2a-9b1c-4f3e-8d6e-1c2a3b4c5d6e' },
+              user: {
+                type: 'object',
+                properties: {
+                  userId: { type: 'string', format: 'uuid' },
+                  emailOrUserName: { type: 'string', format: 'email' },
+                  name: { type: 'string' },
+                  isAccountActive: { type: 'boolean' },
+                },
+              },
               roleId: { type: 'string', format: 'uuid' },
-              roleENUM: { type: 'string', nullable: true },
-              name: { type: 'string' },
+              role: {
+                type: 'object',
+                properties: {
+                  roleId: { type: 'string', format: 'uuid' },
+                  roleENUM: { type: 'string', nullable: true },
+                  name: { type: 'string' },
+                },
+              },
+              organizationId: { type: 'string', format: 'uuid', nullable: true },
+              isActive: { type: 'boolean' },
+              deactivatedAt: { type: 'string', format: 'date-time', nullable: true },
+              createdAt: { type: 'string', format: 'date-time', nullable: true },
             },
           },
-          organizationId: { type: 'string', format: 'uuid', nullable: true },
-          isActive: { type: 'boolean' },
-          deactivatedAt: { type: 'string', format: 'date-time', nullable: true },
-          createdAt: { type: 'string', format: 'date-time', nullable: true },
         },
+        total: { type: 'integer', example: 1 },
+        page: { type: 'integer', example: 1 },
+        pageSize: { type: 'integer', example: 20 },
       },
     },
   })
+  @ApiBadRequestResponse({ description: 'Validation failure on a query parameter.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
-  list(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<OrgMembershipResponse[]> {
-    return this.service.list(orgId);
+  list(@Param('orgId', ParseUUIDPipe) orgId: string, @Query() query: ListMembershipsQueryDTO): Promise<OrgMembershipPage> {
+    return this.service.list(orgId, query);
   }
 
   @Post()
@@ -90,6 +101,7 @@ export class MembershipController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Membership not found in this org.' })
+  @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: nobody else is an active owner or admin of this org.' })
   update(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string, @Body() dto: UpdateMembershipDTO): Promise<RoleMembership> {
     // actorUserId threads the caller so the SVC-SEC-002 guard can distinguish a
     // genuine org ADMIN/OWNER from a platform-derived (null-org) MEMBERSHIP_MANAGE.
@@ -108,6 +120,7 @@ export class MembershipController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Membership not found in this org.' })
+  @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: nobody else is an active owner or admin of this org.' })
   async delete(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string): Promise<void> {
     await this.service.delete(orgId, membershipId);
   }

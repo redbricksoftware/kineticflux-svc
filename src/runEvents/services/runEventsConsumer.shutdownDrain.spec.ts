@@ -2,7 +2,7 @@
  * `RunEventsConsumerService.onApplicationShutdown` must not be able to hang
  * `app.close()`.
  *
- * SHUTDOWN-DRAIN-HANG: `STREAM_REDIS_CLIENT` carries no `commandTimeout` (it
+ * SHUTDOWN-DRAIN-HANG: `RUN_EVENTS_CONSUMER_REDIS_CLIENT` carries no `commandTimeout` (it
  * issues the BLOCKing `XREADGROUP` the read loop is built around, and the
  * reaper sweep's XCLAIM/XPENDING/XACK ride the same client) — correct for a
  * healthy connection, but it means a command stuck in the offline queue

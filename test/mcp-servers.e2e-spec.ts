@@ -65,7 +65,7 @@ async function expectRpcError(p: Promise<unknown>, code: number): Promise<void> 
  *
  * Bootstrap mirrors the C OAuth e2e (`oauth.e2e-spec.ts`) + the Assist MCP e2e
  * (`mcp.e2e-spec.ts`): boot AppModule against the real test DB (which runs every
- * migration + the RBAC seed at boot), `app.listen(0)` for a real port the SDK
+ * migration + the RBAC seed at boot), `app.listen(0, '127.0.0.1')` for a real port the SDK
  * client dials, and mint access tokens directly via
  * `OAuthTokenService.mintAccessToken` (deterministic — no need to drive the full
  * `/authorize`→`/token` dance; the C e2e already proves that path). The
@@ -209,7 +209,7 @@ describe('Virtual MCP servers (e2e)', () => {
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
     baseUrl = `http://127.0.0.1:${(httpServer(app).address() as AddressInfo).port}`;
 
     ds = moduleRef.get(DataSource);

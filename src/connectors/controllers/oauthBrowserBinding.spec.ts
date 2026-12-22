@@ -1,4 +1,4 @@
-import type { INestApplication, Type } from '@nestjs/common';
+import { Controller, Get, type INestApplication, type Type } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import type { Application } from 'express';
@@ -7,7 +7,7 @@ import { AppModule } from '../../app.module.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { OAUTH_CALLBACK_PATH_PATTERN, oauthCallbackCspMiddleware } from '../../httpHardening.js';
-import { collectRoutes, type RouteEntry } from '../../../test-support/routeTable.js';
+import { collectRoutes, guardsOf, type RouteEntry } from '../../../test-support/routeTable.js';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
@@ -26,6 +26,7 @@ const START_BODY: Record<string, Record<string, unknown>> = {
  */
 describe('connector OAuth browser binding', () => {
   let app: INestApplication;
+  let routes: RouteEntry[];
   let callbacks: RouteEntry[];
   let mintedStates = 0;
   const completed = jest.fn((_code: string, _state: string) => Promise.resolve({ connectorInstanceId: 'ci-1' }));
@@ -33,7 +34,8 @@ describe('connector OAuth browser binding', () => {
   const nextUrl = (): { authorizeUrl: string } => ({ authorizeUrl: `https://vendor.test/authorize?client_id=x&state=state-${++mintedStates}.sig` });
 
   beforeAll(async () => {
-    callbacks = (await collectRoutes(AppModule)).filter((r) => OAUTH_CALLBACK_PATH_PATTERN.test(r.path));
+    routes = await collectRoutes(AppModule);
+    callbacks = routes.filter((r) => OAUTH_CALLBACK_PATH_PATTERN.test(r.path));
     const moduleRef = await Test.createTestingModule({ controllers: callbacks.map((c) => c.controller as Type) })
       .useMocker(() => ({
         buildAuthorizeUrl: () => nextUrl().authorizeUrl,
@@ -82,6 +84,52 @@ describe('connector OAuth browser binding', () => {
 
   it('covers every vendor callback in the route table', () => {
     expect(callbacks.length).toBeGreaterThanOrEqual(22);
+  });
+
+  /**
+   * Where a vendor could send a browser back to, whatever the route is called: a
+   * browser that arrives from elsewhere brings no access token, so a callback is a
+   * GET without that guard.
+   */
+  const mayBeCallback = (r: RouteEntry): boolean => (['GET', 'ALL'].includes(r.method) && !guardsOf(r).includes(AccessTokenGuard)) || /^\/connectors\//.test(r.path) || /callback|redirect/i.test(r.path);
+  const NOT_A_CALLBACK = [
+    '/',
+    '/.well-known/oauth-protected-resource/organizations/:orgId/mcp/:slug',
+    '/admin/queue-metrics/prometheus',
+    '/agent/runs/:flowRunId/budget-check',
+    '/agent/runs/:flowRunId/snapshot',
+    '/agent/runs/assigned',
+    '/agent/stream',
+    '/connectors/:connectorId',
+    '/connectors/:vendor/credential-schema',
+    '/health',
+    '/health/ready',
+    '/internal/connector-instances/:id/resolved-credentials',
+    '/internal/runs/:flowRunId/budget-check',
+    '/internal/runs/:flowRunId/owner',
+    '/mcp',
+    '/oauth/consent-requests/:ticket',
+    '/organizations/:orgId/mcp/:slug',
+    '/webhooks/:flowId/:triggerId',
+    '/webhooks/:flowId/:triggerId/runs/:flowRunId',
+  ];
+
+  it('knows every route a vendor could send a browser back to: a callback under another path would miss the checks above and its CSP', () => {
+    const unsorted = routes.filter((r) => mayBeCallback(r) && !OAUTH_CALLBACK_PATH_PATTERN.test(r.path)).map((r) => r.path);
+    expect([...new Set(unsorted)].sort()).toEqual(NOT_A_CALLBACK);
+  });
+
+  it('would find a callback by any name', async () => {
+    @Controller()
+    class Hidden {
+      @Get(['integrations/x/return', 'connectors/x/callback', 'connectors/x/oauth/v2/callback', 'oauth/x/callback'])
+      finish(): void {}
+    }
+    class HiddenModule {}
+    Reflect.defineMetadata('controllers', [Hidden], HiddenModule);
+    const hidden = await collectRoutes(HiddenModule);
+    expect(hidden).toHaveLength(4);
+    expect(hidden.filter((r) => !mayBeCallback(r)).map((r) => r.path)).toEqual([]);
   });
 
   it('refuses every vendor callback in a browser that did not start the flow, before the code is used', async () => {

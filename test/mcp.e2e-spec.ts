@@ -54,7 +54,7 @@ describe('MCP /mcp (e2e)', () => {
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
 
     const addr = httpServer(app).address() as AddressInfo;
     url = `http://127.0.0.1:${addr.port}/mcp`;

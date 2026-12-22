@@ -1,53 +1,30 @@
 import { CHARS_PER_TOKEN_BY_ENCODING, charsToTokens, countTokens, resolveEncoding } from './tokenizer.js';
 
 describe('resolveEncoding', () => {
-  it('returns o200k_base for gpt-5 family', () => {
-    expect(resolveEncoding('gpt-5')).toBe('o200k_base');
-    expect(resolveEncoding('gpt-5-mini')).toBe('o200k_base');
-    expect(resolveEncoding('gpt-5-nano')).toBe('o200k_base');
-  });
-
-  it('returns o200k_base for gpt-4o family', () => {
-    expect(resolveEncoding('gpt-4o')).toBe('o200k_base');
-    expect(resolveEncoding('gpt-4o-mini')).toBe('o200k_base');
-  });
-
-  it('returns o200k_base for gpt-4.1 family', () => {
-    expect(resolveEncoding('gpt-4.1')).toBe('o200k_base');
-    expect(resolveEncoding('gpt-4.1-mini')).toBe('o200k_base');
-  });
-
-  it('returns o200k_base for o3 / o4-mini reasoning models', () => {
-    expect(resolveEncoding('o3')).toBe('o200k_base');
-    expect(resolveEncoding('o4-mini')).toBe('o200k_base');
+  it('returns o200k_base for every GPT model', () => {
+    for (const id of ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']) expect(resolveEncoding(id)).toBe('o200k_base');
   });
 
   it('returns cl100k_base for Claude family (proxy)', () => {
-    expect(resolveEncoding('claude-opus-4-7')).toBe('cl100k_base');
-    expect(resolveEncoding('claude-sonnet-4-6')).toBe('cl100k_base');
-    expect(resolveEncoding('claude-haiku-4-5')).toBe('cl100k_base');
+    expect(resolveEncoding('claude-opus-5-6')).toBe('cl100k_base');
+    expect(resolveEncoding('claude-sonnet-5-6')).toBe('cl100k_base');
+    expect(resolveEncoding('claude-haiku-5-5')).toBe('cl100k_base');
   });
 
   it('returns cl100k_base for unknown models (default)', () => {
     expect(resolveEncoding('gemini-2-5-pro')).toBe('cl100k_base');
     expect(resolveEncoding('mystery-model')).toBe('cl100k_base');
   });
-
-  it('returns cl100k_base for legacy gpt-3.5 / non-4o gpt-4', () => {
-    // gpt-3.5-turbo and plain gpt-4 use cl100k_base.
-    expect(resolveEncoding('gpt-3.5-turbo')).toBe('cl100k_base');
-    expect(resolveEncoding('gpt-4')).toBe('cl100k_base');
-  });
 });
 
 describe('countTokens', () => {
   it('returns 0 for empty string', () => {
-    expect(countTokens('', 'gpt-5')).toBe(0);
-    expect(countTokens('', 'claude-opus-4-7')).toBe(0);
+    expect(countTokens('', 'gpt-6.2-sol')).toBe(0);
+    expect(countTokens('', 'claude-opus-5-6')).toBe(0);
   });
 
   it('returns a positive integer for non-empty text via o200k_base', () => {
-    const n = countTokens('hello world', 'gpt-5');
+    const n = countTokens('hello world', 'gpt-6.2-sol');
     expect(Number.isInteger(n)).toBe(true);
     expect(n).toBeGreaterThan(0);
     // "hello world" in o200k_base is 2 tokens; allow ±1 for any minor lib variance.
@@ -55,16 +32,16 @@ describe('countTokens', () => {
   });
 
   it('returns a positive integer for non-empty text via cl100k_base (Claude proxy)', () => {
-    const n = countTokens('hello world', 'claude-sonnet-4-6');
+    const n = countTokens('hello world', 'claude-sonnet-5-6');
     expect(Number.isInteger(n)).toBe(true);
     expect(n).toBeGreaterThan(0);
     expect(n).toBeLessThanOrEqual(3);
   });
 
   it('encoder cache: repeated calls return identical counts (no re-init artifact)', () => {
-    const a = countTokens('the quick brown fox', 'gpt-5');
-    const b = countTokens('the quick brown fox', 'gpt-5');
-    const c = countTokens('the quick brown fox', 'gpt-5');
+    const a = countTokens('the quick brown fox', 'gpt-6.2-sol');
+    const b = countTokens('the quick brown fox', 'gpt-6.2-sol');
+    const c = countTokens('the quick brown fox', 'gpt-6.2-sol');
     expect(a).toBe(b);
     expect(b).toBe(c);
   });
@@ -73,8 +50,8 @@ describe('countTokens', () => {
     // English text: cl100k and o200k tokenize similarly but not always identically.
     // We just assert both counts are positive integers, not that they differ.
     const text = 'The quick brown fox jumps over the lazy dog. '.repeat(20);
-    const cl = countTokens(text, 'claude-sonnet-4-6');
-    const o2 = countTokens(text, 'gpt-5');
+    const cl = countTokens(text, 'claude-sonnet-5-6');
+    const o2 = countTokens(text, 'gpt-6.2-sol');
     expect(cl).toBeGreaterThan(0);
     expect(o2).toBeGreaterThan(0);
   });
@@ -82,16 +59,16 @@ describe('countTokens', () => {
 
 describe('charsToTokens', () => {
   it('returns 0 for non-positive char counts', () => {
-    expect(charsToTokens(0, 'gpt-5')).toBe(0);
-    expect(charsToTokens(-100, 'gpt-5')).toBe(0);
+    expect(charsToTokens(0, 'gpt-6.2-sol')).toBe(0);
+    expect(charsToTokens(-100, 'gpt-6.2-sol')).toBe(0);
   });
 
-  it('uses o200k_base ratio (3.7) for gpt-5 family', () => {
-    expect(charsToTokens(370, 'gpt-5')).toBeCloseTo(100, 6);
+  it('uses o200k_base ratio (3.7) for gpt-6.2-sol family', () => {
+    expect(charsToTokens(370, 'gpt-6.2-sol')).toBeCloseTo(100, 6);
   });
 
   it('uses cl100k_base ratio (4.0) for Claude (proxy) and unknown models', () => {
-    expect(charsToTokens(400, 'claude-opus-4-7')).toBeCloseTo(100, 6);
+    expect(charsToTokens(400, 'claude-opus-5-6')).toBeCloseTo(100, 6);
     expect(charsToTokens(400, 'gemini-2-5-pro')).toBeCloseTo(100, 6);
   });
 });

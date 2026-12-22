@@ -105,7 +105,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
         .set('Authorization', `Bearer ${userA.accessToken}`)
         .send({
           provider: AssistProviderENUM.ANTHROPIC,
-          modelId: 'claude-opus-4-7',
+          modelId: 'claude-opus-5-6',
           apiKey: 'sk-ant-e2e',
         })
         .expect(200);
@@ -113,7 +113,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
       const body = jsonBody<AssistUserConfigViewDTO>(res);
       expect(body.hasApiKey).toBe(true);
       expect(body.provider).toBe(AssistProviderENUM.ANTHROPIC);
-      expect(body.modelId).toBe('claude-opus-4-7');
+      expect(body.modelId).toBe('claude-opus-5-6');
       // API key must NEVER be echoed
       expect('apiKey' in body).toBe(false);
       expect(vaultMock.write).toHaveBeenCalledTimes(1);
@@ -172,7 +172,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
     });
 
     it('PATCH /me returns 403 for user without FLOW_EDIT', async () => {
-      await request(httpServer(app)).patch(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userNoPerms.accessToken}`).send({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }).expect(403);
+      await request(httpServer(app)).patch(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userNoPerms.accessToken}`).send({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' }).expect(403);
     });
 
     it('DELETE /me returns 403 for user without FLOW_EDIT', async () => {

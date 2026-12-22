@@ -192,7 +192,7 @@ describe('Assist autonomous-fix loop (e2e)', () => {
         resolveForOrg: jest.fn().mockResolvedValue({
           status: 'OK',
           provider: 'ANTHROPIC',
-          modelId: 'claude-opus-4-7',
+          modelId: 'claude-opus-5-6',
           apiKey: 'sk-test',
           baseUrl: null,
         }),
@@ -370,7 +370,7 @@ describe('Assist autonomous-fix loop (e2e)', () => {
       // every enum. `loadAutonomyOverrides` only reads autonomyMaxSelfDrivenRuns.
       await ds.query(
         `INSERT INTO assist_org_configs ("organizationId", provider, "modelId", "autonomyMaxSelfDrivenRuns")
-         VALUES ($1, 'ANTHROPIC', 'claude-opus-4-7', 1)
+         VALUES ($1, 'ANTHROPIC', 'claude-opus-5-6', 1)
          ON CONFLICT ("organizationId") DO UPDATE SET "autonomyMaxSelfDrivenRuns" = 1`,
         [orgId],
       );

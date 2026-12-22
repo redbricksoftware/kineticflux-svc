@@ -2,7 +2,8 @@ import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Serv
 import { AssistProviderENUM, AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
-import type { LlmProvider, LlmMessage, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
+import { stopReasonError } from '../../assist/llm/stop-reason-message.js';
+import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolCall, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
@@ -82,6 +83,8 @@ interface FlowGraphLike {
 }
 
 const MAX_VALIDATION_RETRIES = 2;
+/** Covers the reasoning as well as the patch, which can carry a long prompt or code field. */
+const POPOVER_MAX_OUTPUT_TOKENS = 8192;
 
 /**
  * The pre-authorisation one popover request holds while it runs, regardless of
@@ -256,8 +259,9 @@ export class ComponentAssistService {
     //
     // State carried across attempts:
     let lastError: string | null = null;
-    // Track the prior assistant turn's tool_use block (if any) for retry.
-    let priorAssistantToolUseBlock: { id: string; input: Record<string, unknown>; rationale: string } | null = null;
+    // The prior attempt (if it proposed anything) for retry: every call it made,
+    // because each one needs a result, and which of them was the proposal.
+    let priorAttempt: { calls: LlmToolCall[]; proposalId: string; replay: LlmReplay | undefined } | null = null;
     // Spend across ALL attempts of this request. A validation retry is a second
     // real provider call, so both attempts' tokens belong to the single event
     // `messageId` keys — accumulating here rather than posting per attempt is
@@ -270,11 +274,9 @@ export class ComponentAssistService {
     // `buildProvider` itself (the SSRF guard on an admin-supplied baseUrl) — so
     // everything downstream of the reserve, including `buildProvider`, lives
     // inside this try/finally, matching the panel's `runTurn` shape where the
-    // reserve and the rest of the turn share one try/finally. Unlike the panel
-    // turn (which leaves an aborted turn unmetered because a half-turn has no
-    // obvious idempotency key), this request's key is fixed before the first
-    // attempt and does not depend on how the request ended, so there is no
-    // reason to let a failed request's burn go unbilled.
+    // reserve and the rest of the turn share one try/finally. The idempotency
+    // key is fixed before the first attempt, so a failed request's burn is
+    // metered like any other.
     try {
       const provider = await this.buildProvider(resolved);
       // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,
@@ -283,38 +285,23 @@ export class ComponentAssistService {
 
       for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
         // Build the messages array. On attempt 0 it is a plain user turn.
-        // On retry (attempt > 0, priorAssistantToolUseBlock != null) we extend
-        // the conversation with the prior assistant tool_use + a tool_result error.
-        let messages: LlmMessage[];
-        if (attempt === 0 || !priorAssistantToolUseBlock) {
-          messages = [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }];
-        } else {
-          // Multi-turn retry: prior turn → assistant tool_use → user tool_result error.
-          messages = [
-            { role: 'user', content: [{ kind: 'text', text: userPrompt }] },
-            {
-              role: 'assistant',
-              content: [
-                {
-                  kind: 'tool_use',
-                  id: priorAssistantToolUseBlock.id,
-                  name: proposeConfigUpdateTool.name,
-                  input: { patch: priorAssistantToolUseBlock.input, rationale: priorAssistantToolUseBlock.rationale },
-                },
-              ],
-            },
+        // On retry (attempt > 0, priorAttempt != null) we extend the conversation
+        // with the prior assistant tool_use(s) + a tool_result error for each.
+        const messages: LlmMessage[] = [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }];
+        if (priorAttempt) {
+          const { calls, proposalId, replay: priorReplay } = priorAttempt;
+          messages.push(
+            { role: 'assistant', content: calls.map((c) => ({ kind: 'tool_use', ...c })), replay: priorReplay },
             {
               role: 'user',
-              content: [
-                {
-                  kind: 'tool_result',
-                  toolUseId: priorAssistantToolUseBlock.id,
-                  isError: true,
-                  content: lastError ?? 'Validation failed',
-                },
-              ],
+              content: calls.map((c) => ({
+                kind: 'tool_result',
+                toolUseId: c.id,
+                isError: true,
+                content: c.id === proposalId ? (lastError ?? 'Validation failed') : 'Ignored. Put every change into one propose_config_update call.',
+              })),
             },
-          ];
+          );
         }
         this.logger.debug(`attempt ${attempt + 1}/${MAX_VALIDATION_RETRIES} validFieldNames=${JSON.stringify(validFieldNames)}${lastError ? ` lastError="${lastError}"` : ''}`);
 
@@ -340,12 +327,16 @@ export class ComponentAssistService {
           system: { text: systemPrompt, cacheable: false },
           messages,
           tools,
-          maxOutputTokens: 1024,
+          maxOutputTokens: POPOVER_MAX_OUTPUT_TOKENS,
+          effort: 'low',
         };
 
         let proposedPatch: Record<string, unknown> | null = null;
         let proposedRationale = '';
         let toolUseId = '';
+        const calls: LlmToolCall[] = [];
+        let stopReason: LlmStopReason = 'complete';
+        let replay: LlmReplay | undefined;
 
         // Stream lifecycle (W15): the turn-level AbortController is threaded into the
         // provider so a client disconnect terminates the vendor stream. The adapter
@@ -355,6 +346,7 @@ export class ComponentAssistService {
           // proposeConfigUpdateTool.name is AssistToolNameENUM. Cast to string for the
           // comparison rather than widening the stream event's type — a hallucinated/unknown
           // tool name must still be representable as a plain string there.
+          if (ev.type === 'tool-call') calls.push({ id: ev.id, name: ev.name, input: ev.input });
           if (ev.type === 'tool-call' && ev.name === (proposeConfigUpdateTool.name as string)) {
             toolUseId = ev.id;
             const input = (ev.input ?? {}) as { patch?: Record<string, unknown>; rationale?: string };
@@ -368,22 +360,34 @@ export class ComponentAssistService {
             usage.outputTokens += ev.usage.outputTokens;
             usage.cacheCreationTokens += ev.usage.cacheCreationTokens;
             usage.cacheReadTokens += ev.usage.cacheReadTokens;
+          } else if (ev.type === 'stop') {
+            stopReason = ev.reason;
+            replay = ev.replay;
           }
-          // text-delta / stop: component-assist only consumes the tool call.
+          // text-delta / activity: component-assist only consumes the tool call.
         }
         // svc-10-F2: log structural metadata only; drop raw patch values and
         // rationale text (LLM-controlled; may echo a credential from the prompt).
         this.logger.debug(`turn complete toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`);
 
+        // The same request would end the same way, so this is not worth a retry.
+        if (stopReason !== 'complete') {
+          const { code, message } = stopReasonError(stopReason);
+          this.logger.warn(`response ended with ${stopReason} for vertex=${vertexId} component=${componentId} model=${resolved.modelId}`);
+          this.stream.emitError(sink, messageId, code, message);
+          this.stream.emitDone(sink, messageId);
+          return;
+        }
+
         if (!proposedPatch) {
           lastError = 'No proposal returned. Call propose_config_update.';
           this.logger.debug(`no proposal captured this turn — retrying`);
-          priorAssistantToolUseBlock = null; // No tool_use to reference in retry
+          priorAttempt = null; // No tool_use to reference in retry
           continue;
         }
 
-        // Capture the tool-use block for a potential retry (svc-10-F3).
-        priorAssistantToolUseBlock = { id: toolUseId, input: proposedPatch, rationale: proposedRationale };
+        // Capture the attempt for a potential retry (svc-10-F3).
+        priorAttempt = { calls, proposalId: toolUseId, replay };
 
         // Validate every patch key against the manifest's input names.
         const invalid = Object.keys(proposedPatch).filter((k) => !validFieldNames.includes(k));
@@ -484,8 +488,8 @@ export class ComponentAssistService {
    * Conservative pre-request cost estimate (integer cents), used to size the
    * popover's credit hold — mirrors `AssistService.estimateTurnCostCents`,
    * scaled down to this surface's much smaller call shape: at most
-   * MAX_VALIDATION_RETRIES real provider calls, each capped at the 1024
-   * `maxOutputTokens` this method sends, with input bounded at ~4K tokens
+   * MAX_VALIDATION_RETRIES real provider calls, each up to its output cap, with
+   * input bounded at ~4K tokens
    * (system prompt + manifest schema + one user prompt — no conversation
    * history, unlike the panel).
    *
@@ -500,7 +504,7 @@ export class ComponentAssistService {
       recordPricingMiss(this.logger, 'component_assist_estimate', modelId);
       return '0';
     }
-    const PER_REQUEST_OUTPUT_TOKENS = MAX_VALIDATION_RETRIES * 1024;
+    const PER_REQUEST_OUTPUT_TOKENS = MAX_VALIDATION_RETRIES * POPOVER_MAX_OUTPUT_TOKENS;
     const PER_REQUEST_INPUT_TOKENS = MAX_VALIDATION_RETRIES * 4096;
     const { costUsd } = this.cost.calculate({
       modelId,

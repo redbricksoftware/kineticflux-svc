@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { QueryFailedError } from 'typeorm';
 import type { Repository, DataSource, EntityManager } from 'typeorm';
 import { jest as jestEsm } from '@jest/globals';
@@ -508,6 +508,13 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource);
   return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };
 }
+
+/** What VaultClient throws when Vault answers with something other than 404 or 5xx. */
+const VAULT_REFUSALS: Array<[string, Error]> = [
+  ['a 403 that stays after a new login', new InternalServerErrorException('Vault auth failed (403)')],
+  ['another 4xx', new VaultOperationError('Vault failed (400)', 400)],
+];
+const CREDENTIALS_503 = (code: string) => ({ status: 503, response: { code, message: expect.stringMatching(/nothing was saved.*try again/i) as string, retryAfterSeconds: expect.any(Number) as number } });
 
 describe('ConnectorInstanceService', () => {
   // Reset assertPublicUrlAsync to "allow" (public host) before each test so
@@ -1926,17 +1933,37 @@ describe('ConnectorInstanceService', () => {
         await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR)).resolves.toBeDefined();
       });
 
-      it('non-404 Vault errors on credsJsonPatch path still propagate', async () => {
+      it.each(VAULT_REFUSALS)('answers 503 when Vault refuses to read on the credsJsonPatch path: %s', async (_label, vaultErr) => {
         const adpInstance = buildInstance({
           connectorId: CONNECTOR_ID,
           secretRefId: SECRET_REF_ID,
           metadata: { clientId: 'old-cid' },
         });
         const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
-        const vaultErr = new VaultOperationError('Vault READ failed (503)', 503);
         (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(vaultErr);
 
-        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR)).rejects.toBe(vaultErr);
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR)).rejects.toMatchObject(CREDENTIALS_503('CREDENTIALS_UNREADABLE'));
+      });
+
+      it.each(VAULT_REFUSALS)('answers 503 when Vault refuses to write, and saves nothing: %s', async (_label, vaultErr) => {
+        const adpInstance = buildInstance({ connectorId: CONNECTOR_ID, secretRefId: SECRET_REF_ID, metadata: { clientId: 'old-cid' } });
+        const { svc, secretRefService, instanceWrite } = build([adpInstance], [buildConnector()]);
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(JSON.stringify({ clientSecret: 'old', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY }));
+        (secretRefService.create as jest.Mock).mockRejectedValueOnce(vaultErr);
+
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret' } }, ACTOR)).rejects.toMatchObject(CREDENTIALS_503('CREDENTIALS_NOT_STORED'));
+        expect(instanceWrite.save).not.toHaveBeenCalled();
+        expect(secretRefService.softDelete).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['a locked vault', new ConflictException('VAULT_LOCKED')],
+        ['a missing secret', new NotFoundException('SecretRef not found')],
+      ])('passes on %s, which a retry does not solve', async (_label, cause) => {
+        const adpInstance = buildInstance({ connectorId: CONNECTOR_ID, secretRefId: SECRET_REF_ID, metadata: { clientId: 'old-cid' } });
+        const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+        (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(cause);
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret' } }, ACTOR)).rejects.toBe(cause);
       });
     });
 
@@ -3225,7 +3252,7 @@ describe('ConnectorInstanceService', () => {
       await expect(svc.update(ORG_A, INSTANCE_ID, { credsJson: { clientId: 'new-cid', clientSecret: 'new-secret', certificatePem: CERT, privateKeyPem: KEY } }, ACTOR)).resolves.toBeDefined();
     });
 
-    it('non-404 Vault errors on credsJson path still propagate', async () => {
+    it.each(VAULT_REFUSALS)('answers 503 when Vault refuses to read on the credsJson path: %s', async (_label, vaultErr) => {
       const adpInstance = buildInstance({
         connectorId: CONNECTOR_ID,
         secretRefId: SECRET_REF_ID,
@@ -3233,12 +3260,11 @@ describe('ConnectorInstanceService', () => {
       });
       const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
 
-      const vaultErr = new VaultOperationError('Vault READ failed (503)', 503);
       (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(vaultErr);
 
       const CERT = `-----BEGIN CERTIFICATE-----\n${'A'.repeat(80)}\n-----END CERTIFICATE-----`;
       const KEY = `-----BEGIN PRIVATE KEY-----\n${'B'.repeat(80)}\n-----END PRIVATE KEY-----`;
-      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJson: { clientId: 'new-cid', clientSecret: 'new-secret', certificatePem: CERT, privateKeyPem: KEY } }, ACTOR)).rejects.toBe(vaultErr);
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJson: { clientId: 'new-cid', clientSecret: 'new-secret', certificatePem: CERT, privateKeyPem: KEY } }, ACTOR)).rejects.toMatchObject(CREDENTIALS_503('CREDENTIALS_UNREADABLE'));
     });
   });
 

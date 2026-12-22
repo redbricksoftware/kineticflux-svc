@@ -24,6 +24,7 @@ import './setup-env-vars.js';
 // each suite's teardown.
 // ---------------------------------------------------------------------------
 import nock from 'nock';
+import { installBillingStandIn } from './helpers/billingStandIn.js';
 
 const IMDS_INTERCEPTORS = () => {
   // AWS/Azure IMDS (169.254.169.254).
@@ -37,12 +38,15 @@ const IMDS_INTERCEPTORS = () => {
 };
 // Install them immediately.
 IMDS_INTERCEPTORS();
+installBillingStandIn();
 
-// Wrap nock.cleanAll() to re-register IMDS suppressors after each clean.
+// Wrap nock.cleanAll() to re-register both after each clean.
 // Individual suites call nock.cleanAll() to reset their own interceptors,
-// but the IMDS suppressors must survive to prevent cross-suite crashes.
+// but the IMDS suppressors must survive to prevent cross-suite crashes, and the
+// credit gate needs an answer in every test.
 const originalCleanAll = nock.cleanAll;
 (nock as typeof nock & { cleanAll: typeof nock.cleanAll }).cleanAll = function wrappedCleanAll() {
   originalCleanAll();
   IMDS_INTERCEPTORS();
+  installBillingStandIn();
 };
