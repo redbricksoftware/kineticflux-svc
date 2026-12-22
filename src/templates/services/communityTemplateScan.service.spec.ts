@@ -116,6 +116,21 @@ describe('CommunityTemplateScanService.scan', () => {
     expect(setArg(qb).reviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
   });
 
+  it('svc-904-01: stores a small verdict for a hostile template and sends it to review', async () => {
+    const { svc, qb, events } = makeSvc({ ...base, nodes: [{ id: 'n1', data: { ['k'.repeat(20_000)]: Array.from({ length: 5_000 }, () => 'a@b.co') } }] });
+    await svc.scan('t1');
+    expect(setArg(qb).reviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+    expect(JSON.stringify(setArg(qb).scanVerdict).length).toBeLessThan(100_000);
+    expect(events.sendMessage).toHaveBeenCalledWith('template.scan_completed', expect.objectContaining({ clean: false }));
+  });
+
+  it('svc-904-01: bounds the findings of the LLM too', async () => {
+    const { svc, qb } = makeSvc({ ...base }, { outcome: 'FLAGGED', findings: Array.from({ length: 1_000 }, () => ({ code: 'llm_flag', detail: 'x'.repeat(10_000) })) });
+    await svc.scan('t1');
+    expect(setArg(qb).reviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+    expect(JSON.stringify(setArg(qb).scanVerdict).length).toBeLessThan(100_000);
+  });
+
   it('LLM UNAVAILABLE → PENDING_REVIEW (never LIVE, fail-closed)', async () => {
     const { svc, qb } = makeSvc({ ...base }, { outcome: 'UNAVAILABLE', findings: [{ code: 'llm_unavailable', detail: 'x' }] });
     await svc.scan('t1');

@@ -11,6 +11,7 @@ import { CostModule } from '../cost/cost.module.js';
 import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVertexResults.module.js';
 import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT } from './runEvents.constants.js';
 import { RunEventsController } from './controllers/runEvents.controller.js';
 import { RunEventsConsumerService } from './services/runEventsConsumer.service.js';
 import { RunEventsService, IB_REDIS_CLIENT, STREAM_REDIS_CLIENT } from './services/runEvents.service.js';
@@ -68,6 +69,11 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
           lazyConnect: false,
         }),
     },
+    // One connection per background reader (svc-905-03). They block, so no `commandTimeout`.
+    ...[RUN_EVENTS_CONSUMER_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT].map((provide) => ({
+      provide,
+      useFactory: () => makeRedisClient(provide, streamRedisUrl(), { maxRetriesPerRequest: null, lazyConnect: false }),
+    })),
     // SHUTDOWN-DRAIN-HANG: drains the stream consumer with the BullMQ workers,
     // while the usage-retry queue it enqueues onto is still open.
     {

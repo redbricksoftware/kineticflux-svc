@@ -10,6 +10,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { TEMPLATE_SCAN_COMPLETED } from '../events/template.events.js';
 import { promoteTemplateMetadataSet } from './pendingTemplateMetadata.js';
 import { runDeterministicScan, SCANNER_VERSION } from './communityTemplateScan.rules.js';
+import { boundFindings } from './templateScanFindings.js';
 import { CommunityTemplateLlmScreen } from './communityTemplateLlmScreen.service.js';
 
 /** Rows stuck in SCANNING longer than this are orphans (pod died mid-scan) → fail-closed to human review. */
@@ -78,9 +79,9 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
       // nothing is staged (a row staged before this column existed).
       const screened = pendingMode && row.pendingMetadata ? { name: row.pendingMetadata.name, description: row.pendingMetadata.description } : { name: row.name, description: row.description };
 
-      const findings = await runDeterministicScan(nodes, edges);
+      const scanned = await runDeterministicScan(nodes, edges);
       const llm = await this.llmScreen.screen({ nodes, edges }, screened, row.organizationId!);
-      findings.push(...llm.findings);
+      const findings = [...scanned, ...boundFindings(llm.findings)];
 
       const verdict: TemplateScanVerdict = {
         scannerVersion: SCANNER_VERSION,

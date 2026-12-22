@@ -2,7 +2,7 @@
  * RES-SVC-2 — the boot-time `XGROUP CREATE` in both stream consumers is bounded.
  *
  * Why this matters more than it looks: Nest runs `onModuleInit` inside
- * `app.init()`, which `listen()` calls BEFORE binding the port. `STREAM_REDIS_CLIENT`
+ * `app.init()`, which `listen()` calls BEFORE binding the port. Their Redis client
  * carries `maxRetriesPerRequest: null` + the default offline queue and (correctly,
  * because its read loop issues a BLOCKing XREADGROUP) no `commandTimeout`, so with
  * Redis unreachable an XGROUP CREATE on it never settles. Unbounded, that means svc

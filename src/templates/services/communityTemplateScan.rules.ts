@@ -4,6 +4,7 @@ import type { TemplateScanFinding } from '@kineticflux/shared-dto/templates/temp
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { resolveAllAddresses } from '../../shared/network/fetchPinned.js';
+import { MAX_FIELD_LENGTH, shorten, TemplateScanFindings } from './templateScanFindings.js';
 
 export const SCANNER_VERSION = 1;
 
@@ -184,7 +185,7 @@ interface DnsCandidate {
   field: string;
 }
 
-function checkString(value: string, nodeId: string, field: string, findings: TemplateScanFinding[], dnsCandidates: DnsCandidate[]): void {
+function checkString(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
   // SVC-SEC-166: strip `{{...}}` expressions and scan the RESIDUAL (see
   // TEMPLATE_EXPR_RE_G) — do NOT exempt the whole string on the mere presence of
   // an expression. The original `value` is preserved for finding detail/URL
@@ -227,8 +228,11 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
  * hid genuine user config from the secret/URL/PII rules. Flat graphs carry no
  * embedded developer-authored manifest prose, so dropping the skip adds no false
  * positives while restoring coverage.
+ *
+ * `path` is shortened on every level: it repeats publisher-controlled names for
+ * each value below them.
  */
-function walk(value: unknown, nodeId: string, path: string, findings: TemplateScanFinding[], dnsCandidates: DnsCandidate[], depth = 0): void {
+function walk(value: unknown, nodeId: string, path: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[], depth = 0): void {
   if (value == null) return;
   if (depth > 32) {
     // SVC-SEC-169: the depth cap previously returned SILENTLY — a secret (or
@@ -245,12 +249,12 @@ function walk(value: unknown, nodeId: string, path: string, findings: TemplateSc
     return;
   }
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) walk(value[i], nodeId, `${path}[${i}]`, findings, dnsCandidates, depth + 1);
+    for (let i = 0; i < value.length; i++) walk(value[i], nodeId, shorten(`${path}[${i}]`, MAX_FIELD_LENGTH), findings, dnsCandidates, depth + 1);
     return;
   }
   if (typeof value === 'object') {
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      walk(inner, nodeId, path ? `${path}.${key}` : key, findings, dnsCandidates, depth + 1);
+      walk(inner, nodeId, shorten(path ? `${path}.${key}` : key, MAX_FIELD_LENGTH), findings, dnsCandidates, depth + 1);
     }
   }
 }
@@ -264,7 +268,7 @@ function walk(value: unknown, nodeId: string, path: string, findings: TemplateSc
  * MAX_DNS_LOOKUPS_PER_SCAN; hostnames beyond the cap are flagged as
  * unverified rather than silently skipped (fail-toward-review).
  */
-async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: TemplateScanFinding[]): Promise<void> {
+async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: TemplateScanFindings): Promise<void> {
   const uniqueHostnames = [...new Set(dnsCandidates.map((c) => c.hostname))];
   const withinBudget = uniqueHostnames.slice(0, MAX_DNS_LOOKUPS_PER_SCAN);
   const overBudget = new Set(uniqueHostnames.slice(MAX_DNS_LOOKUPS_PER_SCAN));
@@ -331,7 +335,7 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
  * collects candidate hostnames, then `checkDnsCandidates` resolves them.
  */
 export async function runDeterministicScan(nodes: FlowNode[], edges: unknown[] = []): Promise<TemplateScanFinding[]> {
-  const findings: TemplateScanFinding[] = [];
+  const findings = new TemplateScanFindings();
   const dnsCandidates: DnsCandidate[] = [];
   for (const node of nodes as Array<{ id?: string }>) {
     walk(node, node?.id ?? 'unknown', '', findings, dnsCandidates);
@@ -340,5 +344,5 @@ export async function runDeterministicScan(nodes: FlowNode[], edges: unknown[] =
     walk(edge, edge?.id ? `edge:${edge.id}` : 'edge', '', findings, dnsCandidates);
   }
   await checkDnsCandidates(dnsCandidates, findings);
-  return findings;
+  return findings.toArray();
 }

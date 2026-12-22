@@ -19,9 +19,8 @@ import { isPermanentTokenSvcError, tokenSvcStatus } from '../../token-svc/tokenS
 import { connectorUsageIdempotencyKey, eventSeqToken, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
-import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 import { forceDisconnectClient, isRedisReady } from '../../shared/redisShutdownGuard.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { xreadgroup, xpendingIdle, xclaim, xack } from './redisStreamHelpers.js';
@@ -205,7 +204,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   private readonly meteringFailuresCounter: Counter;
 
   constructor(
-    @Inject(STREAM_REDIS_CLIENT) private readonly redis: Redis,
+    @Inject(RUN_EVENTS_CONSUMER_REDIS_CLIENT) private readonly redis: Redis,
     private readonly results: FlowRunVertexResultService,
     private readonly pricingCache: PricingCacheService,
     private readonly tokenSvc: TokenSvcClientService,
@@ -318,7 +317,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
   /** Ends the stream client, so anything still waiting on it rejects instead of holding shutdown open. */
   abandonDrain(): void {
-    forceDisconnectClient(this.redis, 'STREAM_REDIS_CLIENT');
+    forceDisconnectClient(this.redis, RUN_EVENTS_CONSUMER_REDIS_CLIENT);
   }
 
   /** Idempotent — XGROUP CREATE swallows BUSYGROUP. */

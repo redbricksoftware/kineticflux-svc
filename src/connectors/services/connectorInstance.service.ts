@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   Connector,
@@ -583,7 +583,7 @@ export class ConnectorInstanceService {
           existingVaultJson = {};
         } else {
           try {
-            const existingVaultJsonRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+            const existingVaultJsonRaw = await this.readStoredCredentials(organizationId, instance.secretRefId);
             existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
           } catch (err) {
             // Vault 404 = secret missing (e.g. dev-vault reset). Treat the stored
@@ -654,7 +654,7 @@ export class ConnectorInstanceService {
       if (instance.secretRefId && effectiveAuthType !== ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
         let existingEnvelope: Record<string, unknown>;
         try {
-          const existingEnvelopeRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+          const existingEnvelopeRaw = await this.readStoredCredentials(organizationId, instance.secretRefId);
           existingEnvelope = JSON.parse(existingEnvelopeRaw) as Record<string, unknown>;
         } catch (err) {
           // Vault 404 = secret missing. Treat stored vault as empty so the
@@ -796,17 +796,24 @@ export class ConnectorInstanceService {
           // 2. Insert the new SecretRef (vault write + row insert + audit).
           //    The em is threaded through so the row insert and audit log
           //    join this txn.
-          const newSecretRef = await this.secretRefService.create(
-            organizationId,
-            {
-              name: instanceSecretRefName(instance.name),
-              kind: SecretKindENUM.GENERIC,
-              value: JSON.stringify(rotationVaultJson),
-            },
-            actorUserId,
-            undefined,
-            em,
-          );
+          const newSecretRef = await this.secretRefService
+            .create(
+              organizationId,
+              {
+                name: instanceSecretRefName(instance.name),
+                kind: SecretKindENUM.GENERIC,
+                value: JSON.stringify(rotationVaultJson),
+              },
+              actorUserId,
+              undefined,
+              em,
+            )
+            .catch((err: unknown) => {
+              // Vault refused, for example with a 403. An unreachable Vault is a 503 already.
+              if (!(err instanceof InternalServerErrorException)) throw err;
+              this.logger.warn(`update: could not store the new credentials of instance ${connectorInstanceId}: ${err.message}`);
+              throw credentialsNotStored();
+            });
 
           // 3. Repoint the in-memory instance at the new secret and save.
           instance.secretRefId = newSecretRef.secretRefId;
@@ -1556,6 +1563,22 @@ export class ConnectorInstanceService {
       return { authType: current, unreadable: missing ? undefined : (err as Error) };
     }
   }
+
+  /**
+   * The stored credentials, for an update that builds on them. A refusal by Vault
+   * becomes a retryable 503. A 404 from Vault stays as it is, because the callers
+   * treat it as "nothing stored", and so does an answer that a retry cannot change.
+   */
+  private async readStoredCredentials(organizationId: string, secretRefId: string): Promise<string> {
+    try {
+      return await this.secretRefService.resolve(organizationId, secretRefId);
+    } catch (err) {
+      if (err instanceof VaultOperationError && err.vaultStatus === 404) throw err;
+      if (err instanceof HttpException && err.getStatus() < 500) throw err;
+      this.logger.warn(`update: could not read the stored credentials in ${secretRefId}: ${(err as Error).message}`);
+      throw credentialsUnreadable(err as Error);
+    }
+  }
 }
 
 /** The retryable error for a check that needed stored credentials. A locked vault (409) keeps its own answer. */
@@ -1564,6 +1587,14 @@ function credentialsUnreadable(cause: Error): Error {
   return new ServiceUnavailableException({
     message: 'The stored credentials of this connection could not be read, so this change could not be checked. Nothing was saved. Try again in a moment.',
     code: 'CREDENTIALS_UNREADABLE',
+    retryAfterSeconds: VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS,
+  });
+}
+
+function credentialsNotStored(): Error {
+  return new ServiceUnavailableException({
+    message: 'The new credentials of this connection could not be stored. Nothing was saved. Try again in a moment.',
+    code: 'CREDENTIALS_NOT_STORED',
     retryAfterSeconds: VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS,
   });
 }
