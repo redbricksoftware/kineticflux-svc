@@ -8,6 +8,7 @@ import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization,
 import type { Relation } from 'typeorm';
 import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
@@ -131,6 +132,22 @@ describe('ZendeskEventsTriggerController', () => {
   // -------------------------------------------------------------------------
 
   describe('valid delivery — matching event type', () => {
+    it.each([
+      ['accepts a delivery whose run was committed but not queued — a redelivery would run it twice', new PostCommitEnqueueError('run-002', new Error('redis down')), undefined],
+      ['fails a delivery that created no run, so Zendesk redelivers it', new Error('db down'), 'db down'],
+    ])('%s', async (_name, error, rejection) => {
+      const body = ticketCreatedBody(42);
+      const timestamp = new Date().toISOString();
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockRejectedValue(error);
+
+      const outcome = await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(timestamp, body), timestamp).catch((e: Error) => e.message);
+
+      expect(outcome).toBe(rejection);
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
     it('returns 204 and calls enqueue once with normalized payload', async () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));

@@ -6,6 +6,7 @@ import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
@@ -307,15 +308,22 @@ export class ZendeskEventsTriggerController {
     // Slack chat branch).  Dedup is deferred to a follow-up migration so flow
     // authors should treat Zendesk triggers as at-least-once; idempotent
     // downstream flows are the recommended mitigation today.
-    await this.runs.enqueue({
-      organizationId: trigger.organizationId,
-      flowId: trigger.flowId,
-      triggeredBy: RunTriggerENUM.WEBHOOK,
-      triggerId: trigger.triggerId,
-      triggerVertexId: trigger.vertexId,
-      inputs: {
-        [trigger.vertexId]: { data: JSON.stringify(normalized) },
-      },
-    });
+    try {
+      await this.runs.enqueue({
+        organizationId: trigger.organizationId,
+        flowId: trigger.flowId,
+        triggeredBy: RunTriggerENUM.WEBHOOK,
+        triggerId: trigger.triggerId,
+        triggerVertexId: trigger.vertexId,
+        inputs: {
+          [trigger.vertexId]: { data: JSON.stringify(normalized) },
+        },
+      });
+    } catch (err) {
+      if (!(err instanceof PostCommitEnqueueError)) throw err;
+      // The run exists and the runs reconciler re-enqueues it. Answering 5xx
+      // would make Zendesk redeliver and create a second one.
+      this.logger.warn(`Zendesk trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);
+    }
   }
 }

@@ -856,7 +856,10 @@ export class WebhookIngressService {
       // who raised WEBHOOK_DEDUP_WINDOW_MS past WEBHOOK_REPLAY_TTL_SECONDS) or
       // after a Redis flush. The database is the arbiter, so drop the identity
       // we just took rather than holding one for a delivery that never enqueued.
-      await this.replayGuard.release(replayHandle);
+      // Not when degraded: then we never learned who holds the identity, and it is
+      // most likely the earlier delivery that won this claim. Deleting its marker
+      // would let a replay through once the database window has passed.
+      if (replay.outcome === 'FIRST_SEEN') await this.replayGuard.release(replayHandle);
       return await this.duplicateDeliveryResult(trigger, bodyHash, claim.prior);
     }
 

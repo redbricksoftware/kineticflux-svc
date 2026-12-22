@@ -2151,6 +2151,15 @@ describe('WebhookIngressService — replay guard (MED-3)', () => {
     expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
 
+  it('a degraded duplicate leaves the marker alone — it probably belongs to the delivery that ran', async () => {
+    const guard = degradedGuard();
+    const { svc, enqueueMock } = makeReplaySvc({ replayGuard: guard });
+    await ingressRun(svc, baseArgs);
+    await ingressRun(svc, baseArgs);
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    expect(guard.release).not.toHaveBeenCalled();
+  });
+
   it('a degraded claim is released when the enqueue fails — applied late, it would suppress the retry', async () => {
     const guard = degradedGuard();
     const { svc } = makeReplaySvc({ replayGuard: guard, enqueue: jest.fn().mockRejectedValue(new Error('db down')) });

@@ -6,8 +6,9 @@ import { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
 import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunPriorityTierENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { JOB_OPTS } from './runsEnqueue.service.js';
+import { JOB_OPTS, QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { DeadlineExceededError, withDeadline } from '../../shared/withDeadline.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { PLATFORM_INCIDENT_RUN_ERROR } from '../platformIncidentError.util.js';
 
@@ -27,12 +28,15 @@ const STALE_RUNNING_THRESHOLD_MS = requirePosIntEnv('RUNS_RECONCILER_STALE_MS', 
 
 /**
  * How long a QUEUED run must sit without a worker picking it up before we
- * treat it as stuck and attempt re-enqueue or fail. Default 10 minutes —
+ * treat it as stuck and attempt to re-enqueue it. Default 10 minutes —
  * enqueue → first-dequeue latency under normal load is < 1s; 10 min is
  * generous even under a depleted worker pool. Override via
  * `RUNS_RECONCILER_QUEUED_MS`.
  */
 const STALE_QUEUED_THRESHOLD_MS = requirePosIntEnv('RUNS_RECONCILER_QUEUED_MS', process.env.RUNS_RECONCILER_QUEUED_MS, 10 * 60 * 1000);
+
+/** Stale QUEUED runs loaded per page, so a large backlog is never held in memory at once. */
+const QUEUED_SWEEP_PAGE_SIZE = 500;
 
 /** Longer than a sweep takes, shorter than the interval between sweeps. */
 const QUEUED_SWEEP_LOCK = { key: 'cron:runs-queued-sweep', ttlMs: 4 * 60 * 1000 } as const;
@@ -160,15 +164,14 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
    * The QUEUED sweep again, on a timer. Boot alone is not enough: a run whose
    * queue hand-off failed is younger than the threshold when the pod restarts
    * right after the outage, and its trigger has already been acknowledged, so
-   * nothing else would pick it up until some later boot. Re-adding a run that is
-   * simply waiting its turn is a no-op, because the job id is the run id.
+   * nothing else in svc would pick it up until some later boot.
    */
   @Cron(CronExpression.EVERY_5_MINUTES)
   async sweepStaleQueuedRuns(): Promise<void> {
     const won = await this.leaderLock.acquire(QUEUED_SWEEP_LOCK.key, QUEUED_SWEEP_LOCK.ttlMs).catch(() => false);
     if (!won) return;
     try {
-      await this.reconcileStaleQueuedRuns({ failUnreachable: false });
+      await this.reconcileStaleQueuedRuns();
     } catch (err) {
       this.logger.error('Periodic QUEUED sweep failed — retrying at the next tick', { err });
     } finally {
@@ -296,91 +299,66 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
   }
 
   /**
-   * Exposed for testing. Queries QUEUED runs older than the threshold and
-   * attempts to re-enqueue each one. If the queue is reachable, the run stays
-   * QUEUED (re-enqueued); if queue.add throws, the run is marked FAILED.
+   * Exposed for testing. Re-enqueues every QUEUED run older than the threshold.
    *
-   * Root cause: `RunsEnqueueService.enqueue` commits the FlowRun row as
-   * QUEUED inside a transaction, then calls `queue.add` post-commit. If
-   * `queue.add` throws (Redis outage, restart race), the row is stuck QUEUED
-   * forever with no rescue. This sweep re-enqueues them.
+   * Root cause: `RunsEnqueueService.enqueue` commits the FlowRun row as QUEUED,
+   * then calls `queue.add` post-commit. If that fails (Redis outage, restart
+   * race), the row has no job. Runs at boot and from `sweepStaleQueuedRuns`.
    *
-   * Mirror of `reconcileStaleRunningRuns` — read-replica discovery, org-scoped
-   * + status-guarded UPDATE, event emit on FAILED transition, `.comment`
-   * cross-org annotation so `installMissingOrgFilterGuard` doesn't trip.
+   * A run whose queue cannot be reached stays QUEUED for the next sweep. Failing
+   * it would destroy work that is about to recover: during an outage that is
+   * every waiting run at once.
    *
-   * `failUnreachable: false` (the periodic sweep) leaves a run QUEUED when its
-   * queue cannot be reached: the next tick tries again, so failing every waiting
-   * run over a short Redis outage would destroy work that is about to recover.
+   * Each add is bounded, and the first one to time out ends the sweep. On a queue
+   * that has never connected `add` does not settle at all, and boot awaits this
+   * before the HTTP port opens.
+   *
+   * A run that is merely waiting is safe to re-add: while its original job exists
+   * the add is ignored (the job id is the run id), and otherwise the extra job can
+   * at most start it early, because the runner claims a run only while it is
+   * QUEUED with the matching nonce.
    */
-  async reconcileStaleQueuedRuns({ failUnreachable = true }: { failUnreachable?: boolean } = {}): Promise<{ reEnqueuedCount: number; failedCount: number }> {
+  async reconcileStaleQueuedRuns(): Promise<{ sweptCount: number }> {
     const threshold = new Date(Date.now() - STALE_QUEUED_THRESHOLD_MS);
+    let sweptCount = 0;
+    let rejectedCount = 0;
+    let after: string | undefined;
 
-    const staleRuns = await this.runsReadRepo
-      .createQueryBuilder('run')
-      .comment('@cross-org: system reconciler re-enqueues or fails stale QUEUED runs across all orgs')
-      .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.priorityTier', 'run.enqueueNonce'])
-      .where('run.status = :status', { status: RunStatusENUM.QUEUED })
-      .andWhere('run."enqueuedAt" < :threshold', { threshold })
-      // agent-dispatched QUEUED runs are owned by agentDispatcher.sweep, not BullMQ.
-      .andWhere('run."executionTargetAgentId" IS NULL')
-      .getMany();
+    for (;;) {
+      const query = this.runsReadRepo
+        .createQueryBuilder('run')
+        .comment('@cross-org: system reconciler re-enqueues stale QUEUED runs across all orgs')
+        .select(['run.flowRunId', 'run.organizationId', 'run.priorityTier', 'run.enqueueNonce'])
+        .where('run.status = :status', { status: RunStatusENUM.QUEUED })
+        .andWhere('run."enqueuedAt" < :threshold', { threshold })
+        // agent-dispatched QUEUED runs are owned by agentDispatcher.sweep, not BullMQ.
+        .andWhere('run."executionTargetAgentId" IS NULL')
+        .orderBy('run.flowRunId', 'ASC')
+        .limit(QUEUED_SWEEP_PAGE_SIZE);
+      if (after) query.andWhere('run."flowRunId" > :after', { after });
+      const page = await query.getMany();
 
-    if (staleRuns.length === 0) {
-      this.logger.debug('Reconciler (QUEUED): no stale QUEUED runs found');
-      return { reEnqueuedCount: 0, failedCount: 0 };
-    }
-
-    this.logger.warn(`Reconciler (QUEUED): found ${staleRuns.length} stale QUEUED run(s)`, {
-      flowRunIds: staleRuns.map((r) => r.flowRunId),
-    });
-
-    let reEnqueuedCount = 0;
-    let failedCount = 0;
-
-    for (const run of staleRuns) {
-      try {
-        const queue = this.queueForTier(run.priorityTier);
-        await queue.add('run', { flowRunId: run.flowRunId, enqueueNonce: run.enqueueNonce }, { ...JOB_OPTS, jobId: run.flowRunId });
-        reEnqueuedCount++;
-        this.logger.warn(`Reconciler (QUEUED): re-enqueued stale run ${run.flowRunId}`, {
-          flowRunId: run.flowRunId,
-          org_id: run.organizationId,
-        });
-      } catch (enqueueErr) {
-        if (!failUnreachable) {
-          this.logger.warn(`Reconciler (QUEUED): could not re-enqueue run ${run.flowRunId}; leaving it QUEUED for the next sweep: ${(enqueueErr as Error).message}`, { flowRunId: run.flowRunId, org_id: run.organizationId });
-          continue;
-        }
-        // Queue unreachable — mark FAILED so the run doesn't stay stuck forever.
-        // Guard with status=QUEUED so we never clobber a row advanced by a worker.
-        const res = await this.runsRepo.update(
-          { flowRunId: run.flowRunId, organizationId: run.organizationId, status: RunStatusENUM.QUEUED },
-          {
-            status: RunStatusENUM.FAILED,
-            finishedAt: new Date(),
-            error: { type: PLATFORM_INCIDENT_RUN_ERROR.ENQUEUE_FAILED, message: 'svc boot-time reconciler: queue add failed; run marked FAILED' },
-          },
-        );
-        if (res.affected && res.affected > 0) {
-          failedCount++;
-          this.events.emit('run.failed', {
-            flowRunId: run.flowRunId,
-            flowId: run.flowId,
-            organizationId: run.organizationId,
-            status: RunStatusENUM.FAILED,
-            actorUserId: run.actorUserId ?? null,
-          });
-          this.logger.warn(`Reconciler (QUEUED): run ${run.flowRunId} → FAILED (queue add failed: ${(enqueueErr as Error).message})`, {
-            flowRunId: run.flowRunId,
-            org_id: run.organizationId,
-          });
+      for (const run of page) {
+        try {
+          const added = this.queueForTier(run.priorityTier).add('run', { flowRunId: run.flowRunId, enqueueNonce: run.enqueueNonce }, { ...JOB_OPTS, jobId: run.flowRunId });
+          await withDeadline(added, QUEUE_ADD_TIMEOUT_MS, `queue.add(${run.flowRunId})`);
+          sweptCount++;
+        } catch (err) {
+          if (err instanceof DeadlineExceededError) {
+            this.logger.error(`Reconciler (QUEUED): the queue is not answering; stopped after ${sweptCount} run(s), the rest stay QUEUED for the next sweep`, { err });
+            return { sweptCount };
+          }
+          rejectedCount++;
+          this.logger.warn(`Reconciler (QUEUED): could not re-enqueue run ${run.flowRunId}; leaving it QUEUED for the next sweep: ${(err as Error).message}`, { flowRunId: run.flowRunId, org_id: run.organizationId });
         }
       }
+
+      if (page.length < QUEUED_SWEEP_PAGE_SIZE) break;
+      after = page[page.length - 1].flowRunId;
     }
 
-    this.logger.warn(`Reconciler (QUEUED): re-enqueued=${reEnqueuedCount} failed=${failedCount}`);
-    return { reEnqueuedCount, failedCount };
+    if (sweptCount + rejectedCount > 0) this.logger.warn(`Reconciler (QUEUED): ${sweptCount} stale run(s) offered to their queue again, ${rejectedCount} rejected`);
+    return { sweptCount };
   }
 
   private queueForTier(tier: RunPriorityTierENUM): Queue {

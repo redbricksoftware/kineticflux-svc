@@ -4,6 +4,7 @@ import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunTriggerENUM, RunPriorit
 import type { Repository, UpdateResult } from 'typeorm';
 import { getQueueToken } from '@nestjs/bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { ORPHANED_VERTEX_ID_SUBQUERY, RunsReconcilerService, WORKER_INTERRUPTED_VERTEX_ERROR } from './runsReconciler.service.js';
 
@@ -55,6 +56,8 @@ describe('RunsReconcilerService', () => {
     select: jest.Mock;
     where: jest.Mock;
     andWhere: jest.Mock;
+    orderBy: jest.Mock;
+    limit: jest.Mock<unknown, [number]>;
     getMany: jest.Mock;
   };
   let defaultQueue: { add: jest.Mock };
@@ -71,6 +74,8 @@ describe('RunsReconcilerService', () => {
       select: jest.fn(),
       where: jest.fn(),
       andWhere: jest.fn(),
+      orderBy: jest.fn(),
+      limit: jest.fn<unknown, [number]>(),
       getMany: jest.fn(),
     };
     // Every builder method returns `this` so chaining works.
@@ -78,6 +83,8 @@ describe('RunsReconcilerService', () => {
     queryBuilder.select.mockReturnValue(queryBuilder);
     queryBuilder.where.mockReturnValue(queryBuilder);
     queryBuilder.andWhere.mockReturnValue(queryBuilder);
+    queryBuilder.orderBy.mockReturnValue(queryBuilder);
+    queryBuilder.limit.mockReturnValue(queryBuilder);
 
     const runsReadRepo = {
       createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
@@ -344,14 +351,6 @@ describe('RunsReconcilerService', () => {
       expect(leaderLock.release).toHaveBeenCalledTimes(1);
     });
 
-    it('leaves a run QUEUED when its queue is unreachable — unlike the boot sweep, it tries again', async () => {
-      queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun()]);
-      defaultQueue.add.mockRejectedValueOnce(new Error('Connection is closed.'));
-      await service.sweepStaleQueuedRuns();
-      expect(runsRepo.update).not.toHaveBeenCalled();
-      expect(events.emit).not.toHaveBeenCalled();
-    });
-
     it.each([
       ['another pod holds the lock', () => Promise.resolve(false)],
       ['Redis is down', () => Promise.reject(new Error('ECONNREFUSED'))],
@@ -363,7 +362,7 @@ describe('RunsReconcilerService', () => {
   });
 
   describe('reconcileStaleQueuedRuns', () => {
-    it('re-enqueues stale QUEUED runs on the default queue and returns reEnqueuedCount', async () => {
+    it('re-enqueues stale QUEUED runs on the default queue and returns the count', async () => {
       const staleRun = makeQueuedRun();
       queryBuilder.getMany.mockResolvedValueOnce([staleRun]);
 
@@ -372,7 +371,7 @@ describe('RunsReconcilerService', () => {
       expect(defaultQueue.add).toHaveBeenCalledWith('run', { flowRunId: staleRun.flowRunId, enqueueNonce: staleRun.enqueueNonce }, expect.objectContaining({ jobId: staleRun.flowRunId }));
       expect(runsRepo.update).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
-      expect(result).toEqual({ reEnqueuedCount: 1, failedCount: 0 });
+      expect(result).toEqual({ sweptCount: 1 });
     });
 
     it('routes HIGH-priority runs to the high queue', async () => {
@@ -395,36 +394,48 @@ describe('RunsReconcilerService', () => {
       expect(defaultQueue.add).not.toHaveBeenCalled();
     });
 
-    it('marks FAILED and emits run.failed when queue.add throws (queue unreachable)', async () => {
-      const staleRun = makeQueuedRun();
-      queryBuilder.getMany.mockResolvedValueOnce([staleRun]);
-      defaultQueue.add.mockRejectedValueOnce(new Error('Redis ECONNREFUSED'));
-      runsRepo.update.mockResolvedValueOnce({ affected: 1 } as unknown as UpdateResult);
+    it('leaves a rejected run QUEUED and carries on — failing it would destroy work the next sweep recovers', async () => {
+      queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun({ flowRunId: 'fr-q-1' }), makeQueuedRun({ flowRunId: 'fr-q-2' })]);
+      defaultQueue.add.mockRejectedValueOnce(new Error('Connection is closed.'));
 
       const result = await service.reconcileStaleQueuedRuns();
 
-      expect(runsRepo.update).toHaveBeenCalledWith({ flowRunId: staleRun.flowRunId, organizationId: staleRun.organizationId, status: RunStatusENUM.QUEUED }, expect.objectContaining({ status: RunStatusENUM.FAILED }));
-      expect(events.emit).toHaveBeenCalledWith(
-        'run.failed',
-        expect.objectContaining({
-          flowRunId: staleRun.flowRunId,
-          status: RunStatusENUM.FAILED,
-        }),
-      );
-      expect(result).toEqual({ reEnqueuedCount: 0, failedCount: 1 });
+      expect(runsRepo.update).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+      expect(result).toEqual({ sweptCount: 1 });
     });
 
-    it('does NOT emit run.failed when update.affected === 0 (worker advanced row between our read and write)', async () => {
-      const staleRun = makeQueuedRun();
-      queryBuilder.getMany.mockResolvedValueOnce([staleRun]);
-      defaultQueue.add.mockRejectedValueOnce(new Error('timeout'));
-      // Worker advanced the row to terminal between our read and this update
-      runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
+    it('boot finishes when the queue never answers, after waiting for one add only', async () => {
+      jest.useFakeTimers();
+      try {
+        queryBuilder.getMany
+          .mockResolvedValueOnce([]) // RUNNING discovery
+          .mockResolvedValueOnce([makeQueuedRun({ flowRunId: 'fr-q-1' }), makeQueuedRun({ flowRunId: 'fr-q-2' })]);
+        defaultQueue.add.mockReturnValue(new Promise(() => undefined));
+        let booted = false;
+        const boot = service.onApplicationBootstrap().then(() => (booted = true));
 
-      const result = await service.reconcileStaleQueuedRuns();
+        await jest.advanceTimersByTimeAsync(QUEUE_ADD_TIMEOUT_MS + 1);
 
-      expect(events.emit).not.toHaveBeenCalled();
-      expect(result).toEqual({ reEnqueuedCount: 0, failedCount: 0 });
+        expect(booted).toBe(true);
+        await boot;
+        expect(defaultQueue.add).toHaveBeenCalledTimes(1);
+        expect(runsRepo.update).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('pages through a backlog larger than one page', async () => {
+      const id = (n: number): string => `fr-${String(n).padStart(6, '0')}`;
+      queryBuilder.getMany.mockImplementationOnce(() => Promise.resolve(Array.from({ length: queryBuilder.limit.mock.calls[0][0] }, (_, n) => makeQueuedRun({ flowRunId: id(n) }))));
+      queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun({ flowRunId: 'fr-last' })]);
+
+      const { sweptCount } = await service.reconcileStaleQueuedRuns();
+
+      const pageSize = queryBuilder.limit.mock.calls[0][0];
+      expect(sweptCount).toBe(pageSize + 1);
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith('run."flowRunId" > :after', { after: id(pageSize - 1) });
     });
 
     it('returns zero counts and skips all work when no stale QUEUED runs found', async () => {
@@ -434,7 +445,7 @@ describe('RunsReconcilerService', () => {
 
       expect(defaultQueue.add).not.toHaveBeenCalled();
       expect(runsRepo.update).not.toHaveBeenCalled();
-      expect(result).toEqual({ reEnqueuedCount: 0, failedCount: 0 });
+      expect(result).toEqual({ sweptCount: 0 });
     });
 
     it('query uses cross-org WHERE status=QUEUED AND enqueuedAt < threshold AND executionTargetAgentId IS NULL', async () => {
@@ -469,7 +480,7 @@ describe('RunsReconcilerService', () => {
       const result = await service.reconcileStaleQueuedRuns();
 
       expect(defaultQueue.add).toHaveBeenCalledTimes(2);
-      expect(result).toEqual({ reEnqueuedCount: 2, failedCount: 0 });
+      expect(result).toEqual({ sweptCount: 2 });
     });
   });
 });

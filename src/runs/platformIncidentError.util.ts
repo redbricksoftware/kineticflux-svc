@@ -2,14 +2,14 @@
  * The closed vocabulary of `flow_runs.error.type` values that mean "the PLATFORM
  * failed", not "the flow is broken".
  *
- * Every one of these is written by a svc-side sweeper that force-FAILs a run it
+ * Every one of these is (or was) written by a svc-side sweeper that force-FAILs a run it
  * found stranded — the run's own steps never reported anything, and nothing about
  * the flow's authoring caused the failure:
  *
  *   - `svc_restart`          — `RunsReconcilerService.reconcileStaleRunningRuns`:
  *                              the svc pod died while the run was RUNNING.
- *   - `enqueue_failed`       — `RunsReconcilerService.reconcileStaleQueuedRuns`:
- *                              BullMQ/Redis refused the re-enqueue of a stuck run.
+ *   - `enqueue_failed`       — no longer written (the QUEUED sweep now leaves such
+ *                              a run QUEUED and retries); kept for existing rows.
  *   - `agent_stale_heartbeat`— `AgentDispatcherService`: the on-prem agent stopped
  *                              heartbeating mid-run.
  *   - `agent_offline`        — `AgentDispatcherService`: the agent never came back.
