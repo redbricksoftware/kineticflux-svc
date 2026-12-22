@@ -27,7 +27,7 @@ import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED, type CommunityTemplate
 import { toCommunityTemplateDetailDTO, toCommunityTemplateRowDTO } from '../mappers/communityTemplate.mapper.js';
 import { applyTemplateMetadata } from './pendingTemplateMetadata.js';
 import { applyBlanking } from './templateBlanking.js';
-import { loadOrgFlowGraph } from './templateGraphSource.js';
+import { assertStepsHavePosition, loadOrgFlowGraph } from './templateGraphSource.js';
 import { rethrowIfNameCollision } from './templateNameCollision.js';
 import type { TemplateCaller } from './template.service.js';
 
@@ -142,6 +142,7 @@ export class CommunityTemplateService {
    */
   async publish(orgId: string, userId: string, dto: PublishCommunityTemplateDTO): Promise<Template> {
     const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
+    assertStepsHavePosition(nodes);
     const blanked = applyBlanking(nodes, dto.blankedFields ?? [], this.manifestById);
     const categories = await this.loadCategories(dto.categoryIds ?? []);
 
@@ -233,6 +234,7 @@ export class CommunityTemplateService {
     }
 
     const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
+    assertStepsHavePosition(nodes);
     const blanked = applyBlanking(nodes, dto.blankedFields ?? [], this.manifestById);
     // categoryIds is @IsOptional() — an omitted list means "leave categories alone",
     // not "clear them". Only replace when the publisher explicitly sent a list
@@ -339,7 +341,14 @@ export class CommunityTemplateService {
    * server invariant, not an optimistic-concurrency token the client supplies —
    * `PublishCommunityTemplateDTO` deliberately has no lockVersion field.
    */
-  private async commitVersionedPublishUpdate(templateId: string, claimedLockVersion: number, scalarSet: QueryDeepPartialEntity<Template>, prevCategories: Category[], nextCategories: Category[], categoriesChanged: boolean): Promise<{ updatedAt: Date; lockVersion: number }> {
+  private async commitVersionedPublishUpdate(
+    templateId: string,
+    claimedLockVersion: number,
+    scalarSet: QueryDeepPartialEntity<Template>,
+    prevCategories: Category[],
+    nextCategories: Category[],
+    categoriesChanged: boolean,
+  ): Promise<{ updatedAt: Date; lockVersion: number }> {
     try {
       return await this.dataSource.transaction(async (em) => {
         const result = await em
