@@ -19,6 +19,7 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { withDeadline } from '../../shared/withDeadline.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 import { deriveFlowInputSchema } from '../../flows/services/flowInterfaceSchema.util.js';
+import { sliceToUpstreamCone } from '../upstreamCone.util.js';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 
@@ -1279,50 +1280,6 @@ export class RunsEnqueueService {
         return this.defaultQueue;
     }
   }
-}
-
-/**
- * The upstream cone of `targetVertexId`: the target plus every transitive ancestor
- * reachable by walking edges backwards (source ← target). Mirrors the runner
- * worker's `sliceUpstream` contract — the exact vertex set a PARTIAL run executes —
- * and the BFS `previewReuse` uses to build its reuse subgraph. A target not present
- * in the graph yields just `{targetVertexId}`.
- */
-function computeUpstreamConeIds(graph: FlowGraph, targetVertexId: string): Set<string> {
-  const upstream = new Map<string, string[]>();
-  for (const e of graph.edges ?? []) {
-    const list = upstream.get(e.target);
-    if (list) list.push(e.source);
-    else upstream.set(e.target, [e.source]);
-  }
-  const cone = new Set<string>();
-  const queue: string[] = [targetVertexId];
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    if (cone.has(id)) continue;
-    cone.add(id);
-    for (const u of upstream.get(id) ?? []) queue.push(u);
-  }
-  return cone;
-}
-
-/**
- * Slice `graph` to the upstream cone of `targetVertexId` (see
- * `computeUpstreamConeIds`): nodes = cone members, edges = edges whose BOTH
- * endpoints are in the cone (the cone is closed under ancestry, so this preserves
- * every intra-cone edge). Used ONLY to scope enqueuePartial's KF-tier / artifact
- * guards to the sub-graph the worker actually executes, so a violating vertex
- * DOWNSTREAM of the target does not falsely block the partial run (runsenq-4). The
- * whole graph is still persisted as `flowSnapshot`; the worker's own `sliceUpstream`
- * over the cone is idempotent, so execution is unchanged.
- */
-function sliceToUpstreamCone(graph: FlowGraph, targetVertexId: string): FlowGraph {
-  const coneIds = computeUpstreamConeIds(graph, targetVertexId);
-  return {
-    ...graph,
-    nodes: (graph.nodes ?? []).filter((n) => coneIds.has(n.id)),
-    edges: (graph.edges ?? []).filter((e) => coneIds.has(e.source) && coneIds.has(e.target)),
-  };
 }
 
 /** True iff `obj` is a plain object whose only own enumerable key is `key`. */

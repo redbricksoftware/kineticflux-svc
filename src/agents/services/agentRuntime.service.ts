@@ -1,9 +1,9 @@
 // svc/src/agents/services/agentRuntime.service.ts
-import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ConflictException, GoneException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ConflictException, GoneException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, IsNull, LessThanOrEqual } from 'typeorm';
 import type { Redis } from 'ioredis';
-import type { RunEvent } from '@kineticflux/shared-dto';
+import type { FlowGraph, RunEvent } from '@kineticflux/shared-dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import {
@@ -26,6 +26,7 @@ import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artif
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
+import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
@@ -129,6 +130,16 @@ const RETRY_CEILING_S = requirePosIntEnv('WORKER_AGENT_RETRY_CEILING_S', process
 // typo (→ NaN) or an out-of-[0,1) value throws at construction rather than
 // silently corrupting the backoff (a NaN jitter → Invalid Date retryAvailableAt).
 const RETRY_JITTER_RATIO = requireRatioEnv('WORKER_RETRY_JITTER_RATIO', process.env.WORKER_RETRY_JITTER_RATIO, 0.25);
+
+/**
+ * What the snapshot's `flowRun` carries beyond shared-dto's RunSnapshotFlowRunDto.
+ * Present only on a run that reuses outputs of an earlier one. An agent that
+ * predates them ignores them and re-executes the reused vertices. (svc-003-02)
+ */
+interface SnapshotReuseFields {
+  seedOutputs?: Record<string, unknown>;
+  parentFlowRunId?: string;
+}
 
 @Injectable()
 export class AgentRuntimeService {
@@ -331,6 +342,10 @@ export class AgentRuntimeService {
         actorUserId: true,
         flowVersionId: true,
         flowSnapshot: true,
+        targetVertexId: true,
+        parentFlowRunId: true,
+        // select:false too, so it must be named.
+        seedOutputs: true,
       },
     });
     if (!flowRun) {
@@ -346,14 +361,18 @@ export class AgentRuntimeService {
 
     // SVC-BUG-003: resolve the graph the run was actually created against —
     // see resolvePinnedGraphData for the priority order.
-    const graphData = await this.resolvePinnedGraphData(flowRun, flow);
+    const pinnedGraph = await this.resolvePinnedGraphData(flowRun, flow);
+    // A partial run stores the WHOLE graph and leaves the slicing to whoever
+    // executes it. The agent executes every vertex it is given, so slice here:
+    // that also protects agents already deployed. (svc-003-02, runner-003-01)
+    const graphData = flowRun.targetVertexId ? this.sliceForPartialRun(pinnedGraph, flowRun.targetVertexId) : pinnedGraph;
 
     // TODO(task-4.5): Wire in OrgVaultService.resolveSecretsForRun() once E2E tests exist.
     // For MVP, return an empty map — agents receive secret values via a separate
     // /internal/runs/:id/resolve-secrets endpoint.
     const resolvedSecrets: Record<string, string> = {};
 
-    const flowRunDto = new RunSnapshotFlowRunDto();
+    const flowRunDto: RunSnapshotFlowRunDto & SnapshotReuseFields = new RunSnapshotFlowRunDto();
     flowRunDto.flowRunId = flowRun.flowRunId;
     flowRunDto.flowId = flowRun.flowId;
     flowRunDto.organizationId = flowRun.organizationId;
@@ -361,6 +380,10 @@ export class AgentRuntimeService {
     flowRunDto.timeoutSeconds = flowRun.timeoutSeconds ?? 0;
     flowRunDto.attempt = flowRun.attempt;
     flowRunDto.maxRetries = flowRun.maxRetries;
+    if (flowRun.seedOutputs) {
+      flowRunDto.seedOutputs = flowRun.seedOutputs;
+      if (flowRun.parentFlowRunId) flowRunDto.parentFlowRunId = flowRun.parentFlowRunId;
+    }
 
     const flowDto = new RunSnapshotFlowDto();
     flowDto.flowId = flow.flowId;
@@ -398,6 +421,15 @@ export class AgentRuntimeService {
     }
 
     return snapshot;
+  }
+
+  /** The target and its ancestors. Throws when the target is not in the graph: an empty slice would "succeed". */
+  private sliceForPartialRun(graph: unknown, targetVertexId: string): FlowGraph {
+    const sliced = sliceToUpstreamCone((graph ?? {}) as FlowGraph, targetVertexId);
+    if (!sliced.nodes.some((n) => n.id === targetVertexId)) {
+      throw new UnprocessableEntityException(`Target vertex ${targetVertexId} is not in the run's flow graph`);
+    }
+    return sliced;
   }
 
   // ---------------------------------------------------------------------------

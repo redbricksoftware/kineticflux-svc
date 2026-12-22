@@ -1,8 +1,8 @@
 // svc/src/agents/services/agentRuntime.service.spec.ts
 import { Test } from '@nestjs/testing';
-import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
-import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
+import { FlowRun, Flow, FlowRunKindENUM, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
@@ -355,6 +355,43 @@ describe('AgentRuntimeService', () => {
 
       expect(result.flow.data).toEqual({ nodes: [{ id: 'pinned' }] });
       expect(dsManager.findOne).toHaveBeenCalledWith(FlowVersion, expect.objectContaining({ where: { flowVersionId: 'pinned-version' } }));
+    });
+
+    describe('partial runs (svc-003-02, runner-003-01)', () => {
+      // a → target → downstream, plus an unrelated branch.
+      const graph = {
+        nodes: ['a', 'target', 'downstream', 'other'].map((id) => ({ id })),
+        edges: [
+          { id: 'e1', source: 'a', target: 'target' },
+          { id: 'e2', source: 'target', target: 'downstream' },
+          { id: 'e3', source: 'a', target: 'other' },
+        ],
+      } as unknown as FlowRun['flowSnapshot'];
+
+      beforeEach(() => flowsRead.findOne.mockResolvedValue(makeFlow()));
+
+      it('hands the agent only the target and what leads to it, with the outputs to reuse', async () => {
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.PARTIAL, targetVertexId: 'target', seedOutputs: { a: { out: 1 } }, parentFlowRunId: 'run-0' }));
+
+        const result = await svc.getSnapshot('run-1', agentCtx);
+
+        expect(result.flow.data).toEqual({ nodes: [{ id: 'a' }, { id: 'target' }], edges: [{ id: 'e1', source: 'a', target: 'target' }] });
+        expect(result.flowRun).toMatchObject({ seedOutputs: { a: { out: 1 } }, parentFlowRunId: 'run-0' });
+        // seedOutputs is select:false, so an unlisted column reads as undefined.
+        expect(flowRunsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ targetVertexId: true, seedOutputs: true, parentFlowRunId: true }) as unknown }));
+      });
+
+      it('refuses a target that is not in the graph instead of sending an empty run', async () => {
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.PARTIAL, targetVertexId: 'missing' }));
+        await expect(svc.getSnapshot('run-1', agentCtx)).rejects.toBeInstanceOf(UnprocessableEntityException);
+      });
+
+      it('leaves a full run whole and sends no seed keys', async () => {
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.FULL, targetVertexId: null, seedOutputs: null }));
+        const result = await svc.getSnapshot('run-1', agentCtx);
+        expect(result.flow.data).toEqual(graph);
+        expect(result.flowRun).not.toHaveProperty('seedOutputs');
+      });
     });
 
     it('populates limits.schemaValidateTimeoutMs from the platform setting', async () => {
