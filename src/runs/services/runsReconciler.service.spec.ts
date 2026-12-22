@@ -264,6 +264,14 @@ describe('RunsReconcilerService', () => {
       expect(leaderLock.release).toHaveBeenCalledTimes(1);
     });
 
+    it('then tells of the cancelled runs of deleted flows, also when the sweep failed, but not at boot', async () => {
+      await service.onApplicationBootstrap();
+      expect(runsCancel.announceCancelled).not.toHaveBeenCalled();
+      runsRepo.manager.query.mockRejectedValueOnce(new Error('db away'));
+      await service.sweepStaleQueuedRuns();
+      expect(runsCancel.announceCancelled).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
       ['another pod holds the lock', () => Promise.resolve(false)],
       ['Redis is down', () => Promise.reject(new Error('ECONNREFUSED'))],
@@ -277,11 +285,10 @@ describe('RunsReconcilerService', () => {
   describe('reconcileStaleQueuedRuns', () => {
     it('first cancels the waiting runs of deleted flows, on the primary, so that none is put back (svc-924-01)', async () => {
       const cancelled = [{ flowRunId: 'fr-1', organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone' }];
-      runsRepo.manager.query.mockResolvedValueOnce(cancelled).mockResolvedValueOnce(cancelled);
+      runsRepo.manager.query.mockResolvedValueOnce(cancelled);
       queryBuilder.getMany.mockResolvedValueOnce([]);
       await service.reconcileStaleQueuedRuns();
       expect(runsRepo.manager.query).toHaveBeenCalledWith(expect.stringContaining(`f."deletedDate" IS NOT NULL AND r."status" = 'QUEUED'`), []);
-      expect(runsCancel.announceCancelled).toHaveBeenCalledWith(cancelled);
       expect(runsRepo.manager.query.mock.invocationCallOrder[0]).toBeLessThan(queryBuilder.getMany.mock.invocationCallOrder[0]);
     });
 

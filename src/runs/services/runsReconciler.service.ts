@@ -6,7 +6,7 @@ import { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
 import { FlowRun, FlowRunVertexResult, RUN_QUEUE_BY_TIER, RunStatusENUM, RunPriorityTierENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
 import { RunsCancelService } from './runsCancel.service.js';
-import { cancelWaitingRunsOfDeletedFlows, runsToAnnounce } from './runsOfDeletedFlows.js';
+import { cancelWaitingRunsOfDeletedFlows } from './runsOfDeletedFlows.js';
 import { JOB_OPTS, QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { DeadlineExceededError, withDeadline } from '../../shared/withDeadline.js';
@@ -153,6 +153,8 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     } finally {
       await this.leaderLock.release(QUEUED_SWEEP_LOCK.key).catch(() => undefined);
     }
+    // Not at boot: it can take minutes, and the event listeners are not all registered yet.
+    await this.runsCancel.announceCancelled();
   }
 
   /**
@@ -223,14 +225,7 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
   async reconcileStaleQueuedRuns(): Promise<{ sweptCount: number }> {
     const cancelled = await cancelWaitingRunsOfDeletedFlows(this.runsRepo.manager);
     if (cancelled.length > 0) {
-      this.logger.log(`Reconciler (QUEUED): cancelled ${cancelled.length} waiting run(s) of deleted flows`, { flowRunIds: cancelled.map((r) => r.flowRunId) });
-    }
-    // These, and those of a server that stopped before it had announced them.
-    for (let after: string | undefined; ;) {
-      const page = await runsToAnnounce(this.runsRepo.manager, QUEUED_SWEEP_PAGE_SIZE, after);
-      if (page.length > 0) await this.runsCancel.announceCancelled(page);
-      if (page.length < QUEUED_SWEEP_PAGE_SIZE) break;
-      after = page[page.length - 1].flowRunId;
+      this.logger.log(`Reconciler (QUEUED): cancelled ${cancelled.length} waiting run(s) of deleted flows`, { flowRunIds: cancelled.slice(0, 100).map((r) => r.flowRunId) });
     }
 
     const threshold = new Date(Date.now() - STALE_QUEUED_THRESHOLD_MS);

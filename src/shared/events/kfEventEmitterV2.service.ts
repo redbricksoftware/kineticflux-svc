@@ -28,6 +28,12 @@ export class KFEventEmitterV2 {
     return Promise.resolve();
   }
 
+  /** As sendMessage, but resolves when every listener has done its work. For whoever sends many. */
+  async sendAndWait(eventName: string, payload: unknown): Promise<void> {
+    if (!EVENT_NAME_REGEX.test(eventName)) throw new Error(`event name must match <feature>.<action>: got "${eventName}"`);
+    await this.eventEmitter.emitAsync(eventName, payload);
+  }
+
   /**
    * Synchronous emit — accepts both two-segment (<feature>.<action>) and
    * three-segment (<feature>.<subject>.<action>) names. Returns true once

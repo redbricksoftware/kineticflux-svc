@@ -20,8 +20,9 @@ export const FLOW_NOT_DELETED = `NOT EXISTS (SELECT 1 FROM "flows" f WHERE f."fl
  * (`FLOW_NOT_DELETED`; the runner has the same condition in markRunning), and the
  * QUEUED sweep of RunsReconcilerService comes back here for it.
  *
- * The caller hands the result to RunsCancelService.announceCancelled after its commit.
- * If it stops before that, the QUEUED sweep does so (`runsToAnnounce`).
+ * The same statement notes in `pending_run_cancel_events` that their end has to be told.
+ * After its commit the caller calls RunsCancelService.announceCancelled, and if it does
+ * not get to that, the QUEUED sweep does.
  */
 export function cancelWaitingRunsOfDeletedFlows(em: EntityManager, only?: { organizationId: string; flowId: string }): Promise<CancelledRun[]> {
   // The outer SELECT makes TypeORM return plain rows, which it does not for an UPDATE.
@@ -43,32 +44,35 @@ export function cancelWaitingRunsOfDeletedFlows(em: EntityManager, only?: { orga
   );
 }
 
-/** One page of the cancelled runs whose end has not been announced, in the order of the run id. */
-export function runsToAnnounce(em: EntityManager, limit: number, after?: string): Promise<CancelledRun[]> {
+/** After this time a claim counts as left behind by a server that was killed. */
+const CLAIM_LEASE = '5 minutes';
+
+/**
+ * The next cancelled runs that nobody has announced or is announcing now. The caller sends
+ * their events and then calls `announced`, or `unclaim` for those it did not get to.
+ * Not one transaction: it would hold a connection while the listeners need theirs.
+ */
+export function claimAnnouncements(em: EntityManager, limit: number): Promise<CancelledRun[]> {
   return em.query<CancelledRun[]>(
-    `/* @cross-org: the sweep covers every organization */
-     SELECT "flowRunId", "organizationId", "flowId", "flowName" FROM "pending_run_cancel_events"
-      WHERE $2::uuid IS NULL OR "flowRunId" > $2 ORDER BY "flowRunId" LIMIT $1`,
-    [limit, after ?? null],
+    `/* @cross-org: runs of every organization wait to be announced */
+     WITH claimed AS (
+       UPDATE "pending_run_cancel_events" SET "claimedAt" = now() WHERE "flowRunId" IN (
+         SELECT "flowRunId" FROM "pending_run_cancel_events"
+          WHERE "claimedAt" IS NULL OR "claimedAt" < now() - interval '${CLAIM_LEASE}'
+          ORDER BY "createdAt" LIMIT $1 FOR UPDATE SKIP LOCKED)
+       RETURNING "flowRunId", "organizationId", "flowId", "flowName"
+     )
+     SELECT "flowRunId", "organizationId", "flowId", "flowName" FROM claimed`,
+    [limit],
   );
 }
 
-/**
- * Takes over the announcement of those of `runs` that nobody has announced, or is
- * announcing now. Whoever gets a run sends its event before the transaction ends:
- * without the commit the next sweep finds it again.
- */
-export async function claimAnnouncements(em: EntityManager, runs: CancelledRun[]): Promise<CancelledRun[]> {
-  const claimed = await em.query<Array<{ flowRunId: string }>>(
-    `/* @cross-org: by the ids of runs that were just read */
-     WITH claimed AS (
-       DELETE FROM "pending_run_cancel_events" WHERE "flowRunId" IN (
-         SELECT "flowRunId" FROM "pending_run_cancel_events" WHERE "flowRunId" = ANY($1::uuid[]) FOR UPDATE SKIP LOCKED)
-       RETURNING "flowRunId"
-     )
-     SELECT "flowRunId" FROM claimed`,
-    [runs.map((run) => run.flowRunId)],
-  );
-  const ids = new Set(claimed.map((row) => row.flowRunId));
-  return runs.filter((run) => ids.has(run.flowRunId));
+const idsOf = (runs: CancelledRun[]): string[] => runs.map((run) => run.flowRunId);
+
+export async function announced(em: EntityManager, runs: CancelledRun[]): Promise<void> {
+  await em.query(`/* @cross-org: by the ids of claimed runs */ DELETE FROM "pending_run_cancel_events" WHERE "flowRunId" = ANY($1::uuid[])`, [idsOf(runs)]);
+}
+
+export async function unclaim(em: EntityManager, runs: CancelledRun[]): Promise<void> {
+  await em.query(`/* @cross-org: by the ids of claimed runs */ UPDATE "pending_run_cancel_events" SET "claimedAt" = NULL WHERE "flowRunId" = ANY($1::uuid[])`, [idsOf(runs)]);
 }

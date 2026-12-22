@@ -50,7 +50,6 @@ describe('FlowDeletedTriggerConsumer', () => {
     organizationId: ORG_ID,
     deletedByUserId: ACTOR_ID,
     deletedAt: new Date('2026-05-21T12:00:00Z'),
-    cancelledRuns: [],
   };
 
   beforeEach(() => {
@@ -84,7 +83,7 @@ describe('FlowDeletedTriggerConsumer', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('is a no-op when payload is missing flowId or organizationId', async () => {
-    await consumer.onFlowDeleted({ flowId: '', organizationId: ORG_ID, deletedByUserId: ACTOR_ID, deletedAt: new Date(), cancelledRuns: [] });
+    await consumer.onFlowDeleted({ flowId: '', organizationId: ORG_ID, deletedByUserId: ACTOR_ID, deletedAt: new Date() });
     expect(triggersRead.find).not.toHaveBeenCalled();
     expect(triggers.createQueryBuilder).not.toHaveBeenCalled();
     expect(events.sendMessage).not.toHaveBeenCalled();
@@ -195,9 +194,8 @@ describe('FlowDeletedTriggerConsumer', () => {
   });
 
   it('announces the runs that the deletion cancelled (svc-114-01, svc-924-01)', async () => {
-    const cancelledRuns = [{ flowRunId: 'run-1', organizationId: ORG_ID, flowId: FLOW_ID, flowName: 'Gone' }];
-    await consumer.onFlowDeleted({ ...payload, cancelledRuns });
-    expect(runsCancel.announceCancelled).toHaveBeenCalledWith(cancelledRuns);
+    await consumer.onFlowDeleted(payload);
+    expect(runsCancel.announceCancelled).toHaveBeenCalledTimes(1);
   });
 
   // ── W14: POLLING trigger unschedule on flow delete ──────────────────────
