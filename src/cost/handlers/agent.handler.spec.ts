@@ -2,7 +2,7 @@ import { estimateAgentCost } from './agent.handler.js';
 import { BOOTSTRAP_PRICING } from '../pricing-table.js';
 
 describe('estimateAgentCost', () => {
-  const haikuRate = BOOTSTRAP_PRICING['claude-haiku-4-5'];
+  const rate = BOOTSTRAP_PRICING['gpt-6.1-terra'];
 
   const lookupPricing = (id: string) => (BOOTSTRAP_PRICING as Record<string, { inputPerMtok: number; outputPerMtok: number; cacheCreationPerMtok?: number; cacheReadPerMtok?: number }>)[id] ?? null;
 
@@ -16,7 +16,7 @@ describe('estimateAgentCost', () => {
         expectedIterations: 3,
         toolGrowthFactor: 0.5,
       },
-      modelId: 'claude-haiku-4-5',
+      modelId: 'gpt-6.1-terra',
       maxOutTokens: 1024,
       maxIterations: 5,
       // 1000 tokens split: 0 cacheable, 1000 fresh (no cache contract on this test group).
@@ -29,7 +29,7 @@ describe('estimateAgentCost', () => {
 
   it('low = single iteration, no growth', () => {
     const r = call();
-    const expected = (1000 * haikuRate.inputPerMtok) / 1e6 + (1024 * haikuRate.outputPerMtok) / 1e6;
+    const expected = (1000 * rate.inputPerMtok) / 1e6 + (1024 * rate.outputPerMtok) / 1e6;
     expect(parseFloat(r.lowUsd)).toBeCloseTo(expected, 8);
   });
 
@@ -141,7 +141,7 @@ describe('estimateAgentCost — Anthropic cache split', () => {
         cacheableInputs: ['systemPrompt'],
         providerCacheable: 'anthropic-explicit',
       },
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
       maxOutTokens: 100,
       maxIterations: 3,
       cacheableTokens: 1000,
@@ -162,7 +162,7 @@ describe('estimateAgentCost — Anthropic cache split', () => {
         expectedIterations: 3,
         toolGrowthFactor: 0,
       },
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
       maxOutTokens: 100,
       maxIterations: 3,
       cacheableTokens: 0,
@@ -185,7 +185,7 @@ describe('estimateAgentCost — Anthropic cache split', () => {
         cacheableInputs: ['systemPrompt'],
         providerCacheable: 'anthropic-explicit',
       },
-      modelId: 'gpt-5',
+      modelId: 'gpt-6.2-sol',
       maxOutTokens: 100,
       maxIterations: 2,
       cacheableTokens: 1000,
@@ -207,7 +207,7 @@ describe('estimateAgentCost — Anthropic cache split', () => {
         cacheableInputs: ['systemPrompt'],
         providerCacheable: 'anthropic-explicit',
       },
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
       maxOutTokens: 100,
       maxIterations: 2,
       cacheableTokens: 0,

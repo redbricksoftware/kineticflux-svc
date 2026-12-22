@@ -19,15 +19,14 @@ export interface ResolvedProviderConfig {
  * Neither client set `maxRetries`, so both SDKs used their default of 2 — and
  * in both SDKs `timeout` applies PER ATTEMPT, not to the whole call. The
  * per-call constants the adapters advertise were therefore a third of the real
- * worst case: `ANTHROPIC_COMPLETE_TIMEOUT_MS = 60_000` actually meant up to 3 ×
+ * worst case: a 60s `ANTHROPIC_COMPLETE_TIMEOUT_MS` actually meant up to 3 ×
  * 60s ≈ 180s of wall clock, and every Assist SSE request inherited that.
  *
  * 1 (i.e. two attempts total) rather than 0: LLM APIs return 429/529 under
  * ordinary load and a single retry recovers most of them, which is worth one
  * extra attempt's latency. The effective worst case per SDK call is now 2 ×
- * the adapter's constant plus the SDK's backoff — 180s for a 90s stream, 120s
- * for a 60s complete, 240s for the 120s diagnosis call. Those are per-CALL
- * bounds; the per-TURN bound across the dispatch loop is `TURN_BUDGET_MS` in
+ * the adapter's constant plus the SDK's backoff — 180s to open a stream, 240s
+ * for a complete. Those are per-CALL bounds; the per-TURN bound across the dispatch loop is `TURN_BUDGET_MS` in
  * assist.service.ts, which is what actually caps an Assist request.
  *
  * This is the DEFAULT retry cap. METERED/billed callers MUST override it to
@@ -142,7 +141,7 @@ export async function buildLlmProvider(cfg: ResolvedProviderConfig, options?: Bu
   switch (cfg.provider) {
     case AssistProviderENUM.ANTHROPIC:
     case AssistProviderENUM.OLLAMA:
-      return new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => new Anthropic(o)));
+      return new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => new Anthropic(o)), cfg.provider === AssistProviderENUM.OLLAMA ? 'ollama' : 'anthropic');
     case AssistProviderENUM.OPENAI:
       return new OpenAiProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => new OpenAI(o)));
     default:

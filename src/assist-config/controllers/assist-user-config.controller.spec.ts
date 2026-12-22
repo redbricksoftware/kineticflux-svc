@@ -1,5 +1,6 @@
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto';
+import type { AssistModelRegistryService } from '../services/assist-model-registry.service.js';
 import type { AssistUserConfigService } from '../services/assist-user-config.service.js';
 import { AssistUserConfigController } from './assist-user-config.controller.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -37,7 +38,7 @@ const emptyView: AssistUserConfigViewDTO = {
 
 const populatedView: AssistUserConfigViewDTO = {
   provider: AssistProviderENUM.ANTHROPIC,
-  modelId: 'claude-opus-4-7',
+  modelId: 'claude-opus-5-6',
   hasApiKey: true,
   baseUrl: null,
   updatedAt: new Date().toISOString(),
@@ -49,11 +50,17 @@ describe('AssistUserConfigController', () => {
   let controller: AssistUserConfigController;
   let svc: ReturnType<typeof makeSvcMock>;
   let user: RequestUser;
+  const entry = { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: AssistProviderENUM.OPENAI, inputPricePerMTok: '2.000000', outputPricePerMTok: '10.000000' };
+  const models = { list: () => [entry] };
 
   beforeEach(() => {
     svc = makeSvcMock();
-    controller = new AssistUserConfigController(svc as unknown as AssistUserConfigService);
+    controller = new AssistUserConfigController(svc as unknown as AssistUserConfigService, models as unknown as AssistModelRegistryService);
     user = makeUser(USER_ID);
+  });
+
+  it('lists the models a member can pick for a personal key', () => {
+    expect(controller.listModels()).toEqual([entry]);
   });
 
   // ─── GET /me ────────────────────────────────────────────────────────────────
@@ -88,7 +95,7 @@ describe('AssistUserConfigController', () => {
   describe('patchMine', () => {
     it('delegates to svc.upsertMyConfig with orgId, user.sub, and body', async () => {
       svc.upsertMyConfig.mockResolvedValue(populatedView);
-      const body: UpdateAssistUserConfigDTO = { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-test' };
+      const body: UpdateAssistUserConfigDTO = { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-ant-test' };
       const result = await controller.patchMine(ORG_ID, user, body);
       expect(svc.upsertMyConfig).toHaveBeenCalledWith(ORG_ID, USER_ID, body);
       expect(result).toBe(populatedView);
@@ -96,7 +103,7 @@ describe('AssistUserConfigController', () => {
 
     it('uses user.sub from token, not any param', async () => {
       svc.upsertMyConfig.mockResolvedValue(populatedView);
-      const body: UpdateAssistUserConfigDTO = { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' };
+      const body: UpdateAssistUserConfigDTO = { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' };
       await controller.patchMine(ORG_ID, user, body);
       const [, calledUserId] = svc.upsertMyConfig.mock.calls[0];
       expect(calledUserId).toBe(USER_ID);

@@ -31,7 +31,7 @@ function makeConfig(overrides: Partial<AssistUserConfig> = {}): AssistUserConfig
     organizationId: orgId,
     userId,
     provider: AssistProviderENUM.ANTHROPIC,
-    modelId: 'claude-opus-4-7',
+    modelId: 'claude-opus-5-6',
     apiKeySecretRefId: 'ref-1',
     baseUrl: null,
     createdAt: new Date('2026-01-01'),
@@ -60,7 +60,7 @@ function buildSvc({
   // SVC-SEC-094 — the org policy that ignores personal BYO keys.
   orgDisallowUserByoKey = false,
   // Defaults to "every modelId is known" so the many pre-existing tests here
-  // (real historical model ids like 'claude-opus-4-7') don't need to know
+  // (real historical model ids like 'claude-opus-5-6') don't need to know
   // about the registry at all. The modelId-validation tests override this.
   modelRegistryIsKnown = jest.fn().mockReturnValue(true),
 }: {
@@ -115,7 +115,7 @@ function buildSvc({
     isKnown: modelRegistryIsKnown,
     assertKnown: jest.fn(),
   };
-  modelRegistry.assertKnown.mockImplementation((modelId: string) => {
+  modelRegistry.assertKnown.mockImplementation((_provider: AssistProviderENUM, modelId: string) => {
     if (!(modelRegistry.isKnown(modelId) as boolean)) {
       throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
     }
@@ -155,7 +155,7 @@ describe('AssistUserConfigService.resolveForUser', () => {
     expect(result).toEqual({
       status: 'OK',
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'user-plaintext-key',
       baseUrl: null,
       source: 'user',
@@ -378,7 +378,7 @@ describe('AssistUserConfigService.getMyConfigView', () => {
 
     expect(view).toEqual({
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       hasApiKey: true,
       baseUrl: null,
       updatedAt: expect.any(String) as unknown,
@@ -420,7 +420,7 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
 
     await svc.upsertMyConfig(orgId, userId, {
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'sk-ant-1',
     });
 
@@ -435,14 +435,14 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
 
     const configCall = emSave.mock.calls[0] as unknown[];
     const savedConfig = configCall[1] as Record<string, unknown>;
-    expect(savedConfig).toMatchObject({ organizationId: orgId, userId, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' });
+    expect(savedConfig).toMatchObject({ organizationId: orgId, userId, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' });
     expect(savedConfig['apiKeySecretRefId']).toBeTruthy();
   });
 
   it('throws BadRequestException when first-time config lacks provider', async () => {
     const { svc } = buildSvc({ userConfig: null });
 
-    await expect(svc.upsertMyConfig(orgId, userId, { modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
+    await expect(svc.upsertMyConfig(orgId, userId, { modelId: 'claude-opus-5-6', apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
   });
 
   it('throws BadRequestException when first-time config lacks modelId', async () => {
@@ -453,6 +453,20 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
 
   // ─── modelId validation (SVC QA P2: this path previously accepted ANY
   // string — only AssistConfigService.updateOrgConfig validated) ────────────
+  describe('changing provider', () => {
+    it("refuses to carry the old provider's key over, before any write", async () => {
+      const { svc, dataSource } = buildSvc({ userConfig: makeConfig() });
+      await expect(svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.OPENAI, modelId: 'gpt-6.2-sol' })).rejects.toThrow('A new API key is required');
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('checks the saved model against the new provider when the body names none', async () => {
+      const { svc, modelRegistry } = buildSvc({ userConfig: makeConfig() });
+      await svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.OPENAI, apiKey: 'sk-1' });
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.OPENAI, 'claude-opus-5-6');
+    });
+  });
+
   describe('modelId validation via AssistModelRegistryService.assertKnown', () => {
     it('rejects an unknown modelId with a 400 before any secretRef create or db write', async () => {
       const { svc, secretRefCreate, dataSource, modelRegistry } = buildSvc({ userConfig: null, modelRegistryIsKnown: jest.fn().mockReturnValue(false) });
@@ -465,7 +479,7 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
         }),
       ).rejects.toThrow(BadRequestException);
 
-      expect(modelRegistry.assertKnown).toHaveBeenCalledWith('made-up-model');
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.ANTHROPIC, 'made-up-model');
       expect(secretRefCreate).not.toHaveBeenCalled();
       expect(dataSource.transaction).not.toHaveBeenCalled();
     });
@@ -477,11 +491,11 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
 
       await svc.upsertMyConfig(orgId, userId, {
         provider: AssistProviderENUM.ANTHROPIC,
-        modelId: 'claude-opus-4-7',
+        modelId: 'claude-opus-5-6',
         apiKey: 'sk-ant-1',
       });
 
-      expect(modelRegistry.assertKnown).toHaveBeenCalledWith('claude-opus-4-7');
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.ANTHROPIC, 'claude-opus-5-6');
       expect(emSave).toHaveBeenCalled();
     });
 
@@ -608,7 +622,7 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
   it('queries the read replica, not the write repo, for the pre-write existence read', async () => {
     const { svc, repoRead } = buildSvc({ userConfig: null });
 
-    await svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1' });
+    await svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-ant-1' });
 
     // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
     expect(repoRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: orgId, userId }) }) as unknown);
@@ -619,11 +633,11 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
 
     await svc.upsertMyConfig(orgId, userId, {
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'sk-ant-1',
     });
 
-    expect(events.emit).toHaveBeenCalledWith('assist.user_config.updated', expect.objectContaining({ organizationId: orgId, userId, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', rotatedKey: true }));
+    expect(events.emit).toHaveBeenCalledWith('assist.user_config.updated', expect.objectContaining({ organizationId: orgId, userId, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', rotatedKey: true }));
   });
 });
 

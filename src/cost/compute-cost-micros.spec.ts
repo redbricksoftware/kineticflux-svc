@@ -21,7 +21,7 @@ function usage(over: Partial<LlmUsageWireDTO> = {}): LlmUsageWireDTO {
     cacheCreationTokens: 0,
     cacheReadTokens: 0,
     provider: 'anthropic',
-    model: 'claude-sonnet-4-6',
+    model: 'claude-sonnet-5-6',
     ...over,
   };
 }

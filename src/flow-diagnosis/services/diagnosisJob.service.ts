@@ -240,9 +240,18 @@ export class DiagnosisJobService {
       clearTimeout(timer);
     }
 
+    // 4c. A cut-off, refused or empty answer is not a diagnosis. The tokens were
+    //     spent, so meter them, then fail the row instead of showing half an answer.
+    if (result.stopReason !== 'complete' || !result.text.trim()) {
+      this.log.warn(`diagnosis ${diagnosisId}: no usable answer (stop reason ${result.stopReason}, ${result.text.length} chars) → LLM_ERROR`);
+      await this.meterSpend(diagnosis, resolved, result.usage, this.safeCost(resolved.modelId, result.usage), holds, creditHold);
+      await this.markFailed(diagnosis, 'LLM_ERROR');
+      return;
+    }
+
     // 5. Persist COMPLETED. Guard status='RUNNING' so a concurrent sweep can't be
     //    clobbered (and vice-versa). summary = first non-empty markdown-stripped line.
-    const markdown = result.text ?? '';
+    const markdown = result.text;
     // Priced once and reused by the usage post — the row's cost and the amount
     // reported as billed platform spend must be the same number, not two
     // independent calls into a catalog that could be refreshed between them.

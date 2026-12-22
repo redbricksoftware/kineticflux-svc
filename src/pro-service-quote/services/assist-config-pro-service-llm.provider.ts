@@ -40,7 +40,8 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
   // maxRetries=0: the quote call is metered (recordAssistUsage below), so an SDK
   // retry after the request reached the provider would double-generate on the
   // provider's bill. It is a single-shot call — no retry is intended.
-  protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> => buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) }, { maxRetries: METERED_LLM_MAX_RETRIES });
+  protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> =>
+    buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) }, { maxRetries: METERED_LLM_MAX_RETRIES });
 
   async generateQuoteText(input: QuoteTextInput): Promise<QuoteText> {
     if (!input.organizationId) {
@@ -92,7 +93,9 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
           modelId: resolved.modelId,
           system: { text: SYSTEM_PROMPT, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
           messages: [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }],
-          maxOutputTokens: 1024,
+          // Reasoning counts towards the cap; the draft itself is a few hundred tokens.
+          maxOutputTokens: 8192,
+          effort: 'low',
         },
         // SVC-PERF-012: this quote draft is awaited synchronously inside preview(); a hung
         // provider must not stall the request for the SDK's ~10-min default. Bound it — on
@@ -101,6 +104,10 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
         AbortSignal.timeout(QUOTE_LLM_TIMEOUT_MS),
       );
       usage = response.usage;
+      if (response.stopReason !== 'complete') {
+        this.logger.warn(`generateQuoteText: response ended with ${response.stopReason} — returning canned fallback`);
+        return CANNED_FALLBACK;
+      }
 
       return this.parseAndValidate(response.text);
     } catch (err) {

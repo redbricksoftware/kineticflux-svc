@@ -69,6 +69,7 @@ class FakeAnthropicWithCreate extends FakeAnthropic {
         this.createCalls.push(args[0] as CreateArgs);
         return Promise.resolve({
           content: [{ type: 'text', text: FakeAnthropicWithCreate.SUMMARY_TEXT }],
+          stop_reason: 'end_turn',
           usage: { input_tokens: 200, output_tokens: 50 },
         });
       }),
@@ -143,7 +144,7 @@ describe('Assist compaction (e2e) — auto-compaction fires on a long conversati
         resolveForOrg: jest.fn().mockResolvedValue({
           status: 'OK',
           provider: 'ANTHROPIC',
-          modelId: 'claude-opus-4-7',
+          modelId: 'claude-opus-5-6',
           apiKey: 'sk-test',
           baseUrl: null,
         }),

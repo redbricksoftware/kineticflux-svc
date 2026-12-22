@@ -60,12 +60,14 @@ export class OrgConversationTitleService {
           modelId: params.modelId,
           system: { text: TITLE_SYSTEM_PROMPT, cacheable: false },
           messages: [{ role: 'user', content: [{ kind: 'text', text: params.userText.slice(0, 2000) }] }],
-          maxOutputTokens: 32,
+          // Mostly for reasoning, which counts towards the cap; a title is a few tokens.
+          maxOutputTokens: 2048,
+          effort: 'low',
         },
-        AbortSignal.timeout(10_000),
+        AbortSignal.timeout(20_000),
       );
       usage = res.usage;
-      const title = sanitizeTitle(res.text);
+      const title = res.stopReason === 'complete' ? sanitizeTitle(res.text) : null;
       if (title) {
         await this.convRepo.update({ id: params.conversationId, organizationId: params.orgId }, { title });
         const inputTokens = res.usage.inputTokens;

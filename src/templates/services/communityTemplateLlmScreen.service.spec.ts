@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import type { LlmCompleteRequest } from '../../assist/llm/types.js';
 import { CommunityTemplateLlmScreen } from './communityTemplateLlmScreen.service.js';
 
 const graph = { nodes: [], edges: [] };
@@ -48,7 +49,7 @@ const SCREEN_USAGE = { inputTokens: 1200, outputTokens: 40, cacheCreationTokens:
 
 /** Verdict tool-call result shape returned by a mocked `provider.complete`. */
 function verdictCall(input: unknown, name = 'record_template_verdict') {
-  return { text: '', usage: SCREEN_USAGE, toolCalls: [{ id: 't1', name, input }] };
+  return { text: '', usage: SCREEN_USAGE, stopReason: 'complete', toolCalls: [{ id: 't1', name, input }] };
 }
 
 describe('CommunityTemplateLlmScreen', () => {
@@ -101,11 +102,43 @@ describe('CommunityTemplateLlmScreen', () => {
   // prose — a missing tool call is the new equivalent of the old "unparseable
   // JSON" failure and must stay fail-closed the same way.
   it('missing tool call → FLAGGED llm_tool_call_missing (fail-closed, preserves prior fail-closed posture)', async () => {
-    const complete = jest.fn().mockResolvedValue({ text: 'looks fine to me!', usage: {}, toolCalls: [] });
+    const complete = jest.fn().mockResolvedValue({ text: 'looks fine to me!', usage: {}, stopReason: 'complete', toolCalls: [] });
     const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
     const res = await svc.screen(graph, meta, 'org-1');
     expect(res.outcome).toBe('FLAGGED');
     expect(res.findings[0]?.code).toBe('llm_tool_call_missing');
+  });
+
+  // Even with a CLEAN call present: a response that did not complete is no verdict.
+  it.each(['max_tokens', 'refusal', 'schema_enforcement_failed'])('a response that ended with %s → FLAGGED llm_no_verdict (fail-closed) and metered', async (stopReason) => {
+    const complete = jest.fn().mockResolvedValue({ ...verdictCall({ verdict: 'CLEAN', findings: [] }), stopReason });
+    const { svc, usageRecorder } = screenWithSpies({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
+    const res = await svc.screen(graph, meta, 'org-1');
+    expect(res.outcome).toBe('FLAGGED');
+    expect(res.findings).toEqual([expect.objectContaining({ code: 'llm_no_verdict', detail: expect.stringContaining(stopReason) as unknown })]);
+    expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a schema a vendor can enforce, with room for reasoning', async () => {
+    const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN', findings: [] }));
+    const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
+    expect((await svc.screen(graph, meta, 'org-1')).outcome).toBe('CLEAN');
+    const req = (complete.mock.calls as unknown[][])[0][0] as LlmCompleteRequest;
+    expect(req).toMatchObject({ effort: 'medium', maxOutputTokens: 16_000 });
+    expect(req.tools?.[0]).toMatchObject({
+      strict: true,
+      parametersJsonSchema: {
+        required: ['verdict', 'findings'],
+        additionalProperties: false,
+        properties: { findings: { items: { required: ['code', 'detail'], additionalProperties: false } } },
+      },
+    });
+  });
+
+  it('a CLEAN verdict that also lists findings contradicts itself → FLAGGED', async () => {
+    const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN', findings: [{ code: 'x', detail: 'y' }] }));
+    const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
+    expect((await svc.screen(graph, meta, 'org-1')).outcome).toBe('FLAGGED');
   });
 
   it('a tool call for the wrong tool name → FLAGGED llm_tool_call_missing (fail-closed)', async () => {
@@ -151,7 +184,7 @@ describe('CommunityTemplateLlmScreen', () => {
   // Fix wave 1, Minor: bound the LLM call so a hung provider can't sit past
   // the 15-min stale-SCANNING reconciler window — the precondition for the
   // orchestrator's success-write durability guard (Important 1) to matter.
-  it('hung provider call times out (60s) and aborts → outcome ERROR (fail-closed)', async () => {
+  it('hung provider call times out (110s) and aborts → outcome ERROR (fail-closed)', async () => {
     jest.useFakeTimers();
     try {
       const hangingComplete = jest.fn(
@@ -162,7 +195,7 @@ describe('CommunityTemplateLlmScreen', () => {
       );
       const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, hangingComplete);
       const resultPromise = svc.screen(graph, meta, 'org-1');
-      await jest.advanceTimersByTimeAsync(60_000);
+      await jest.advanceTimersByTimeAsync(110_000);
       const res = await resultPromise;
       expect(res.outcome).toBe('ERROR');
     } finally {
@@ -264,7 +297,7 @@ describe('CommunityTemplateLlmScreen', () => {
  * a publisher for being screened would read as a bug to whoever got the invoice.
  */
 describe('CommunityTemplateLlmScreen — usage metering', () => {
-  const OK_CONFIG = { status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-sonnet-4-6', apiKey: 'k', baseUrl: null };
+  const OK_CONFIG = { status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-sonnet-5-6', apiKey: 'k', baseUrl: null };
 
   it('books the spend to the platform cost center, never to the publisher', async () => {
     const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }));
@@ -285,7 +318,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     // point of the cost-center arm.
     expect(posted.organizationId).toBe('publisher-org-1');
     expect(posted.usage).toEqual({ inputTokens: 1200, outputTokens: 40, cacheCreationTokens: 0, cacheReadTokens: 900 });
-    expect(posted.modelId).toBe('claude-sonnet-4-6');
+    expect(posted.modelId).toBe('claude-sonnet-5-6');
   });
 
   it('keys each screening pass separately — a re-screen is a second real charge, not a replay', async () => {
@@ -305,7 +338,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
   });
 
   it('meters a FLAGGED verdict too — an unparseable or damning reply burned the same tokens', async () => {
-    const complete = jest.fn().mockResolvedValue({ text: '', usage: SCREEN_USAGE, toolCalls: [] });
+    const complete = jest.fn().mockResolvedValue({ text: '', usage: SCREEN_USAGE, stopReason: 'complete', toolCalls: [] });
     const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
 
     const res = await svc.screen(graph, meta, 'publisher-org-1');
@@ -334,9 +367,12 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
   });
 
   it('skips a zero-token event rather than writing ledger noise', async () => {
-    const complete = jest
-      .fn()
-      .mockResolvedValue({ text: '', usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, reasoningTokens: 0 }, toolCalls: [{ id: 't1', name: 'record_template_verdict', input: { verdict: 'CLEAN' } }] });
+    const complete = jest.fn().mockResolvedValue({
+      text: '',
+      usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, reasoningTokens: 0 },
+      stopReason: 'complete',
+      toolCalls: [{ id: 't1', name: 'record_template_verdict', input: { verdict: 'CLEAN' } }],
+    });
     const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
 
     await svc.screen(graph, meta, 'publisher-org-1');

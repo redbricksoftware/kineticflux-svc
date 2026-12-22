@@ -39,7 +39,7 @@ const { AnthropicProvider } = await import('../../assist/llm/anthropic.provider.
  *     fails. Dispatch loop ends with an `error` event after exactly 2 calls.
  *  3. Disabled — `assistEnabled: false` short-circuits before any LLM call.
  */
-function asyncIter<T>(items: T[]): AsyncIterable<T> {
+function iterate<T>(items: T[]): AsyncIterable<T> {
   return {
     [Symbol.asyncIterator]() {
       let i = 0;
@@ -48,6 +48,11 @@ function asyncIter<T>(items: T[]): AsyncIterable<T> {
       };
     },
   };
+}
+
+/** A scripted Anthropic message. Like a real one it ends with a stop reason, `tool_use` unless the script has its own. */
+function asyncIter(items: Array<{ type: string; [k: string]: unknown }>): AsyncIterable<unknown> {
+  return iterate(items.some((e) => e.type === 'message_delta') ? items : [...items, { type: 'message_delta', delta: { stop_reason: 'tool_use' } }]);
 }
 
 describe('ComponentAssistService', () => {
@@ -88,7 +93,7 @@ describe('ComponentAssistService', () => {
     resolveForOrg: jest.fn().mockResolvedValue({
       status: 'OK',
       provider: 'ANTHROPIC',
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'sk-test',
       // XC-dos-limits-F1: source field required by the budget-gate check.
       // Default to 'org' so tests exercise the budget gate path.
@@ -538,7 +543,7 @@ describe('ComponentAssistService', () => {
   function creditGateSetup(source: 'user' | 'org' | 'platform', reserveArm: jest.Mock) {
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
     const config = {
-      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-5-6', apiKey: 'sk-test', source }),
     } as unknown as AssistConfigService;
     const budget = {
       assertCanProceed: jest.fn().mockResolvedValue(undefined),
@@ -635,7 +640,7 @@ describe('ComponentAssistService', () => {
   it.each(['user', 'org', 'platform'] as const)('source:%s falls back to the read-only credit gate when no hold could be taken', async (source) => {
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const config = {
-      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-5-6', apiKey: 'sk-test', source }),
     } as unknown as AssistConfigService;
     const budget = {
       reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
@@ -666,7 +671,7 @@ describe('ComponentAssistService', () => {
     return asyncIter([
       { type: 'message_start', message: { usage: { input_tokens: u.input, cache_creation_input_tokens: u.cacheWrite ?? 0, cache_read_input_tokens: u.cacheRead ?? 0 } } },
       { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch, rationale: 'r' } } },
-      { type: 'message_delta', usage: { output_tokens: u.output } },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: u.output } },
     ]);
   }
 
@@ -688,7 +693,7 @@ describe('ComponentAssistService', () => {
       organizationId: 'org-1',
       eventName: 'component_assist',
       source: 'org',
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       usage: { inputTokens: 300, outputTokens: 40, cacheCreationTokens: 5, cacheReadTokens: 90 },
       metadata: { flowId: 'flow-1', vertexId: 'v-1', componentId: 'http.request' },
     });
@@ -753,7 +758,7 @@ describe('ComponentAssistService', () => {
 
   it('threads the funding source through so a BYO popover is recorded and waived', async () => {
     const userFunded = {
-      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-byo', source: 'user' }),
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-5-6', apiKey: 'sk-byo', source: 'user' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFunded, passingBudget, recorder, cost, heartbeat);
@@ -887,6 +892,52 @@ describe('ComponentAssistService', () => {
     // Only the pre-disconnect burn was metered; the post-abort 999 never happened.
     expect(recordAssistUsage).toHaveBeenCalledTimes(1);
     expect(firstUsageCall()).toMatchObject({ usage: { inputTokens: 40, outputTokens: 4 } });
+  });
+
+  // ── how the model's response ended ─────────────────────────────────────────
+  it.each([
+    ['max_tokens', 'llm_max_tokens'],
+    ['refusal', 'llm_refusal'],
+    ['schema_enforcement_failed', 'llm_schema_enforcement_failed'],
+  ])('a response that ended with %s proposes nothing, tells the user, and is metered once', async (stop_reason, code) => {
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    const stream = jest.fn().mockReturnValue(
+      asyncIter([
+        { type: 'message_start', message: { usage: { input_tokens: 100 } } },
+        { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'https://x' }, rationale: 'r' } } },
+        { type: 'message_delta', delta: { stop_reason }, usage: { output_tokens: 10 } },
+      ]),
+    );
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream } } as never));
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
+
+    expect(stream).toHaveBeenCalledTimes(1); // the same request would end the same way
+    expect(sink.events.some((e) => e.type === 'tool-call' || e.type === 'tool-result')).toBe(false);
+    expect(sink.events.find((e) => e.type === 'error')).toMatchObject({ code });
+    expect(sink.events.at(-1)?.type).toBe('done');
+    expect(firstUsageCall()).toMatchObject({ usage: { inputTokens: 100, outputTokens: 10 } });
+  });
+
+  it('sends the first attempt back whole, thinking included, when it asks for a correction', async () => {
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    const attempt = (patch: Record<string, unknown>) =>
+      asyncIter([
+        { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: 'sig-1' } },
+        { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch, rationale: 'r' } } },
+      ]);
+    const stream = jest
+      .fn()
+      .mockReturnValueOnce(attempt({ nope: 1 }))
+      .mockReturnValueOnce(attempt({ url: 'https://x' }));
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream } } as never));
+
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+
+    const [first, second] = (stream.mock.calls as unknown as Array<[{ max_tokens: number; output_config: unknown; messages: Array<{ content: unknown[] }> }]>).map((c) => c[0]);
+    expect(first).toMatchObject({ max_tokens: 8192, output_config: { effort: 'low' } });
+    expect(second.messages[1].content[0]).toEqual({ type: 'thinking', thinking: '', signature: 'sig-1' });
   });
 
   // ── dead-hold branch of liveCreditHoldId ───────────────────────────────────

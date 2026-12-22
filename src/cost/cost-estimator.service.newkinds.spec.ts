@@ -44,7 +44,7 @@ const manifests: Record<string, ComponentManifestDTO> = {
     'kineticflux.llm',
     { kind: 'llmHandle', modelFrom: 'model' },
     {
-      inputs: [{ kind: 'dropdown', name: 'model', displayName: 'Model', value: 'gpt-4o-mini' }] as unknown as InputDefinitionDTO[],
+      inputs: [{ kind: 'dropdown', name: 'model', displayName: 'Model', value: 'gpt-6-luna' }] as unknown as InputDefinitionDTO[],
       outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }] as unknown as OutputDefinitionDTO[],
     },
   ),
@@ -95,7 +95,7 @@ describe('CostEstimatorService — dbCall/embeddingCall/ragCall/router-llmCall (
 
   it('estimates a router-shape llmCall (modelFrom only) without throwing', () => {
     const flowData: FlowGraph = {
-      nodes: [node('llm', 'kineticflux.llm', { model: 'gpt-4o-mini' }), node('router', 'kineticflux.llm-router')],
+      nodes: [node('llm', 'kineticflux.llm', { model: 'gpt-6-luna' }), node('router', 'kineticflux.llm-router')],
       edges: [{ id: 'e1', source: 'llm', target: 'router', sourceHandle: 'llm', targetHandle: 'llm' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     };

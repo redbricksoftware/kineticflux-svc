@@ -159,13 +159,13 @@ describe('AssistConfigService.resolveForOrg', () => {
   });
 
   it('returns NOT_CONFIGURED when PLATFORM_KEY but apiKeyVaultPath null', async () => {
-    const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: null, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }, org: null });
+    const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: null, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' }, org: null });
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' });
   });
 
   it('returns OK when PLATFORM_KEY and key set', async () => {
-    const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }, org: null });
-    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null, source: 'platform' });
+    const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' }, org: null });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'plaintext-key', baseUrl: null, source: 'platform' });
   });
 
   it('returns NOT_CONFIGURED when ORG_KEY but org row missing', async () => {
@@ -178,10 +178,10 @@ describe('AssistConfigService.resolveForOrg', () => {
     const svc = build({
       mode: AssistModeENUM.ORG_KEY,
       platform: null,
-      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' },
       secretRefResolve,
     });
-    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null, source: 'org' });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'plaintext-key', baseUrl: null, source: 'org' });
     // Phase-aware resolve must be called with (orgId, secretRefId, callerContext).
     expect(secretRefResolve).toHaveBeenCalledWith(orgId, 'sec-1', 'assist-org-key');
   });
@@ -191,10 +191,10 @@ describe('AssistConfigService.resolveForOrg', () => {
     const svc = build({
       mode: AssistModeENUM.ORG_KEY,
       platform: null,
-      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.OPENAI, modelId: 'gpt-5.5' },
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.OPENAI, modelId: 'gpt-6.2-sol' },
       secretRefResolve,
     });
-    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.OPENAI, modelId: 'gpt-5.5', apiKey: 'sk-openai-key', baseUrl: null, source: 'org' });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.OPENAI, modelId: 'gpt-6.2-sol', apiKey: 'sk-openai-key', baseUrl: null, source: 'org' });
     expect(secretRefResolve).toHaveBeenCalledWith(orgId, 'sec-1', 'assist-org-key');
   });
 
@@ -207,7 +207,7 @@ describe('AssistConfigService.resolveForOrg', () => {
     const svc = build({
       mode: AssistModeENUM.ORG_KEY,
       platform: null,
-      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' },
       secretRefResolve,
     });
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' });
@@ -217,7 +217,7 @@ describe('AssistConfigService.resolveForOrg', () => {
     const vaultRead = jest.fn().mockRejectedValue(new VaultOperationError('Vault READ failed (404)', 404));
     const svc = build({
       mode: AssistModeENUM.PLATFORM_KEY,
-      platform: { apiKeyVaultPath: 'assist/platform/x', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      platform: { apiKeyVaultPath: 'assist/platform/x', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' },
       org: null,
       vaultRead,
     });
@@ -231,7 +231,7 @@ describe('AssistConfigService.resolveForOrg', () => {
     const svc = build({
       mode: AssistModeENUM.ORG_KEY,
       platform: null,
-      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' },
       secretRefResolve,
     });
     await expect(svc.resolveForOrg(orgId)).rejects.toBeInstanceOf(VaultOperationError);
@@ -246,7 +246,7 @@ describe('AssistConfigService.resolveForOrg', () => {
     const svc = build({
       mode: AssistModeENUM.ORG_KEY,
       platform: null,
-      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' },
       secretRefResolve,
     });
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' });
@@ -261,7 +261,7 @@ describe('AssistConfigService.resolveForOrg', () => {
     const svc = build({
       mode: AssistModeENUM.ORG_KEY,
       platform: null,
-      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' },
       secretRefResolve,
     });
     await expect(svc.resolveForOrg(orgId)).rejects.toBeInstanceOf(NotFoundException);
@@ -275,8 +275,8 @@ describe('AssistConfigService.resolveForOrg', () => {
     it('reads the platform config row directly and returns OK, ignoring the caller org assistMode', async () => {
       // Even with the "current org" DISABLED, resolveForPlatform resolves the
       // platform key — it never consults org.assistMode.
-      const svc = build({ mode: AssistModeENUM.DISABLED, platform: { apiKeyVaultPath: 'platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }, org: null });
-      await expect(svc.resolveForPlatform()).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null, source: 'platform' });
+      const svc = build({ mode: AssistModeENUM.DISABLED, platform: { apiKeyVaultPath: 'platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' }, org: null });
+      await expect(svc.resolveForPlatform()).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'plaintext-key', baseUrl: null, source: 'platform' });
     });
 
     it('returns NOT_CONFIGURED when the platform row is missing', async () => {
@@ -330,7 +330,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
       kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
     };
     // Defaults to "every modelId is known" so the many pre-existing tests in
-    // this describe block (real historical model ids like 'claude-opus-4-7')
+    // this describe block (real historical model ids like 'claude-opus-5-6')
     // don't need to know about the registry at all. The modelId-validation
     // tests below override isKnown explicitly. assertKnown mirrors the real
     // implementation so it actually throws on isKnown()===false.
@@ -338,7 +338,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
       isKnown: jest.fn().mockReturnValue(true),
       assertKnown: jest.fn(),
     };
-    modelRegistry.assertKnown.mockImplementation((modelId: string) => {
+    modelRegistry.assertKnown.mockImplementation((_provider: AssistProviderENUM, modelId: string) => {
       if (!(modelRegistry.isKnown(modelId) as boolean)) {
         throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
       }
@@ -371,7 +371,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
     const { svc, vault, platformRepo } = buildSvc({ existing: null });
     await svc.updatePlatformConfig(actorUserId, actorPerms, {
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'sk-ant-1',
     });
     expect(vault.write).toHaveBeenCalledWith(expect.any(String), 'sk-ant-1', expect.any(Object));
@@ -379,22 +379,22 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   });
 
   it('rotates: writes new value at SAME vaultPath when key already set', async () => {
-    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
     const { svc, vault } = buildSvc({ existing });
     await svc.updatePlatformConfig(actorUserId, actorPerms, { apiKey: 'sk-ant-2' });
     expect(vault.write).toHaveBeenCalledWith('assist/platform', 'sk-ant-2', expect.any(Object));
   });
 
   it('does not write to vault when apiKey is omitted', async () => {
-    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
     const { svc, vault } = buildSvc({ existing });
-    await svc.updatePlatformConfig(actorUserId, actorPerms, { modelId: 'claude-sonnet-4-6' });
+    await svc.updatePlatformConfig(actorUserId, actorPerms, { modelId: 'claude-sonnet-5-6' });
     expect(vault.write).not.toHaveBeenCalled();
   });
 
   it('emits assist.platform_config.updated', async () => {
     const { svc, events } = buildSvc({ existing: null });
-    await svc.updatePlatformConfig(actorUserId, actorPerms, { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1' });
+    await svc.updatePlatformConfig(actorUserId, actorPerms, { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-ant-1' });
     expect(events.emit).toHaveBeenCalledWith('assist.platform_config.updated', expect.objectContaining({ updatedByUserId: actorUserId }));
   });
 
@@ -417,7 +417,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   // F4: switching an existing platform config to OLLAMA nulls the apiKeyVaultPath
   // and purges the superseded key from Vault (best-effort, after the row saves).
   it('F4: switching platform config to OLLAMA nulls apiKeyVaultPath and purges the superseded key', async () => {
-    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform/old' } as AssistPlatformConfig;
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKeyVaultPath: 'assist/platform/old' } as AssistPlatformConfig;
     const { svc, vault, platformRepo } = buildSvc({ existing });
     await svc.updatePlatformConfig(actorUserId, actorPerms, { provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' });
     expect(platformRepo.save).toHaveBeenCalledWith(expect.objectContaining({ apiKeyVaultPath: null }));
@@ -425,10 +425,10 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   });
 
   it('reads existing config from the read replica, not the write repo (#13c)', async () => {
-    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
     const { svc, platformRepo, platformRepoRead } = buildSvc({ existing });
 
-    await svc.updatePlatformConfig(actorUserId, actorPerms, { modelId: 'claude-sonnet-4-6' });
+    await svc.updatePlatformConfig(actorUserId, actorPerms, { modelId: 'claude-sonnet-5-6' });
 
     expect(platformRepoRead.findOne).toHaveBeenCalled();
     expect(platformRepo.findOne).not.toHaveBeenCalled();
@@ -436,6 +436,23 @@ describe('AssistConfigService.updatePlatformConfig', () => {
 
   // ─── modelId validation (SVC QA P2: this path previously accepted ANY
   // string — only updateOrgConfig validated) ─────────────────────────────
+  describe('changing provider', () => {
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
+
+    it("refuses to carry the old provider's key over, before any write", async () => {
+      const { svc, vault, platformRepo } = buildSvc({ existing });
+      await expect(svc.updatePlatformConfig(actorUserId, actorPerms, { provider: AssistProviderENUM.OPENAI, modelId: 'gpt-6.2-sol' })).rejects.toThrow('A new API key is required');
+      expect(vault.write).not.toHaveBeenCalled();
+      expect(platformRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('checks the saved model against the new provider when the body names none', async () => {
+      const { svc, modelRegistry } = buildSvc({ existing });
+      await svc.updatePlatformConfig(actorUserId, actorPerms, { provider: AssistProviderENUM.OPENAI, apiKey: 'sk-1' });
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.OPENAI, 'claude-opus-5-6');
+    });
+  });
+
   describe('modelId validation via AssistModelRegistryService.assertKnown', () => {
     it('rejects an unknown modelId with a 400 before any Vault write or save', async () => {
       const { svc, modelRegistry, vault, platformRepo } = buildSvc({ existing: null });
@@ -449,7 +466,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
         }),
       ).rejects.toThrow(BadRequestException);
 
-      expect(modelRegistry.assertKnown).toHaveBeenCalledWith('made-up-model');
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.ANTHROPIC, 'made-up-model');
       expect(vault.write).not.toHaveBeenCalled();
       expect(platformRepo.save).not.toHaveBeenCalled();
     });
@@ -462,16 +479,16 @@ describe('AssistConfigService.updatePlatformConfig', () => {
 
       await svc.updatePlatformConfig(actorUserId, actorPerms, {
         provider: AssistProviderENUM.ANTHROPIC,
-        modelId: 'claude-opus-4-7',
+        modelId: 'claude-opus-5-6',
         apiKey: 'sk-ant-1',
       });
 
-      expect(modelRegistry.assertKnown).toHaveBeenCalledWith('claude-opus-4-7');
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.ANTHROPIC, 'claude-opus-5-6');
       expect(platformRepo.save).toHaveBeenCalled();
     });
 
     it('does not consult the registry when the body has no modelId (e.g. an apiKey-only rotation)', async () => {
-      const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
+      const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKeyVaultPath: 'assist/platform' } as AssistPlatformConfig;
       const { svc, modelRegistry } = buildSvc({ existing });
 
       await svc.updatePlatformConfig(actorUserId, actorPerms, { apiKey: 'sk-ant-2' });
@@ -566,7 +583,7 @@ describe('AssistConfigService.getPlatformConfigView', () => {
   }
 
   it('F4: an OLLAMA platform config reports hasApiKey:false even with a stale apiKeyVaultPath', async () => {
-    const svc = build({ provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', apiKeyVaultPath: 'assist/platform/stale', baseUrl: 'http://localhost:11434' } as AssistPlatformConfig);
+    const svc = build({ provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', apiKeyVaultPath: 'assist/platform/stale', baseUrl: 'http://localhost:11434' });
     const view = await svc.getPlatformConfigView();
     expect(view.hasApiKey).toBe(false);
   });
@@ -574,7 +591,7 @@ describe('AssistConfigService.getPlatformConfigView', () => {
   // Negative control: a keyed non-OLLAMA config still reports hasApiKey:true, so
   // the F4 guard is really about the provider and not vacuously always-false.
   it('a non-OLLAMA platform config with a key still reports hasApiKey:true', async () => {
-    const svc = build({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform', baseUrl: null } as AssistPlatformConfig);
+    const svc = build({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKeyVaultPath: 'assist/platform', baseUrl: null });
     const view = await svc.getPlatformConfigView();
     expect(view.hasApiKey).toBe(true);
   });
@@ -635,14 +652,14 @@ describe('AssistConfigService.updateOrgConfig', () => {
     };
     // Defaults to "every modelId is known" so the many pre-existing tests in
     // this describe block (which use real historical model ids like
-    // 'claude-opus-4-7') don't need to know about the registry at all. The two
+    // 'claude-opus-5-6') don't need to know about the registry at all. The two
     // modelId-validation tests below override isKnown explicitly. assertKnown
     // mirrors the real implementation so it actually throws on isKnown()===false.
     const modelRegistry: { isKnown: jest.Mock; assertKnown: jest.Mock } = {
       isKnown: jest.fn().mockReturnValue(true),
       assertKnown: jest.fn(),
     };
-    modelRegistry.assertKnown.mockImplementation((modelId: string) => {
+    modelRegistry.assertKnown.mockImplementation((_provider: AssistProviderENUM, modelId: string) => {
       if (!(modelRegistry.isKnown(modelId) as boolean)) {
         throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
       }
@@ -702,7 +719,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
   // ─── F4: switch-to-OLLAMA clears + revokes a stale key pointer ────────────
   it('F4: switching an existing ORG_KEY config to OLLAMA nulls apiKeySecretRefId and revokes the superseded SecretRef', async () => {
-    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-old', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', baseUrl: null } as AssistOrgConfig;
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-old', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', baseUrl: null } as AssistOrgConfig;
     const existingSecretRef = { secretRefId: 'ref-old', vaultPath: 'assist/org/orig' };
     const { svc, emSave, secretRefSoftDeleteFn } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
@@ -718,7 +735,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
   // ─── F5: no spurious re-save / emit on a no-op ORG_KEY PATCH ──────────────
   it('F5: a no-op ORG_KEY PATCH ({}) neither re-saves the config row nor emits org_config.updated', async () => {
-    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', baseUrl: null } as AssistOrgConfig;
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', baseUrl: null } as AssistOrgConfig;
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
     const { svc, events, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {});
@@ -729,7 +746,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
   });
 
   it('F5: an autonomy-only ORG_KEY PATCH does not re-save the config row nor emit org_config.updated', async () => {
-    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', baseUrl: null } as AssistOrgConfig;
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', baseUrl: null } as AssistOrgConfig;
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
     const { svc, events, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
     (svc as unknown as { orgConfigRepo: { update: jest.Mock } }).orgConfigRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
@@ -743,12 +760,12 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
   // Negative control for F5: a REAL config change still saves and emits.
   it('F5: a real ORG_KEY config change (new modelId) still saves the row and emits org_config.updated', async () => {
-    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', baseUrl: null } as AssistOrgConfig;
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', baseUrl: null } as AssistOrgConfig;
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
     const { svc, events, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
-    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { modelId: 'claude-sonnet-4-6' });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { modelId: 'claude-sonnet-5-6' });
     expect(emSave).toHaveBeenCalled();
-    expect(events.emit).toHaveBeenCalledWith('assist.org_config.updated', expect.objectContaining({ modelId: 'claude-sonnet-4-6' }));
+    expect(events.emit).toHaveBeenCalledWith('assist.org_config.updated', expect.objectContaining({ modelId: 'claude-sonnet-5-6' }));
   });
 
   it('first-time ORG_KEY: Phase-aware create (secretRefService.create) + org mode + AssistOrgConfig in transaction (W0.12)', async () => {
@@ -756,7 +773,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
       mode: AssistModeENUM.ORG_KEY,
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'sk-ant-1',
     });
     // W0.12: vault.write is NO LONGER called directly — secretRefService.create() handles it Phase-aware.
@@ -774,7 +791,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
       mode: AssistModeENUM.ORG_KEY,
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'sk-ant-1',
     });
     expect(orgRepoRead.findOne).toHaveBeenCalled();
@@ -783,6 +800,29 @@ describe('AssistConfigService.updateOrgConfig', () => {
   });
 
   // ─── modelId validation (previously accepted unvalidated) ─────────────────
+  describe('changing provider', () => {
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', baseUrl: null } as AssistOrgConfig;
+    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/x' };
+
+    it("refuses to carry the old provider's key over, before any write", async () => {
+      const { svc, dataSource } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+      await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { provider: AssistProviderENUM.OPENAI, modelId: 'gpt-6.2-sol' })).rejects.toThrow('A new API key is required');
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('checks the saved model against the new provider when the body names none', async () => {
+      const { svc, modelRegistry } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+      await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { provider: AssistProviderENUM.OPENAI, apiKey: 'sk-1' });
+      expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.OPENAI, 'claude-opus-5-6');
+    });
+
+    it('refuses an empty model', async () => {
+      const { svc, dataSource } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+      await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { provider: AssistProviderENUM.OPENAI, modelId: '', apiKey: 'sk-1' })).rejects.toThrow('modelId required');
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+  });
+
   describe('modelId validation via AssistModelRegistryService.assertKnown', () => {
     it('rejects an unknown modelId with a 400 before any write', async () => {
       const { svc, modelRegistry, dataSource, vault } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
@@ -814,17 +854,17 @@ describe('AssistConfigService.updateOrgConfig', () => {
         svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
           mode: AssistModeENUM.ORG_KEY,
           provider: AssistProviderENUM.ANTHROPIC,
-          modelId: 'claude-opus-4-7',
+          modelId: 'claude-opus-5-6',
           apiKey: 'sk-ant-1',
         }),
       ).resolves.toBeDefined();
 
-      expect(modelRegistry.isKnown).toHaveBeenCalledWith('claude-opus-4-7');
+      expect(modelRegistry.isKnown).toHaveBeenCalledWith('claude-opus-5-6');
       expect(dataSource.transaction).toHaveBeenCalled();
     });
 
     it('does not consult the registry at all when the body has no modelId (e.g. an apiKey-only rotation)', async () => {
-      const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
+      const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' } as AssistOrgConfig;
       const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
       const { svc, modelRegistry } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
 
@@ -924,7 +964,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
   });
 
   it('rotation: Phase-aware update (secretRefService.update) — no new SecretRef row (W0.12)', async () => {
-    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' } as AssistOrgConfig;
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
     const { svc, vault, secretRefUpdateFn, secretRefRepoRead, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-2' });
@@ -942,7 +982,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
     // OrgConfig says apiKeySecretRefId='ref-stale' but the SecretRef row is not
     // found on the read replica. secretRefService.create() inserts the new row
     // outside the transaction; secretRefIsNew=false so the tx saves only OrgConfig.
-    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-stale', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-stale', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6' } as AssistOrgConfig;
     // SecretRef row is missing (null) — simulates replica lag.
     const { svc, vault, secretRefCreateFn, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef: null });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-new' });
@@ -980,7 +1020,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
       mode: AssistModeENUM.ORG_KEY,
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'sk-ant-1',
       autonomyMaxSelfDrivenRuns: 5,
     });
@@ -1012,7 +1052,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
 
       await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
         provider: AssistProviderENUM.ANTHROPIC,
-        modelId: 'claude-opus-4-7',
+        modelId: 'claude-opus-5-6',
         apiKey: 'sk-ant-1',
         disallowUserByoKey: true,
       });
@@ -1104,7 +1144,7 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
     const existingOrgConfig = {
       organizationId: orgId,
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKeySecretRefId: 'ref-1',
       autonomyMaxSelfDrivenRuns: null,
       autonomyMaxLoopWallClockMs: null,
@@ -1129,7 +1169,7 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
     const existingOrgConfig = {
       organizationId: orgId,
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKeySecretRefId: 'ref-1',
       autonomyMaxSelfDrivenRuns: 5,
       autonomyMaxLoopWallClockMs: 180000,
@@ -1154,13 +1194,13 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
     const existingOrgConfig = {
       organizationId: orgId,
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKeySecretRefId: 'ref-1',
     } as AssistOrgConfig;
     const { svc, orgConfigRepo } = buildSvc({ existingOrgConfig });
 
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
     });
 
     expect(orgConfigRepo.update).not.toHaveBeenCalled();
@@ -1357,7 +1397,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       isKnown: jest.fn().mockReturnValue(false),
       assertKnown: jest.fn(),
     };
-    modelRegistry.assertKnown.mockImplementation((modelId: string) => {
+    modelRegistry.assertKnown.mockImplementation((_provider: AssistProviderENUM, modelId: string) => {
       if (!(modelRegistry.isKnown(modelId) as boolean)) {
         throw new BadRequestException(`Unknown Assist modelId '${modelId}' — not present in the pricing catalog`);
       }
@@ -1536,14 +1576,14 @@ describe('AssistConfigService.getOrgConfigView', () => {
   }
 
   it('F4: an OLLAMA org config reports hasApiKey:false even with a stale apiKeySecretRefId', async () => {
-    const svc = build({ cfg: { provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', apiKeySecretRefId: 'ref-stale', baseUrl: 'http://localhost:11434' } as AssistOrgConfig });
+    const svc = build({ cfg: { provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', apiKeySecretRefId: 'ref-stale', baseUrl: 'http://localhost:11434' } });
     const view = await svc.getOrgConfigView(orgId);
     expect(view.hasApiKey).toBe(false);
   });
 
   // Negative control: a keyed non-OLLAMA config still reports hasApiKey:true.
   it('a non-OLLAMA org config with a key still reports hasApiKey:true', async () => {
-    const svc = build({ cfg: { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeySecretRefId: 'ref-1' } as AssistOrgConfig });
+    const svc = build({ cfg: { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKeySecretRefId: 'ref-1' } });
     const view = await svc.getOrgConfigView(orgId);
     expect(view.hasApiKey).toBe(true);
   });
