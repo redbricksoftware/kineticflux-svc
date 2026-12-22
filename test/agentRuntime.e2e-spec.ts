@@ -304,6 +304,20 @@ describe('Agent Runtime (e2e)', () => {
     await request(httpServer(app)).post(`/agent/runs/${flowRunId}/heartbeat`).set('Authorization', `Bearer ${sessionToken}`).expect(410);
   });
 
+  // Neither is storable in jsonb. The agent takes a 400 as final, so the run stayed RUNNING (svc-914-05).
+  it('records a result with a NUL and half of a surrogate pair', async () => {
+    const runs = ds.getRepository(FlowRun);
+    const { flowRunId: first, ...fields } = await runs.findOneByOrFail({ flowRunId });
+    const { flowRunId: id } = await runs.save(runs.create({ ...fields, status: RunStatusENUM.RUNNING, result: null, finishedAt: null, flowSnapshot: { nodes: [], edges: [] } } as Partial<FlowRun>));
+    expect(id).not.toBe(first);
+    await request(httpServer(app))
+      .post(`/agent/runs/${id}/terminal`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .send({ status: 'SUCCEEDED', result: { output: 'a\0b', half: ['\uD83D'], whole: '\u{1F600}' } })
+      .expect(204);
+    expect(await runs.findOneOrFail({ where: { flowRunId: id }, select: { flowRunId: true, status: true, result: true } })).toMatchObject({ status: RunStatusENUM.SUCCEEDED, result: { output: 'a\uFFFDb', half: ['\uFFFD'], whole: '\u{1F600}' } });
+  });
+
   // ---------------------------------------------------------------------------
   // Step 12: revoke the agent
   // ---------------------------------------------------------------------------

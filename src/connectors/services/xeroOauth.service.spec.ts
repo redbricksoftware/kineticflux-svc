@@ -87,7 +87,7 @@ function build() {
 
   // ConfigService reads live process.env at call time (no cache), so the env
   // vars set by setEnv() resolve through it exactly as before.
-  const svc = new XeroOauthService(connectorRead, secretRefService, events, redis as unknown as Redis, new ConfigService());
+  const svc = new XeroOauthService(connectorRead, instanceWrite, secretRefService, events, redis as unknown as Redis, new ConfigService());
   return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
 }
 

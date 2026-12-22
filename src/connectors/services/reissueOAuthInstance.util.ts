@@ -1,3 +1,4 @@
+import type { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -35,6 +36,24 @@ export interface ReissueOAuthInstanceParams {
   metadata: Record<string, unknown>;
   /** Non-secret source tag for the connector_instance.created/updated event. */
   eventSource: string;
+}
+
+/**
+ * Which account to connect when the token sees several and the vendor does not say which one
+ * the user chose: one that has no connection yet, otherwise the one that was connected longest
+ * ago. So each account can be reached by connecting again (svc-915-04).
+ *
+ * `storedAs` is the metadata key that already held the id before {@link OAUTH_ACCOUNT_ID_KEY}.
+ */
+export async function chooseAccount<T>(instanceWrite: Repository<ConnectorInstance>, where: { organizationId: string; connectorId: string }, candidates: [T, ...T[]], idOf: (candidate: T) => string, storedAs: string): Promise<T> {
+  if (candidates.length === 1) return candidates[0];
+  const instances = await instanceWrite.find({ where, relations: { secretRef: true } });
+  const connectedAt = new Map<unknown, number>();
+  for (const { metadata, secretRef } of instances) {
+    connectedAt.set(metadata?.[OAUTH_ACCOUNT_ID_KEY] ?? metadata?.[storedAs], secretRef?.standardFields.createdDate?.getTime() ?? 0);
+  }
+  const since = (candidate: T): number => connectedAt.get(idOf(candidate)) ?? -1;
+  return candidates.reduce((best, candidate) => (since(candidate) < since(best) ? candidate : best));
 }
 
 function isOfAccount(instance: ConnectorInstance, { account, secretName }: ReissueOAuthInstanceParams): boolean {

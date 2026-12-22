@@ -9,6 +9,7 @@ import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 import { ASSIST_USER_KEY_PREFIX } from '../../secretRefs/secretRefNames.js';
 import { isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import type { AssistAvailabilityViewDTO } from '../dto/assist-availability.dto.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
 import { AssistModelRegistryService, assertKeyForProviderChange } from './assist-model-registry.service.js';
 import { assertStillPreparedAgainst, deleteReplacedSecret, deleteUnusedSecret, type ProviderKey } from './assist-key-switch.js';
@@ -93,6 +94,22 @@ export class AssistUserConfigService {
     }
 
     return this.assistConfig.resolveForOrg(orgId);
+  }
+
+  /** `mine` is what `resolveForUser` would find, `org` what `resolveForOrg` would, both without reading a key. */
+  async getAvailability(orgId: string, userId: string): Promise<AssistAvailabilityViewDTO> {
+    const org = await this.assistConfig.availabilityForOrg(orgId);
+    if (org.available || org.reason === 'disabled') return { mine: org, org };
+    return { mine: (await this.hasUsablePersonalKey(orgId, userId)) ? { available: true, reason: null } : org, org };
+  }
+
+  private async hasUsablePersonalKey(orgId: string, userId: string): Promise<boolean> {
+    const cfg = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
+    if (!cfg || !this.isComplete(cfg)) return false;
+    const org = await this.organizationRepoRead.findOne({ where: { organizationId: orgId } });
+    if (org?.assistDisallowUserByoKey) return false;
+    if (cfg.provider === AssistProviderENUM.OLLAMA) return true;
+    return Boolean(await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId!, organizationId: orgId } }));
   }
 
   private isComplete(cfg: AssistUserConfig): boolean {

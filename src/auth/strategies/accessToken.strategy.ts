@@ -10,6 +10,8 @@ export interface AccessTokenPayload {
   username: string;
   tokenVersion: number;
   userPermissions: UserPermissionEntryDTO[];
+  /** When the session began, in seconds as in OpenID Connect. */
+  auth_time?: number;
   iat?: number;
   exp?: number;
 }

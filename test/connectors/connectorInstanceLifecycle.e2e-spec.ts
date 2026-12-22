@@ -2,14 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, ConnectorInstanceUsage, CredentialTestStatusENUM, Flow, FlowVersion, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../../src/app.module.js';
 import type { AssistToolContext } from '../../src/assist/tools/types.js';
 import { createConnectorInstanceTool } from '../../src/assist/tools/mutation/create-connector-instance.tool.js';
 import { updateConnectorInstanceTool } from '../../src/assist/tools/mutation/update-connector-instance.tool.js';
 import { ConnectorInstanceInternalService } from '../../src/connectors/internal/connectorInstanceInternal.service.js';
+import { ConnectorsModule } from '../../src/connectors/connectors.module.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
 import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service.js';
+import { connectorRefreshLeaseKey } from '../../src/connectors/internal/credentials/refreshLease.constants.js';
+import { RotatedSecretStore } from '../../src/connectors/internal/credentials/rotatedSecret.store.js';
+import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
+import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { EMPTY_FLOW_GRAPH, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
@@ -185,6 +191,34 @@ describe('connector instance lifecycle (e2e)', () => {
     expect(redeemed).toEqual(['refresh-0']);
   });
 
+  it('svc-915-02: a server that stalls past its lease does not overwrite the newer token', async () => {
+    let minted = 0;
+    jest.spyOn(global, 'fetch').mockImplementation((input) => {
+      if (!urlOf(input).startsWith('https://login.microsoftonline.com/')) return Promise.reject(new Error('no network in this test'));
+      minted += 1;
+      return Promise.resolve(new Response(JSON.stringify({ access_token: `access-${minted}`, refresh_token: `refresh-${minted}`, expires_in: 3600 })));
+    });
+    const credsJson = { tenantId: randomUUID(), clientId: randomUUID(), clientSecret: 's', accessToken: 'access-0', refreshToken: 'refresh-0' };
+    const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'Office, slow server', credsJson } as never, actor);
+    const { secretRefId } = (await reload(connectorInstanceId)).instance;
+
+    // The first server stands still between the vendor's answer and Vault; its lease passes to
+    // another one, which stores a newer token.
+    const redis = app.select(ConnectorsModule).get<Redis>(IB_REDIS_CLIENT, { strict: true });
+    const secrets = app.get(SecretRefService, { strict: false });
+    const set = redis.set.bind(redis) as (...args: unknown[]) => Promise<'OK' | null>;
+    jest.spyOn(redis, 'set').mockImplementation(async (...args: unknown[]) => {
+      const answer = await set(...args);
+      if (String(args[0]).includes('rotated-secret') && minted === 1) {
+        await set(connectorRefreshLeaseKey(secretRefId!), 'other-server', 'PX', 5_000);
+        await secrets.update(orgId, secretRefId!, { value: JSON.stringify({ refreshToken: 'refresh-newer' }) }, 'system-oauth-refresh');
+      }
+      return answer;
+    });
+    await app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(connectorInstanceId, orgId);
+    expect((await reload(connectorInstanceId)).stored).toEqual({ refreshToken: 'refresh-newer' });
+  });
+
   describe('the secret of an OAuth connection', () => {
     async function connection(name: string, metadata: Record<string, unknown>, sharedWith?: ConnectorInstance) {
       const refs = ds.getRepository(SecretRef);
@@ -213,6 +247,24 @@ describe('connector instance lifecycle (e2e)', () => {
       await service.delete(orgId, second.connectorInstanceId, actor);
       expect(revoke.mock.calls.filter(([url]) => urlOf(url).includes('slack.com'))).toHaveLength(1);
       expect(await secretIsActive(second)).toBe(false);
+    });
+
+    it('svc-915-06: is revoked with the token that has not reached Vault yet', async () => {
+      const revoked: string[] = [];
+      jest.spyOn(global, 'fetch').mockImplementation((input, init) => {
+        if (urlOf(input).includes('slack.com')) revoked.push(new Headers(init?.headers).get('authorization')!);
+        return Promise.resolve(new Response(JSON.stringify({ ok: true })));
+      });
+      const instance = await connection('T5', { oauthAccountId: 'T5' });
+      vaultIsDown = true;
+      try {
+        const store = app.get(RotatedSecretStore, { strict: false });
+        await store.save(orgId, instance.secretRefId!, JSON.stringify({ botToken: 'xoxb-1' }), JSON.stringify({ botToken: 'xoxb-2' }), 'system-oauth-refresh', () => Promise.resolve(true));
+        await service.delete(orgId, instance.connectorInstanceId, actor);
+      } finally {
+        vaultIsDown = false;
+      }
+      expect(revoked).toEqual(['Bearer xoxb-2']);
     });
 
     it('is kept when the user chose it by hand', async () => {

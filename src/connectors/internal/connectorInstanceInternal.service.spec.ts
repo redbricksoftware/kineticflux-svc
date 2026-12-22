@@ -371,7 +371,7 @@ function build(
   // lease's own behaviour — including that the resolver actually takes it — is
   // covered in credentials/refreshLease.service.spec.ts and by the
   // concurrent-resolve tests at the bottom of this file.
-  const runExclusiveFn = jest.fn(<T>(_connectorInstanceId: string, work: () => Promise<T>): Promise<T> => work());
+  const runExclusiveFn = jest.fn(<T>(_connectorInstanceId: string, work: (stillLeased: () => Promise<boolean>) => Promise<T>): Promise<T> => work(() => Promise.resolve(true)));
   const refreshLease = opts.refreshLease ?? ({ runExclusive: runExclusiveFn } as unknown as ConnectorRefreshLeaseService);
 
   const svc = new ConnectorInstanceInternalService(

@@ -36,6 +36,17 @@ import {
   resolveConnectorManagedValue,
 } from './connectorWebhookTriggers.js';
 
+/**
+ * Switches a trigger on that the product switched off, and returns whether it did.
+ * The reason counts only while the trigger is off: an older svc does not clear it.
+ */
+export function resumeTrigger(row: Trigger): boolean {
+  if (row.enabled || !row.disabledReason) return false;
+  row.enabled = true;
+  row.disabledReason = null;
+  return true;
+}
+
 const SECRET_BYTES = 32;
 
 const signingKey = (vertexId: string): string => `signing:${vertexId}`;
@@ -461,7 +472,10 @@ export class TriggerCrudService {
 
     const wasEnabled = row.enabled;
     if (dto.name !== undefined) row.name = dto.name;
-    if (dto.enabled !== undefined) row.enabled = dto.enabled;
+    if (dto.enabled !== undefined) {
+      row.enabled = dto.enabled;
+      row.disabledReason = null; // now a person has decided
+    }
 
     // Re-seed nextFireAt on the disabled → enabled transition of a SCHEDULE row.
     //
@@ -476,21 +490,7 @@ export class TriggerCrudService {
     // Best-effort: a row whose stored config has no usable cron/timezone keeps
     // its existing nextFireAt rather than failing the PATCH — the enable itself
     // is the user's request, and the poller's catch-up remains the fallback.
-    if (row.kind === TriggerKindENUM.SCHEDULE && !wasEnabled && row.enabled) {
-      const schedCfg = row.config as unknown as Partial<ScheduleTriggerConfig> | null;
-      if (schedCfg?.cron) {
-        try {
-          row.nextFireAt = cronNext(schedCfg.cron, schedCfg.timezone ?? 'UTC', new Date());
-        } catch (err) {
-          this.logger.warn('Could not re-seed nextFireAt on schedule re-enable; leaving the stored value', {
-            trigger_id: row.triggerId,
-            flow_id: flowId,
-            org_id: organizationId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-    }
+    if (!wasEnabled && row.enabled) this.reseedNextFireAt(row);
 
     // SECURITY (E2 P1): `dto.config` is a WEBHOOK-shaped config blob. Applying it
     // to a SCHEDULE trigger would overwrite the stored ScheduleTriggerConfig
@@ -640,6 +640,34 @@ export class TriggerCrudService {
     }
 
     return this.toResponse(saved, rotated.signing?.value ?? null, rotated.polling?.value ?? null);
+  }
+
+  /** See the comment in {@link update}. */
+  private reseedNextFireAt(row: Trigger): void {
+    const { cron, timezone } = (row.config ?? {}) as Partial<ScheduleTriggerConfig>;
+    if (row.kind !== TriggerKindENUM.SCHEDULE || !cron) return;
+    try {
+      row.nextFireAt = cronNext(cron, timezone ?? 'UTC', new Date());
+    } catch (err) {
+      this.logger.warn('Could not re-seed nextFireAt on schedule re-enable; leaving the stored value', {
+        trigger_id: row.triggerId,
+        flow_id: row.flowId,
+        org_id: row.organizationId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** Switches a trigger on again that the product switched off. */
+  async resume(row: Trigger, actorUserId: string): Promise<void> {
+    const { triggerId, organizationId, flowId, disabledReason } = row;
+    if (!resumeTrigger(row)) return;
+    this.reseedNextFireAt(row);
+    // Only if nobody decided about it meanwhile.
+    const { affected } = await this.triggers.update({ triggerId, organizationId, enabled: false, disabledReason: disabledReason! }, { enabled: true, disabledReason: null, nextFireAt: row.nextFireAt });
+    if (!affected) return;
+    if (row.kind === TriggerKindENUM.POLLING) await this.pollScheduler?.scheduleTrigger({ triggerId, organizationId, config: row.config ?? {} });
+    await this.events.sendMessage('trigger.updated', { triggerId, organizationId, flowId, actorUserId });
   }
 
   /**

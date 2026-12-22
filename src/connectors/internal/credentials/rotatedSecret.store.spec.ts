@@ -7,10 +7,10 @@ import { RotatedSecretStore } from './rotatedSecret.store.js';
 const OLD = JSON.stringify({ accessToken: 'access-0', refreshToken: 'refresh-0' });
 const NEW = JSON.stringify({ accessToken: 'access-1', refreshToken: 'refresh-1' });
 
-function build(update: jest.Mock, resolve = jest.fn()) {
+function build(update: jest.Mock, resolve = jest.fn().mockResolvedValue(OLD)) {
   const kept = new Map<string, string>();
   const redis = {
-    set: jest.fn((key: string, value: string) => Promise.resolve(void kept.set(key, value))),
+    set: jest.fn((key: string, value: string, _ex: 'EX', _ttl: number, nx?: 'NX') => Promise.resolve(nx && kept.has(key) ? null : kept.set(key, value) && 'OK')),
     get: jest.fn((key: string) => Promise.resolve(kept.get(key) ?? null)),
     mget: jest.fn((...keys: string[]) => Promise.resolve(keys.map((key) => kept.get(key) ?? null))),
     del: jest.fn((key: string) => Promise.resolve(Number(kept.delete(key)))),
@@ -25,8 +25,8 @@ describe('RotatedSecretStore', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
-  async function save(store: RotatedSecretStore): Promise<unknown> {
-    const saving = store.save('org', 'ref', OLD, NEW, 'system').catch((err: unknown) => err);
+  async function save(store: RotatedSecretStore, stillLeased = () => Promise.resolve(true)): Promise<unknown> {
+    const saving = store.save('org', 'ref', OLD, NEW, 'system', stillLeased).catch((err: unknown) => err);
     await jest.runAllTimersAsync();
     return saving;
   }
@@ -37,7 +37,7 @@ describe('RotatedSecretStore', () => {
     await save(store);
     expect(update.mock.calls).toEqual([['org', 'ref', { value: NEW, replaces: OLD }, 'system']]);
     expect(kept.size).toBe(0);
-    await expect(store.latest('org', 'ref', NEW)).resolves.toEqual({ value: NEW, stored: NEW });
+    await expect(store.latest('org', 'ref', NEW, () => Promise.resolve(true))).resolves.toEqual({ value: NEW, stored: NEW });
   });
 
   it('tries a failed write again', async () => {
@@ -54,11 +54,11 @@ describe('RotatedSecretStore', () => {
     await expect(save(store)).resolves.toBe(NEW);
     expect([...kept.values()].join()).not.toMatch(/access-1|refresh-1/);
 
-    await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: NEW, stored: OLD });
+    await expect(store.latest('org', 'ref', OLD, () => Promise.resolve(true))).resolves.toEqual({ value: NEW, stored: OLD });
     expect(kept.size).toBe(1);
 
     update.mockReset().mockResolvedValue({});
-    await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: NEW, stored: NEW });
+    await expect(store.latest('org', 'ref', OLD, () => Promise.resolve(true))).resolves.toEqual({ value: NEW, stored: NEW });
     expect(update.mock.calls).toEqual([['org', 'ref', { value: NEW, replaces: OLD }, expect.any(String)]]);
     expect(kept.size).toBe(0);
   });
@@ -69,16 +69,46 @@ describe('RotatedSecretStore', () => {
       .mockReturnValueOnce(new Promise(() => undefined))
       .mockResolvedValue({});
     const { store } = build(update);
-    void store.save('org', 'ref', OLD, NEW, 'system');
+    void store.save('org', 'ref', OLD, NEW, 'system', () => Promise.resolve(true));
     await jest.advanceTimersByTimeAsync(0);
     expect(update).toHaveBeenCalledTimes(1);
-    await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: NEW, stored: NEW });
+    await expect(store.latest('org', 'ref', OLD, () => Promise.resolve(true))).resolves.toEqual({ value: NEW, stored: NEW });
+  });
+
+  it('svc-915-02: does not write to the vault once another server has the lease', async () => {
+    const update = jest.fn().mockResolvedValue({});
+    const { store } = build(update);
+    await expect(save(store, () => Promise.resolve(false))).resolves.toBe(NEW);
+    expect(update).not.toHaveBeenCalled();
+    // Kept, in case the other server did not renew.
+    await expect(store.newest('ref', OLD)).resolves.toBe(NEW);
+  });
+
+  it('uses what the other server has stored, once that has the lease (svc-915-02, svc-919-02)', async () => {
+    const { store } = build(jest.fn(), jest.fn().mockResolvedValue('newer'));
+    await expect(save(store, () => Promise.resolve(false))).resolves.toBe('newer');
+  });
+
+  it('svc-915-02: asks again before each attempt', async () => {
+    const update = jest.fn().mockRejectedValue(new Error('vault down'));
+    const { store } = build(update);
+    const stillLeased = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false);
+    await save(store, stillLeased);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it('svc-915-02: does not replace a value that another server kept', async () => {
+    const { store, kept } = build(jest.fn().mockRejectedValue(new Error('vault down')));
+    await save(store);
+    const before = [...kept.values()];
+    await save(store, () => Promise.resolve(false));
+    expect([...kept.values()]).toEqual(before);
   });
 
   it('ignores a kept value when the stored one was changed since', async () => {
     const { store } = build(jest.fn().mockRejectedValue(new Error('vault down')));
     await save(store);
-    await expect(store.latest('org', 'ref', 'changed by hand')).resolves.toEqual({ value: 'changed by hand', stored: 'changed by hand' });
+    await expect(store.latest('org', 'ref', 'changed by hand', () => Promise.resolve(true))).resolves.toEqual({ value: 'changed by hand', stored: 'changed by hand' });
   });
 
   it('uses the newer value, and does not try again, when another server has renewed the token since (svc-919-02)', async () => {
@@ -86,7 +116,7 @@ describe('RotatedSecretStore', () => {
     const { store } = build(update, jest.fn().mockResolvedValue('newer'));
     await expect(save(store)).resolves.toBe('newer');
     expect(update).toHaveBeenCalledTimes(1);
-    await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: 'newer', stored: 'newer' });
+    await expect(store.latest('org', 'ref', OLD, () => Promise.resolve(true))).resolves.toEqual({ value: 'newer', stored: 'newer' });
   });
 
   it.each(['while it writes to the vault', 'before it keeps its own'])('a server that wakes up late, %s, leaves alone the newer token that is only in Redis (svc-921-05)', async (when) => {
@@ -102,21 +132,21 @@ describe('RotatedSecretStore', () => {
       }),
     );
     const newer = new RotatedSecretStore(late.redis as unknown as Redis, { update: other, resolve: jest.fn() } as unknown as SecretRefService);
-    keepT3 = () => newer.save('org', 'ref', NEW, T3, 'system');
+    keepT3 = () => newer.save('org', 'ref', NEW, T3, 'system', () => Promise.resolve(true));
     if (when.startsWith('before')) {
       const keeping = keepT3();
       await jest.runAllTimersAsync();
       await keeping;
     }
     await save(late.store);
-    await expect(newer.latest('org', 'ref', vault)).resolves.toEqual({ value: T3, stored: NEW });
+    await expect(newer.latest('org', 'ref', vault, () => Promise.resolve(true))).resolves.toEqual({ value: T3, stored: NEW });
   });
 
   it('finds what a server of an earlier version has kept', async () => {
     const { store, kept } = build(jest.fn().mockResolvedValue({}));
     const key = Buffer.from(hkdfSync('sha256', OLD, 'ref', 'kf-rotated-secret', 32));
     kept.set('kf:connector:rotated-secret:ref', packAesGcm(aesGcmEncrypt(Buffer.from(NEW, 'utf8'), key)));
-    await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: NEW, stored: NEW });
+    await expect(store.latest('org', 'ref', OLD, () => Promise.resolve(true))).resolves.toEqual({ value: NEW, stored: NEW });
     expect(kept.size).toBe(0);
   });
 
@@ -126,6 +156,6 @@ describe('RotatedSecretStore', () => {
     redis.get.mockRejectedValue(new Error('redis down'));
     redis.mget.mockRejectedValue(new Error('redis down'));
     await expect(save(store)).resolves.toMatchObject({ message: 'vault down' });
-    await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: OLD, stored: OLD });
+    await expect(store.latest('org', 'ref', OLD, () => Promise.resolve(true))).resolves.toEqual({ value: OLD, stored: OLD });
   });
 });

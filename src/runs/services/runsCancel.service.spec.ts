@@ -200,6 +200,25 @@ describe('RunsCancelService', () => {
     });
   });
 
+  it('announces runs that the database cancelled, many at once, and goes on when one fails (svc-924-01)', async () => {
+    const runs = Array.from({ length: 120 }, (_, i) => ({ flowRunId: `fr-${i}`, organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone' }));
+    let open = 0;
+    let most = 0;
+    queues['runs-default'].remove.mockImplementation(async () => {
+      most = Math.max(most, ++open);
+      await new Promise((r) => setImmediate(r));
+      open--;
+    });
+    queues['runs-high'].remove.mockRejectedValueOnce(new Error('no answer'));
+    events.sendMessage.mockRejectedValueOnce(new Error('no listener'));
+    await service.announceCancelled(runs);
+    expect(events.sendMessage).toHaveBeenCalledTimes(120);
+    expect(events.sendMessage).toHaveBeenLastCalledWith('run.cancelled', { ...runs[119], errorType: null, errorMessage: null });
+    expect(queues['runs-low'].remove).toHaveBeenCalledTimes(120);
+    expect(most).toBeGreaterThan(10);
+    expect(most).toBeLessThanOrEqual(50);
+  });
+
   // An agent only learns of a cancel from its heartbeat. (svc-003-04, D17)
   describe('a run that an on-prem agent executes', () => {
     const agentRun = (status: RunStatusENUM) => makeRun({ status, executionTargetAgentId: 'agent-1' });

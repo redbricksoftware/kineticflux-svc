@@ -137,6 +137,30 @@ function buildSvc({
   return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, secretRefService, secretRefCreate, secretRefUpdate, assistConfig, emSave, dataSource, organizationRepoRead, events, modelRegistry };
 }
 
+describe('AssistUserConfigService.getAvailability', () => {
+  const secretRef = { secretRefId: 'ref-1', vaultPath: 'p', organizationId: orgId, isActive: true };
+  const yes = { available: true, reason: null };
+  const no = { available: false, reason: 'org_not_configured' };
+  const off = { available: false, reason: 'disabled' };
+  it.each([
+    ['an org key is enough', {}, yes, yes],
+    ['a personal key serves only the person', { userConfig: makeConfig(), secretRef }, no, yes],
+    ['a personal Ollama too', { userConfig: makeConfig({ provider: AssistProviderENUM.OLLAMA, apiKeySecretRefId: null }) }, no, yes],
+    ['none', {}, no, no],
+    ['a personal key without its secret', { userConfig: makeConfig() }, no, no],
+    ['a personal key that the org does not allow', { userConfig: makeConfig(), secretRef, orgDisallowUserByoKey: true }, no, no],
+    ['a personal key does not get past the switch of the org', { userConfig: makeConfig(), secretRef, orgAssistMode: AssistModeENUM.DISABLED }, off, off],
+  ])('%s', async (_what, rows, org, mine) => {
+    const { svc, assistConfig, secretRefService } = buildSvc(rows);
+    assistConfig.availabilityForOrg = jest.fn().mockResolvedValue(org);
+    await expect(svc.getAvailability(orgId, userId)).resolves.toEqual({ mine, org });
+    expect(secretRefService.resolve).not.toHaveBeenCalled();
+    (assistConfig.resolveForOrg as jest.Mock).mockResolvedValue({ status: org.available ? 'OK' : 'NOT_CONFIGURED' });
+    const { status } = await svc.resolveForUser(orgId, userId);
+    if (org !== off) expect(status === 'OK').toBe(mine.available);
+  });
+});
+
 describe('AssistUserConfigService.resolveForUser', () => {
   beforeEach(() => {
     assertPublicUrlAsync.mockReset();

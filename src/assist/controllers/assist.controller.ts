@@ -25,6 +25,7 @@ const CLIENT_SAFE_CODES = new Set([
   'budget_exceeded',
   'rate_limited',
   'tool_permission_denied',
+  'already_answered',
   'dispatch_error',
   ASSIST_STREAM_STALLED_CODE,
 ]);

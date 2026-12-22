@@ -1,7 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { ConnectorInstance, ConnectorInstanceUsage, Flow, FlowDependencyEdge, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { ConnectorInstance, ConnectorInstanceUsage, Flow, FlowDependencyEdge, FlowVersion, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../../src/app.module.js';
@@ -69,6 +69,13 @@ describe('delete a connector instance that a flow uses (e2e)', () => {
     expect(await exists()).toBe(false);
   });
 
+  it('a draft whose connection was taken away can still be saved (svc-049-01)', async () => {
+    await remove(true).expect(204);
+    const draft = await ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId });
+    const { data } = await ds.getRepository(FlowVersion).findOneByOrFail({ flowVersionId: draft.draftVersionId!, organizationId: orgId });
+    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ data }).expect(200);
+  });
+
   it('used by the published version: refused, also with force', async () => {
     await publish().expect(200);
     await until(async () => (await edges()) > 0);
@@ -102,6 +109,39 @@ describe('delete a connector instance that a flow uses (e2e)', () => {
     const res = await publishing!;
     expect(res.status).toBe(422);
     expect(jsonBody<{ errors: unknown[] }>(res).errors).toEqual([{ code: 'MISSING_REQUIRED_INPUT', nodeId: fixture.vertexId, inputName: 'connectorInstanceId' }]);
+  });
+
+  describe('the connection of a version is gone', () => {
+    const missing = () => [{ code: 'MISSING_REQUIRED_INPUT', nodeId: fixture.vertexId, inputName: 'connectorInstanceId' }];
+    const draft = () => ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId });
+
+    it('svc-915-03: a revert to it is refused and says which step has no connection', async () => {
+      const { draftVersionId, publishedVersionId } = await draft();
+      await remove(true).expect(204);
+      const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/revert/${draftVersionId}`).set('Authorization', `Bearer ${admin.accessToken}`);
+      expect(res.status).toBe(422);
+      expect(jsonBody<{ message: string; errors: unknown[] }>(res)).toMatchObject({ message: expect.stringContaining(`"${fixture.vertexId}"`) as string, errors: missing() });
+      expect((await draft()).publishedVersionId).toBe(publishedVersionId);
+    });
+
+    it('svc-915-07: a draft can be saved while it is deleted, without a usage left behind', async () => {
+      const { data } = await ds.getRepository(FlowVersion).findOneByOrFail({ flowVersionId: (await draft()).draftVersionId!, organizationId: orgId });
+      let saving: Promise<request.Response> | undefined;
+      await ds.transaction(async (em) => {
+        await em.findOneOrFail(ConnectorInstance, { where: { connectorInstanceId, organizationId: orgId }, lock: { mode: 'pessimistic_write' } });
+        saving = request(httpServer(app))
+          .patch(`/organizations/${orgId}/flows/${flowId}`)
+          .set('Authorization', `Bearer ${admin.accessToken}`)
+          .send({ data })
+          .then((res) => res);
+        await new Promise((r) => setTimeout(r, 500));
+        await em.delete(ConnectorInstanceUsage, { connectorInstanceId, organizationId: orgId });
+        await em.delete(ConnectorInstance, { connectorInstanceId, organizationId: orgId });
+      });
+      const res = await saving!;
+      expect(res.status).toBe(200);
+      expect(await ds.getRepository(ConnectorInstanceUsage).countBy({ organizationId: orgId, connectorInstanceId })).toBe(0);
+    });
   });
 
   it('a publish and a forced delete at the same time never leave a published flow without its connection', async () => {

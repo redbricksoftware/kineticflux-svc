@@ -6,6 +6,7 @@ import { getQueueToken } from '@nestjs/bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+import { RunsCancelService } from './runsCancel.service.js';
 import { ORPHANED_VERTEX_ID_SUBQUERY, RunsReconcilerService, WORKER_INTERRUPTED_VERTEX_ERROR } from './runsReconciler.service.js';
 
 function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
@@ -39,7 +40,8 @@ function makeQueuedRun(overrides: Partial<FlowRun> = {}): FlowRun {
 
 describe('RunsReconcilerService', () => {
   let service: RunsReconcilerService;
-  let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update'>>;
+  let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update'>> & { manager: { query: jest.Mock } };
+  const runsCancel = { announceCancelled: jest.fn() };
   let vertexResultsRepo: { createQueryBuilder: jest.Mock };
   // Chainable UPDATE builder the vertex sweep drives.
   let vertexUpdateBuilder: {
@@ -90,7 +92,8 @@ describe('RunsReconcilerService', () => {
       createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
     };
 
-    runsRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    runsRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }), manager: { query: jest.fn().mockResolvedValue([]) } };
+    runsCancel.announceCancelled.mockReset().mockResolvedValue(undefined);
     // Vertex sweep drives a chainable QueryBuilder UPDATE; every builder method
     // returns `this`, and `execute()` resolves an UpdateResult. Default to
     // `affected: 0` (no orphans) so the RUNNING/QUEUED specs that indirectly hit
@@ -124,6 +127,7 @@ describe('RunsReconcilerService', () => {
         { provide: getQueueToken('runs-high'), useValue: highQueue },
         { provide: getQueueToken('runs-low'), useValue: lowQueue },
         { provide: RedisLeaderLockService, useValue: leaderLock },
+        { provide: RunsCancelService, useValue: runsCancel },
       ],
     }).compile();
   }
@@ -362,6 +366,16 @@ describe('RunsReconcilerService', () => {
   });
 
   describe('reconcileStaleQueuedRuns', () => {
+    it('first cancels the waiting runs of deleted flows, on the primary, so that none is put back (svc-924-01)', async () => {
+      const cancelled = [{ flowRunId: 'fr-1', organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone' }];
+      runsRepo.manager.query.mockResolvedValueOnce(cancelled);
+      queryBuilder.getMany.mockResolvedValueOnce([]);
+      await service.reconcileStaleQueuedRuns();
+      expect(runsRepo.manager.query).toHaveBeenCalledWith(expect.stringContaining(`f."deletedDate" IS NOT NULL AND r."status" = 'QUEUED'`), []);
+      expect(runsCancel.announceCancelled).toHaveBeenCalledWith(cancelled);
+      expect(runsRepo.manager.query.mock.invocationCallOrder[0]).toBeLessThan(queryBuilder.getMany.mock.invocationCallOrder[0]);
+    });
+
     it('re-enqueues stale QUEUED runs on the default queue and returns the count', async () => {
       const staleRun = makeQueuedRun();
       queryBuilder.getMany.mockResolvedValueOnce([staleRun]);

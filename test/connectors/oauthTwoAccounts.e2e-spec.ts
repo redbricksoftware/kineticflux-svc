@@ -200,6 +200,41 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
     return { organization, remove };
   }
 
+  describe('svc-915-04: a token that sees both accounts', () => {
+    const SEES_BOTH: Record<string, Vendor> = {
+      adroll: { service: AdrollOauthService, api: { get_advertisables: () => ({ results: [], data: { results: [{ eid: 'EID1' }, { eid: 'EID2' }] } }) } },
+      jira: { service: JiraOauthService, api: { 'accessible-resources': () => [{ id: uuid(1) }, { id: uuid(2) }] } },
+      xero: { service: XeroOauthService, api: { '/connections': () => [1, 2].map((n) => ({ tenantId: uuid(n as Account), tenantType: 'ORGANISATION' })) } },
+    };
+
+    it.each(Object.keys(SEES_BOTH))('%s: connects the second account, and then renews the one that was renewed longest ago', async (key) => {
+      const { organization, remove } = await otherOrg();
+      try {
+        const first = await connect(VENDORS[key], 1, 'a-1', organization);
+        const second = await connect(SEES_BOTH[key], 2, 'b-1', organization);
+        expect(second).not.toBe(first);
+        expect(await stored(first, organization)).toMatchObject({ token: 'a-1' });
+        expect(await connect(SEES_BOTH[key], 1, 'a-2', organization)).toBe(first);
+        expect(await connect(SEES_BOTH[key], 2, 'b-2', organization)).toBe(second);
+      } finally {
+        await remove();
+      }
+    });
+
+    it('xero: takes the account that was chosen in this sign-in', async () => {
+      const { organization, remove } = await otherOrg();
+      const signIn = (id: string) => `e30.${Buffer.from(JSON.stringify({ authentication_event_id: id })).toString('base64url')}.sig`;
+      const bothWithEvent = { service: XeroOauthService, api: { '/connections': () => [1, 2].map((n) => ({ tenantId: uuid(n as Account), tenantType: 'ORGANISATION', authEventId: `event-${n}` })) } };
+      try {
+        const second = await connect(bothWithEvent, 2, signIn('event-2'), organization);
+        expect((await stored(second, organization)).instance.metadata).toMatchObject({ tenantId: uuid(2) });
+        expect(await connect(bothWithEvent, 2, signIn('event-2'), organization)).toBe(second);
+      } finally {
+        await remove();
+      }
+    });
+  });
+
   it('the same account in two organizations gives two connections that do not share a secret', async () => {
     const { organization, remove } = await otherOrg();
     try {

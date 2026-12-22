@@ -1,13 +1,14 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FlowRun, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRun, RUN_QUEUE_BY_TIER, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { requestRunCancel } from '../../shared/runCancelRequest.js';
 import { withDeadline } from '../../shared/withDeadline.js';
+import type { CancelledRun } from './runsOfDeletedFlows.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
@@ -24,6 +25,8 @@ const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUC
  */
 const QUEUE_COMMAND_TIMEOUT_MS = 1_000;
 
+const ANNOUNCE_AT_ONCE = 50;
+
 @Injectable()
 export class RunsCancelService {
   private readonly log = new Logger(RunsCancelService.name);
@@ -31,9 +34,9 @@ export class RunsCancelService {
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
-    @InjectQueue('runs-default') private readonly defaultQueue: Queue,
-    @InjectQueue('runs-high') private readonly highQueue: Queue,
-    @InjectQueue('runs-low') private readonly lowQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
     @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
   ) {}
@@ -81,17 +84,7 @@ export class RunsCancelService {
     // Cover the QUEUED case: drop the job from BullMQ. Job id == flowRunId by
     // convention (set in RunsEnqueueService). remove() is a no-op for jobs
     // that don't exist or are already active. An agent run never has a job.
-    if (!onAgent) {
-      await Promise.all(
-        [this.defaultQueue, this.highQueue, this.lowQueue].map(async (queue) => {
-          try {
-            await withDeadline(queue.remove(flowRunId), QUEUE_COMMAND_TIMEOUT_MS, 'job removal');
-          } catch (err) {
-            this.log.warn(`failed to remove job ${flowRunId} from queue ${queue.name}: ${(err as Error).message}`);
-          }
-        }),
-      );
-    }
+    if (!onAgent) await this.removeJob(flowRunId);
 
     let nextStatus: RunStatusENUM;
     let transitioned = false;
@@ -122,17 +115,42 @@ export class RunsCancelService {
     // terminal-event bridge emits the terminal event when the worker finishes —
     // emitting here too would double-emit (M12).
     if (transitioned) {
-      await this.events.sendMessage('run.cancelled', {
-        organizationId,
-        flowId: run.flowId,
-        flowName: run.flow?.name ?? null,
-        flowRunId,
-        errorType: null,
-        errorMessage: null,
-      });
+      await this.emitCancelled({ organizationId, flowId: run.flowId, flowName: run.flow?.name ?? null, flowRunId });
     }
 
     return { flowRunId, status: nextStatus };
+  }
+
+  /**
+   * What follows when others have cancelled QUEUED runs in the database: their jobs
+   * go, and the platform learns of the end of each. Nothing here is needed for the
+   * runs not to start, since a worker drops the job of a cancelled run.
+   */
+  async announceCancelled(runs: CancelledRun[]): Promise<void> {
+    for (let i = 0; i < runs.length; i += ANNOUNCE_AT_ONCE) {
+      await Promise.all(
+        runs.slice(i, i + ANNOUNCE_AT_ONCE).map(async (run) => {
+          await this.removeJob(run.flowRunId);
+          await this.emitCancelled(run).catch((err: Error) => this.log.warn(`run.cancelled of ${run.flowRunId} was not sent: ${err.message}`));
+        }),
+      );
+    }
+  }
+
+  private async emitCancelled({ organizationId, flowId, flowName, flowRunId }: CancelledRun): Promise<void> {
+    await this.events.sendMessage('run.cancelled', { organizationId, flowId, flowName, flowRunId, errorType: null, errorMessage: null });
+  }
+
+  private async removeJob(flowRunId: string): Promise<void> {
+    await Promise.all(
+      [this.defaultQueue, this.highQueue, this.lowQueue].map(async (queue) => {
+        try {
+          await withDeadline(queue.remove(flowRunId), QUEUE_COMMAND_TIMEOUT_MS, 'job removal');
+        } catch (err) {
+          this.log.warn(`failed to remove job ${flowRunId} from queue ${queue.name}: ${(err as Error).message}`);
+        }
+      }),
+    );
   }
 
   /** Both are needed for certainty, and one is better than none: a failure is thrown at the end. */

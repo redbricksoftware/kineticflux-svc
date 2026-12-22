@@ -204,7 +204,7 @@ function makeTxEm(opts: { affected?: number; executeError?: Error; returnedUpdat
       // Model Postgres `UPDATE ... RETURNING`: raw is the row array. The versioned
       // UPDATE stamps updatedAt=CURRENT_TIMESTAMP and bumps lockVersion by 1; a
       // 0-affected write (lost race) returns no rows.
-      const claimed = typeof captured.whereParams?.claimed === 'number' ? (captured.whereParams.claimed as number) : 0;
+      const claimed = typeof captured.whereParams?.claimed === 'number' ? captured.whereParams.claimed : 0;
       const raw = affected === 0 ? [] : [{ updatedAt: opts.returnedUpdatedAt ?? DEFAULT_COMMIT_UPDATED_AT, lockVersion: claimed + 1 }];
       return Promise.resolve({ affected, raw });
     }),
@@ -327,6 +327,22 @@ describe('CommunityTemplateService', () => {
       dataSource as unknown as DataSource,
       events as unknown as KFEventEmitterV2,
     );
+  });
+
+  // Without it neither the moderator nor whoever installs the template sees the step.
+  it.each([
+    ['none', undefined],
+    ['half of one', { x: 1 }],
+    ['one that is no number', { x: 1, y: '2' }],
+  ])('publishes nothing when a step has no usable position: %s', async (_what, position) => {
+    const placed = { id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: {} };
+    flowVersionRead.findOne.mockResolvedValue(makeFlowVersion({ nodes: [placed, { ...placed, id: 'n2', position }] as never, edges: [], viewport: { x: 0, y: 0, zoom: 1 } }));
+    const refused = { status: 422, response: { code: 'TEMPLATE_STEP_WITHOUT_POSITION', nodeIds: ['n2'] } };
+    await expect(service.publish(ORG_A, USER_ID, makeDTO())).rejects.toMatchObject(refused);
+    templateWrite.findOne.mockResolvedValue(makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null }));
+    await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toMatchObject(refused);
+    expect(templateWrite.save).not.toHaveBeenCalled();
+    expect(events.sendMessage).not.toHaveBeenCalled();
   });
 
   // ─── publish() ───────────────────────────────────────────────────────────
@@ -969,7 +985,11 @@ describe('CommunityTemplateService', () => {
       // raw µs `createdAtRaw` column, not the ms-truncated entity Date, so page 2's
       // `< cursor` cannot skip a row sharing the boundary's millisecond.
       const boundaryCreatedAtRaw = '2026-03-03T04:05:06.123456Z';
-      const rows = [makeTemplate({ templateId: 'tpl-1', createdAt: new Date('2026-03-05') }), makeTemplate({ templateId: 'tpl-2', createdAt: new Date('2026-03-03T04:05:06.123Z') }), makeTemplate({ templateId: 'tpl-3', createdAt: new Date('2026-03-01') })];
+      const rows = [
+        makeTemplate({ templateId: 'tpl-1', createdAt: new Date('2026-03-05') }),
+        makeTemplate({ templateId: 'tpl-2', createdAt: new Date('2026-03-03T04:05:06.123Z') }),
+        makeTemplate({ templateId: 'tpl-3', createdAt: new Date('2026-03-01') }),
+      ];
       const raw = [
         { orgName: null, thumbsUpCount: '0', viewerThumb: '0', createdAtRaw: '2026-03-05T00:00:00.000000Z' },
         { orgName: null, thumbsUpCount: '0', viewerThumb: '0', createdAtRaw: boundaryCreatedAtRaw },

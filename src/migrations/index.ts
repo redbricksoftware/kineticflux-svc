@@ -94,6 +94,8 @@ import { CreateOrganizationFirstOwnerClaims1781250000000 } from './1781250000000
 import { AddOrganizationsStaffSuspendedAt1781260000000 } from './1781260000000-AddOrganizationsStaffSuspendedAt.js';
 import { AddFlowRunsUnwrittenNonce1781280000000 } from './1781280000000-AddFlowRunsUnwrittenNonce.js';
 import { CreateVaultHandoversAndSecretValuePurges1781290000000 } from './1781290000000-CreateVaultHandoversAndSecretValuePurges.js';
+import { AddTriggersDisabledReason1781300000000 } from './1781300000000-AddTriggersDisabledReason.js';
+import { TrackEveryConnectorInput1781310000000 } from './1781310000000-TrackEveryConnectorInput.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -198,4 +200,6 @@ export const MIGRATIONS = [
   AddOrganizationsStaffSuspendedAt1781260000000,
   AddFlowRunsUnwrittenNonce1781280000000,
   CreateVaultHandoversAndSecretValuePurges1781290000000,
+  AddTriggersDisabledReason1781300000000,
+  TrackEveryConnectorInput1781310000000,
 ];

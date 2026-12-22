@@ -2,11 +2,11 @@ import { BadRequestException, Inject, Injectable, ServiceUnavailableException } 
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
+import { chooseAccount, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
@@ -25,7 +25,17 @@ interface XeroConnection {
   tenantId: string;
   tenantType: string;
   tenantName?: string;
+  /** Shared by the connections that were authorised in the same sign-in. */
+  authEventId?: string;
   [key: string]: unknown;
+}
+
+function authEventIdOf(accessToken: string): unknown {
+  try {
+    return (JSON.parse(Buffer.from(accessToken.split('.')[1] ?? '', 'base64url').toString('utf8')) as { authentication_event_id?: unknown }).authentication_event_id;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -67,6 +77,8 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
   constructor(
     @InjectRepository(Connector, 'read')
     private readonly connectorRead: Repository<Connector>,
+    @InjectRepository(ConnectorInstance)
+    private readonly instanceWrite: Repository<ConnectorInstance>,
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
@@ -108,7 +120,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
   /**
    * Verifies the state token returned by Xero, exchanges the code at
    * https://identity.xero.com/connect/token (HTTP Basic client auth),
-   * fetches the first ORGANISATION-type tenant from GET /connections,
+   * fetches the ORGANISATION-type tenant from GET /connections,
    * then creates a SecretRef + ConnectorInstance.
    *
    * Returns the new instance id so the callback HTML can postMessage it back
@@ -136,15 +148,14 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    // Fetch the tenant ID from the Xero connections endpoint.
-    // Pick the first connection with tenantType === 'ORGANISATION'.
-    const tenantId = await this.fetchTenantId(tokens.access_token);
-
     const connector = await this.connectorRead.findOne({ where: { vendor: 'xero' } });
     if (!connector) {
       // Should never happen — connector seed bootstraps Xero at startup.
       throw new BadRequestException({ code: 'XERO_CONNECTOR_NOT_SEEDED' });
     }
+
+    // Fetch the tenant ID from the Xero connections endpoint.
+    const tenantId = await this.fetchTenantId(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId });
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -211,7 +222,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
   }
 
   /**
-   * Fetch the first ORGANISATION-type tenant from the Xero connections endpoint.
+   * Fetch the ORGANISATION-type tenant that the user chose from the Xero connections endpoint.
    * tenantId is UUID-validated (/^[0-9a-f-]{36}$/i) before returning.
    *
    * Fails with XERO_OAUTH_NO_TENANTS if zero ORGANISATION-type tenants are found.
@@ -219,7 +230,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
    * Security: the tenantId is UUID-validated before it can be embedded in any URL
    * or header. This prevents SSRF/injection via a crafted tenant ID.
    */
-  private async fetchTenantId(accessToken: string): Promise<string> {
+  private async fetchTenantId(accessToken: string, where: { organizationId: string; connectorId: string }): Promise<string> {
     const resp = await fetch('https://api.xero.com/connections', {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(30_000),
@@ -241,15 +252,19 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const org = connections.find((c) => c.tenantType === 'ORGANISATION');
-    if (!org) {
+    const [first, ...others] = connections.filter((c) => c.tenantType === 'ORGANISATION');
+    if (!first) {
       throw new BadRequestException({
         code: 'XERO_OAUTH_NO_TENANTS',
         message: 'No Xero organisation tenants found. Ensure the account has access to at least one Xero organisation.',
       });
     }
 
-    const tenantId = org.tenantId;
+    // The list has every organisation the user ever connected; those of this sign-in have the
+    // event id of the access token (Xero-OpenAPI xero-identity.yaml, xero-php-oauth2 JWTClaims).
+    const authEventId = authEventIdOf(accessToken);
+    const [chosen, ...alsoChosen] = [first, ...others].filter((c) => authEventId && c.authEventId === authEventId);
+    const { tenantId } = await chooseAccount(this.instanceWrite, where, chosen ? [chosen, ...alsoChosen] : [first, ...others], (c) => c.tenantId, 'tenantId');
     // UUID validation: /^[0-9a-f-]{36}$/i — per security review requirement.
     if (!/^[0-9a-f-]{36}$/i.test(tenantId)) {
       this.logger.error(`Xero /connections returned invalid tenantId: "${tenantId}"`);

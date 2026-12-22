@@ -2,11 +2,11 @@ import { BadRequestException, Inject, Injectable, ServiceUnavailableException } 
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorAuthTypeENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
+import { chooseAccount, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
@@ -64,6 +64,8 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
   constructor(
     @InjectRepository(Connector, 'read')
     private readonly connectorRead: Repository<Connector>,
+    @InjectRepository(ConnectorInstance)
+    private readonly instanceWrite: Repository<ConnectorInstance>,
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly secretRefService: SecretRefService,
@@ -138,16 +140,16 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    // Fetch the cloud ID from the accessible-resources endpoint.
-    // We take the first accessible site's id as the cloudId. Validated as UUID
-    // before storing per the security review requirement.
-    const cloudId = await this.fetchCloudId(tokens.access_token);
-
     const connector = await this.connectorRead.findOne({ where: { vendor: 'jira' } });
     if (!connector) {
       // Should never happen — connector seed bootstraps Jira at startup.
       throw new BadRequestException({ code: 'JIRA_CONNECTOR_NOT_SEEDED' });
     }
+
+    // Fetch the cloud ID from the accessible-resources endpoint.
+    // Validated as UUID
+    // before storing per the security review requirement.
+    const cloudId = await this.fetchCloudId(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId });
 
     // Reissue the OAuth SecretRef and repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -208,13 +210,13 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
   }
 
   /**
-   * Fetch the first accessible Jira Cloud site ID from the accessible-resources
-   * endpoint. The cloud ID is a UUID — validate the format before returning.
+   * Fetch the accessible Jira Cloud sites and choose one: a grant for the whole Atlassian
+   * account sees all of them, and Atlassian does not say which one the user chose. The cloud ID is a UUID — validate the format before returning.
    *
    * Security: the cloudId is UUID-validated (/^[0-9a-f-]{36}$/i) before it can
    * be embedded in any URL. This prevents SSRF via a crafted cloud ID.
    */
-  private async fetchCloudId(accessToken: string): Promise<string> {
+  private async fetchCloudId(accessToken: string, where: { organizationId: string; connectorId: string }): Promise<string> {
     const resp = await fetch('https://api.atlassian.com/oauth/token/accessible-resources', {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(30_000),
@@ -236,7 +238,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const cloudId = resources[0].id;
+    const { id: cloudId } = await chooseAccount(this.instanceWrite, where, resources as [JiraAccessibleResource, ...JiraAccessibleResource[]], (site) => site.id, 'cloudId');
     // UUID validation: /^[0-9a-f-]{36}$/i — per security review requirement.
     if (!/^[0-9a-f-]{36}$/i.test(cloudId)) {
       this.logger.error(`Atlassian accessible-resources returned invalid cloudId: "${cloudId}"`);

@@ -168,6 +168,11 @@ describe('CreateVertexPayloadDTO validation (real ValidationPipe, main.ts option
     expect(out.iterationIndex).toBe(7);
   });
 
+  it('accepts a loopIterationPath that names the loop (runner-200-01)', async () => {
+    const out = (await pipe.transform({ vertexId: 'v1', iterationIndex: 0, loopIterationPath: 'L0123456789ab.2.0' }, meta)) as CreateVertexPayloadDTO;
+    expect(out.loopIterationPath).toBe('L0123456789ab.2.0');
+  });
+
   it('accepts an omitted loopIterationPath (runner predating the field)', async () => {
     const out = (await pipe.transform({ vertexId: 'v1', iterationIndex: 1 }, meta)) as CreateVertexPayloadDTO;
     expect(out.loopIterationPath).toBeUndefined();

@@ -66,7 +66,8 @@ function makeVersionRepo() {
 
 function makeEm(overrides: Partial<MockEm> = {}): MockEm {
   return {
-    query: jest.fn().mockResolvedValue([{ next: 1 }]),
+    // Every connector instance that is asked for exists.
+    query: jest.fn((sql: string, params: unknown[]) => Promise.resolve(sql.includes('connector_instances') ? (params[1] as string[]).map((connectorInstanceId) => ({ connectorInstanceId })) : [{ next: 1 }])),
     create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => data),
     save: jest.fn(),
     findOne: jest.fn(),
@@ -227,12 +228,12 @@ describe('FlowVersionService.syncConnectorInstanceUsages', () => {
     expect(inserted.map((r) => r.vertexId)).toEqual(['good']);
   });
 
-  it('dedupes by vertexId so a duplicate node id in the graph cannot break the unique index', async () => {
+  it('writes one row per vertex and instance, so that a duplicate node id cannot break the unique index', async () => {
     const em = makeEm();
     const { sut } = buildSut();
 
     const graph = {
-      nodes: [buildNode('dup', { connectorInstanceId: INSTANCE_A }), buildNode('dup', { connectorInstanceId: INSTANCE_B })],
+      nodes: [buildNode('dup', { connectorInstanceId: INSTANCE_A }), buildNode('dup', { connectorInstanceId: INSTANCE_A })],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
@@ -241,6 +242,36 @@ describe('FlowVersionService.syncConnectorInstanceUsages', () => {
 
     const inserted = (em.insert.mock.calls as unknown[][])[0][1] as unknown[];
     expect(inserted).toHaveLength(1);
+  });
+
+  it('writes a row for each connection of a step that uses two (svc-049-01)', async () => {
+    const em = makeEm();
+    const { sut } = buildSut();
+    const data = { componentId: 'core.rag', embeddingProvider: 'openai', vectorProvider: 'pgvector', embeddingOpenaiCredential: INSTANCE_A, vectorStorePostgresConnection: INSTANCE_B };
+    await sut.syncConnectorInstanceUsages(asEm(em), ORG, FLOW_ID, VERSION_ID, { nodes: [buildNode('rag', data)], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const row = { organizationId: ORG, flowId: FLOW_ID, flowVersionId: VERSION_ID, vertexId: 'rag', vertexName: 'rag' };
+    expect(em.insert).toHaveBeenCalledWith(ConnectorInstanceUsage, [
+      { ...row, connectorInstanceId: INSTANCE_A },
+      { ...row, connectorInstanceId: INSTANCE_B },
+    ]);
+  });
+
+  it('leaves out a connection that is gone or belongs to another organization, so that the draft can be saved', async () => {
+    const em = makeEm({ query: jest.fn().mockResolvedValue([{ connectorInstanceId: INSTANCE_B }]) });
+    const { sut } = buildSut();
+    const graph = { nodes: [buildNode('a', { connectorInstanceId: INSTANCE_A }), buildNode('b', { connectorInstanceId: INSTANCE_B })], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    await sut.syncConnectorInstanceUsages(asEm(em), ORG, FLOW_ID, VERSION_ID, graph);
+    expect(em.insert).toHaveBeenCalledWith(ConnectorInstanceUsage, [expect.objectContaining({ vertexId: 'b' })]);
+  });
+
+  it('names the input whose connection is gone, so that the editor can point at it', async () => {
+    const em = makeEm({ query: jest.fn().mockResolvedValue([]) });
+    const { sut } = buildSut();
+    const graph = { nodes: [buildNode('db', { componentId: 'core.database-query', provider: 'postgres', postgresConnection: INSTANCE_A })], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    await expect(sut.lockConnectorInstances(asEm(em), ORG, graph)).rejects.toMatchObject({
+      status: 422,
+      response: { message: expect.stringContaining('"db"') as string, errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'db', inputName: 'postgresConnection' }] },
+    });
   });
 });
 
@@ -254,6 +285,7 @@ describe('FlowVersionService.createNewVersion — junction wiring', () => {
     };
     const em = makeEm({
       save: jest.fn().mockResolvedValue(saved),
+      query: jest.fn().mockResolvedValue([{ connectorInstanceId: '99999999-9999-9999-9999-999999999999' }]),
     });
     const { sut } = buildSut();
 

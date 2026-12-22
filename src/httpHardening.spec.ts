@@ -154,6 +154,14 @@ describe('CORS_ALLOWED_HEADERS (XC-jwt-cors-cookies-F1)', () => {
     expect(CORS_ALLOWED_HEADERS).toContain('X-Impersonation-Reason');
   });
 
+  it('includes Idempotency-Key, which web sends with a credit top-up (web-001-01)', () => {
+    expect(CORS_ALLOWED_HEADERS).toContain('Idempotency-Key');
+  });
+
+  it('includes Last-Event-ID, with which web resumes the events of a run', () => {
+    expect(CORS_ALLOWED_HEADERS).toContain('Last-Event-ID');
+  });
+
   it('includes X-Request-Id (propagated by web client + sse-gateway for tracing)', () => {
     expect(CORS_ALLOWED_HEADERS).toContain('X-Request-Id');
   });

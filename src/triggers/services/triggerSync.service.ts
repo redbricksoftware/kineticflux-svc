@@ -1,11 +1,23 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
-import { COMPONENT_NODE_TYPE, type ComponentNodeData, type CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, Organization, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import {
+  COMPONENT_NODE_TYPE,
+  type ComponentNodeData,
+  type CreateSecretRefDTO,
+  DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+  type FlowGraph,
+  Organization,
+  SignatureStrategyENUM,
+  Trigger,
+  TriggerDisabledReasonENUM,
+  TriggerKindENUM,
+  type WebhookTriggerConfig,
+} from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { PendingEmit } from '../../shared/events/pendingEmit.js';
 import type { NewSecrets } from '../../secretRefs/services/secretRef.service.js';
-import { TriggerCrudService } from './triggerCrud.service.js';
+import { resumeTrigger, TriggerCrudService } from './triggerCrud.service.js';
 import { CONNECTOR_MANAGED_SIGNATURE_KEYS, CONNECTOR_WEBHOOK_TRIGGER_INDEX, buildConnectorWebhookExtraConfig, buildConnectorWebhookSignatureConfig, resolveConnectorManagedValue } from './connectorWebhookTriggers.js';
 
 const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
@@ -53,17 +65,41 @@ export interface TriggerSecretReveal {
   pollingSecret?: string;
 }
 
+export interface TriggerReconcile {
+  secrets: TriggerSecretReveal[];
+  events: PendingEmit[];
+  /** Steps whose schedule cannot run. Their rows are as before. */
+  invalidSchedules: Array<{ vertexId: string; message: string }>;
+  /** Steps whose trigger a person switched off, or that is off since before reasons were kept. */
+  switchedOff: string[];
+}
+
 /**
- * Synchronizes Trigger rows with the webhook vertices in a flow graph.
- * Called from FlowService.update inside its transaction. Idempotent.
+ * The graph to pass to {@link TriggerSyncService.rebuildForFlow} when a draft is
+ * saved. A vertex has one Trigger row, and the published version runs on it, so
+ * the published step decides about that row until the draft is published. From the
+ * draft come only the steps that the published version does not have.
+ */
+export function graphForTriggers(published: FlowGraph | null | undefined, draft: FlowGraph): FlowGraph {
+  if (!published?.nodes?.length) return draft;
+  const live = new Set(published.nodes.map(({ id }) => id));
+  return { ...draft, nodes: [...published.nodes, ...(draft.nodes ?? []).filter(({ id }) => !live.has(id))] };
+}
+
+/**
+ * Synchronizes Trigger rows with the trigger vertices in a flow graph.
+ * Called from FlowService inside its transaction, whenever a graph is saved or
+ * goes live. Idempotent.
  *
  * On every call:
  *   - New webhook vertices get a fresh Trigger row + Vault-backed SecretRef.
  *     The plaintext is returned to the caller for one-time reveal.
- *   - Orphan rows (existed before but vertex no longer in graph) are
- *     soft-deleted by flipping enabled=false. The Vault SecretRef is NOT
- *     touched here; only an explicit rotate destroys old secrets.
- *   - Existing rows for vertices still present are left untouched.
+ *   - Orphan rows (existed before but vertex no longer in graph) are switched
+ *     off, with the reason VERTEX_REMOVED. The Vault SecretRef is NOT touched
+ *     here; only an explicit rotate destroys old secrets.
+ *   - Existing rows for vertices in the graph take over the settings of the step,
+ *     and are switched on again if they were switched off for a reason that is
+ *     gone. One that a person switched off has no reason and stays off.
  *
  * EMITS NOTHING. Every event this reconcile produces comes back in `events` for
  * the caller — FlowService.update/revert — to flush after ITS commit, alongside
@@ -84,7 +120,7 @@ export class TriggerSyncService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async rebuildForFlow(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ secrets: TriggerSecretReveal[]; events: PendingEmit[] }> {
+  async rebuildForFlow(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<TriggerReconcile> {
     const webhookVertices = this.extractWebhookVertices(graph);
     const manualVertexIds = this.extractManualVertexIds(graph);
     const connectorWebhookVertices = this.extractConnectorWebhookVertices(graph);
@@ -104,6 +140,13 @@ export class TriggerSyncService {
     const events: PendingEmit[] = [];
     const newTriggers: Array<{ vertexId: string; config: WebhookTriggerConfig }> = [];
 
+    /** Switches the trigger of a step that is back on again, unless a person switched it off. The caller saves it. */
+    const resume = (row: Trigger): boolean => {
+      if (!resumeTrigger(row)) return false;
+      events.push({ via: 'send', name: 'trigger.updated', payload: { triggerId: row.triggerId, organizationId, flowId, actorUserId } });
+      return true;
+    };
+
     // For each generic webhook vertex: insert a new row if missing, or reconcile the
     // existing row's auth-config slice with the canvas toggle.
     for (const { vertexId, requireSignature } of webhookVertices) {
@@ -116,10 +159,10 @@ export class TriggerSyncService {
       }
 
       const currentCfg = (existing.config as unknown as WebhookTriggerConfig | null) ?? DEFAULT_WEBHOOK_TRIGGER_CONFIG;
-      if (currentCfg.signatureStrategy !== desired.signatureStrategy || currentCfg.signatureHeader !== desired.signatureHeader || currentCfg.timestampHeader !== desired.timestampHeader) {
-        existing.config = { ...currentCfg, ...desired };
-        await em.save(Trigger, existing);
-      }
+      const resumed = resume(existing);
+      const drifted = currentCfg.signatureStrategy !== desired.signatureStrategy || currentCfg.signatureHeader !== desired.signatureHeader || currentCfg.timestampHeader !== desired.timestampHeader;
+      if (drifted) existing.config = { ...currentCfg, ...desired };
+      if (drifted || resumed) await em.save(Trigger, existing);
     }
 
     // For each connector-specific webhook trigger (e.g. Slack Events):
@@ -200,8 +243,9 @@ export class TriggerSyncService {
           component_id: componentId,
         });
         existing.config = nextCfg;
-        await em.save(Trigger, existing);
       }
+      const resumed = resume(existing);
+      if (signatureDrifted || resumed) await em.save(Trigger, existing);
     }
 
     // The secrets of all of them at once: their values are made outside this transaction, which begins again for it.
@@ -217,7 +261,8 @@ export class TriggerSyncService {
 
     // For each generic schedule_trigger vertex: insert a new row if missing, or
     // reconcile the existing row's config + recompute nextFireAt when cron/timezone changed.
-    // A malformed config is logged and skipped — a bad schedule must never abort the flow save.
+    // A malformed config is skipped and reported: a draft with it may be saved, but not published.
+    const invalidSchedules: TriggerReconcile['invalidSchedules'] = [];
     const scheduleVertices = this.extractScheduleVertices(graph);
     let scheduleFloor = 900;
     if (scheduleVertices.length) {
@@ -225,26 +270,31 @@ export class TriggerSyncService {
       scheduleFloor = org?.runsMinScheduleIntervalSeconds ?? 900;
     }
     for (const { vertexId, rawConfig } of scheduleVertices) {
+      let compiled: ReturnType<TriggerCrudService['compileAndSeedSchedule']>;
       try {
-        const { config, nextFireAt } = this.crud.compileAndSeedSchedule(rawConfig, scheduleFloor);
-        const existing = existingByVertex.get(vertexId);
-        if (existing) {
-          const prev = existing.config as unknown as { cron?: string; timezone?: string };
-          const cronChanged = prev?.cron !== config.cron || prev?.timezone !== config.timezone;
-          existing.config = config as unknown as Record<string, unknown>;
-          if (cronChanged || existing.nextFireAt == null) existing.nextFireAt = nextFireAt;
-          await em.save(Trigger, existing);
-        } else {
-          const { events: createdEvents } = await this.crud.createScheduleForVertex(em, organizationId, flowId, vertexId, actorUserId, config, nextFireAt);
-          events.push(...createdEvents);
-        }
+        compiled = this.crud.compileAndSeedSchedule(rawConfig, scheduleFloor);
       } catch (err) {
-        this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${(err as Error).message}`);
-        // do NOT rethrow — a bad schedule config must not abort the flow save; leave any existing row intact
+        const { message } = err as Error;
+        this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${message}`);
+        invalidSchedules.push({ vertexId, message });
+        continue;
+      }
+      const { config, nextFireAt } = compiled;
+      const existing = existingByVertex.get(vertexId);
+      if (existing) {
+        const prev = existing.config as unknown as { cron?: string; timezone?: string };
+        const cronChanged = prev?.cron !== config.cron || prev?.timezone !== config.timezone;
+        existing.config = config as unknown as Record<string, unknown>;
+        // The time that a switched-off schedule was due at has passed: it would fire at once.
+        if (resume(existing) || cronChanged || existing.nextFireAt == null) existing.nextFireAt = nextFireAt;
+        await em.save(Trigger, existing);
+      } else {
+        const { events: createdEvents } = await this.crud.createScheduleForVertex(em, organizationId, flowId, vertexId, actorUserId, config, nextFireAt);
+        events.push(...createdEvents);
       }
     }
 
-    // Soft-delete rows whose vertex is gone from the graph.
+    // Switch off the rows whose vertex is gone from the graph.
     // W14: emit `trigger.disabled` so listeners (audit, metrics) can react to
     // orphan teardowns triggered by graph edits, not just flow deletes.
     const presentVertexIds = new Set([...webhookVertices.map((v) => v.vertexId), ...manualVertexIds, ...connectorWebhookVertices.map((v) => v.vertexId), ...scheduleVertices.map((v) => v.vertexId)]);
@@ -252,6 +302,7 @@ export class TriggerSyncService {
       if (presentVertexIds.has(row.vertexId)) continue;
       if (row.enabled) {
         row.enabled = false;
+        row.disabledReason = TriggerDisabledReasonENUM.VERTEX_REMOVED;
         await em.save(Trigger, row);
 
         // Collected, not emitted: `enabled = false` is the durable state, and
@@ -274,7 +325,8 @@ export class TriggerSyncService {
       }
     }
 
-    return { secrets: result, events };
+    const switchedOff = existingRows.filter((row) => !row.enabled && presentVertexIds.has(row.vertexId)).map((row) => row.vertexId);
+    return { secrets: result, events, invalidSchedules, switchedOff };
   }
 
   private extractManualVertexIds(graph: FlowGraph): string[] {

@@ -6,6 +6,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 import { FlowVersionService } from '../services/flowVersion.service.js';
 import { FlowService } from '../services/flow.service.js';
 import { FlowLockService } from '../services/flowLock.service.js';
@@ -85,7 +86,7 @@ export class FlowVersionController {
   @ApiOperation({
     summary: 'Publish the working draft as a new flow version',
     description:
-      'Promotes the current draft to a new published FlowVersion and updates the flow.publishedVersionId pointer. Emits flow.published. The response lists `warnings`: mistakes that do not stop a flow from being published, such as a step that can never run. Requires FLOW_PUBLISH.',
+      'Promotes the current draft to a new published FlowVersion and updates the flow.publishedVersionId pointer. Triggers follow the published graph from now on: a removed one is disabled, a changed one gets its new settings. Emits flow.published. A trigger that did not exist yet comes with its one-time `triggerSecrets`. The response lists `warnings`: mistakes that do not stop a flow from being published, such as a step that can never run or a trigger that is switched off. A schedule that cannot run is refused with 422, which names the step. Requires FLOW_PUBLISH.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
@@ -94,7 +95,8 @@ export class FlowVersionController {
   @ApiConflictResponse({ description: 'No draft to publish or flow is in a state that disallows publishing.' })
   @RequirePermissions(PermissionENUM.FLOW_PUBLISH)
   async publish(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
-    return this.flowService.publish(organizationId, flowId, user.sub);
+    const { triggerSecrets, ...result } = await this.flowService.publish(organizationId, flowId, user.sub);
+    return withTriggerSecrets(result, triggerSecrets);
   }
 
   @Post('revert/:flowVersionId')
@@ -102,7 +104,7 @@ export class FlowVersionController {
   @ApiOperation({
     summary: 'Revert the flow to a prior published version',
     description:
-      "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Reconciles Trigger rows against the reverted graph (a vertex the revert removes is disabled) and emits flow.reverted. When the reverted graph reintroduces a webhook/schedule vertex with no existing Trigger row, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. Requires FLOW_PUBLISH.",
+      "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Reconciles Trigger rows against the reverted graph (a vertex the revert removes is disabled) and emits flow.reverted. When the reverted graph reintroduces a webhook/schedule vertex with no existing Trigger row, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. A version with a connection that is gone, or with a schedule that cannot run, is refused with 422, which names the step. Requires FLOW_PUBLISH.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
@@ -112,11 +114,7 @@ export class FlowVersionController {
   @RequirePermissions(PermissionENUM.FLOW_PUBLISH)
   async revert(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('flowVersionId', ParseUUIDPipe) flowVersionId: string, @CurrentUser() user: RequestUser) {
     const { triggerSecrets, ...result } = await this.flowService.revert(organizationId, flowId, flowVersionId, user.sub);
-    if (triggerSecrets.length === 0) {
-      return result;
-    }
-    const triggerSecretsMap = Object.fromEntries(triggerSecrets.map((s) => [s.vertexId, { signingSecret: s.signingSecret, pollingSecret: s.pollingSecret }]));
-    return { ...result, triggerSecrets: triggerSecretsMap };
+    return withTriggerSecrets(result, triggerSecrets);
   }
 
   // ─── Lock / unlock ────────────────────────────────────────────────────────

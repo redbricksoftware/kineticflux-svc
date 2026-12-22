@@ -22,6 +22,9 @@ return 0`;
 const RENEW_IF_OWNED_LUA = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
 return 0`;
 
+/** False when another server may have taken over the lease. */
+export type StillLeased = () => Promise<boolean>;
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -85,8 +88,11 @@ export class ConnectorRefreshLeaseService {
    * whether it runs. Callers therefore need no fallback path, and a caller that
    * re-reads its inputs inside `work` (as the credential resolver does) gets the
    * winner's freshly-written state for free.
+   *
+   * A server that stands still longer than the lease lives can wake up beside its
+   * successor. `work` must therefore ask `stillLeased` just before it writes.
    */
-  async runExclusive<T>(secretRefId: string, work: () => Promise<T>): Promise<T> {
+  async runExclusive<T>(secretRefId: string, work: (stillLeased: StillLeased) => Promise<T>): Promise<T> {
     const key = connectorRefreshLeaseKey(secretRefId);
     // Fencing token: proves at release time that the lease we are dropping is
     // still the one we took, and not a successor's after an overrun expiry.
@@ -95,7 +101,7 @@ export class ConnectorRefreshLeaseService {
     const stopRenewing = acquired ? this.keepRenewing(key, token) : undefined;
 
     try {
-      return await work();
+      return await work(() => (acquired ? this.isOwned(key, token) : Promise.resolve(true)));
     } finally {
       stopRenewing?.();
       if (acquired) await this.release(key, token);
@@ -154,6 +160,15 @@ export class ConnectorRefreshLeaseService {
       // waiters woken by the same release must not both proceed.
       await sleep(Math.min(backoff, Math.max(0, deadline - Date.now())));
       backoff = Math.min(backoff * 2, CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS);
+    }
+  }
+
+  /** True also without an answer from Redis: then the write goes on as it does without a lease. */
+  private async isOwned(key: string, token: string): Promise<boolean> {
+    try {
+      return (await this.redis.get(key)) === token;
+    } catch {
+      return true;
     }
   }
 

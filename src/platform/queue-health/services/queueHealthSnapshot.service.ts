@@ -1,6 +1,7 @@
 // svc/src/platform/queue-health/services/queueHealthSnapshot.service.ts
 import { Inject, Injectable } from '@nestjs/common';
 import type { Queue } from 'bullmq';
+import { RUN_QUEUE_NAMES } from '@kineticflux/shared-dto';
 import type { QueueHealthSnapshotDTO, QueueDepthDTO, WorkerRowDTO, RecentFailureRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { withTimeout } from '../../../shared/withTimeout.js';
 import { QueueDepthProbe } from '../probes/queueDepth.probe.js';
@@ -8,7 +9,7 @@ import { LiveWorkersProbe } from '../probes/liveWorkers.probe.js';
 import { WedgedWorkersProbe } from '../probes/wedgedWorkers.probe.js';
 import { RecentFailuresProbe } from '../probes/recentFailures.probe.js';
 
-export const QUEUE_NAMES: ReadonlyArray<QueueDepthDTO['name']> = ['runs-default', 'runs-high', 'runs-low'];
+export const QUEUE_NAMES: ReadonlyArray<QueueDepthDTO['name']> = RUN_QUEUE_NAMES;
 
 export const QUEUE_MAP_TOKEN = Symbol('QUEUE_MAP');
 

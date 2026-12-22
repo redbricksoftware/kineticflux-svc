@@ -89,7 +89,7 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new AdrollOauthService(connectorRead, secretRefService, events, redis as unknown as Redis);
+  const svc = new AdrollOauthService(connectorRead, instanceWrite, secretRefService, events, redis as unknown as Redis);
   return {
     svc,
     connectorRead,

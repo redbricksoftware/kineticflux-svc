@@ -1,11 +1,11 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
+import { chooseAccount, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
@@ -69,6 +69,8 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
   constructor(
     @InjectRepository(Connector, 'read')
     private readonly connectorRead: Repository<Connector>,
+    @InjectRepository(ConnectorInstance)
+    private readonly instanceWrite: Repository<ConnectorInstance>,
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
@@ -136,13 +138,13 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    // Discover the primary advertisable EID via the NextRoll API.
-    const { advertisableEid, advertisableName } = await this.fetchPrimaryAdvertisable(tokens.access_token);
-
     const connector = await this.connectorRead.findOne({ where: { vendor: 'adroll' } });
     if (!connector) {
       throw new BadRequestException({ code: 'ADROLL_CONNECTOR_NOT_SEEDED' });
     }
+
+    // Discover the primary advertisable EID via the NextRoll API.
+    const { advertisableEid, advertisableName } = await this.fetchPrimaryAdvertisable(tokens.access_token, { organizationId: payload.organizationId, connectorId: connector.connectorId });
 
     const clientId = this.envOr('ADROLL_CLIENT_ID')!;
 
@@ -218,12 +220,12 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
    * GET /api/v1/organization/get_advertisables?apikey={clientId}
    * Authorization: Bearer {accessToken}
    *
-   * Returns the first advertisable's EID and name, which are stored in
+   * Chooses among the advertisables (a token sees all of them) and returns its EID and name, which are stored in
    * instance.metadata for use by runner components.
    *
    * Fails with ADROLL_OAUTH_NO_ADVERTISABLES if the account has no advertisables.
    */
-  private async fetchPrimaryAdvertisable(accessToken: string): Promise<{ advertisableEid: string; advertisableName: string | null }> {
+  private async fetchPrimaryAdvertisable(accessToken: string, where: { organizationId: string; connectorId: string }): Promise<{ advertisableEid: string; advertisableName: string | null }> {
     const clientId = this.envOr('ADROLL_CLIENT_ID')!;
     const url = `https://api.nextroll.com/api/v1/organization/get_advertisables?apikey=${encodeURIComponent(clientId)}`;
 
@@ -253,8 +255,8 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const primary = results[0];
-    if (typeof primary.eid !== 'string' || !primary.eid) {
+    const [first, ...others] = results.filter((r): r is typeof r & { eid: string } => typeof r.eid === 'string' && r.eid !== '');
+    if (!first) {
       this.logger.error(`AdRoll /get_advertisables returned advertisable without EID`);
       throw new BadRequestException({
         code: 'ADROLL_OAUTH_INVALID_ADVERTISABLE',
@@ -262,6 +264,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       });
     }
 
+    const primary = await chooseAccount(this.instanceWrite, where, [first, ...others], (r) => r.eid, 'advertisableEid');
     return {
       advertisableEid: primary.eid,
       advertisableName: typeof primary.name === 'string' ? primary.name : null,

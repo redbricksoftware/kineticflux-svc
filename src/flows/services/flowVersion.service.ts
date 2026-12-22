@@ -1,13 +1,12 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph } from '@kineticflux/shared-dto';
+import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph, type ValidationError } from '@kineticflux/shared-dto';
 import { EntityManager, QueryFailedError, Repository } from 'typeorm';
+import { connectorInputsOf } from './connectorInputs.js';
 import { computeFlowInterface } from './flowInterface.util.js';
 
 /** Postgres unique-violation SQLSTATE. */
 const PG_UNIQUE_VIOLATION = '23505';
-
-const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -25,26 +24,18 @@ interface ConnectorVertex {
   connectorInstanceId: string;
   vertexId: string;
   vertexName: string;
+  inputName: string;
 }
 
-/** The vertices of a graph that use a connector instance. */
+/** The connector inputs of a graph that hold a connector instance. */
 function connectorVertices(graph: FlowGraph): ConnectorVertex[] {
-  const vertices: ConnectorVertex[] = [];
-  const seenVertexIds = new Set<string>();
-
-  for (const node of graph?.nodes ?? []) {
-    const data = (node?.data ?? {}) as Record<string, unknown>;
-    const ci = data.connectorInstanceId;
-    if (typeof ci !== 'string' || !UUID_RE.test(ci)) continue;
-
-    const vertexId = typeof node.id === 'string' && node.id.length > 0 ? node.id : null;
-    if (!vertexId || seenVertexIds.has(vertexId)) continue;
-    seenVertexIds.add(vertexId);
-
-    const labelRaw = typeof data.label === 'string' ? data.label.trim() : '';
-    vertices.push({ connectorInstanceId: ci, vertexId, vertexName: labelRaw.length > 0 ? labelRaw : vertexId });
-  }
-  return vertices;
+  return (graph?.nodes ?? []).flatMap((node) => {
+    const vertexId = node?.id;
+    if (typeof vertexId !== 'string' || !vertexId) return [];
+    const data = (node.data ?? {}) as Record<string, unknown>;
+    const vertexName = (typeof data.label === 'string' && data.label.trim()) || vertexId;
+    return connectorInputsOf(data).map((input) => ({ ...input, vertexId, vertexName }));
+  });
 }
 
 @Injectable()
@@ -124,26 +115,42 @@ export class FlowVersionService {
 
     if (!graph?.nodes?.length) return;
 
-    const rows = connectorVertices(graph).map((vertex) => ({ organizationId, flowId, flowVersionId, ...vertex }));
-    if (rows.length === 0) return;
-    await em.insert(ConnectorInstanceUsage, rows);
+    const vertices = connectorVertices(graph);
+    // A draft may name a connection that is gone, or (pasted) one of another organization.
+    const existing = await this.lockExisting(em, organizationId, vertices);
+    // One row per vertex and instance, also if two inputs of the step hold the same one.
+    const rows = new Map(
+      vertices.filter((v) => existing.has(v.connectorInstanceId)).map(({ vertexId, vertexName, connectorInstanceId }) => [`${connectorInstanceId} ${vertexId}`, { organizationId, flowId, flowVersionId, vertexId, vertexName, connectorInstanceId }]),
+    );
+    if (rows.size === 0) return;
+    await em.insert(ConnectorInstanceUsage, [...rows.values()]);
   }
 
   /**
    * Keeps the connector instances of a graph from being deleted until the caller's
    * transaction ends; a delete that is already going on is awaited. Call it before the
-   * graph goes live. Returns the vertices whose instance does not exist (any more).
+   * graph goes live. Answers 422, with the steps concerned, when an instance does not
+   * exist (any more). A draft may be saved without it (D55 is open).
    */
-  async lockConnectorInstances(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<ConnectorVertex[]> {
+  async lockConnectorInstances(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<void> {
     const vertices = connectorVertices(graph);
-    if (vertices.length === 0) return [];
+    const existing = await this.lockExisting(em, organizationId, vertices);
+    const missing = vertices.filter((v) => !existing.has(v.connectorInstanceId));
+    if (missing.length === 0) return;
+    throw new UnprocessableEntityException({
+      message: `Flow graph invalid: the connection of ${[...new Set(missing.map((v) => `"${v.vertexName}"`))].join(', ')} no longer exists. Choose another one there.`,
+      errors: missing.map(({ vertexId, inputName }): ValidationError => ({ code: 'MISSING_REQUIRED_INPUT', nodeId: vertexId, inputName })),
+    });
+  }
+
+  private async lockExisting(em: EntityManager, organizationId: string, vertices: ConnectorVertex[]): Promise<Set<string>> {
+    if (vertices.length === 0) return new Set();
     // KEY SHARE conflicts with the FOR UPDATE of ConnectorInstanceService.delete, but not with edits.
     const found = await em.query<{ connectorInstanceId: string }[]>(`SELECT "connectorInstanceId" FROM connector_instances WHERE "organizationId" = $1 AND "connectorInstanceId" = ANY($2::uuid[]) ORDER BY "connectorInstanceId" FOR KEY SHARE`, [
       organizationId,
       vertices.map((v) => v.connectorInstanceId),
     ]);
-    const ids = new Set(found.map((row) => row.connectorInstanceId));
-    return vertices.filter((v) => !ids.has(v.connectorInstanceId.toLowerCase()));
+    return new Set(found.map((row) => row.connectorInstanceId));
   }
 
   /**

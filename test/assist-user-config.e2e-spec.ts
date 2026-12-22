@@ -22,6 +22,7 @@ import request from 'supertest';
 import { AssistProviderENUM, PermissionENUM, RoleENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import type { AssistAvailabilityViewDTO } from '../src/assist-config/dto/assist-availability.dto.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { AssistUserConfig } from '../src/assist-config/entities/assist-user-config.entity.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -174,6 +175,22 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
   // ─── 5. 403 for user without FLOW_EDIT ──────────────────────────────────────
 
   describe('permission gating', () => {
+    it('tells a member without the right to configure whether he can use Assist (web-007-02), and nobody else', async () => {
+      const url = `/organizations/${orgId}/assist-config`;
+      const get = (path: string, user: BootstrappedUser) => request(httpServer(app)).get(path).set('Authorization', `Bearer ${user.accessToken}`);
+      const member = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.MEMBER);
+      try {
+        await get(url, member).expect(403);
+        const res = await get(`${url}/me/availability`, member).expect(200);
+        const { mine, org } = jsonBody<AssistAvailabilityViewDTO>(res);
+        expect(mine).toEqual(org);
+        expect(Object.keys(org).sort()).toEqual(['available', 'reason']);
+        await get(`${url}/me/availability`, userNoPerms).expect(403);
+      } finally {
+        await deleteBootstrappedUser(ds, member);
+      }
+    });
+
     it('GET /me returns 403 for user without FLOW_EDIT', async () => {
       await request(httpServer(app)).get(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userNoPerms.accessToken}`).expect(403);
     });

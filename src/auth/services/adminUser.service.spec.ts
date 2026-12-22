@@ -214,6 +214,7 @@ describe('AdminUserService', () => {
       query: jest.fn(() => Promise.resolve([])),
       update: (_entity: unknown, ...args: unknown[]): unknown => (userRepo.update as jest.Mock)(...args),
       increment: (_entity: unknown, ...args: unknown[]): unknown => (userRepo.increment as jest.Mock)(...args),
+      delete: jest.fn(() => Promise.resolve({ affected: 0 })), // the sessions: test/session-races.e2e-spec.ts
     };
     // Write through membershipRepo.save so callers asserting on it
     // (organizationId=null shape) keep working. When `txnInsertError` is set,

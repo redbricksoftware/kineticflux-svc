@@ -874,8 +874,8 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
       const { orgId, userId, extraFlowIds } = await seedWithAdmin(1);
       const flow2Id = extraFlowIds[0];
 
-      // Seed a QUEUED run in flow2 (not the "current" flow context).
-      const originalRun = await insertRun(orgId, flow2Id, RunStatusENUM.QUEUED);
+      // Seed a finished run in flow2 (not the "current" flow context). Only such a run can be rerun.
+      const originalRun = await insertRun(orgId, flow2Id, RunStatusENUM.SUCCEEDED);
 
       // Org ctx: no flowId (org surface).
       const ctx = buildCtx({ organizationId: orgId, actorUserId: userId });

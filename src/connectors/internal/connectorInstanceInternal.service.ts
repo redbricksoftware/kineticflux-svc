@@ -39,7 +39,7 @@ import { readingForRun } from '../../orgVault/vaultRunContext.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
-import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
+import { ConnectorRefreshLeaseService, type StillLeased } from './credentials/refreshLease.service.js';
 import type { MaterialiserDeps } from './credentials/context.js';
 
 /**
@@ -348,12 +348,13 @@ export class ConnectorInstanceInternalService {
     // Fail-open on Redis unavailability, argued on ConnectorRefreshLeaseService:
     // this sits on the run critical path, and failing closed would trade a rare
     // token race for every connector-using run failing during a Redis blip.
-    return this.refreshLease.runExclusive(secretRefId, async () => {
+    return this.refreshLease.runExclusive(secretRefId, async (stillLeased) => {
       const renewal = { superseded: false };
-      const envelope = await this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor, renewal);
+      const materialise = () => this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor, stillLeased, renewal);
+      const envelope = await materialise();
       // This server was so slow that the lease ran out and another one has renewed
       // the token since: the one in this envelope may be dead (svc-919-02).
-      return renewal.superseded ? this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor, renewal) : envelope;
+      return renewal.superseded ? materialise() : envelope;
     });
   }
 
@@ -372,6 +373,7 @@ export class ConnectorInstanceInternalService {
     secretRefId: string,
     authType: ConnectorAuthTypeENUM,
     vendor: string | undefined,
+    stillLeased: StillLeased,
     renewal: { superseded: boolean },
   ): Promise<ResolvedConnectorCredentialsEnvelope> {
     // Resolve the SecretRef. Include organizationId in the predicate even
@@ -405,12 +407,12 @@ export class ConnectorInstanceInternalService {
     }
 
     // A token renewed earlier may not have reached the vault.
-    const { value: rawValue, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, resolved);
+    const { value: rawValue, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, resolved, stillLeased);
     const deps: MaterialiserDeps = {
       ...this.materialiserDeps,
       secretRefService: {
         update: async (organizationId, refId, { value }, actor) => {
-          renewal.superseded = (await this.rotatedSecrets.save(organizationId, refId, stored, value, actor)) !== value;
+          renewal.superseded = (await this.rotatedSecrets.save(organizationId, refId, stored, value, actor, stillLeased)) !== value;
         },
       },
     };

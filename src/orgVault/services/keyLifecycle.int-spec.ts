@@ -691,15 +691,17 @@ describeVault('the keys of an organization through rotate, resume, recover and m
         mget: (...keys: string[]) => Promise.resolve(keys.map((key) => kept.get(key) ?? null)),
         eval: (_script: string, _n: number, key: string, copy: string) => Promise.resolve(kept.get(key) === copy ? Number(kept.delete(key)) : 0),
       } as unknown as Redis;
+      // The lease is still there, so only the check of the value is left.
+      const leased = () => Promise.resolve(true);
       const storeOf = (pod: VaultPod) => new RotatedSecretStore(redis, pod.secrets);
 
       it.each(['after the value is in Vault', 'before the write starts'])('its server freezes %s, and another one renews it again', async (when) => {
         const o = await org(1);
         const [[id, t1]] = [...o.values];
         const renewAgain = async () => {
-          const now = await storeOf(b).latest(o.orgId, id, await b.secrets.resolve(o.orgId, id));
+          const now = await storeOf(b).latest(o.orgId, id, await b.secrets.resolve(o.orgId, id), leased);
           expect(now.value).toBe('T2');
-          await storeOf(b).save(o.orgId, id, now.stored, 'T3', 'system');
+          await storeOf(b).save(o.orgId, id, now.stored, 'T3', 'system', leased);
         };
         if (when.startsWith('after')) freeze(renewAgain);
         else {
@@ -710,16 +712,16 @@ describeVault('the keys of an organization through rotate, resume, recover and m
             await renewAgain();
           });
         }
-        await expect(storeOf(c).save(o.orgId, id, t1, 'T2', 'system')).resolves.toBe('T3');
+        await expect(storeOf(c).save(o.orgId, id, t1, 'T2', 'system', leased)).resolves.toBe('T3');
         await expect(b.secrets.resolve(o.orgId, id)).resolves.toBe('T3');
-        await expect(storeOf(b).latest(o.orgId, id, 'T3')).resolves.toEqual({ value: 'T3', stored: 'T3' });
+        await expect(storeOf(b).latest(o.orgId, id, 'T3', leased)).resolves.toEqual({ value: 'T3', stored: 'T3' });
       });
 
       it('two servers store the same one', async () => {
         const o = await org(1);
         const [[id, t1]] = [...o.values];
-        await storeOf(b).save(o.orgId, id, t1, 'T2', 'system');
-        await expect(storeOf(c).save(o.orgId, id, t1, 'T2', 'system')).resolves.toBe('T2');
+        await storeOf(b).save(o.orgId, id, t1, 'T2', 'system', leased);
+        await expect(storeOf(c).save(o.orgId, id, t1, 'T2', 'system', leased)).resolves.toBe('T2');
         await expect(b.secrets.resolve(o.orgId, id)).resolves.toBe('T2');
       });
     });
