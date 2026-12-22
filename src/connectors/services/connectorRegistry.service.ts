@@ -450,6 +450,33 @@ export interface ConnectorRegistration {
 }
 
 /**
+ * The public, iteration-safe projection of a registration returned by
+ * `entries()`. Deliberately OMITS the callable `testAdapter`.
+ *
+ * `entries()` used to hand back the raw `ConnectorRegistration`, whose
+ * `testAdapter` is a public function — so any holder of the service could call
+ * `reg.testAdapter(fields)` directly and bypass BOTH gates `validateAndRun`
+ * owns (the shape gate AND the layer-1 `CredentialSsrfGuardService`). For a
+ * URL-bearing vendor with no `withSsrfGate` wrapper of its own (salesforce, s3,
+ * mcp, azure-openai, sqs, ldap, dynamics365, tableau, ortto, docusign) that was
+ * ungated SSRF from svc's internet-facing process, and it made the
+ * "one chokepoint / no way to reach an adapter without passing the guard" claim
+ * on `validateAndRun` an aspiration rather than a structural guarantee (C-F2).
+ *
+ * Running an adapter is now reachable ONLY through `validateAndRun`. This view
+ * carries just what read-only consumers legitimately need: the schema, whether a
+ * test adapter exists at all, and the SSRF gate the adapter carries (so the CI
+ * alignment invariant can assert the table and the registry agree).
+ */
+export interface ConnectorRegistrationView {
+  readonly schema: CredentialSchemaDTO;
+  /** True iff a test adapter is registered — mirrors `schema.testable`. */
+  readonly testable: boolean;
+  /** The SSRF gate the registered adapter carries, or `undefined`. */
+  readonly ssrfGate?: SsrfGateSpec;
+}
+
+/**
  * Single per-vendor registry that fuses what used to be `CredentialSchemaService`
  * (the field-shape DTO consumed by the canvas auth modal) and
  * `CredentialTestService` (the runner-side test adapter that probes credentials
@@ -692,9 +719,16 @@ export class ConnectorRegistryService {
     ['whatsapp', { schema: whatsappCredentialSchema, testAdapter: adapt(whatsappTestCredentials) }],
   ]);
 
-  /** Iterator over `[vendor, registration]` pairs. */
-  entries(): IterableIterator<[string, ConnectorRegistration]> {
-    return this.registry.entries();
+  /**
+   * Iterator over `[vendor, view]` pairs for read-only consumers. Yields the
+   * metadata-only {@link ConnectorRegistrationView} — NOT the callable
+   * `testAdapter` the internal registration carries (C-F2). To RUN an adapter,
+   * go through `validateAndRun`, the sole gated entrypoint.
+   */
+  *entries(): IterableIterator<[string, ConnectorRegistrationView]> {
+    for (const [vendor, reg] of this.registry) {
+      yield [vendor, { schema: reg.schema, testable: reg.testAdapter !== undefined, ssrfGate: ssrfGateOf(reg.testAdapter) }];
+    }
   }
 
   /** Registered vendor slugs. */
@@ -741,11 +775,18 @@ export class ConnectorRegistryService {
    * svc-side gate is `CredentialSsrfGuardService`'s switch (i.e. every vendor
    * without a `withSsrfGate` adapter below) was dialable ungated from svc's
    * internet-facing process via Assist. Folding the dispatch in here makes the
-   * "one chokepoint" claim structurally true instead of a convention: there is
-   * no way to reach an adapter without passing the guard. The controller's own
-   * call was REMOVED rather than left as a redundant no-op — the guard resolves
-   * DNS, so a second identical dispatch is a second DNS round-trip per test and
-   * leaves a reader unable to tell which layer is load-bearing.
+   * "one chokepoint" claim structurally true instead of a convention: running an
+   * adapter is reachable ONLY through this method. The controller's own call was
+   * REMOVED rather than left as a redundant no-op — the guard resolves DNS, so a
+   * second identical dispatch is a second DNS round-trip per test and leaves a
+   * reader unable to tell which layer is load-bearing.
+   *
+   * C-F2: the claim is enforced by the type surface, not just documented. The
+   * callable `testAdapter` lives on the PRIVATE `registry` and never leaves the
+   * service — `entries()` yields a metadata-only `ConnectorRegistrationView`, so
+   * a holder cannot pull a raw adapter off an iteration result and dial it
+   * around this chokepoint. `getTestAdapter`/`run` are private and reached only
+   * from here.
    *
    * `ConnectorInstanceService.testInstance` keeps its own explicit dispatch on
    * purpose: it guards the vault-MERGED credsJson before the shape gate runs, so
@@ -891,6 +932,25 @@ export class ConnectorRegistryService {
           property: field.key,
           constraints: { type: `'${field.key}' must be a ${expected} (schema type '${field.type}')` },
         });
+      }
+
+      // 3) SELECT membership. A select field's (string) value must be one of the
+      //    vendor's declared option values. Without this, a bogus-but-string
+      //    discriminator (e.g. sftp authMode:'bogus') clears the shape gate,
+      //    matches no `requiredWhen.equals` clause, and makes EVERY gated sibling
+      //    read as not-required — so an under-specified payload reaches the
+      //    adapter with its conditionally-required fields silently dropped.
+      //    Rejecting the unknown discriminator here turns that into a clean 400.
+      //    Guarded on `typeof value === 'string'` so a non-string value (already
+      //    flagged by the type check above) is not double-reported.
+      if (field.type === 'select' && typeof value === 'string') {
+        const allowed = (field.options ?? []).map((o) => o.value);
+        if (!allowed.includes(value)) {
+          errors.push({
+            property: field.key,
+            constraints: { oneOf: `'${field.key}' must be one of: ${allowed.map((v) => `'${v}'`).join(', ')}` },
+          });
+        }
       }
     }
 
@@ -1075,8 +1135,14 @@ async function assertHostField(host: string, field: string): Promise<{ ok: false
  * ASSIST-OLLAMA-LOCAL fixed elsewhere. Deployed-env posture is unchanged; the
  * relaxation is inert in production and staging, and unset/unrecognized
  * NODE_ENV counts as deployed (SVC-SEC-009 fail-safe allowlist).
+ *
+ * Exported as the adapter-level-gate FACTORY so the gate's block/delegate/
+ * fail-closed behaviour can be unit-tested in isolation without pulling the
+ * registered adapter off `entries()` (C-F2 narrowed that surface to metadata).
+ * This is a pure wrapper over a caller-supplied `inner`; it exposes no registry
+ * adapter, so it is not a bypass of the `validateAndRun` chokepoint.
  */
-function withSsrfGate(vendor: string, inner: TestAdapter): TestAdapter {
+export function withSsrfGate(vendor: string, inner: TestAdapter): TestAdapter {
   const spec = SSRF_GATED_VENDORS.get(vendor);
   if (!spec) {
     // Module-load failure, not a silent pass-through: an un-tabled gate would be

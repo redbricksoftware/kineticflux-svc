@@ -63,11 +63,11 @@ describe('trigger-catalog vs. pinned-runner manifest drift', () => {
   // entry — do not just delete it from here, which would silently disable
   // the drift guard's coverage of that id without re-enabling the trigger.
   const DOCUMENTED_EXCLUSIONS: ReadonlySet<string> = new Set<string>([
-    // monday's create_webhook subscription can never be created through
-    // kineticflux (challenge-echo unanswerable) AND its JWT signature never
-    // fires under our current (personal-API-token) credential shape — two
-    // independent complete blockers.
-    'monday.monday_webhook_trigger',
+    // monday.monday_webhook_trigger was here until MONDAY-OAUTH-APP-CREDENTIAL
+    // closed its second blocker (the first, the create_webhook challenge-echo,
+    // was closed earlier by the runner challenge registry). It now has a real
+    // TRIGGER_KIND_BY_COMPONENT_ID entry, which is what the "still real"
+    // assertion below requires of anything left in this set.
     // zoom's marketplace "Validate" step is unanswerable by the generic
     // ingress for app types that gate publish on it, and neither this
     // catalog nor zoom's own aiSystemPromptNotes can surface that caveat to

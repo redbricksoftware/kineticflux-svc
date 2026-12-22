@@ -42,7 +42,7 @@ class FakeOpenAI {
 }
 jestEsm.unstable_mockModule('openai', () => ({ default: FakeOpenAI }));
 
-const { ProviderFactory, buildLlmProvider, apiKeyCredential, LLM_CLIENT_MAX_RETRIES } = await import('./provider.factory.js');
+const { ProviderFactory, buildLlmProvider, apiKeyCredential, LLM_CLIENT_MAX_RETRIES, METERED_LLM_MAX_RETRIES } = await import('./provider.factory.js');
 const { AnthropicProvider } = await import('./anthropic.provider.js');
 const { OpenAiProvider } = await import('./openai.provider.js');
 const { SsrfPolicyError } = await import('../../shared/network/fetchPinned.js');
@@ -242,5 +242,52 @@ describe('LLM SDK client retry cap (RES-SVC-15)', () => {
     expect(Number.isInteger(LLM_CLIENT_MAX_RETRIES)).toBe(true);
     expect(LLM_CLIENT_MAX_RETRIES).toBeLessThan(2); // strictly tighter than the SDK default
     expect(LLM_CLIENT_MAX_RETRIES).toBeGreaterThanOrEqual(0);
+  });
+});
+
+/**
+ * Metered/billed callers pass a per-call maxRetries override so an SDK auto-retry
+ * (which fires AFTER the request may already have reached the provider) can't
+ * double-GENERATE on the provider's bill — svc meters the org once via
+ * idempotency, so a retry over-pays the upstream provider and undercounts svc's
+ * own cost metric. Every current buildLlmProvider consumer is such a call.
+ */
+describe('per-call maxRetries override (metered LLM calls)', () => {
+  it('METERED_LLM_MAX_RETRIES is exactly 0 — the SDK auto-retry is fully off for billed calls', () => {
+    expect(METERED_LLM_MAX_RETRIES).toBe(0);
+  });
+
+  it('threads maxRetries:0 into the Anthropic client when a caller overrides it', async () => {
+    await buildLlmProvider({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred(null) }, { maxRetries: METERED_LLM_MAX_RETRIES });
+    expect(lastAnthropicOpts().maxRetries).toBe(0);
+  });
+
+  it('threads maxRetries:0 into the OpenAI client when a caller overrides it', async () => {
+    await buildLlmProvider({ provider: AssistProviderENUM.OPENAI, credential: apiKeyCred(null) }, { maxRetries: METERED_LLM_MAX_RETRIES });
+    expect(lastOpenAiOpts().maxRetries).toBe(0);
+  });
+
+  it('the override survives the BYO-baseUrl pinned path — maxRetries:0 AND the pinned fetch both reach the SDK', async () => {
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    await buildLlmProvider({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred('https://llm.example.com') }, { maxRetries: METERED_LLM_MAX_RETRIES });
+    const pinned = lastAnthropicOpts();
+    expect(pinned.maxRetries).toBe(0);
+    expect(typeof pinned.fetch).toBe('function');
+    expect(pinned.baseURL).toBe('https://llm.example.com');
+  });
+
+  it('omitting the override keeps the non-metered default — the two paths are distinct', async () => {
+    await buildLlmProvider({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred(null) });
+    expect(lastAnthropicOpts().maxRetries).toBe(LLM_CLIENT_MAX_RETRIES);
+    expect(lastAnthropicOpts().maxRetries).not.toBe(METERED_LLM_MAX_RETRIES);
+
+    await buildLlmProvider({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred(null) }, { maxRetries: METERED_LLM_MAX_RETRIES });
+    expect(lastAnthropicOpts().maxRetries).toBe(0);
+  });
+
+  it('ProviderFactory.forResolvedConfig forwards the override to the SDK client', async () => {
+    const f = new ProviderFactory();
+    await f.forResolvedConfig({ provider: AssistProviderENUM.OPENAI, credential: apiKeyCred(null) }, { maxRetries: METERED_LLM_MAX_RETRIES });
+    expect(lastOpenAiOpts().maxRetries).toBe(0);
   });
 });

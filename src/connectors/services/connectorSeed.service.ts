@@ -1793,8 +1793,12 @@ export const KNOWN_CONNECTORS: SeedConnector[] = [
     displayName: 'Monday.com',
     category: ConnectorCategoryENUM.PROJECT_MANAGEMENT,
     icon: 'layout',
+    // defaultAuthType stays API_KEY for canvas-form-based connections (a
+    // personal API token). MONDAY_OAUTH2 is the second option via the OAuth
+    // popup (MondayOauthController) — REQUIRED for monday_webhook_trigger,
+    // because monday only JWT-signs deliveries for app/OAuth-created webhooks.
     authType: ConnectorAuthTypeENUM.API_KEY,
-    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY, ConnectorAuthTypeENUM.MONDAY_OAUTH2],
     status: ConnectorStatusENUM.GA,
     docsUrl: 'https://developer.monday.com/api-reference/reference',
     deprecationNote: null,

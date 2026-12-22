@@ -306,3 +306,136 @@ describe('fetchPinned — redirect handling (SVC-SEC-003/080)', () => {
     expect(agentInstances[0].close).toHaveBeenCalledTimes(1);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// F1 — credential-bearing headers must NOT cross an ORIGIN boundary on a redirect
+// (WHATWG fetch + curl). `Authorization` / `Cookie` / `Proxy-Authorization` are
+// stripped when the redirect target's origin (scheme+host+port) differs from the
+// current hop's — for EVERY status, INCLUDING 307/308 which otherwise preserve all
+// headers. Same-origin redirects keep them. fetch is mocked so we can inspect the
+// exact headers handed to the SECOND hop.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('fetchPinned — credential stripping on cross-origin redirect (F1)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    agentInstances.length = 0;
+    // Every hostname resolves to the same PUBLIC IP so both origins validate.
+    dns.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+  });
+
+  it('STRIPS Authorization/Cookie/Proxy-Authorization on a 302 to a DIFFERENT origin', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'https://other.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    await fetchPinned('https://victim.test/start', { method: 'GET', headers: { Authorization: 'Bearer sekret', Cookie: 'sid=abc', 'Proxy-Authorization': 'Basic xyz', 'X-Keep': 'yes' } }, (r) => r.text());
+    const hop1 = (fetchMock.mock.calls[1] as [string, { headers?: HeadersInit }])[1];
+    const h = new Headers(hop1.headers);
+    expect(h.has('authorization')).toBe(false);
+    expect(h.has('cookie')).toBe(false);
+    expect(h.has('proxy-authorization')).toBe(false);
+    // Non-credential headers still cross the origin boundary.
+    expect(h.get('x-keep')).toBe('yes');
+  });
+
+  it('STRIPS credentials on a 307 to a DIFFERENT origin (even though 307 preserves method + body)', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 307, location: 'https://other.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    await fetchPinned('https://victim.test/start', { method: 'POST', body: 'payload', headers: { Authorization: 'Bearer sekret', Cookie: 'sid=abc', 'Content-Type': 'text/plain' } }, (r) => r.text());
+    const hop1 = (fetchMock.mock.calls[1] as [string, { method?: string; body?: unknown; headers?: HeadersInit }])[1];
+    // 307 semantics — method + body preserved...
+    expect(hop1.method).toBe('POST');
+    expect(hop1.body).toBe('payload');
+    // ...but credential headers did NOT cross the origin boundary.
+    const h = new Headers(hop1.headers);
+    expect(h.has('authorization')).toBe(false);
+    expect(h.has('cookie')).toBe(false);
+    // A non-credential (content) header IS still forwarded on 307.
+    expect(h.get('content-type')).toBe('text/plain');
+  });
+
+  it('KEEPS credentials on a SAME-origin 302 redirect', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'https://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    await fetchPinned('https://victim.test/start', { method: 'GET', headers: { Authorization: 'Bearer sekret', Cookie: 'sid=abc' } }, (r) => r.text());
+    const h = new Headers((fetchMock.mock.calls[1] as [string, { headers?: HeadersInit }])[1].headers);
+    expect(h.get('authorization')).toBe('Bearer sekret');
+    expect(h.get('cookie')).toBe('sid=abc');
+  });
+
+  it('KEEPS credentials on a SAME-origin 307 redirect', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 307, location: 'https://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    await fetchPinned('https://victim.test/start', { method: 'POST', body: 'payload', headers: { Authorization: 'Bearer sekret' } }, (r) => r.text());
+    expect(new Headers((fetchMock.mock.calls[1] as [string, { headers?: HeadersInit }])[1].headers).get('authorization')).toBe('Bearer sekret');
+  });
+
+  it('treats a scheme change (https→http) on the SAME host+path as cross-origin and strips credentials', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'http://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    await fetchPinned('https://victim.test/start', { method: 'GET', headers: { Authorization: 'Bearer sekret' } }, (r) => r.text());
+    expect(new Headers((fetchMock.mock.calls[1] as [string, { headers?: HeadersInit }])[1].headers).has('authorization')).toBe(false);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// F2 — a one-shot streaming request body cannot survive a 307/308 (which must
+// preserve method + body). The stream was already consumed by hop N, so re-sending
+// the same reference to hop N+1 would fail opaquely; we reject with a clear
+// RedirectPolicyError instead of buffering (which would defeat streaming + risk
+// unbounded memory). Re-sendable bodies (string/Buffer/…) still follow.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('fetchPinned — one-shot stream body on 307/308 (F2)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    agentInstances.length = 0;
+    dns.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+  });
+
+  it('THROWS RedirectPolicyError when a 307 would re-send a ReadableStream body', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 307, location: 'https://victim.test/dest' }));
+    const streamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('chunk'));
+        controller.close();
+      },
+    });
+    let thrownErr: unknown;
+    try {
+      await fetchPinned('https://victim.test/start', { method: 'POST', body: streamBody, headers: { 'Content-Type': 'application/octet-stream' } } as RequestInit, (r) => r.text());
+    } catch (err) {
+      thrownErr = err;
+    }
+    expect(thrownErr).toBeInstanceOf(RedirectPolicyError);
+    expect((thrownErr as Error).message).toMatch(/streaming request body cannot survive/i);
+    // Only hop 0 was fetched — the second hop is never attempted.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('THROWS RedirectPolicyError when a 308 would re-send a ReadableStream body', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 308, location: 'https://victim.test/dest' }));
+    const streamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    await expect(fetchPinned('https://victim.test/start', { method: 'PUT', body: streamBody } as RequestInit, (r) => r.text())).rejects.toBeInstanceOf(RedirectPolicyError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('still FOLLOWS a 307 when the body is a plain string (re-sendable)', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 307, location: 'https://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    const out = await fetchPinned('https://victim.test/start', { method: 'POST', body: 'payload' }, (r) => r.text());
+    expect(out).toBe('ok');
+    const hop1 = (fetchMock.mock.calls[1] as [string, { method?: string; body?: unknown }])[1];
+    expect(hop1.method).toBe('POST');
+    expect(hop1.body).toBe('payload');
+  });
+
+  it('does NOT reject a stream body on a 303 (the body is dropped on the GET downgrade anyway)', async () => {
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 303, location: 'https://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    const streamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    const out = await fetchPinned('https://victim.test/start', { method: 'POST', body: streamBody } as RequestInit, (r) => r.text());
+    expect(out).toBe('ok');
+    const hop1 = (fetchMock.mock.calls[1] as [string, { method?: string; body?: unknown }])[1];
+    expect(hop1.method).toBe('GET');
+    expect(hop1.body).toBeUndefined();
+  });
+});

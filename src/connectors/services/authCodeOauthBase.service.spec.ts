@@ -8,12 +8,19 @@ const STATE_SECRET = 'a'.repeat(64);
 const STATE_SECRET_ENV = 'TEST_OAUTH_STATE_SECRET';
 
 /**
- * Sign a raw payload object the same way the base does (base64url(body).hmac),
- * so a test can forge/omit fields like `nonce`.
+ * Sign a raw payload object the same way the base does
+ * (base64url(body).hmac-of-`<statePrefix>.<body>`), so a test can forge/omit
+ * fields like `nonce`.
+ *
+ * The `testvendor.` prefix is not decoration: the base binds the vendor into the
+ * signed material so a state minted for one vendor cannot verify at another's
+ * callback. Omit it and every test here fails at the signature check instead of
+ * at the guard it means to exercise — which is how it fails SILENTLY, since a
+ * signature mismatch raises the same OAUTH_STATE_INVALID code.
  */
 function signRaw(payloadObj: Record<string, unknown>): string {
   const body = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
-  const sig = createHmac('sha256', STATE_SECRET).update(body).digest('hex');
+  const sig = createHmac('sha256', STATE_SECRET).update(`testvendor.${body}`).digest('hex');
   return `${body}.${sig}`;
 }
 

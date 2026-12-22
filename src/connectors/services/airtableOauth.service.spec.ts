@@ -101,7 +101,7 @@ function mintState(payload: { organizationId: string; userId: string; nonce: str
       expiresAt: payload.expiresAt ?? Date.now() + 9 * 60 * 1000,
     }),
   ).toString('base64url');
-  const sig = createHmac('sha256', stateSecret).update(body).digest('hex');
+  const sig = createHmac('sha256', stateSecret).update(`airtable.${body}`).digest('hex');
   return `${body}.${sig}`;
 }
 

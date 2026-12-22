@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { jest as jestEsm } from '@jest/globals';
-import type { ConnectorRegistryService as ConnectorRegistryServiceType } from './connectorRegistry.service.js';
+import type { ConnectorRegistryService as ConnectorRegistryServiceType, TestAdapter } from './connectorRegistry.service.js';
 import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
 // ── ESM mock setup ────────────────────────────────────────────────────────────
@@ -11,10 +11,18 @@ import { CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
 // Mock assertPublicUrlAsync from shared-dto/network (sec G6/G7 — replaces the
 // legacy prod-only isBlockedSsrfHostname gate). Default resolves (public host).
-// Include assertPublicUrlSync + other exports so runner transitive imports pass.
+//
+// Spread the real module first: every module pulled into this graph (svc's own
+// code plus runner's engine/ssrf.js, shared/hmacSigner.js, components/shared/net)
+// links against this mock, so ANY named export it omits is a hard link error at
+// suite load, not a test failure. Enumerating the exports by hand — which is what
+// the internal-HMAC block below used to do — made the suite break every time
+// runner picked up a new shared-dto/network import. Only the symbols a test
+// actually steers are overridden below.
 const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
 const assertPublicUrlSync = jest.fn();
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  ...jestEsm.requireActual<typeof import('@kineticflux/shared-dto/network')>('@kineticflux/shared-dto/network'),
   assertPublicUrlAsync,
   assertPublicUrlSync,
   isBlockedIp: jest.fn().mockReturnValue(false),
@@ -22,14 +30,6 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   signWebhookBody: jest.fn().mockReturnValue('sha256=mock'),
   verifyWebhookSignature: jest.fn().mockReturnValue(true),
   parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
-  // Internal-HMAC canonical-string helpers — pulled transitively by runner's
-  // ADP proxy-signing path (worker/hmacSigner) since the SEC-ADP mTLS work.
-  // The registry tests never assert on these (adp testCredentials is mocked),
-  // so plausible passthroughs are enough to satisfy the ESM named-export link.
-  internalHmacCanonicalString: jest.fn((method: string, path: string, ts: string) => `${method}\n${path}\n${ts}`),
-  internalHmacCanonicalStringV2: jest.fn((method: string, path: string, ts: string, nonce: string, bodyHash: string) => `${method}\n${path}\n${ts}\n${nonce}\n${bodyHash}`),
-  INTERNAL_HMAC_MAX_AGE_SEC: 300,
-  INTERNAL_HMAC_MAX_FUTURE_SEC: 60,
 }));
 
 // Credential probes are mocked at the F4 entries the registry now imports:
@@ -122,7 +122,7 @@ jestEsm.unstable_mockModule('../../shared/config/isDeployedEnv.js', () => ({
 // generic_http has no test adapter (testable: false) — no mock needed.
 
 // SUT must be imported AFTER all jestEsm.unstable_mockModule calls.
-const { ConnectorRegistryService, SSRF_GATED_VENDORS, ssrfGateOf } = await import('./connectorRegistry.service.js');
+const { ConnectorRegistryService, SSRF_GATED_VENDORS, ssrfGateOf, withSsrfGate } = await import('./connectorRegistry.service.js');
 const { CredentialSsrfGuardService } = await import('./credentialSsrfGuard.service.js');
 
 describe('ConnectorRegistryService', () => {
@@ -146,8 +146,12 @@ describe('ConnectorRegistryService', () => {
 
   describe('completeness', () => {
     it('every registered vendor has either testable=false OR a testAdapter (and vice-versa)', () => {
-      for (const [, reg] of svc.entries()) {
-        expect(reg.schema.testable === !!reg.testAdapter).toBe(true);
+      // `view.testable` is derived from adapter PRESENCE in the registry;
+      // `view.schema.testable` is the schema's own flag. Comparing the two
+      // independently-sourced facts proves the invariant without exposing the
+      // callable adapter (C-F2 narrowed `entries()` to metadata).
+      for (const [, view] of svc.entries()) {
+        expect(view.schema.testable === view.testable).toBe(true);
       }
     });
 
@@ -308,6 +312,20 @@ describe('ConnectorRegistryService', () => {
     it('entries() yields every registration', () => {
       const got = [...svc.entries()].map(([v]) => v);
       expect(got).toEqual(expect.arrayContaining(['adp', 's3', 'sftp', 'stripe', 'hubspot', 'pipedrive', 'calendly', 'azure-blob', 'salesforce', 'anthropic', 'openai', 'ollama', 'slack', 'generic_http', 'postgres', 'mysql', 'mssql']));
+    });
+
+    // C-F2: the iteration surface is metadata-only. A holder must not be able to
+    // pull a raw, ungated `testAdapter` off an entries() result and dial it
+    // around the validateAndRun chokepoint (shape gate + layer-1 SSRF guard).
+    it('entries() exposes a metadata view WITHOUT a callable adapter (C-F2)', () => {
+      for (const [, view] of svc.entries()) {
+        expect(view).toHaveProperty('schema');
+        expect(typeof view.testable).toBe('boolean');
+        // No callable adapter reachable through the public iterator.
+        const asRecord = view as unknown as Record<string, unknown>;
+        expect('testAdapter' in asRecord).toBe(false);
+        expect(typeof asRecord.testAdapter).toBe('undefined');
+      }
     });
   });
 
@@ -714,6 +732,61 @@ describe('ConnectorRegistryService', () => {
     });
   });
 
+  // ─── validateAndRun — SELECT membership (C-F3) ─────────────────────────────
+  //
+  // A select-typed field's value must be one of its declared options. Before
+  // this gate a bogus-but-string discriminator (e.g. sftp authMode:'bogus')
+  // cleared the shape gate, matched no `requiredWhen.equals` clause, and made
+  // every conditionally-required sibling read as not-required — so an
+  // under-specified payload reached the runner adapter with its required fields
+  // silently dropped.
+  describe('validateAndRun — select membership (C-F3)', () => {
+    it('rejects a select value outside its declared options (400) and never dials the adapter', async () => {
+      await expect(
+        svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'bogus' }),
+      ).rejects.toThrow(/invalid credential shape/i);
+      expect(sftpTestCredentials).not.toHaveBeenCalled();
+    });
+
+    it('names the offending field and its allowed options in the 400 body', async () => {
+      let caught: unknown;
+      try {
+        await svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'bogus' });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(BadRequestException);
+      const body = (caught as BadRequestException).getResponse() as {
+        errors: Array<{ property: string; constraints: Record<string, string> }>;
+      };
+      const authModeError = body.errors.find((e) => e.property === 'authMode');
+      expect(authModeError).toBeDefined();
+      expect(authModeError!.constraints.oneOf).toMatch(/must be one of/i);
+      expect(authModeError!.constraints.oneOf).toContain("'password'");
+      expect(authModeError!.constraints.oneOf).toContain("'ssh_key'");
+    });
+
+    it('accepts a valid select option value (shape gate passes, adapter invoked)', async () => {
+      sftpTestCredentials.mockResolvedValue({ ok: true });
+      await expect(
+        svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'password', password: 'pw' }),
+      ).resolves.toMatchObject({ status: CredentialTestStatusENUM.VERIFIED });
+      expect(sftpTestCredentials).toHaveBeenCalled();
+    });
+
+    it('closes the requiredWhen gap: a bogus discriminator no longer lets an under-specified payload reach the adapter', async () => {
+      // authMode:'bogus' matches NO requiredWhen.equals clause, so pre-fix the
+      // password/privateKey/passphrase siblings were all treated as not-required
+      // and this under-specified payload sailed through the shape gate into the
+      // runner adapter. Now the unknown discriminator is a clean 400.
+      sftpTestCredentials.mockResolvedValue({ ok: true });
+      await expect(
+        svc.validateAndRun('sftp', { host: 'sftp.example.com', username: 'user', authMode: 'bogus' }),
+      ).rejects.toThrow(/invalid credential shape/i);
+      expect(sftpTestCredentials).not.toHaveBeenCalled();
+    });
+  });
+
   // ─── CONNREG-1-1 — validateAndRun is the SSRF chokepoint ───────────────────
   //
   // The finding: the method's doc claimed it fused the gates for "every caller
@@ -800,11 +873,18 @@ describe('ConnectorRegistryService', () => {
       sugarcrm: sugarcrmTestCredentials,
     };
 
-    /** The registered (already gate-wrapped) adapter for a vendor. */
-    function adapterFor(vendor: string) {
-      const reg = [...svc.entries()].find(([v]) => v === vendor)?.[1];
-      if (!reg?.testAdapter) throw new Error(`no test adapter registered for ${vendor}`);
-      return reg.testAdapter;
+    /**
+     * A gate-wrapped adapter for a vendor, built from the exported `withSsrfGate`
+     * factory over the vendor's mocked inner probe. `entries()` no longer exposes
+     * the registry's callable adapter (C-F2), so the adapter-level gate is
+     * exercised here through the factory — which reads the SAME `SSRF_GATED_VENDORS`
+     * spec the registry wraps with, so field/kind fidelity is identical. That the
+     * REGISTRY actually gated this vendor is asserted separately via `view.ssrfGate`.
+     */
+    function adapterFor(vendor: string): TestAdapter {
+      const inner = INNER_PROBE_MOCK[vendor];
+      if (!inner) throw new Error(`no probe mock registered for ${vendor}`);
+      return withSsrfGate(vendor, inner as unknown as TestAdapter);
     }
 
     /** A public-looking value of the right shape for the field's kind. */
@@ -826,7 +906,11 @@ describe('ConnectorRegistryService', () => {
       for (const [vendor, spec] of GATED) {
         expect(ssrfGateOf(adapterFor(vendor))).toEqual(spec);
       }
-      const gatedInRegistry = [...svc.entries()].filter(([, reg]) => ssrfGateOf(reg.testAdapter) !== undefined).map(([v]) => v);
+      // `view.ssrfGate` is the registry's own `ssrfGateOf(reg.testAdapter)` —
+      // this proves the REGISTRY gated exactly the tabled set (C-F2: the view
+      // carries the gate metadata so the invariant survives without the raw
+      // adapter being exposed).
+      const gatedInRegistry = [...svc.entries()].filter(([, view]) => view.ssrfGate !== undefined).map(([v]) => v);
       expect(gatedInRegistry.sort()).toEqual([...SSRF_GATED_VENDORS.keys()].sort());
     });
 
@@ -925,13 +1009,15 @@ describe('ConnectorRegistryService', () => {
       // shared-dto’s PRE-DNS parse failure, verbatim — the message shape
       // isMalformedUrlError matches (pinned by credentialSsrfGuard.realResolver.spec).
       assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: not a valid URL'));
-      const result = await [...svc.entries()].find(([v]) => v === 'elasticsearch')![1].testAdapter!({ baseUrl: 'htp://typo' });
+      // C-F2: `entries()` no longer exposes the raw adapter; exercise the same
+      // adapter-level gate via the exported factory over the mocked inner probe.
+      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials as unknown as TestAdapter)({ baseUrl: 'htp://typo' });
       expect(result).toEqual({ ok: false, reason: 'baseUrl is not a valid URL' });
     });
 
     it('reports a blocked host as unreachable', async () => {
       assertPublicUrlAsync.mockRejectedValue(new Error('baseUrl: host not allowed'));
-      const result = await [...svc.entries()].find(([v]) => v === 'elasticsearch')![1].testAdapter!({ baseUrl: 'https://10.0.0.1:9200' });
+      const result = await withSsrfGate('elasticsearch', elasticsearchTestCredentials as unknown as TestAdapter)({ baseUrl: 'https://10.0.0.1:9200' });
       expect(result).toEqual({ ok: false, reason: 'baseUrl is not reachable from this host' });
     });
 
@@ -942,7 +1028,7 @@ describe('ConnectorRegistryService', () => {
     // message. This test pins the corrected kind.
     it('wraps a bare-host gate field before validating (connectwise siteUrl)', async () => {
       connectwiseTestCredentials.mockResolvedValue({ ok: true });
-      const result = await [...svc.entries()].find(([v]) => v === 'connectwise')![1].testAdapter!({ siteUrl: 'api-na.myconnectwise.net' });
+      const result = await withSsrfGate('connectwise', connectwiseTestCredentials as unknown as TestAdapter)({ siteUrl: 'api-na.myconnectwise.net' });
       expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://api-na.myconnectwise.net', 'siteUrl');
       expect(result).toEqual({ ok: true });
     });

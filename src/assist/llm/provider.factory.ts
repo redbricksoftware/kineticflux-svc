@@ -29,8 +29,38 @@ export interface ResolvedProviderConfig {
  * for a 60s complete, 240s for the 120s diagnosis call. Those are per-CALL
  * bounds; the per-TURN bound across the dispatch loop is `TURN_BUDGET_MS` in
  * assist.service.ts, which is what actually caps an Assist request.
+ *
+ * This is the DEFAULT retry cap. METERED/billed callers MUST override it to
+ * {@link METERED_LLM_MAX_RETRIES} (0) — see that constant for why a retry on a
+ * billed call is a correctness bug, not just extra latency.
  */
 export const LLM_CLIENT_MAX_RETRIES = 1;
+
+/**
+ * The retry cap every METERED (billed) Assist LLM call MUST use.
+ *
+ * The SDK's auto-retry fires on network errors and 5xx AFTER the request may
+ * already have reached the provider and started generating. A retry then
+ * double-GENERATES on the provider's bill. svc meters the org exactly once (the
+ * usage POST is idempotency-keyed), so the org is charged once — but the
+ * PLATFORM path pays its upstream provider TWICE and svc's own cost metric
+ * undercounts the real spend. Every consumer of {@link buildLlmProvider} today
+ * is a billed call whose real retry policy is owned elsewhere (the single-shot
+ * diagnosis/quote/screen calls own it by being single-shot; the Assist dispatch
+ * loop owns it per-turn), so losing the one SDK auto-retry is intended.
+ */
+export const METERED_LLM_MAX_RETRIES = 0;
+
+/** Per-call knobs for {@link buildLlmProvider}. */
+export interface BuildLlmProviderOptions {
+  /**
+   * SDK auto-retry cap for the client this call builds. Defaults to
+   * {@link LLM_CLIENT_MAX_RETRIES}. Metered/billed callers pass
+   * {@link METERED_LLM_MAX_RETRIES} (0) so an SDK retry can't double-generate on
+   * the provider's bill.
+   */
+  maxRetries?: number;
+}
 
 /**
  * Build an `api_key` credential (Anthropic / OpenAI / Ollama) from a resolved
@@ -90,13 +120,13 @@ function pinnedEgressFetch(agent: Agent): typeof fetch {
  * `resolveAndValidatePinnedTarget` still resolves exactly once and pins even under the
  * carve-out, so DNS-rebinding is never reintroduced — dev only skips the blocklist.
  */
-async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, make: (opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch; maxRetries: number }) => T): Promise<T> {
+async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, maxRetries: number, make: (opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch; maxRetries: number }) => T): Promise<T> {
   if (!cred.baseUrl) {
-    return make({ apiKey: cred.apiKey, maxRetries: LLM_CLIENT_MAX_RETRIES });
+    return make({ apiKey: cred.apiKey, maxRetries });
   }
   const { url, addresses } = await resolveAndValidatePinnedTarget(cred.baseUrl, 'baseUrl', true);
   const agent = buildPinnedAgent(addresses);
-  return make({ apiKey: cred.apiKey, baseURL: url, fetch: pinnedEgressFetch(agent), maxRetries: LLM_CLIENT_MAX_RETRIES });
+  return make({ apiKey: cred.apiKey, baseURL: url, fetch: pinnedEgressFetch(agent), maxRetries });
 }
 
 /**
@@ -107,13 +137,14 @@ async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_ke
  * Anthropic SDK (Ollama = the Anthropic client pointed at a baseUrl); OpenAI runs
  * the Responses API; Bedrock lands in Phase 3.
  */
-export async function buildLlmProvider(cfg: ResolvedProviderConfig): Promise<LlmProvider> {
+export async function buildLlmProvider(cfg: ResolvedProviderConfig, options?: BuildLlmProviderOptions): Promise<LlmProvider> {
+  const maxRetries = options?.maxRetries ?? LLM_CLIENT_MAX_RETRIES;
   switch (cfg.provider) {
     case AssistProviderENUM.ANTHROPIC:
     case AssistProviderENUM.OLLAMA:
-      return new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), (o) => new Anthropic(o)));
+      return new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => new Anthropic(o)));
     case AssistProviderENUM.OPENAI:
-      return new OpenAiProvider(await buildApiKeyClient(requireApiKey(cfg), (o) => new OpenAI(o)));
+      return new OpenAiProvider(await buildApiKeyClient(requireApiKey(cfg), maxRetries, (o) => new OpenAI(o)));
     default:
       // BEDROCK is added in Phase 3. Fail closed for anything else.
       throw new BadRequestException(`Assist provider ${String(cfg.provider)} is not yet supported`);
@@ -133,7 +164,7 @@ export class ProviderFactory {
     this.overrideForTest = p;
   }
 
-  async forResolvedConfig(cfg: ResolvedProviderConfig): Promise<LlmProvider> {
-    return this.overrideForTest ?? (await buildLlmProvider(cfg));
+  async forResolvedConfig(cfg: ResolvedProviderConfig, options?: BuildLlmProviderOptions): Promise<LlmProvider> {
+    return this.overrideForTest ?? (await buildLlmProvider(cfg, options));
   }
 }

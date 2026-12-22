@@ -5,7 +5,7 @@ import type { FlowEdge, FlowNode } from '@kineticflux/shared-dto/runs/flow.entit
 import type { TemplateScanFinding } from '@kineticflux/shared-dto/templates/templateScanVerdict';
 import { AssistProviderENUM } from '@kineticflux/shared-dto/enums/assistProvider.enum';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
-import { apiKeyCredential, buildLlmProvider } from '../../assist/llm/provider.factory.js';
+import { apiKeyCredential, buildLlmProvider, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import type { LlmProvider, LlmToolCall, LlmUsage } from '../../assist/llm/types.js';
 import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import { communityTemplateScreenUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
@@ -106,7 +106,10 @@ export class CommunityTemplateLlmScreen {
   ) {}
 
   /** Test seam — spec'd via direct property override in unit tests. */
-  protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> => buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) });
+  // maxRetries=0: the screen call is metered (recordAssistUsage below), so an SDK
+  // retry after the request reached the provider would double-generate on the
+  // provider's bill. It is a single-shot call — no retry is intended.
+  protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> => buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) }, { maxRetries: METERED_LLM_MAX_RETRIES });
 
   async screen(graph: { nodes: FlowNode[]; edges: FlowEdge[] }, meta: { name: string; description: string | null }, publisherOrgId: string): Promise<LlmScreenResult> {
     // SVC-SEC-165: screen against the PLATFORM Assist config, NEVER the

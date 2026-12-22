@@ -78,11 +78,14 @@ import { RingcentralOauthService } from './services/ringcentralOauth.service.js'
 import { AdrollOauthController } from './controllers/adrollOauth.controller.js';
 import { GustoOauthController } from './controllers/gustoOauth.controller.js';
 import { SquareOauthController } from './controllers/squareOauth.controller.js';
+import { MondayOauthController } from './controllers/mondayOauth.controller.js';
 import { AdrollOauthService } from './services/adrollOauth.service.js';
 import { GustoOauthService } from './services/gustoOauth.service.js';
 import { GustoTokenService } from './services/gustoToken.service.js';
 import { SquareOauthService } from './services/squareOauth.service.js';
 import { SquareTokenService } from './services/squareToken.service.js';
+import { MondayOauthService } from './services/mondayOauth.service.js';
+import { MondayTokenService } from './services/mondayToken.service.js';
 import { AdpProxyService } from './internal/adpProxy.service.js';
 import { ZohoTokenService } from './services/zohoToken.service.js';
 import { YotpoTokenService } from './services/yotpoToken.service.js';
@@ -118,6 +121,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     AdrollOauthController,
     GustoOauthController,
     SquareOauthController,
+    MondayOauthController,
     CredentialSchemaController,
     CredentialTestController,
   ],
@@ -168,6 +172,8 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     GustoTokenService,
     SquareOauthService,
     SquareTokenService,
+    MondayOauthService,
+    MondayTokenService,
     OneloginTokenService,
     MicrosoftTokenService,
     GenericHttpTokenService,
@@ -218,6 +224,8 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     GustoTokenService,
     SquareOauthService,
     SquareTokenService,
+    MondayOauthService,
+    MondayTokenService,
     OneloginTokenService,
     ConnectorRegistryService,
     MarketoTokenService,

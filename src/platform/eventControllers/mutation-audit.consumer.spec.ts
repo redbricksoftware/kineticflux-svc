@@ -184,6 +184,42 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  // ─── connector_app.* ────────────────────────────────────────────────────────
+
+  describe('connector_app.updated', () => {
+    it('records the vendor and the changed field NAMES, with no owning org', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onConnectorAppUpdated({ vendor: 'zendesk', changedFields: ['clientId', 'clientSecret'], actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('connector_app.updated');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      // A connector OAuth app is platform-scoped — no organizationId exists.
+      expect(row.targetOrgId).toBeNull();
+      expect(row.targetResourceType).toBe('connector_app');
+      expect(row.targetResourceId).toBe('zendesk');
+      expect(row.metadata).toEqual({ changedFields: ['clientId', 'clientSecret'] });
+    });
+
+    it('swallows DB errors without throwing', async () => {
+      const { consumer, auditWrite } = build();
+      auditWrite.save.mockRejectedValueOnce(new Error('db down'));
+      await expect(consumer.onConnectorAppUpdated({ vendor: 'zendesk', changedFields: ['clientSecret'], actorUserId: ACTOR_ID })).resolves.toBeUndefined();
+    });
+  });
+
+  describe('connector_app.deleted', () => {
+    it('records the vendor and actor', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onConnectorAppDeleted({ vendor: 'monday', actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('connector_app.deleted');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.targetOrgId).toBeNull();
+      expect(row.targetResourceType).toBe('connector_app');
+      expect(row.targetResourceId).toBe('monday');
+    });
+  });
+
   // ─── trigger.* ──────────────────────────────────────────────────────────────
 
   describe('trigger.created', () => {

@@ -501,9 +501,16 @@ export class McpServerManagementService {
     const server = await this.getOrgScopedOrThrow(organizationId, mcpServerId, this.serverWrite);
 
     const boundClients = await this.oauthClientWrite.find({ where: { organizationId, mcpServerId } });
+    // mcpserverman-1-3: the loop is best-effort (a disable failure is logged and
+    // swallowed, not fatal), so the DELETED event must report the number of
+    // clients that ACTUALLY emitted a CLIENT_DISABLED audit breadcrumb — not the
+    // enumerated `boundClients.length`, which overstates the count whenever a
+    // disable throws. Count only successful disables.
+    let disabledClientCount = 0;
     for (const client of boundClients) {
       try {
         await this.oauthClientService.disableClient(client.clientId);
+        disabledClientCount += 1;
       } catch (err) {
         this.logger.warn(`McpServerManagementService.delete: failed to disable bound OAuthClient ${client.clientId} before server delete (cascade will remove it regardless) — ${(err as Error).message}`, {
           organizationId,
@@ -523,7 +530,7 @@ export class McpServerManagementService {
       mcpServerId,
       actorUserId,
       slug: server.slug,
-      disabledClientCount: boundClients.length,
+      disabledClientCount,
     });
   }
 
@@ -546,6 +553,25 @@ export class McpServerManagementService {
 
     const flow = await this.flowRead.findOne({ where: { flowId, organizationId } });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found in this organization`);
+
+    // mcpserverman-1-1: `toolName`/`toolDescription` are INCLUDE-only overrides.
+    // An EXCLUDE row never surfaces a tool, yet the toolName-persist +
+    // reservation-upsert below run regardless of kind — so an EXCLUDE carrying
+    // a toolName would persist that name onto the mcp_server_flows row AND
+    // reserve it in mcp_server_tool_names. `McpServerToolsetService.assignToolNames`
+    // then claims that name into its `used` set (it walks EVERY assignment, not
+    // just eligible ones), silently suffixing a legitimately-INCLUDEd flow whose
+    // derived name matches to `<name>_2` — the exact client-facing rename the
+    // reservation system exists to prevent. Reject it outright, consistent with
+    // this method's other malformed-input guards. An INCLUDE→EXCLUDE transition
+    // drops the override by re-submitting with no toolName; the `clearingOverride`
+    // path below then releases the stale reservation, so nothing lingers to squat.
+    if (dto.kind === McpServerFlowKindENUM.EXCLUDE && (dto.toolName != null || dto.toolDescription != null)) {
+      throw new BadRequestException({
+        code: 'MCP_EXCLUDE_TOOLNAME_NOT_ALLOWED',
+        message: 'toolName and toolDescription are not allowed on EXCLUDE assignments — an excluded flow never surfaces a tool.',
+      });
+    }
 
     if (dto.kind === McpServerFlowKindENUM.INCLUDE) {
       await this.assertCallable(flow);
@@ -884,9 +910,3 @@ export class McpServerManagementService {
     };
   }
 }
-
-// Re-exported so the DTO-construction helpers above don't need a second
-// import of the regex the class-validator decorators already enforce at the
-// HTTP boundary — kept for callers that want to sanity-check a slug outside
-// the DTO pipe (e.g. a future admin script).
-export { MCP_SERVER_SLUG_REGEX };

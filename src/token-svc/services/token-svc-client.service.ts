@@ -217,8 +217,8 @@ const DEFAULT_TOKEN_SVC_TIMEOUT_MS = 10_000;
  * as an upstream error: 502 while headers are still retractable, an abrupt
  * destroy (truncated body) once they are on the wire.
  */
-const CSV_STREAM_IDLE_TIMEOUT_MS = 30_000;
-const CSV_STREAM_MAX_DURATION_MS = 10 * 60_000;
+export const CSV_STREAM_IDLE_TIMEOUT_MS = 30_000;
+export const CSV_STREAM_MAX_DURATION_MS = 10 * 60_000;
 
 /**
  * A Readable arrives as `response.data` on the `responseType: 'stream'` route.

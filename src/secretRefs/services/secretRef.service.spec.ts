@@ -28,6 +28,7 @@ import type { AccessContext } from './vault.client.js';
 import { SecretRefService } from './secretRef.service.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
 import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecretCache.service.js';
+import { OrgVaultUnsealService } from '../../orgVault/services/orgVaultUnseal.service.js';
 import { aesGcmEncrypt, packAesGcm } from '../../orgVault/utils/aesGcm.util.js';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
 
@@ -81,6 +82,7 @@ type VaultClientMock = {
   kvDeleteMetadata: jest.MockedFunction<VaultClient['kvDeleteMetadata']>;
   transitEncrypt: jest.MockedFunction<VaultClient['transitEncrypt']>;
   transitDecrypt: jest.MockedFunction<VaultClient['transitDecrypt']>;
+  transitDecryptServiceToken: jest.MockedFunction<VaultClient['transitDecryptServiceToken']>;
   tokenCreate: jest.MockedFunction<VaultClient['tokenCreate']>;
   kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
   kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
@@ -95,6 +97,7 @@ function makeVaultMock(): VaultClientMock {
     kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
     transitEncrypt: jest.fn().mockResolvedValue('vault:v1:abc'),
     transitDecrypt: jest.fn().mockResolvedValue(Buffer.from('stub')),
+    transitDecryptServiceToken: jest.fn().mockResolvedValue(Buffer.from('stub')),
     tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'test-child-token' }),
     kvWriteVersion: jest.fn().mockResolvedValue({ version: 1 }),
     kvReadVersion: jest.fn().mockResolvedValue({ value: 'stub-ct', version: 1 }),
@@ -185,6 +188,9 @@ async function createHarness(): Promise<Harness> {
       SecretRefService,
       KDerivedCacheService,
       ResolvedSecretCacheService,
+      // Real instance — its deps (repos, VaultClient, KDerivedCacheService) are
+      // all provided below already, same pattern as the two caches above.
+      OrgVaultUnsealService,
       { provide: VaultClient, useValue: vault },
       { provide: KFEventEmitterV2, useValue: events },
       { provide: getRepositoryToken(SecretRef), useValue: secretRefWrite },
@@ -242,6 +248,11 @@ function makeActiveVault(overrides?: Partial<OrganizationVault>): OrganizationVa
     pendingKekVersion: undefined,
     rotatedAt: undefined,
     standardFields: {} as StandardFields,
+    // RES-X-4: matches the real DB DEFAULT TRUE. sealedKDerived stays
+    // undefined by default (optional, not listed here), so
+    // OrgVaultUnsealService.ensureUnsealed still refuses and every EXISTING
+    // VAULT_LOCKED-on-cache-miss test is unaffected.
+    autoUnsealEnabled: true,
     ...overrides,
   };
 }

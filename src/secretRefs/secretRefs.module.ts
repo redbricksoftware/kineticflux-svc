@@ -10,6 +10,11 @@ import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultClient } from './services/vault.cl
 import { AppRoleTokenProvider, StaticTokenProvider, type VaultTokenProvider } from './services/vaultTokenProvider.js';
 import { SecretAccessLogService } from './services/secretAccessLog.service.js';
 import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN } from './services/secretAccessLogPrune.schedule.js';
+// RES-X-4: OrgVaultUnsealService lives here (not orgVault.module.ts) so
+// OrgVaultService (in OrgVaultModule, which already imports SecretRefsModule
+// for VaultClient) AND SecretRefService (in this module) can both inject it
+// without a circular module dependency — see the service's own docstring.
+import { OrgVaultUnsealService } from '../orgVault/services/orgVaultUnseal.service.js';
 
 const VAULT_TOKEN_PROVIDER = 'VAULT_TOKEN_PROVIDER';
 const VAULT_BASE_URL = 'VAULT_BASE_URL';
@@ -82,7 +87,8 @@ const VAULT_FETCH_TIMEOUT_MS = 'VAULT_FETCH_TIMEOUT_MS';
     },
     SecretRefService,
     KFEventEmitterV2,
+    OrgVaultUnsealService,
   ],
-  exports: [SecretRefService, VaultClient],
+  exports: [SecretRefService, VaultClient, OrgVaultUnsealService],
 })
 export class SecretRefsModule {}

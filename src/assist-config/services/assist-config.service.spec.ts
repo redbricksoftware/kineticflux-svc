@@ -1,5 +1,5 @@
 import { jest as jestEsm } from '@jest/globals';
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService as AssistConfigServiceType } from './assist-config.service.js';
@@ -237,6 +237,36 @@ describe('AssistConfigService.resolveForOrg', () => {
     await expect(svc.resolveForOrg(orgId)).rejects.toBeInstanceOf(VaultOperationError);
   });
 
+  // F3: the Phase-2 read path (secretRefService.resolve → vault.kvReadVersion)
+  // throws a NestJS NotFoundException (NOT a VaultOperationError) on a wiped KV
+  // path. isVaultSecretMissing must recognize it so a Phase-2 org degrades to
+  // NOT_CONFIGURED instead of surfacing a raw 404.
+  it('ORG_KEY Phase-2: Vault KV missing (NotFoundException from kvReadVersion) → NOT_CONFIGURED, not a raw 404 (F3)', async () => {
+    const secretRefResolve = jest.fn().mockRejectedValue(new NotFoundException('Vault has no data at the requested path'));
+    const svc = build({
+      mode: AssistModeENUM.ORG_KEY,
+      platform: null,
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      secretRefResolve,
+    });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' });
+  });
+
+  // F3 scope guard (negative control): an UNRELATED NotFoundException — e.g.
+  // resolve()'s own "SecretRef not found or inactive" — must NOT be mis-degraded
+  // to NOT_CONFIGURED. Only the exact KV-missing message degrades. This must stay
+  // green so the F3 widening never becomes a blanket 404-swallow.
+  it('ORG_KEY: an unrelated NotFoundException still propagates — not mis-degraded to NOT_CONFIGURED (F3 scope)', async () => {
+    const secretRefResolve = jest.fn().mockRejectedValue(new NotFoundException('SecretRef sec-1 not found or inactive'));
+    const svc = build({
+      mode: AssistModeENUM.ORG_KEY,
+      platform: null,
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      secretRefResolve,
+    });
+    await expect(svc.resolveForOrg(orgId)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
   // ── SVC-SEC-165: resolveForPlatform — the platform-controlled config the
   //    community-template LLM secret-screen runs against. Reads the platform row
   //    DIRECTLY, ignoring any caller org's assistMode, so a hostile publisher
@@ -293,9 +323,11 @@ describe('AssistConfigService.updatePlatformConfig', () => {
     };
     const platformRepoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(existing) };
     const events: { emit: jest.Mock } = { emit: jest.fn() };
-    const vault: { write: jest.Mock; read: jest.Mock } = {
+    const vault: { write: jest.Mock; read: jest.Mock; kvDeleteMetadata: jest.Mock } = {
       write: jest.fn().mockResolvedValue(undefined),
       read: jest.fn().mockResolvedValue('plaintext-key'),
+      // F4: best-effort purge of a superseded platform key on switch-to-OLLAMA.
+      kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
     };
     // Defaults to "every modelId is known" so the many pre-existing tests in
     // this describe block (real historical model ids like 'claude-opus-4-7')
@@ -369,6 +401,27 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   it('rejects when actor lacks ASSIST_PLATFORM_CONFIGURE', async () => {
     const { svc } = buildSvc({ existing: null });
     await expect(svc.updatePlatformConfig(actorUserId, [], { apiKey: 'sk-ant-1' })).rejects.toThrow(ForbiddenException);
+  });
+
+  // F2/F6: a first-time platform PATCH that supplies an apiKey but no modelId
+  // must 400 BEFORE vault.write commits the secret — otherwise the (uncommitted)
+  // key is orphaned in Vault. This is the negative test the misordered
+  // write-before-validate path never had.
+  it('F2: first-time platform PATCH with apiKey but no modelId throws 400 BEFORE any Vault write (no orphan)', async () => {
+    const { svc, vault, platformRepo } = buildSvc({ existing: null });
+    await expect(svc.updatePlatformConfig(actorUserId, actorPerms, { apiKey: 'sk-ant-orphan' })).rejects.toThrow(BadRequestException);
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(platformRepo.save).not.toHaveBeenCalled();
+  });
+
+  // F4: switching an existing platform config to OLLAMA nulls the apiKeyVaultPath
+  // and purges the superseded key from Vault (best-effort, after the row saves).
+  it('F4: switching platform config to OLLAMA nulls apiKeyVaultPath and purges the superseded key', async () => {
+    const existing = { assistPlatformConfigId: 'p-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform/old' } as AssistPlatformConfig;
+    const { svc, vault, platformRepo } = buildSvc({ existing });
+    await svc.updatePlatformConfig(actorUserId, actorPerms, { provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' });
+    expect(platformRepo.save).toHaveBeenCalledWith(expect.objectContaining({ apiKeyVaultPath: null }));
+    expect(vault.kvDeleteMetadata).toHaveBeenCalledWith('assist/platform/old', expect.any(Object));
   });
 
   it('reads existing config from the read replica, not the write repo (#13c)', async () => {
@@ -491,6 +544,42 @@ describe('AssistConfigService.updatePlatformConfig', () => {
   });
 });
 
+// ── F4: hasApiKey must reflect the effective provider, not a stale key pointer ──
+describe('AssistConfigService.getPlatformConfigView', () => {
+  function build(cfg: Partial<AssistPlatformConfig> | null) {
+    const platformRepoRead = { findOne: jest.fn().mockResolvedValue(cfg) } as unknown as Repository<AssistPlatformConfig>;
+    return new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      platformRepoRead,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<Organization>,
+      null as unknown as KFEventEmitterV2,
+      null as unknown as VaultClient,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
+      null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
+    );
+  }
+
+  it('F4: an OLLAMA platform config reports hasApiKey:false even with a stale apiKeyVaultPath', async () => {
+    const svc = build({ provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', apiKeyVaultPath: 'assist/platform/stale', baseUrl: 'http://localhost:11434' } as AssistPlatformConfig);
+    const view = await svc.getPlatformConfigView();
+    expect(view.hasApiKey).toBe(false);
+  });
+
+  // Negative control: a keyed non-OLLAMA config still reports hasApiKey:true, so
+  // the F4 guard is really about the provider and not vacuously always-false.
+  it('a non-OLLAMA platform config with a key still reports hasApiKey:true', async () => {
+    const svc = build({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeyVaultPath: 'assist/platform', baseUrl: null } as AssistPlatformConfig);
+    const view = await svc.getPlatformConfigView();
+    expect(view.hasApiKey).toBe(true);
+  });
+});
+
 describe('AssistConfigService.updateOrgConfig', () => {
   const orgId = 'org-1';
   const actorUserId = 'user-1';
@@ -537,9 +626,12 @@ describe('AssistConfigService.updateOrgConfig', () => {
         Promise.resolve({ secretRefId: 'new-ref', organizationId: orgId, name: dto.name, kind: dto.kind, vaultPath: `orgs/${orgId}/new-ref`, migrationState: 'PHASE2', wrappedDek: 'wrapped', isActive: true }),
       );
     const secretRefUpdateFn = jest.fn().mockResolvedValue(undefined);
+    // F4: revoke of a superseded ORG_KEY secret on switch-to-OLLAMA.
+    const secretRefSoftDeleteFn = jest.fn().mockResolvedValue({ hardDeleted: true });
     const secretRefService: Partial<SecretRefService> = {
       create: secretRefCreateFn,
       update: secretRefUpdateFn,
+      softDelete: secretRefSoftDeleteFn,
     };
     // Defaults to "every modelId is known" so the many pre-existing tests in
     // this describe block (which use real historical model ids like
@@ -571,7 +663,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
       modelRegistry as unknown as AssistModelRegistryService,
     );
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
-    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource, secretRefCreateFn, secretRefUpdateFn, modelRegistry };
+    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource, secretRefCreateFn, secretRefUpdateFn, secretRefSoftDeleteFn, modelRegistry };
   }
 
   it('descent transition (PLATFORM_KEY → DISABLED) is allowed for org admin and emits mode.changed', async () => {
@@ -589,6 +681,74 @@ describe('AssistConfigService.updateOrgConfig', () => {
   it('rejects provider/model/apiKey when target mode is not ORG_KEY', async () => {
     const { svc } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
     await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED, apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
+  });
+
+  // ─── F1/F6 (the wedge): validate-before-secret-write ─────────────────────
+  // A first-time ORG_KEY PATCH with ONLY an apiKey (no provider/modelId) must
+  // 400 BEFORE secretRefService.create() commits the secret. When the check ran
+  // AFTER the write, the secret was created+committed then the 400 threw —
+  // orphaning it — and the corrected retry 409-collided on the same
+  // `__assist_org_key__` name, permanently wedging ORG_KEY setup.
+  it('F1: first-time ORG_KEY PATCH with ONLY apiKey (no provider/modelId) throws 400 and NEVER creates the secret (no orphan)', async () => {
+    const { svc, secretRefCreateFn, secretRefUpdateFn, vault, dataSource } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig: null, existingSecretRef: null });
+    await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-orphan' })).rejects.toThrow(BadRequestException);
+    // The load-bearing assertion: no secret was written before the throw, so the
+    // corrected retry no longer 409-collides.
+    expect(secretRefCreateFn).not.toHaveBeenCalled();
+    expect(secretRefUpdateFn).not.toHaveBeenCalled();
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
+
+  // ─── F4: switch-to-OLLAMA clears + revokes a stale key pointer ────────────
+  it('F4: switching an existing ORG_KEY config to OLLAMA nulls apiKeySecretRefId and revokes the superseded SecretRef', async () => {
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-old', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', baseUrl: null } as AssistOrgConfig;
+    const existingSecretRef = { secretRefId: 'ref-old', vaultPath: 'assist/org/orig' };
+    const { svc, emSave, secretRefSoftDeleteFn } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      baseUrl: 'http://localhost:11434',
+    });
+    // The saved config carries no key pointer for an OLLAMA provider.
+    expect(emSave).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ apiKeySecretRefId: null }));
+    // The superseded key is revoked (best-effort, after commit).
+    expect(secretRefSoftDeleteFn).toHaveBeenCalledWith(orgId, 'ref-old', actorUserId);
+  });
+
+  // ─── F5: no spurious re-save / emit on a no-op ORG_KEY PATCH ──────────────
+  it('F5: a no-op ORG_KEY PATCH ({}) neither re-saves the config row nor emits org_config.updated', async () => {
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', baseUrl: null } as AssistOrgConfig;
+    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
+    const { svc, events, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {});
+    // No config field changed → the row is NOT re-saved (no updatedAt bump) …
+    expect(emSave).not.toHaveBeenCalled();
+    // … and no spurious event (which previously carried undefined provider/modelId).
+    expect(events.emit).not.toHaveBeenCalledWith('assist.org_config.updated', expect.anything());
+  });
+
+  it('F5: an autonomy-only ORG_KEY PATCH does not re-save the config row nor emit org_config.updated', async () => {
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', baseUrl: null } as AssistOrgConfig;
+    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
+    const { svc, events, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+    (svc as unknown as { orgConfigRepo: { update: jest.Mock } }).orgConfigRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { autonomyMaxSelfDrivenRuns: 7 });
+    // The autonomy cap is persisted via orgConfigRepo.update — but the config row
+    // itself is not re-saved through the transaction, and no config-updated event fires.
+    expect(emSave).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalledWith('assist.org_config.updated', expect.anything());
+    expect((svc as unknown as { orgConfigRepo: { update: jest.Mock } }).orgConfigRepo.update).toHaveBeenCalled();
+  });
+
+  // Negative control for F5: a REAL config change still saves and emits.
+  it('F5: a real ORG_KEY config change (new modelId) still saves the row and emits org_config.updated', async () => {
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', baseUrl: null } as AssistOrgConfig;
+    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
+    const { svc, events, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { modelId: 'claude-sonnet-4-6' });
+    expect(emSave).toHaveBeenCalled();
+    expect(events.emit).toHaveBeenCalledWith('assist.org_config.updated', expect.objectContaining({ modelId: 'claude-sonnet-4-6' }));
   });
 
   it('first-time ORG_KEY: Phase-aware create (secretRefService.create) + org mode + AssistOrgConfig in transaction (W0.12)', async () => {
@@ -1346,5 +1506,45 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     const result = await svc.listOllamaModels('   ');
     expect(result).toEqual({ models: [] });
     expect(fetchPinnedMock).not.toHaveBeenCalled();
+  });
+});
+
+// ── F4: hasApiKey must reflect the effective provider, not a stale key pointer ──
+describe('AssistConfigService.getOrgConfigView', () => {
+  const orgId = 'org-1';
+
+  function build({ org, cfg }: { org?: Partial<Organization>; cfg: Partial<AssistOrgConfig> | null }) {
+    const organizationRepoRead = {
+      findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: AssistModeENUM.ORG_KEY, assistDisallowUserByoKey: false, ...org }),
+    } as unknown as Repository<Organization>;
+    const orgRepoRead = { findOne: jest.fn().mockResolvedValue(cfg) } as unknown as Repository<AssistOrgConfig>;
+    return new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistOrgConfig>,
+      orgRepoRead,
+      organizationRepoRead,
+      null as unknown as KFEventEmitterV2,
+      null as unknown as VaultClient,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
+      null as unknown as SecretRefService,
+      null as unknown as AssistModelRegistryService,
+    );
+  }
+
+  it('F4: an OLLAMA org config reports hasApiKey:false even with a stale apiKeySecretRefId', async () => {
+    const svc = build({ cfg: { provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', apiKeySecretRefId: 'ref-stale', baseUrl: 'http://localhost:11434' } as AssistOrgConfig });
+    const view = await svc.getOrgConfigView(orgId);
+    expect(view.hasApiKey).toBe(false);
+  });
+
+  // Negative control: a keyed non-OLLAMA config still reports hasApiKey:true.
+  it('a non-OLLAMA org config with a key still reports hasApiKey:true', async () => {
+    const svc = build({ cfg: { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKeySecretRefId: 'ref-1' } as AssistOrgConfig });
+    const view = await svc.getOrgConfigView(orgId);
+    expect(view.hasApiKey).toBe(true);
   });
 });

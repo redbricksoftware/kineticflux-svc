@@ -174,6 +174,11 @@ const PERMISSION_DEFS: Array<{
     description: 'Create, update, delete connector instances. Equivalent trust level to SECRET_MANAGE.',
   },
   {
+    permissionENUM: PermissionENUM.CONNECTOR_APP_CONFIGURE,
+    name: 'Configure Connector Apps',
+    description: 'Configure platform-wide connector OAuth app credentials (client id/secret, signing secret, redirect URI) via /admin/connector-apps. Secrets stored in Vault; PLATFORM_ADMIN-tier only.',
+  },
+  {
     permissionENUM: PermissionENUM.DASHBOARD_VIEW,
     name: 'View Dashboard',
     description: 'View the integration dashboard (KPI strip, throughput, connector health, recent alerts, top flows).',
@@ -419,6 +424,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.MEMBERSHIP_MANAGE,
     PermissionENUM.SECRET_MANAGE,
     PermissionENUM.CONNECTOR_MANAGE,
+    PermissionENUM.CONNECTOR_APP_CONFIGURE,
     PermissionENUM.TEMPLATE_CREATE_PLATFORM,
     PermissionENUM.TEMPLATE_CREATE_ORG,
     PermissionENUM.TEMPLATE_EDIT,
@@ -442,6 +448,16 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
 };
+
+/**
+ * Batch size for the per-member `tokenVersion` bump in the revoke transaction.
+ * A single `IN (…)` UPDATE binds one parameter per user; the deduped cross-org
+ * member fan-out of a populous built-in role (MEMBER/OPERATOR) can approach
+ * Postgres's ~65 535 bind-parameter ceiling in one statement, so the increment
+ * is issued in chunks of this size. Exported so the unit spec asserts the
+ * batching against the real value rather than a copied literal. (M-F3)
+ */
+export const TOKEN_VERSION_BUMP_CHUNK_SIZE = 1000;
 
 /**
  * Boot-time bootstrapper for the RBAC catalog. It is the SOURCE OF TRUTH for the
@@ -474,7 +490,10 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
  * still be honoured for the remaining lifetime of every outstanding token. Any
  * boot that actually revokes something therefore bumps `tokenVersion` for the
  * affected roles' active members, the same discipline SVC-SEC-001 established
- * for the admin-driven path in RolesAndPermissionService.setRolePermissions.
+ * for the admin-driven path in RolesAndPermissionService.setRolePermissions —
+ * and the soft-delete and that bump commit or roll back TOGETHER in a single
+ * transaction (revokeStaleGrantsAndInvalidateTokens), so a crash can never
+ * leave a permission revoked in the DB while outstanding tokens still grant it.
  */
 @Injectable()
 export class RbacSeedService implements OnApplicationBootstrap {
@@ -486,9 +505,11 @@ export class RbacSeedService implements OnApplicationBootstrap {
     private readonly permissionRepo: Repository<Permission>,
     @InjectRepository(RolePermission)
     private readonly rolePermissionRepo: Repository<RolePermission>,
-    @InjectRepository(RoleMembership)
-    private readonly roleMembershipRepo: Repository<RoleMembership>,
-    @InjectRepository(User) private readonly userRepo: Repository<User>,
+    // RoleMembership + User are read/written ONLY inside the revoke transaction
+    // (revokeStaleGrantsAndInvalidateTokens), so they are reached through that
+    // transaction's `manager` rather than injected here — matching the svc
+    // `this.<leadRepo>.manager.transaction` + `manager.getRepository(...)`
+    // convention (e.g. run-artifact.service.ts).
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -533,7 +554,15 @@ export class RbacSeedService implements OnApplicationBootstrap {
     const permByEnum = new Map(allPermissions.map((p) => [p.permissionENUM, p]));
     const permEnumById = new Map(allPermissions.map((p) => [p.permissionId, p.permissionENUM]));
 
-    const rolesWithRevocations: string[] = [];
+    // Collected across every role, then revoked + compensated in ONE
+    // transaction below (revokeStaleGrantsAndInvalidateTokens). Soft-deleting
+    // per role as the loop went (the previous shape) auto-committed each revoke,
+    // so a crash before the post-loop tokenVersion bump left the permission
+    // revoked in the DB while outstanding tokens still honoured it — and, because
+    // a tombstoned grant never re-enters `stale` (it requires deletedDate ==
+    // null), no later boot could recover the missing bump. (M-F1)
+    const staleGrantIds: string[] = [];
+    const rolesWithRevocations = new Set<string>();
 
     for (const role of allRoles) {
       if (role.roleENUM === null) continue; // custom roles are owned by RolesAndPermissionService
@@ -594,35 +623,61 @@ export class RbacSeedService implements OnApplicationBootstrap {
         for (const row of stale) {
           this.logger.warn(`seedGrants: revoking grant ${role.roleENUM} -> ${permEnumById.get(row.permissionId) ?? row.permissionId} — GRANT_MATRIX no longer contains it.`);
         }
-        await this.rolePermissionRepo.softDelete(stale.map((row) => row.rolePermissionId));
-        rolesWithRevocations.push(role.roleId);
+        for (const row of stale) staleGrantIds.push(row.rolePermissionId);
+        rolesWithRevocations.add(role.roleId);
       }
     }
 
-    await this.invalidateTokensForRevokedRoles(rolesWithRevocations);
+    await this.revokeStaleGrantsAndInvalidateTokens(staleGrantIds, [...rolesWithRevocations]);
   }
 
   /**
-   * Bump `tokenVersion` for every active member of a role that just lost a
-   * permission, so the permission snapshot baked into their outstanding access
-   * tokens is rejected on their next request instead of remaining authoritative
-   * until it expires. Users are not signed out — the refresh token survives, so
-   * the visible effect is one extra `/auth/refresh_token` round-trip.
+   * Soft-delete the stale grants AND bump `tokenVersion` for the affected role
+   * members as a SINGLE atomic unit.
+   *
+   * Access tokens bake in their permission list at mint time
+   * (accessToken.strategy.ts), so a revoke that only touched role_permissions
+   * would still be honoured for the remaining lifetime of every outstanding
+   * token unless the members' tokenVersion is bumped in lockstep — the same
+   * discipline SVC-SEC-001 established for the admin-driven path in
+   * RolesAndPermissionService.setRolePermissions. These used to be a per-role
+   * soft-delete (auto-committed inside the loop) followed by a POST-LOOP bump; a
+   * crash in that gap left the permission revoked while outstanding tokens still
+   * granted it, and — because a soft-deleted grant never re-enters the `stale`
+   * set on a later boot — no future boot could recover the missing bump.
+   * Wrapping both writes in one transaction means a mid-flight failure rolls the
+   * soft-delete back, so the next boot cleanly retries revoke+bump. Users are
+   * not signed out — the refresh token survives, so the visible effect is one
+   * extra `/auth/refresh_token` round-trip. (M-F1)
    */
-  private async invalidateTokensForRevokedRoles(roleIds: string[]): Promise<void> {
-    if (roleIds.length === 0) return;
+  private async revokeStaleGrantsAndInvalidateTokens(staleGrantIds: string[], roleIds: string[]): Promise<void> {
+    if (staleGrantIds.length === 0) return;
 
-    const memberships = await this.roleMembershipRepo.find({
-      where: { roleId: In(roleIds), isActive: true },
-      select: { userId: true },
-      // A built-in role's members span every organization (and, for the platform
-      // roles, the NULL-org rows) — enumerating them is the whole point.
-      comment: '@cross-org: RBAC seed revocation — built-in role members span every org',
+    // Any injected repo shares the default (writer) manager; start the atomic
+    // unit from the one whose write leads the phase. All reads/writes below go
+    // through `manager` so they commit or roll back together.
+    const invalidatedMemberCount = await this.rolePermissionRepo.manager.transaction(async (manager): Promise<number> => {
+      await manager.getRepository(RolePermission).softDelete(staleGrantIds);
+
+      const memberships = await manager.getRepository(RoleMembership).find({
+        where: { roleId: In(roleIds), isActive: true },
+        select: { userId: true },
+        // A built-in role's members span every organization (and, for the
+        // platform roles, the NULL-org rows) — enumerating them is the whole
+        // point.
+        comment: '@cross-org: RBAC seed revocation — built-in role members span every org',
+      });
+      const userIds = [...new Set(memberships.map((m) => m.userId))];
+
+      // Chunk the IN(userIds) UPDATE so no single statement approaches
+      // Postgres's ~65k bind-parameter ceiling. (M-F3)
+      const userRepo = manager.getRepository(User);
+      for (let i = 0; i < userIds.length; i += TOKEN_VERSION_BUMP_CHUNK_SIZE) {
+        await userRepo.increment({ userId: In(userIds.slice(i, i + TOKEN_VERSION_BUMP_CHUNK_SIZE)) }, 'tokenVersion', 1);
+      }
+      return userIds.length;
     });
-    const userIds = [...new Set(memberships.map((m) => m.userId))];
-    if (userIds.length === 0) return;
 
-    await this.userRepo.increment({ userId: In(userIds) }, 'tokenVersion', 1);
-    this.logger.warn(`seedGrants: revoked grants on ${roleIds.length} built-in role(s); invalidated outstanding access tokens for ${userIds.length} active member(s).`);
+    this.logger.warn(`seedGrants: revoked grants on ${roleIds.length} built-in role(s); invalidated outstanding access tokens for ${invalidatedMemberCount} active member(s).`);
   }
 }

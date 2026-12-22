@@ -157,7 +157,7 @@ describe('PinterestOauthService', () => {
         expiresAt: Date.now() - 1000, // 1 second in the past
       };
       const body = Buffer.from(JSON.stringify(pastPayload)).toString('base64url');
-      const sig = createHmac('sha256', envVars.PINTEREST_OAUTH_STATE_SECRET).update(body).digest('hex');
+      const sig = createHmac('sha256', envVars.PINTEREST_OAUTH_STATE_SECRET).update(`pinterest.${body}`).digest('hex');
       const expiredState = `${body}.${sig}`;
       await expect(service.completeCallback('code', expiredState)).rejects.toThrow(BadRequestException);
     });

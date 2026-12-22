@@ -26,6 +26,7 @@ import { McpModule } from './mcp/mcp.module.js';
 import { McpServersModule } from './mcp-servers/mcp-servers.module.js';
 import { OauthModule } from './oauth/oauth.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { ConnectorAppsModule } from './connector-apps/connector-apps.module.js';
 import { ConnectorsModule } from './connectors/connectors.module.js';
 import { CategoriesModule } from './categories/categories.module.js';
 import { DashboardModule } from './dashboard/dashboard.module.js';
@@ -248,6 +249,7 @@ export { ENTITIES } from './entities.js';
     McpServersModule,
     OauthModule,
     AuthModule,
+    ConnectorAppsModule,
     ConnectorsModule,
     CategoriesModule,
     ComponentAIMetadataModule,
