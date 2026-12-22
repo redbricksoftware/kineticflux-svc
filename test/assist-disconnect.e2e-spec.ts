@@ -328,6 +328,23 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       expect(await leases().countBy({ organizationId: orgId })).toBe(0);
     });
 
+    it('a message does not wait for the billing of the one before', async () => {
+      const [first, second] = servers;
+      first.model.scripts.push(says('one'));
+      second.model.scripts.push(says('two'));
+      let go = (): void => undefined;
+      const spy = jest.spyOn(first.app.get(AssistUsageRecorder), 'recordAssistUsage').mockReturnValueOnce(new Promise((resolve) => (go = () => resolve('posted'))));
+      const a = open(panel(), { text: 'first' });
+      await until('the first answer', a.ended);
+      const b = open(panel(), { text: 'second' });
+      await until('the second answer', b.ended);
+      expect(spy).toHaveBeenCalledTimes(1);
+      go();
+      spy.mockRestore();
+      expect(b.text()).toContain('two');
+      expect(second.model.asked[0]).toContain('one');
+    });
+
     it('the same for the assistant of the organization: the next answer knows the one before', async () => {
       const [first, second] = servers;
       const a = open('assist/messages', { text: 'first' });

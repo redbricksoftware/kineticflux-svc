@@ -360,6 +360,7 @@ interface RunTurnParams {
   onSuspendPersist?: () => Promise<void>;
   /** FLOW only — save the working graph before a tool that runs the draft. */
   onSaveForTool?: () => Promise<void>;
+  endLease: TurnLease['end'];
   /** FLOW only — see TurnLease. */
   guardSave?: TurnLease['guard'];
   /** FLOW only — end-of-turn tail (unwired-flow lint + persist + undo snapshot). */
@@ -710,10 +711,10 @@ export class AssistService {
       conv.id,
       abortCtrl.signal,
       () => this.endTakenOverTurn(sink),
-      async () => {
+      async (lease) => {
         // While this one waited, the turn before may have moved the summary, and the conversation may have been deleted.
         const current = isNewConversation ? conv : await this.ownOrgConversation(orgId, actorUserId, conv.id);
-        await this.runOrgTurn(orgId, actorUserId, body, sink, abortCtrl, current, isNewConversation, resolved, provider);
+        await this.runOrgTurn(orgId, actorUserId, body, sink, abortCtrl, current, isNewConversation, resolved, provider, lease);
       },
     );
   }
@@ -736,6 +737,7 @@ export class AssistService {
     isNewConversation: boolean,
     resolved: Awaited<ReturnType<AssistService['resolveOrThrow']>>,
     provider: LlmProvider,
+    lease: TurnLease,
   ): Promise<void> {
     // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
     const turnPerms = await this.userService.computeUserPermissions(actorUserId);
@@ -771,6 +773,7 @@ export class AssistService {
       autonomyOverrides: await this.loadAutonomyOverrides(orgId),
       orgId,
       actorUserId,
+      endLease: lease.end,
       // No flowId, no workingFlowData, no flow-only persistence callbacks.
       buildSystemPromptFor: (priorSummary) => buildOrgSystemPrompt({ priorConversationSummary: priorSummary }),
     });
@@ -929,6 +932,7 @@ export class AssistService {
         }
       },
       guardSave: lease.guard,
+      endLease: lease.end,
       onEndOfTurn: async (finalBlocks) => {
         // End-of-turn lint: if this turn called add_node AND the resulting flow
         // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
@@ -994,6 +998,7 @@ export class AssistService {
       onSuspendPersist,
       onSaveForTool,
       guardSave,
+      endLease,
       onEndOfTurn,
     } = params;
     // RES-SVC-15: the signal threaded into every provider call for this turn —
@@ -1538,6 +1543,8 @@ export class AssistService {
       }
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
     } finally {
+      // All is saved. The next turn need not wait for the billing.
+      await endLease();
       // The one place that meters, so every way out of the turn (settle, suspend,
       // refusal, stream error, stall, disconnect, failed save) meters once. The
       // totals hold what the vendor reported for each response, finished or not.

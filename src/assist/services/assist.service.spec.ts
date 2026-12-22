@@ -230,7 +230,7 @@ function fakeUsageRecorder(recordAssistUsage: jest.Mock = jest.fn().mockResolved
 
 /** No other turn is running. The lock itself is tested in assist-turn-lock.int-spec.ts and assist-disconnect.e2e-spec.ts. */
 const noTakeover = () => Promise.resolve();
-const freeTurnLock = { run: (_org: string, _subject: string, _left: AbortSignal, _onLost: () => void, turn: (lease: TurnLease) => Promise<void>) => turn({ guard: noTakeover, isLost: () => false }) } as unknown as AssistTurnLock;
+const freeTurnLock = { run: (_org: string, _subject: string, _left: AbortSignal, _onLost: () => void, turn: (lease: TurnLease) => Promise<void>) => turn({ guard: noTakeover, isLost: () => false, end: noTakeover }) } as unknown as AssistTurnLock;
 
 /**
  * Default credit-heartbeat stub. Records which holds were started and how many

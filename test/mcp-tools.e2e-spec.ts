@@ -306,16 +306,23 @@ describe('MCP tools (e2e)', () => {
   it('a wait ends when the client leaves', async () => {
     const running = await saveRun(a, { status: RunStatusENUM.RUNNING, finishedAt: null, error: null, result: null });
     const looks = jest.spyOn(app.get(RunsQueryService), 'get');
+    // Another test's wait may still be under way.
+    const count = () => looks.mock.calls.filter((args) => args.includes(running.flowRunId)).length;
     try {
       const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/mcp', headers: { authorization: `Bearer ${reader.accessToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' } });
       req.on('error', () => undefined);
       req.end(JSON.stringify(message(AssistToolNameENUM.WAIT_FOR_RUN, { ...run(), flowRunId: running.flowRunId, timeoutMs: 20_000 })));
-      while (looks.mock.calls.length < 1) await new Promise((r) => setTimeout(r, 50));
+      while (count() < 1) await new Promise((r) => setTimeout(r, 50));
       req.destroy();
-      await new Promise((r) => setTimeout(r, 500));
-      const before = looks.mock.calls.length;
-      await new Promise((r) => setTimeout(r, 3_500));
-      expect(looks.mock.calls.length).toBe(before);
+      // It looks every 1.5 s for 20 s. Client and server share this process, so a busy moment may let a look or two pass first.
+      const left = Date.now();
+      let seen = count();
+      let since = left;
+      while (Date.now() - since < 4_000) {
+        expect(Date.now() - left).toBeLessThan(12_000);
+        await new Promise((r) => setTimeout(r, 100));
+        if (count() !== seen) [seen, since] = [count(), Date.now()];
+      }
     } finally {
       looks.mockRestore();
       await ds.getRepository(FlowRun).delete({ organizationId: a.org.organizationId, flowRunId: running.flowRunId });

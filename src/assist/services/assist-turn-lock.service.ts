@@ -22,6 +22,8 @@ export interface TurnLease {
   /** For the transaction of a save: throws when another turn has taken over, and keeps others from doing so until the commit. */
   readonly guard: (em: EntityManager) => Promise<void>;
   readonly isLost: () => boolean;
+  /** Lets the next turn begin. For when all is saved, but something else, such as the billing, still takes its time. */
+  readonly end: () => Promise<void>;
 }
 
 /**
@@ -58,13 +60,22 @@ export class AssistTurnLock {
     };
     const renewal = setInterval(() => {
       this.renew(key).then(
-        (ours) => (ours ? undefined : lose()),
+        (ours) => (ours || ended ? undefined : lose()),
         (e: unknown) => this.logger.warn(`renewal failed, the next follows: ${(e as Error).message}`),
       );
     }, TURN_LEASE_MS / 3);
     renewal.unref();
+    let ended: Promise<void> | undefined;
+    const end = () => {
+      clearInterval(renewal);
+      return (ended ??= this.leases.delete({ organizationId, subjectId, holder }).then(
+        () => undefined,
+        (e: unknown) => this.logger.warn(`release failed, the lease ends by itself: ${(e as Error).message}`),
+      ));
+    };
     try {
       await turn({
+        end,
         isLost: () => lost,
         guard: async (em) => {
           const rows = await em.query<unknown[]>(`SELECT 1 FROM "assist_turn_leases" WHERE "organizationId" = $1 AND "subjectId" = $2 AND "holder" = $3 FOR SHARE`, key);
@@ -74,8 +85,7 @@ export class AssistTurnLock {
         },
       });
     } finally {
-      clearInterval(renewal);
-      await this.leases.delete({ organizationId, subjectId, holder }).catch((e: unknown) => this.logger.warn(`release failed, the lease ends by itself: ${(e as Error).message}`));
+      await end();
     }
   }
 
