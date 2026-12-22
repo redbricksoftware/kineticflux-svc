@@ -1,43 +1,54 @@
-import { randomUUID } from 'node:crypto';
-import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource } from 'typeorm';
+import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { ENTITIES } from '../../app.module.js';
 import { cancelWaitingRunsOfDeletedFlows, FLOW_NOT_DELETED } from './runsOfDeletedFlows.js';
 
-/** svc-924-01: a run of a deleted flow is cancelled or cannot be claimed. The real statements on a scratch Postgres. */
-describe('runs of a deleted flow', () => {
-  const [ORG, OTHER_ORG] = [randomUUID(), randomUUID()];
-  let container: StartedTestContainer;
+/** svc-924-01: a run of a deleted flow is cancelled or cannot be claimed. Needs the migrated test database, as `npm run test:int` has it. */
+describe('runs of a deleted flow (real Postgres)', () => {
   let ds: DataSource;
+  let ORG: string;
+  let OTHER_ORG: string;
 
   beforeAll(async () => {
-    container = await new GenericContainer('postgres:18-alpine')
-      .withExposedPorts(5432)
-      .withEnvironment({ POSTGRES_PASSWORD: 'password' })
-      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
-      .start();
-    ds = await new DataSource({ type: 'postgres', host: container.getHost(), port: container.getMappedPort(5432), username: 'postgres', password: 'password', database: 'postgres' }).initialize();
-    await ds.query(`
-      CREATE TABLE flows ("flowId" uuid PRIMARY KEY, "organizationId" uuid NOT NULL, name text NOT NULL, "deletedDate" timestamptz);
-      CREATE TABLE flow_runs ("flowRunId" uuid NOT NULL, "organizationId" uuid NOT NULL, "flowId" uuid NOT NULL, status text NOT NULL,
-        "enqueuedAt" timestamptz NOT NULL DEFAULT now(), "finishedAt" timestamptz, "updatedDate" timestamptz) PARTITION BY RANGE ("enqueuedAt");
-      CREATE TABLE flow_runs_now PARTITION OF flow_runs FOR VALUES FROM ('2000-01-01') TO ('2100-01-01');
-    `);
-  }, 180_000);
-
-  afterAll(async () => {
-    if (ds?.isInitialized) await ds.destroy();
-    await container?.stop();
+    ds = await new DataSource({
+      type: 'postgres',
+      host: process.env.DB_HOST ?? 'localhost',
+      port: Number(process.env.DB_PORT ?? 5432),
+      username: process.env.DB_USER ?? 'postgres',
+      password: process.env.DB_PASSWORD ?? 'postgres',
+      database: process.env.DB_NAME ?? 'kineticflux_svc_test',
+      entities: ENTITIES,
+    }).initialize();
+    const orgs = ds.getRepository(Organization);
+    [ORG, OTHER_ORG] = (await orgs.save([1, 2].map((n) => orgs.create({ name: 'deleted-flows', slug: `deleted-flows-${n}-${Date.now()}` })))).map((o) => o.organizationId);
   });
 
-  const flow = async (organizationId = ORG): Promise<string> => {
-    const flowId = randomUUID();
-    await ds.query(`INSERT INTO flows VALUES ($1, $2, 'Nightly', NULL)`, [flowId, organizationId]);
-    return flowId;
-  };
+  afterAll(async () => {
+    if (!ds?.isInitialized) return;
+    for (const organizationId of [ORG, OTHER_ORG]) {
+      await ds.getRepository(FlowRun).delete({ organizationId });
+      await ds.getRepository(Flow).delete({ organizationId });
+      await ds.getRepository(Organization).delete({ organizationId });
+    }
+    await ds.destroy();
+  });
+
+  const flow = async (organizationId = ORG): Promise<string> => (await ds.getRepository(Flow).save(ds.getRepository(Flow).create({ organizationId, name: 'Nightly', isActive: true }))).flowId;
   const run = async (flowId: string, status = 'QUEUED', organizationId = ORG): Promise<string> => {
-    const flowRunId = randomUUID();
-    await ds.query(`INSERT INTO flow_runs ("flowRunId", "organizationId", "flowId", status) VALUES ($1, $2, $3, $4)`, [flowRunId, organizationId, flowId, status]);
-    return flowRunId;
+    const runs = ds.getRepository(FlowRun);
+    const row = runs.create({
+      organizationId,
+      flowId,
+      status: status as RunStatusENUM,
+      triggeredBy: RunTriggerENUM.API,
+      priorityTier: RunPriorityTierENUM.DEFAULT,
+      attempt: 1,
+      maxRetries: 3,
+      autoRetry: true,
+      inputs: {},
+      flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    });
+    return (await runs.save(row)).flowRunId;
   };
   const remove = (flowId: string) => ds.query(`UPDATE flows SET "deletedDate" = now() WHERE "flowId" = $1`, [flowId]);
   const statusOf = async (flowRunId: string) => (await ds.query<Array<{ status: string }>>(`SELECT status FROM flow_runs WHERE "flowRunId" = $1`, [flowRunId]))[0].status;
