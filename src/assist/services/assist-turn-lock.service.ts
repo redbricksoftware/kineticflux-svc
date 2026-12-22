@@ -14,8 +14,8 @@ export const TURN_TAKEN_OVER_MESSAGE = 'This answer was interrupted, and a newer
 
 /** How long a turn waits for the one before it. A stopped turn only finishes the action that is running. */
 export const TURN_WAIT_MS = 20_000;
-/** A server that dies blocks its conversation for this long at most. */
-export const TURN_LEASE_MS = 30_000;
+/** A server that dies blocks its conversation for this long at most: less than the wait, so the next message still gets its answer. */
+export const TURN_LEASE_MS = 15_000;
 const POLL_MS = 100;
 
 export interface TurnLease {
