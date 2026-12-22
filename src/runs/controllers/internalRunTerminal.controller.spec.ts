@@ -86,6 +86,7 @@ describe('InternalRunTerminalController', () => {
       flowRunId,
       errorType: 'COMPONENT_ERROR',
       errorMessage: 'boom',
+      runFinishedSent: true,
     });
   });
 
@@ -93,6 +94,13 @@ describe('InternalRunTerminalController', () => {
     qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('SUCCEEDED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.completed', expect.any(Object));
+  });
+
+  it.each(['worker_lost', 'AgentExecutionMisroute', 'OrganizationNotFound'])('leaves run-finished to svc when the runner ended the run with %s', async (errorType) => {
+    qb.getOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, { ...body('FAILED'), errorType });
+    expect(emitter.sendMessage).toHaveBeenCalledTimes(1);
+    expect(emitter.sendMessage.mock.calls[0]).toEqual(['run.failed', expect.not.objectContaining({ runFinishedSent: true })]);
   });
 
   it('emits run.timed_out for status TIMED_OUT', async () => {
@@ -153,6 +161,7 @@ describe('InternalRunTerminalController', () => {
       flowRunId,
       errorType: null,
       errorMessage: null,
+      runFinishedSent: true,
     });
   });
 
@@ -179,6 +188,7 @@ describe('InternalRunTerminalController', () => {
       flowRunId,
       errorType: null,
       errorMessage: null,
+      runFinishedSent: true,
     });
   });
 

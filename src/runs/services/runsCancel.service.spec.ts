@@ -127,14 +127,15 @@ describe('RunsCancelService', () => {
     expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
   });
 
-  it('cancels a RUNNING run: publishes + removes job, does NOT update DB, does NOT emit (worker owns terminal — M12)', async () => {
+  it('cancels a RUNNING run: publishes + removes job, writes only a row that is QUEUED again, does NOT emit (worker owns terminal — M12)', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+    runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
 
     const result = await service.cancel('org-1', 'fr-1');
 
     expect(redisClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
     expect(queues['runs-default'].remove).toHaveBeenCalledWith('fr-1');
-    expect(runsRepo.update).not.toHaveBeenCalled();
+    expect(runsRepo.update.mock.calls.map(([where]) => where)).toEqual([{ flowRunId: 'fr-1', organizationId: 'org-1', status: RunStatusENUM.QUEUED }]);
 
     // The terminal-event bridge emits run.cancelled when the worker observes the
     // abort and writes CANCELLED — emitting here too would double-emit (M12).
@@ -142,6 +143,17 @@ describe('RunsCancelService', () => {
 
     // Status returned reflects current DB state (worker will transition).
     expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.RUNNING });
+  });
+
+  it('RUNNING run whose attempt failed and is QUEUED for a retry by the time the Stop is out: cancels it', async () => {
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+
+    await expect(service.cancel('org-1', 'fr-1')).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
+
+    // Only after the message: until then the worker may still look for it itself.
+    expect(redisClient.publish.mock.invocationCallOrder[0]).toBeLessThan(runsRepo.update.mock.invocationCallOrder[0]);
+    expect(events.sendMessage).toHaveBeenCalledTimes(1);
+    expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'fr-1' }));
   });
 
   it('QUEUED run the worker just took to RUNNING (affected===0): no clobber, no emit (H2 TOCTOU)', async () => {
@@ -250,6 +262,7 @@ describe('RunsCancelService', () => {
 
     it('RUNNING cloud run: says within two seconds that the worker was not told', async () => {
       runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+      runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
       expect(await settle(service.cancel('org-1', 'fr-1'))).toEqual({ error: expect.any(ServiceUnavailableException) as unknown });
     });
 
@@ -269,6 +282,7 @@ describe('RunsCancelService', () => {
 
   it('RUNNING cloud run: a publish that fails is not reported as a cancel', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+    runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
     redisClient.publish.mockRejectedValueOnce(new Error('Connection is closed.'));
     await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ServiceUnavailableException);
   });
