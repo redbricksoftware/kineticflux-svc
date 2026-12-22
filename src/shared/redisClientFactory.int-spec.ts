@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { Queue, Worker } from 'bullmq';
 import { Redis, type RedisOptions } from 'ioredis';
 import { startFreezeProxy, type FreezeProxy } from '../../test-support/freezeProxy.js';
-import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS, STREAM_REDIS_SOCKET_TIMEOUT_MS, WITHOUT_COMMAND_TIMEOUT } from './redisClientFactory.js';
+import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS, WITHOUT_COMMAND_TIMEOUT } from './redisClientFactory.js';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 async function within<T>(ms: number, what: Promise<T>): Promise<T | 'NEVER'> {
@@ -48,11 +48,10 @@ describe('Redis clients after their connection froze — integration', () => {
   });
 
   it('gives every client a limit that is longer than its longest blocking read', () => {
-    // BullMQ blocks for 10 s at most, the run-events readers for 30 s (browser streams).
+    // BullMQ blocks for 10 s at most, the run-events readers for 5 s.
     expect(client()).toMatchObject({ silenceLimitMs: REDIS_SOCKET_TIMEOUT_MS });
     expect(bullRedisConnection().socketTimeout).toBe(REDIS_SOCKET_TIMEOUT_MS);
     expect(REDIS_SOCKET_TIMEOUT_MS).toBeGreaterThan(10_000 + 5_000);
-    expect(STREAM_REDIS_SOCKET_TIMEOUT_MS).toBeGreaterThan(30_000 + 5_000);
   });
 
   it('a command client answers again, although its own commands time out first', async () => {
