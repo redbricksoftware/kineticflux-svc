@@ -232,6 +232,38 @@ describe('runDeterministicScan', () => {
     });
   });
 
+  describe('svc-107-01: the id of an edge drawn on the canvas', () => {
+    const A = '3f2b8c1e-7d4a-4e6f-9b21-5c8d0e7f1a34';
+    const B = 'b71e4d9a-02c6-4f8b-a3d5-6e9f1c2b7d80';
+    const drawn = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ id: `xy-edge__${A}output-${B}input`, source: A, sourceHandle: 'output', target: B, targetHandle: 'input', data: { kind: 'data' }, ...over });
+    const scan = (edge: Record<string, unknown>) => runDeterministicScan([nodeWith({ channel: '#general' }, A), nodeWith({ channel: '#general' }, B)], [edge]);
+
+    it('is clean, with and without handles', async () => {
+      expect(await scan(drawn())).toEqual([]);
+      expect(await scan({ id: `xy-edge__${A}-${B}`, source: A, target: B })).toEqual([]);
+      expect(await scan({ id: `xy-edge__${A}-${B}`, source: A, sourceHandle: null, target: B, targetHandle: null })).toEqual([]);
+    });
+
+    it.each([
+      ['has more text than its parts', drawn({ id: `xy-edge__${A}output-${B}inputZx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS` })],
+      ['belongs to another edge', drawn({ source: B, target: A })],
+      ['names a handle the edge does not have', drawn({ targetHandle: null })],
+      ['only starts like one', drawn({ id: 'xy-edge__Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS' })],
+    ])('stays suspicious when it %s', async (_why, edge) => {
+      expect((await scan(edge)).map((f) => [f.code, f.field])).toEqual([['secret_shaped_value', 'id']]);
+    });
+
+    it.each(['source', 'sourceHandle', 'target', 'targetHandle'])('does not hide a secret in its %s', async (part) => {
+      const parts: Record<string, string> = { source: A, sourceHandle: 'output', target: B, targetHandle: 'input', [part]: SECRET };
+      const findings = await scan({ ...parts, id: `xy-edge__${parts.source}${parts.sourceHandle}-${parts.target}${parts.targetHandle}` });
+      expect(findings.map((f) => [f.code, f.field])).toEqual([['secret_shaped_value', part]]);
+    });
+
+    it('does not hide a secret in the data of the edge', async () => {
+      expect((await scan(drawn({ data: { note: SECRET } }))).map((f) => f.field)).toEqual(['data.note']);
+    });
+  });
+
   describe('svc-910-02: findings do not show the secret', () => {
     const target = 'http://admin:hunter22@10.0.0.5:8080/hook/T0AB?token=tok_12345&x=1';
 
