@@ -4,7 +4,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
-import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunPriorityTierENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, RUN_QUEUE_BY_TIER, RunStatusENUM, RunPriorityTierENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { JOB_OPTS, QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -131,9 +131,9 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
     @InjectRepository(FlowRunVertexResult) private readonly vertexResultsRepo: Repository<FlowRunVertexResult>,
     private readonly events: KFEventEmitterV2,
-    @InjectQueue('runs-default') private readonly defaultQueue: Queue,
-    @InjectQueue('runs-high') private readonly highQueue: Queue,
-    @InjectQueue('runs-low') private readonly lowQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly leaderLock: RedisLeaderLockService,
   ) {}
 

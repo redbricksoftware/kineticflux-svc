@@ -1,7 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FlowRun, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRun, RUN_QUEUE_BY_TIER, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
@@ -31,9 +31,9 @@ export class RunsCancelService {
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
-    @InjectQueue('runs-default') private readonly defaultQueue: Queue,
-    @InjectQueue('runs-high') private readonly highQueue: Queue,
-    @InjectQueue('runs-low') private readonly lowQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
     @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
   ) {}

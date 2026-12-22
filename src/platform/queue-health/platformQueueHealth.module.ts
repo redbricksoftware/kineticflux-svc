@@ -5,7 +5,7 @@ import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Repository } from 'typeorm';
-import { Flow, FlowRun, Organization, RoleMembership } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, Organization, RoleMembership, RUN_QUEUE_BY_TIER } from '@kineticflux/shared-dto';
 import { AuthModule } from '../../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { bullmqQueueShutdownGuardProvider } from '../../shared/bullmqShutdownGuard.js';
@@ -35,7 +35,12 @@ function envInt(name: string, fallback: number): number {
 }
 
 @Module({
-  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' })],
+  imports: [
+    AuthModule,
+    TypeOrmModule.forFeature(ENTITIES),
+    TypeOrmModule.forFeature(ENTITIES, 'read'),
+    BullModule.registerQueue({ name: RUN_QUEUE_BY_TIER.DEFAULT }, { name: RUN_QUEUE_BY_TIER.HIGH }, { name: RUN_QUEUE_BY_TIER.LOW }, { name: 'usage-retry' }),
+  ],
   controllers: [PlatformQueueHealthController, PlatformQueueHealthEventsController, QueueMetricsController],
   providers: [
     PlatformAdminGuard,
@@ -56,15 +61,15 @@ function envInt(name: string, fallback: number): number {
     RecentFailuresProbe,
     {
       provide: QUEUE_MAP_TOKEN,
-      useFactory: (q1: Queue, q2: Queue, q3: Queue): Record<string, Queue> => ({ 'runs-default': q1, 'runs-high': q2, 'runs-low': q3 }),
-      inject: [getQueueToken('runs-default'), getQueueToken('runs-high'), getQueueToken('runs-low')],
+      useFactory: (q1: Queue, q2: Queue, q3: Queue): Record<string, Queue> => ({ [RUN_QUEUE_BY_TIER.DEFAULT]: q1, [RUN_QUEUE_BY_TIER.HIGH]: q2, [RUN_QUEUE_BY_TIER.LOW]: q3 }),
+      inject: [getQueueToken(RUN_QUEUE_BY_TIER.DEFAULT), getQueueToken(RUN_QUEUE_BY_TIER.HIGH), getQueueToken(RUN_QUEUE_BY_TIER.LOW)],
     },
     QueueHealthSnapshotService,
     QueueHealthPollerService,
     QueueMetricsService,
     QueueMetricsExporterService,
     // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
-    bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low', 'usage-retry']),
+    bullmqQueueShutdownGuardProvider([RUN_QUEUE_BY_TIER.DEFAULT, RUN_QUEUE_BY_TIER.HIGH, RUN_QUEUE_BY_TIER.LOW, 'usage-retry']),
   ],
 })
 export class PlatformQueueHealthModule {}

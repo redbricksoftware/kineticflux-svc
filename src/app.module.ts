@@ -8,6 +8,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { RateLimitGuard } from './shared/guards/rateLimit.guard.js';
 import { BullModule } from '@nestjs/bullmq';
+import { RUN_QUEUE_BY_TIER } from '@kineticflux/shared-dto';
 import { bullmqQueueShutdownGuardProvider } from './shared/bullmqShutdownGuard.js';
 import { AccessTokenGuard } from './auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from './auth/guards/permissionsREST.guard.js';
@@ -248,7 +249,7 @@ export { ENTITIES } from './entities.js';
         ...(process.env.BULL_QUEUE_PREFIX ? { prefix: process.env.BULL_QUEUE_PREFIX } : {}),
       }),
     }),
-    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' }),
+    BullModule.registerQueue({ name: RUN_QUEUE_BY_TIER.DEFAULT }, { name: RUN_QUEUE_BY_TIER.HIGH }, { name: RUN_QUEUE_BY_TIER.LOW }, { name: 'usage-retry' }),
     AgentsModule,
     AlertsModule,
     BillingModule,
@@ -335,7 +336,7 @@ export { ENTITIES } from './entities.js';
     // untouched); this protects any endpoint that returns a raw class instance.
     { provide: APP_INTERCEPTOR, useClass: ClassSerializerInterceptor },
     // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
-    bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low', 'usage-retry']),
+    bullmqQueueShutdownGuardProvider([RUN_QUEUE_BY_TIER.DEFAULT, RUN_QUEUE_BY_TIER.HIGH, RUN_QUEUE_BY_TIER.LOW, 'usage-retry']),
   ],
 })
 export class AppModule {}

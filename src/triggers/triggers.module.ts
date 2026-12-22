@@ -4,7 +4,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../shared/shared.constants.js';
 import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
-import { Flow, FlowRun, FlowVersion, Organization, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, Organization, RUN_QUEUE_BY_TIER, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { RunsModule } from '../runs/runs.module.js';
@@ -57,7 +57,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     SecretRefsModule,
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
-    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: TRIGGER_POLL_QUEUE }),
+    BullModule.registerQueue({ name: RUN_QUEUE_BY_TIER.DEFAULT }, { name: RUN_QUEUE_BY_TIER.HIGH }, { name: RUN_QUEUE_BY_TIER.LOW }, { name: TRIGGER_POLL_QUEUE }),
   ],
   controllers: [TriggersAdminController, WebhooksController, WebhookRunsController],
   providers: [
@@ -112,7 +112,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
         }),
     },
     // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
-    bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low', TRIGGER_POLL_QUEUE]),
+    bullmqQueueShutdownGuardProvider([RUN_QUEUE_BY_TIER.DEFAULT, RUN_QUEUE_BY_TIER.HIGH, RUN_QUEUE_BY_TIER.LOW, TRIGGER_POLL_QUEUE]),
   ],
   exports: [TriggerCrudService, TriggerPollScheduler, TriggerMessageIngest, TriggerStreamRuntime, TriggerSyncService, WebhookIngressService],
 })
