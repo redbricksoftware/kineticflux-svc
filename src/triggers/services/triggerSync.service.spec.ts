@@ -125,6 +125,12 @@ describe('TriggerSyncService', () => {
     expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v1', ACTOR_ID, expect.objectContaining({ signatureStrategy: SignatureStrategyENUM.API_KEY, signatureHeader: 'X-Api-Key' }));
   });
 
+  it('names the triggers of the graph that a person switched off, and only those (svc-924-06)', async () => {
+    existingRows = [makeRow({ vertexId: 'off', enabled: false }), makeRow({ vertexId: 'back', enabled: false, disabledReason: TriggerDisabledReasonENUM.VERTEX_REMOVED }), makeRow({ vertexId: 'on' }), makeRow({ vertexId: 'gone', enabled: false })];
+    const graph = graphWith(['off', 'back', 'on', 'new'].map((id) => ({ id, componentId: 'generic.webhook_trigger' })));
+    expect((await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID)).switchedOff).toEqual(['off']);
+  });
+
   it('is idempotent for unchanged graphs', async () => {
     const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);

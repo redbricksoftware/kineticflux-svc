@@ -86,7 +86,7 @@ export class FlowVersionController {
   @ApiOperation({
     summary: 'Publish the working draft as a new flow version',
     description:
-      'Promotes the current draft to a new published FlowVersion and updates the flow.publishedVersionId pointer. Triggers follow the published graph from now on: a removed one is disabled, a changed one gets its new settings. Emits flow.published. A trigger that did not exist yet comes with its one-time `triggerSecrets`. The response lists `warnings`: mistakes that do not stop a flow from being published, such as a step that can never run. Requires FLOW_PUBLISH.',
+      'Promotes the current draft to a new published FlowVersion and updates the flow.publishedVersionId pointer. Triggers follow the published graph from now on: a removed one is disabled, a changed one gets its new settings. Emits flow.published. A trigger that did not exist yet comes with its one-time `triggerSecrets`. The response lists `warnings`: mistakes that do not stop a flow from being published, such as a step that can never run or a trigger that is switched off. A schedule that cannot run is refused with 422, which names the step. Requires FLOW_PUBLISH.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })

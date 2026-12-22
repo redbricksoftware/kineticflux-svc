@@ -52,6 +52,15 @@ export interface TriggerSecretReveal {
   pollingSecret?: string;
 }
 
+export interface TriggerReconcile {
+  secrets: TriggerSecretReveal[];
+  events: PendingEmit[];
+  /** Steps whose schedule cannot run. Their rows are as before. */
+  invalidSchedules: Array<{ vertexId: string; message: string }>;
+  /** Steps whose trigger a person switched off, or that is off since before reasons were kept. */
+  switchedOff: string[];
+}
+
 /**
  * The graph to pass to {@link TriggerSyncService.rebuildForFlow} when a draft is
  * saved. A vertex has one Trigger row, and the published version runs on it, so
@@ -98,7 +107,7 @@ export class TriggerSyncService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ secrets: TriggerSecretReveal[]; events: PendingEmit[] }> {
+  async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<TriggerReconcile> {
     const webhookVertices = this.extractWebhookVertices(graph);
     const manualVertexIds = this.extractManualVertexIds(graph);
     const connectorWebhookVertices = this.extractConnectorWebhookVertices(graph);
@@ -238,7 +247,8 @@ export class TriggerSyncService {
 
     // For each generic schedule_trigger vertex: insert a new row if missing, or
     // reconcile the existing row's config + recompute nextFireAt when cron/timezone changed.
-    // A malformed config is logged and skipped — a bad schedule must never abort the flow save.
+    // A malformed config is skipped and reported: a draft with it may be saved, but not published.
+    const invalidSchedules: TriggerReconcile['invalidSchedules'] = [];
     const scheduleVertices = this.extractScheduleVertices(graph);
     let scheduleFloor = 900;
     if (scheduleVertices.length) {
@@ -246,23 +256,27 @@ export class TriggerSyncService {
       scheduleFloor = org?.runsMinScheduleIntervalSeconds ?? 900;
     }
     for (const { vertexId, rawConfig } of scheduleVertices) {
+      let compiled: ReturnType<TriggerCrudService['compileAndSeedSchedule']>;
       try {
-        const { config, nextFireAt } = this.crud.compileAndSeedSchedule(rawConfig, scheduleFloor);
-        const existing = existingByVertex.get(vertexId);
-        if (existing) {
-          const prev = existing.config as unknown as { cron?: string; timezone?: string };
-          const cronChanged = prev?.cron !== config.cron || prev?.timezone !== config.timezone;
-          existing.config = config as unknown as Record<string, unknown>;
-          // The time that a switched-off schedule was due at has passed: it would fire at once.
-          if (resume(existing) || cronChanged || existing.nextFireAt == null) existing.nextFireAt = nextFireAt;
-          await em.save(Trigger, existing);
-        } else {
-          const { events: createdEvents } = await this.crud.createScheduleForVertex(em, organizationId, flowId, vertexId, actorUserId, config, nextFireAt);
-          events.push(...createdEvents);
-        }
+        compiled = this.crud.compileAndSeedSchedule(rawConfig, scheduleFloor);
       } catch (err) {
-        this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${(err as Error).message}`);
-        // do NOT rethrow — a bad schedule config must not abort the flow save; leave any existing row intact
+        const { message } = err as Error;
+        this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${message}`);
+        invalidSchedules.push({ vertexId, message });
+        continue;
+      }
+      const { config, nextFireAt } = compiled;
+      const existing = existingByVertex.get(vertexId);
+      if (existing) {
+        const prev = existing.config as unknown as { cron?: string; timezone?: string };
+        const cronChanged = prev?.cron !== config.cron || prev?.timezone !== config.timezone;
+        existing.config = config as unknown as Record<string, unknown>;
+        // The time that a switched-off schedule was due at has passed: it would fire at once.
+        if (resume(existing) || cronChanged || existing.nextFireAt == null) existing.nextFireAt = nextFireAt;
+        await em.save(Trigger, existing);
+      } else {
+        const { events: createdEvents } = await this.crud.createScheduleForVertex(em, organizationId, flowId, vertexId, actorUserId, config, nextFireAt);
+        events.push(...createdEvents);
       }
     }
 
@@ -297,7 +311,8 @@ export class TriggerSyncService {
       }
     }
 
-    return { secrets: result, events };
+    const switchedOff = existingRows.filter((row) => !row.enabled && presentVertexIds.has(row.vertexId)).map((row) => row.vertexId);
+    return { secrets: result, events, invalidSchedules, switchedOff };
   }
 
   private extractManualVertexIds(graph: FlowGraph): string[] {
