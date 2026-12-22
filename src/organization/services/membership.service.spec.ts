@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Organization, PermissionENUM, Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
-import { FindManyOptions, FindOneOptions, ObjectLiteral, Repository } from 'typeorm';
+import { FindManyOptions, FindOneOptions, ObjectLiteral, QueryFailedError, Repository } from 'typeorm';
 import { MembershipService } from './membership.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -164,6 +164,14 @@ describe('MembershipService', () => {
     } as unknown as RoleMembership;
     const { sut } = build([dup]);
     await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('create answers 409, not 500, when a concurrent add wins the unique index (svc-066-02)', async () => {
+    const { sut, membershipRepo, events } = build();
+    const uniqueViolation = new QueryFailedError('INSERT', [], Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'UQ_role_memberships_active_user_role_org' }));
+    membershipRepo.save.mockRejectedValueOnce(uniqueViolation);
+    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(events.sendMessage).not.toHaveBeenCalled();
   });
 
   it('create succeeds, saves, and emits membership.created with actorUserId (svc-auth-rbac-7)', async () => {

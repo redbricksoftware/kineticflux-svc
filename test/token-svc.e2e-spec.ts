@@ -204,35 +204,45 @@ describe('Token-svc proxy (e2e)', () => {
 
     it('POST /admin/token-svc/catalog/models creates a model', async () => {
       const llmId = 'aaaaaaaa-bbbb-4ccc-addd-111111111111';
-      tokenSvcAdminNock().post('/v1/admin/catalog/models').reply(201, { id: 'aaaaaaaa-bbbb-4ccc-addd-222222222222', llmId, slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', isActive: true, retiredAt: null });
-      await request(httpServer(app)).post('/admin/token-svc/catalog/models').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ llmId, slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' }).expect(201);
+      // The body match is the contract: token-svc requires llmSlug and rejects llmId (shared-dto-018-01).
+      const body = { llmSlug: 'anthropic', slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' };
+      tokenSvcAdminNock().post('/v1/admin/catalog/models', body).reply(201, { id: 'aaaaaaaa-bbbb-4ccc-addd-222222222222', llmId, slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', isActive: true, retiredAt: null });
+      await request(httpServer(app)).post('/admin/token-svc/catalog/models').set('Authorization', `Bearer ${platformAdmin.accessToken}`).send(body).expect(201);
+      await request(httpServer(app))
+        .post('/admin/token-svc/catalog/models')
+        .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
+        .send({ ...body, llmId })
+        .expect(400);
     });
 
     it('POST /admin/token-svc/catalog/models/:id/prices inserts a price', async () => {
       // ParseUUIDPipe guards :id — use a UUID here (mirrors the GET-prices test below).
       const modelId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
-      tokenSvcAdminNock().post(`/v1/admin/catalog/models/${modelId}/prices`).reply(201, {
-        id: 'P1',
-        modelId,
+      const body = {
         inputMicroCentsPerToken: '300',
         outputMicroCentsPerToken: '1500',
         cacheWriteMicroCentsPerToken: '0',
         cacheReadMicroCentsPerToken: '0',
-        currency: 'USD',
-        effectiveFrom: '2026-05-09T00:00:00Z',
-        effectiveTo: null,
-      });
-      const res = await request(httpServer(app))
+        audioSecondMicroCents: '7166',
+        charMicroCents: '0',
+      };
+      tokenSvcAdminNock()
+        .post(`/v1/admin/catalog/models/${modelId}/prices`, body)
+        .reply(201, {
+          id: 'P1',
+          modelId,
+          ...body,
+          effectiveFrom: '2026-05-09T00:00:00Z',
+          effectiveTo: null,
+        });
+      const res = await request(httpServer(app)).post(`/admin/token-svc/catalog/models/${modelId}/prices`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send(body).expect(201);
+      expect(jsonBody<{ id: string }>(res).id).toBe('P1');
+      // token-svc rejects currency, so svc must not accept and forward it (shared-dto-018-02).
+      await request(httpServer(app))
         .post(`/admin/token-svc/catalog/models/${modelId}/prices`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
-        .send({
-          inputMicroCentsPerToken: '300',
-          outputMicroCentsPerToken: '1500',
-          cacheWriteMicroCentsPerToken: '0',
-          cacheReadMicroCentsPerToken: '0',
-        })
-        .expect(201);
-      expect(jsonBody<{ id: string }>(res).id).toBe('P1');
+        .send({ ...body, currency: 'USD' })
+        .expect(400);
     });
   });
 
@@ -432,9 +442,17 @@ describe('Token-svc proxy (e2e)', () => {
         .reply(
           200,
           () => {
-            const s = new Readable({ read() {} });
-            s.push('id,cost\n');
-            setTimeout(() => s.destroy(new Error('upstream blew up mid-transfer')), 50);
+            // Fail only once the stream is being read: a timer started here can fire on
+            // a busy machine before anyone listens for the error, which then goes uncaught.
+            let started = false;
+            const s: Readable = new Readable({
+              read() {
+                if (started) return;
+                started = true;
+                s.push('id,cost\n');
+                setTimeout(() => s.destroy(new Error('upstream blew up mid-transfer')), 50);
+              },
+            });
             return s;
           },
           { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="export.csv"` },

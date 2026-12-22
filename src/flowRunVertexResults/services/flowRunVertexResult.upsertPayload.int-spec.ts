@@ -19,7 +19,7 @@
  * (neither key column is the partition key, so re-keying is an in-place UPDATE).
  */
 import { randomUUID } from 'node:crypto';
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource } from 'typeorm';
 import { VERTEX_PAYLOAD_ROW_LOOKUP_SQL } from './flowRunVertexResult.service.js';
 import { HealDuplicateVertexPayloadStubRows1780320000000 } from '../../migrations/1780320000000-HealDuplicateVertexPayloadStubRows.js';
@@ -108,7 +108,11 @@ async function runMigration(): Promise<void> {
 }
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
+  container = await new GenericContainer('postgres:16-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
+    .start();
 
   ds = new DataSource({
     type: 'postgres',

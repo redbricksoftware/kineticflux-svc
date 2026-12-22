@@ -16,7 +16,7 @@
  * These tests exercise the exported SQL/key constants directly, so a change to
  * either breaks here rather than in production.
  */
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { INTERNAL_ARTIFACT_ADVISORY_LOCK_SQL, INTERNAL_ARTIFACT_TIMEOUTS_SQL, internalArtifactLockKey } from './run-artifact.service.js';
@@ -25,7 +25,11 @@ let container: StartedTestContainer;
 let ds: DataSource;
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
+  container = await new GenericContainer('postgres:16-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
+    .start();
 
   ds = new DataSource({
     type: 'postgres',

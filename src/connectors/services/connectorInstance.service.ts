@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   Connector,
@@ -22,13 +22,24 @@ import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { VaultOperationError } from '../../secretRefs/services/vault.client.js';
+import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { isVaultField } from '../utils/vaultField.util.js';
-import { mergeCredsPatch } from '../utils/credsRemoval.util.js';
+import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
+
+/**
+ * Vendors whose credential form has its own `authMode` select, mapped to the
+ * authType each mode is stored under. `authMode` decides which fields are required;
+ * authType selects the DTO and the runtime materialiser. A row where they differ
+ * saves but cannot be used, so every write keeps them equal (see resolveAuthMode).
+ */
+const AUTH_TYPE_BY_AUTH_MODE: Readonly<Record<string, Readonly<Record<string, ConnectorAuthTypeENUM>>>> = {
+  snowflake: { keypair: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, password: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD },
+  github: { pat: ConnectorAuthTypeENUM.GITHUB_PAT, app: ConnectorAuthTypeENUM.GITHUB_APP },
+};
 
 // Wall-clock bound for the best-effort provider-side OAuth token revocation on
 // instance delete. Revocation is fire-and-forget — a hung provider must NOT
@@ -199,7 +210,15 @@ export class ConnectorInstanceService {
     // - Multi-auth connector (allowedAuthTypes.length > 1): caller MUST supply dto.authType,
     //   and it MUST be a member of allowedAuthTypes.
     // - Single-auth connector: dto.authType is optional and ignored; the connector's authType is used.
-    const effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType);
+    // - Vendor with an `authMode` field: the mode in credsJson decides (see resolveAuthMode).
+    let effectiveAuthType: ConnectorAuthTypeENUM;
+    if (dto.credsJson === undefined) {
+      effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType);
+    } else {
+      const resolved = this.resolveAuthMode(connector, { explicit: dto.authType, supplied: dto.credsJson, merged: dto.credsJson, defaultYieldsToMode: true });
+      effectiveAuthType = resolved.authType;
+      dto = { ...dto, credsJson: resolved.creds };
+    }
 
     // Validate credentials shape when credsJson is provided
     if (dto.credsJson !== undefined) {
@@ -398,6 +417,17 @@ export class ConnectorInstanceService {
       throw new BadRequestException('Provide credsJsonPatch OR metadata, not both — a metadata override would discard the validated patch merge');
     }
 
+    // A row saved before authMode decided the authType may hold the wrong one. A
+    // save without credsJson never reaches the resolution below, so repair it here.
+    const storedAuthType = instance.authType;
+    let authTypeUnverified: Error | undefined;
+    if (dto.credsJson === undefined) {
+      const checked = await this.repairedAuthType(instance, dto);
+      instance.authType = checked.authType;
+      authTypeUnverified = checked.unreadable;
+    }
+    const authTypeRepaired = instance.authType !== storedAuthType;
+
     // An authType change is only meaningful alongside a full credsJson, because
     // the credential SHAPE varies by mode. dto.authType was consumed ONLY inside
     // the credsJson arm and rejected ONLY inside the credsJsonPatch arm, so a
@@ -415,7 +445,8 @@ export class ConnectorInstanceService {
       // previously skipped that check entirely.
       const requestedAuthType = this.resolveEffectiveAuthType(connector, dto.authType);
       const currentAuthType = instance.authType ?? connector.authType;
-      if (requestedAuthType !== currentAuthType) {
+      if (requestedAuthType !== currentAuthType && requestedAuthType !== storedAuthType) {
+        if (authTypeUnverified) throw credentialsUnreadable(authTypeUnverified);
         throw new BadRequestException('authType change requires a full credsJson (the credential shape varies by auth mode)');
       }
     }
@@ -509,6 +540,12 @@ export class ConnectorInstanceService {
           organizationId,
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
+        try {
+          this.assertCredsMatchAuthType(connector, effectiveAuthType, dto.credsJsonPatch);
+        } catch (err) {
+          // The stored authType may be the wrong one, so the caller may be right.
+          throw authTypeUnverified ? credentialsUnreadable(authTypeUnverified) : err;
+        }
         await this.credentialValidation.validateMetadataPatch(connector, effectiveAuthType, schema, dto.credsJsonPatch, instance.metadata ?? {});
         const mergedMetadata = mergeCredsPatch(instance.metadata ?? {}, dto.credsJsonPatch);
         metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
@@ -572,16 +609,22 @@ export class ConnectorInstanceService {
         // envelope, so a cleared secret is genuinely absent from the new
         // SecretRef rather than written as an empty string; if the field is
         // still required, validateCredsShape below reports it missing.
-        const mergedCredsJson: Record<string, unknown> = mergeCredsPatch(currentCredsJson, dto.credsJsonPatch);
+        // The patch may also have switched `authMode`, and the authType must follow it.
+        const { authType: mergedAuthType, creds: mergedCredsJson } = this.resolveAuthMode(connector, {
+          stored: instance.authType ?? undefined,
+          supplied: dto.credsJsonPatch,
+          merged: mergeCredsPatch(currentCredsJson, dto.credsJsonPatch),
+        });
+        if (connector.allowedAuthTypes.length > 1) instance.authType = mergedAuthType;
 
         // Validate the merged shape — patch could produce an invalid combination.
-        await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, mergedCredsJson);
+        await this.credentialValidation.validateCredsShape(connector, mergedAuthType, mergedCredsJson);
 
         // Rotate: split → stash vault payload for the txn → update in-memory
         // metadata. The actual SecretRef create + instance save run in the
         // txn block below so old.isActive=false and new INSERT land atomically
         // (the partial unique index would otherwise reject the new INSERT).
-        const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, mergedCredsJson);
+        const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, mergedAuthType, mergedCredsJson);
         pendingRotation = { vaultJson };
         instance.metadata = { ...metadata };
       }
@@ -596,7 +639,7 @@ export class ConnectorInstanceService {
       // dto.authType on a multi-auth connector, that's the new authType (instance
       // changes auth mode). Otherwise we re-use the existing instance.authType
       // (multi-auth) or fall back to connector.authType (single-auth).
-      const effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType ?? instance.authType ?? undefined);
+      let effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType ?? instance.authType ?? undefined);
 
       // "Leave blank to keep existing" (partial multi-secret update): a caller may
       // send a full credsJson that OMITS unchanged secret fields it cannot see —
@@ -625,6 +668,12 @@ export class ConnectorInstanceService {
         }
         effectiveCredsJson = { ...(instance.metadata ?? {}), ...existingEnvelope, ...dto.credsJson };
       }
+      ({ authType: effectiveAuthType, creds: effectiveCredsJson } = this.resolveAuthMode(connector, {
+        explicit: dto.authType,
+        stored: instance.authType ?? undefined,
+        supplied: dto.credsJson,
+        merged: effectiveCredsJson,
+      }));
 
       await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, effectiveCredsJson);
 
@@ -696,7 +745,7 @@ export class ConnectorInstanceService {
     // credsJson rotation) touched the row.
     const onlyCredsJsonPatchProvided =
       dto.name === undefined && dto.secretRefId === undefined && dto.enabled === undefined && dto.metadata === undefined && dto.environment === undefined && dto.lastTestStatus === undefined && dto.lastTestedAt === undefined && dto.credsJson === undefined;
-    if (metadataPatchIsNoOp && pendingRotation === null && onlyCredsJsonPatchProvided) {
+    if (metadataPatchIsNoOp && !authTypeRepaired && pendingRotation === null && onlyCredsJsonPatchProvided) {
       this.logger.log('credsJsonPatch: no-op metadata patch — skipping save + event', { connectorInstanceId, organizationId });
       return instance;
     }
@@ -1393,6 +1442,135 @@ export class ConnectorInstanceService {
     }
     return connector.authType;
   }
+
+  /**
+   * Settle the authType and `authMode` of a credential write so that they agree
+   * with each other and with the credentials.
+   *
+   * In order of precedence: the `authMode` the caller supplied, the authType the
+   * caller supplied, what the merged credentials show, the stored authType. The
+   * returned `creds` carry the matching `authMode`. A caller that contradicts
+   * itself gets a 400, because either guess would silently keep the wrong
+   * credential in use.
+   *
+   * `defaultYieldsToMode`: the create form always sends the catalog default
+   * authType, whatever mode the user picked, so on create that one value does
+   * not count as a contradiction.
+   *
+   * Vendors not listed in AUTH_TYPE_BY_AUTH_MODE only get the allowed-type check.
+   */
+  private resolveAuthMode(
+    connector: Connector,
+    input: { explicit?: ConnectorAuthTypeENUM; stored?: ConnectorAuthTypeENUM; supplied: Record<string, unknown>; merged: Record<string, unknown>; defaultYieldsToMode?: boolean },
+  ): { authType: ConnectorAuthTypeENUM; creds: Record<string, unknown> } {
+    const { explicit, stored, supplied, merged } = input;
+    const modes = AUTH_TYPE_BY_AUTH_MODE[connector.vendor];
+    if (!modes) return { authType: this.resolveEffectiveAuthType(connector, explicit ?? stored), creds: merged };
+
+    const suppliedMode = supplied.authMode === undefined || isCredsFieldRemoval(supplied.authMode) ? undefined : supplied.authMode;
+    const typeOfSuppliedMode = Object.entries(modes).find(([mode]) => mode === suppliedMode)?.[1];
+    if (suppliedMode !== undefined && typeOfSuppliedMode === undefined) {
+      throw new BadRequestException({
+        message: `authMode must be one of ${Object.keys(modes).join(', ')} for connector '${connector.vendor}'.`,
+        code: 'AUTHMODE_NOT_ALLOWED',
+      });
+    }
+    const isYieldingDefault = input.defaultYieldsToMode === true && explicit === connector.authType;
+    if (explicit !== undefined && typeOfSuppliedMode !== undefined && explicit !== typeOfSuppliedMode && !isYieldingDefault) {
+      throw new BadRequestException({
+        message: `authType '${explicit}' does not match authMode '${authModeOf(connector.vendor, typeOfSuppliedMode)}' for connector '${connector.vendor}'. Send the pair that belongs together, or only one of them.`,
+        code: 'AUTHTYPE_AUTHMODE_MISMATCH',
+      });
+    }
+
+    const authType = this.resolveEffectiveAuthType(connector, typeOfSuppliedMode ?? explicit ?? this.authTypeShownByCreds(connector.vendor, merged, stored) ?? stored);
+    this.assertCredsMatchAuthType(connector, authType, supplied);
+
+    // A removed authMode stays removed, so that validation reports it as required.
+    const authMode = authModeOf(connector.vendor, authType);
+    const creds = authMode === undefined || isCredsFieldRemoval(supplied.authMode) ? merged : { ...merged, authMode };
+    return { authType, creds };
+  }
+
+  /** 400 when the caller sends a credential that only another `authMode` uses. */
+  private assertCredsMatchAuthType(connector: Connector, authType: ConnectorAuthTypeENUM, supplied: Record<string, unknown>): void {
+    const authMode = authModeOf(connector.vendor, authType);
+    if (authMode === undefined) return;
+    const foreign = this.authModeFields(connector.vendor)
+      .filter((f) => !matchesRequiredWhen(authMode, f.equals) && supplied[f.key] !== undefined && !isCredsFieldRemoval(supplied[f.key]))
+      .map((f) => f.key);
+    if (foreign.length > 0) {
+      throw new BadRequestException({
+        message: `${foreign.join(', ')} cannot be used with authMode '${authMode}' (authType '${authType}') of connector '${connector.vendor}'. To change the mode, send credsJson with the new authMode and its credentials.`,
+        code: 'CREDENTIALS_AUTHMODE_MISMATCH',
+      });
+    }
+  }
+
+  /** The credential fields that only some `authMode` values of this vendor require. */
+  private authModeFields(vendor: string): Array<{ key: string; equals: string | string[] }> {
+    const fields = this.connectorRegistry.tryGetSchema(vendor)?.fields ?? [];
+    return fields.flatMap((f) => (f.requiredWhen?.fieldKey === 'authMode' ? [{ key: f.key, equals: f.requiredWhen.equals }] : []));
+  }
+
+  /**
+   * The authType a full set of credentials clearly belongs to, or undefined.
+   * A `stored` authType whose credentials are all there works, so it stays, whatever
+   * `authMode` says. Otherwise clear means: the `authMode` in it has all its
+   * credentials, or there is no `authMode` and exactly one mode has all of them.
+   */
+  private authTypeShownByCreds(vendor: string, creds: Record<string, unknown>, stored: ConnectorAuthTypeENUM | undefined): ConnectorAuthTypeENUM | undefined {
+    const fields = this.authModeFields(vendor);
+    const complete = Object.entries(AUTH_TYPE_BY_AUTH_MODE[vendor] ?? {}).filter(([mode]) => {
+      const own = fields.filter((f) => matchesRequiredWhen(mode, f.equals));
+      return own.length > 0 && own.every((f) => creds[f.key] !== undefined && !isCredsFieldRemoval(creds[f.key]));
+    });
+    if (complete.some(([, type]) => type === stored)) return stored;
+    if (creds.authMode !== undefined) return complete.find(([mode]) => mode === creds.authMode)?.[1];
+    return complete.length === 1 ? complete[0][1] : undefined;
+  }
+
+  /**
+   * The authType this row should have, judged by its stored credentials (as they
+   * will be after `dto`). Returns the current one unless the credentials clearly
+   * show another. Reads Vault only when the stored `authMode` does not already
+   * confirm the authType. A failed read does not fail the save by itself: it is
+   * returned as `unreadable`, for a caller that is about to reject something on the
+   * strength of an authType that could not be checked.
+   */
+  private async repairedAuthType(instance: ConnectorInstance, dto: UpdateConnectorInstanceDTO): Promise<{ authType: ConnectorAuthTypeENUM | null; unreadable?: Error }> {
+    const current = instance.authType ?? null;
+    const secretRefId = dto.secretRefId ?? instance.secretRefId;
+    const vendor = Object.keys(AUTH_TYPE_BY_AUTH_MODE).find((v) => current !== null && authModeOf(v, current) !== undefined);
+    if (current === null || vendor === undefined || !secretRefId) return { authType: current };
+    const metadata = dto.metadata ?? instance.metadata ?? {};
+    if (metadata.authMode === authModeOf(vendor, current)) return { authType: current };
+
+    try {
+      const vault = JSON.parse(await this.secretRefService.resolve(instance.organizationId, secretRefId)) as Record<string, unknown>;
+      return { authType: this.authTypeShownByCreds(vendor, { ...metadata, ...vault }, current) ?? current };
+    } catch (err) {
+      this.logger.warn(`update: could not read the credentials of instance ${instance.connectorInstanceId} to check its authType: ${(err as Error).message}`);
+      // A missing secret is an answer, not a failed read: retrying would not help.
+      const missing = err instanceof NotFoundException || (err instanceof VaultOperationError && err.vaultStatus === 404);
+      return { authType: current, unreadable: missing ? undefined : (err as Error) };
+    }
+  }
+}
+
+/** The retryable error for a check that needed stored credentials. A locked vault (409) keeps its own answer. */
+function credentialsUnreadable(cause: Error): Error {
+  if (cause instanceof ConflictException) return cause;
+  return new ServiceUnavailableException({
+    message: 'The stored credentials of this connection could not be read, so this change could not be checked. Nothing was saved. Try again in a moment.',
+    code: 'CREDENTIALS_UNREADABLE',
+    retryAfterSeconds: VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS,
+  });
+}
+
+/** The `authMode` that is stored under `authType`, for a vendor in AUTH_TYPE_BY_AUTH_MODE. */
+function authModeOf(vendor: string, authType: ConnectorAuthTypeENUM): string | undefined {
+  return Object.entries(AUTH_TYPE_BY_AUTH_MODE[vendor] ?? {}).find(([, type]) => type === authType)?.[0];
 }
 
 function pickString(o: Record<string, unknown>, key: string): string | undefined {

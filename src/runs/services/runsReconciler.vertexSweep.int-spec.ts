@@ -25,7 +25,7 @@
  * an equivalent full UPDATE and asserts final DB state.
  */
 import { randomUUID } from 'node:crypto';
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource } from 'typeorm';
 import { ORPHANED_VERTEX_ID_SUBQUERY, WORKER_INTERRUPTED_VERTEX_ERROR } from './runsReconciler.service.js';
 
@@ -134,7 +134,11 @@ async function runSweep(): Promise<void> {
 }
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
+  container = await new GenericContainer('postgres:16-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
+    .start();
 
   ds = new DataSource({
     type: 'postgres',

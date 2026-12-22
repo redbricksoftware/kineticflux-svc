@@ -16,7 +16,7 @@
  * fixture silently behind the code it tests.
  */
 import { randomUUID } from 'node:crypto';
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource, IsNull, Not, Repository } from 'typeorm';
 import { Permission, PermissionENUM, Role, RoleENUM, RolePermission } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
@@ -90,11 +90,12 @@ const CREATE_SCHEMA_SQL = `
     "modifiedByUserId" uuid,
     "deletedDate"      timestamp with time zone,
     "createdDate"      timestamp with time zone DEFAULT now() NOT NULL,
-    "updatedDate"      timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT "UQ_role_memberships_user_role_org" UNIQUE ("userId", "roleId", "organizationId")
+    "updatedDate"      timestamp with time zone DEFAULT now() NOT NULL
   );
-  CREATE UNIQUE INDEX "UQ_role_memberships_user_role_platform"
-    ON public.role_memberships ("userId", "roleId") WHERE "organizationId" IS NULL;
+  CREATE UNIQUE INDEX "UQ_role_memberships_active_user_role_org"
+    ON public.role_memberships ("userId", "roleId", "organizationId") WHERE "isActive" = true;
+  CREATE UNIQUE INDEX "UQ_role_memberships_active_user_role_platform"
+    ON public.role_memberships ("userId", "roleId") WHERE "organizationId" IS NULL AND "isActive" = true;
 `;
 
 let container: StartedTestContainer;
@@ -130,7 +131,11 @@ async function permissionIdOf(permissionENUM: PermissionENUM): Promise<string> {
 }
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:18-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
+  container = await new GenericContainer('postgres:18-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
+    .start();
 
   ds = new DataSource({
     type: 'postgres',

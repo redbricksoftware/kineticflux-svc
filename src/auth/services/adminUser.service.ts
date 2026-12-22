@@ -262,54 +262,30 @@ export class AdminUserService {
     // existence check and both INSERTed, creating duplicate active platform
     // grants — the read-then-write was not atomic. Now the re-check + insert run
     // inside one transaction, and the partial UNIQUE index
-    // `UQ_role_memberships_user_role_platform (userId, roleId) WHERE
-    // organizationId IS NULL` is the hard backstop. A grant that the in-txn
-    // re-check already sees is a genuine duplicate → 409 ConflictException
-    // (preserves the existing contract). A grant lost to a CONCURRENT insert
-    // surfaces as a 23505 on our INSERT instead; that is the race we must make
-    // idempotent — we re-read the winner's row and return it rather than 500.
-    let racedIntoExisting = false;
-    const savedMembership = await this.dataSource.transaction(async (em): Promise<RoleMembership> => {
-      const existing = await em.findOne(RoleMembership, {
-        where: {
-          userId,
-          roleId: role.roleId,
-          organizationId: IsNull(),
-          isActive: true,
-        },
+    // `UQ_role_memberships_active_user_role_platform (userId, roleId) WHERE
+    // organizationId IS NULL AND isActive` is the hard backstop. Revoked grants
+    // are outside it, so a role can be granted again after a revoke. A grant that
+    // the in-txn re-check already sees is a genuine duplicate → 409
+    // ConflictException (preserves the existing contract).
+    const activeGrant = { userId, roleId: role.roleId, organizationId: IsNull(), isActive: true };
+    let savedMembership: RoleMembership;
+    try {
+      savedMembership = await this.dataSource.transaction(async (em): Promise<RoleMembership> => {
+        const existing = await em.findOne(RoleMembership, { where: activeGrant });
+        if (existing) throw new ConflictException(`User ${userId} already has active platform role ${roleENUM}.`);
+        return em.save(RoleMembership, em.create(RoleMembership, { userId, roleId: role.roleId, organizationId: null, isActive: true }));
       });
-      if (existing) throw new ConflictException(`User ${userId} already has active platform role ${roleENUM}.`);
-
-      try {
-        const created = em.create(RoleMembership, {
-          userId,
-          roleId: role.roleId,
-          organizationId: null,
-          isActive: true,
-        });
-        return await em.save(RoleMembership, created);
-      } catch (err) {
-        // A concurrent grant won the race and the partial unique index rejected
-        // this INSERT (23505). Re-read the winner's row and return it — idempotent,
-        // not a 500.
-        if (isPgUniqueViolation(err)) {
-          const winner = await em.findOne(RoleMembership, {
-            where: { userId, roleId: role.roleId, organizationId: IsNull(), isActive: true },
-          });
-          if (winner) {
-            racedIntoExisting = true;
-            return winner;
-          }
-        }
-        throw err;
-      }
-    });
-
-    // Only emit on a genuine new grant — an idempotent race no-op must not
-    // re-fire the audit event.
-    if (!racedIntoExisting) {
-      this.events.emit('user.platform_role.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId, ...auditActorFields(actor) });
+    } catch (err) {
+      // A concurrent grant won the race and the index rejected our INSERT (23505).
+      // Return the winner's row — idempotent, not a 500 — without emitting: the
+      // winner already did. The read must run after the transaction, which Postgres
+      // aborted, and on the writer, because a replica may not have the row yet.
+      const winner = isPgUniqueViolation(err) ? await this.membershipRepo.findOne({ where: activeGrant }) : null;
+      if (!winner) throw err;
+      return winner;
     }
+
+    this.events.emit('user.platform_role.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId, ...auditActorFields(actor) });
     return savedMembership;
   }
 

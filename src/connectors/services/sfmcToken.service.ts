@@ -1,11 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { SFMC_SUBDOMAIN_PATTERN } from '@kineticflux/shared-dto';
 
 /**
  * Salesforce Marketing Cloud (SFMC) JIT token minting service.
  *
  * SFMC uses server-to-server OAuth2 (client_credentials grant) with no
  * browser authorization-code flow. The user provides:
- *   - subdomain   — Tenant-Specific Subdomain / TSSD (e.g. mc0123456789)
+ *   - subdomain   — Tenant-Specific Subdomain / TSSD (e.g. mc563885gzs27c5t9-63k636ttgm)
  *   - clientId    — Installed-package client ID
  *   - clientSecret — Installed-package client secret
  *
@@ -30,15 +31,12 @@ import { Injectable, Logger } from '@nestjs/common';
 export class SfmcTokenService {
   private readonly logger = new Logger(SfmcTokenService.name);
 
-  /** Validated SFMC TSSD subdomain regex: starts with "mc" followed by alphanumeric characters */
-  private static readonly SUBDOMAIN_RE = /^mc[a-z0-9]+$/i;
-
   /**
    * Validate that a subdomain is well-formed before using it in a URL.
    * Prevents SSRF via arbitrary hostname injection.
    */
   static isValidSubdomain(subdomain: string): boolean {
-    return SfmcTokenService.SUBDOMAIN_RE.test(subdomain);
+    return SFMC_SUBDOMAIN_PATTERN.test(subdomain);
   }
 
   /**
@@ -46,7 +44,7 @@ export class SfmcTokenService {
    * Also returns the `rest_instance_url` which MUST be used for subsequent
    * REST API calls.
    *
-   * @param subdomain    SFMC TSSD (mc[a-z0-9]+)
+   * @param subdomain    SFMC TSSD (see SFMC_SUBDOMAIN_PATTERN)
    * @param clientId     Installed-package client ID
    * @param clientSecret Installed-package client secret (sensitive — never logged)
    * @returns `{ accessToken, restInstanceUrl }` — both needed for API calls
@@ -54,7 +52,7 @@ export class SfmcTokenService {
    */
   async mintToken(subdomain: string, clientId: string, clientSecret: string): Promise<{ accessToken: string; restInstanceUrl: string }> {
     if (!SfmcTokenService.isValidSubdomain(subdomain)) {
-      throw new Error(`SFMC subdomain "${subdomain}" is not valid. Must start with "mc" followed by alphanumeric characters only (e.g. mc0123456789).`);
+      throw new Error(`SFMC subdomain "${subdomain}" is not valid. Must start with "mc" followed by letters, digits or interior hyphens only (e.g. mc563885gzs27c5t9-63k636ttgm).`);
     }
 
     const tokenUrl = `https://${subdomain}.auth.marketingcloudapis.com/v2/token`;

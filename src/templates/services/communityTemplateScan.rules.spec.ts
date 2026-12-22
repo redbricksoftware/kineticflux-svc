@@ -169,6 +169,45 @@ describe('runDeterministicScan', () => {
   //    below the cap yields a review-routing `scan_depth_exceeded` finding
   //    (fail-toward-review), so a secret buried deep can no longer sail to LIVE
   //    unscanned and unflagged.
+  // The scan runs synchronously over publisher-controlled text; quadratic code
+  // needs minutes for these, linear code well under 100 ms each.
+  describe('hostile input takes linear time', () => {
+    const SIZE = 1_000_000;
+    const LIMIT_MS = 2_000;
+    const fill = (unit: string): string => unit.repeat(Math.ceil(SIZE / unit.length));
+
+    it.each([
+      ['opening braces', fill('{')],
+      ['open variables', fill('{{a ')],
+      ['variables closed by one brace', fill('{{a} ')],
+      ['letters', fill('a')],
+      ['letters before an address', `${fill('a')}@b`],
+      ['dots after an at sign', `a@${fill('a.')}`],
+      ['at signs', fill('a@')],
+      ['spaces', `Bearer${fill(' ')}!`],
+      ['a URL with a long query', `https://example.com/?${fill('a_')}`],
+      ['a URL with many question marks', `https://example.com/${fill('?a_key')}`],
+      ['a URL with a long host', `https://${fill('a.')}com`],
+      ['a URL with dots', `https://a${fill('.')}com`],
+      ['a URL with a numeric host', `https://${fill('1')}`],
+      ['a URL with colons', `https://${fill('a:')}`],
+    ])('%s', async (_label, text) => {
+      dns.lookup.mockResolvedValue([PUBLIC_IP]);
+      const start = performance.now();
+      await runDeterministicScan([nodeWith({ note: text })]);
+      expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+    });
+
+    it('strips and matches exactly as before', async () => {
+      const codes = async (note: string): Promise<string[]> => (await runDeterministicScan([nodeWith({ note })])).map((f) => f.code);
+      expect(await codes('{{a {{ me@example.com }}')).toEqual([]);
+      expect(await codes('{{a} me@example.com }}')).toEqual(['pii_email']);
+      expect(await codes('{{ me@example.com')).toEqual(['pii_email']);
+      expect(await codes('first.last+tag@mail.example.com')).toEqual(['pii_email']);
+      expect(await codes('@example.com and a@b')).toEqual([]);
+    });
+  });
+
   describe('SVC-SEC-169: depth cap fails toward review, not silently open', () => {
     /** Wraps `leaf` inside `depth` levels of `{ nest: ... }`. */
     function deeplyNested(depth: number, leaf: unknown): unknown {
