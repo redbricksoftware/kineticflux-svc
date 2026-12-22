@@ -23,6 +23,9 @@ import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
  */
 export const RUN_EVENTS_STREAM_KEY = process.env.RUN_EVENTS_STREAM_KEY ?? 'kf:run-events';
 
+/** Approximate cap of the shared stream. The runner uses the same. */
+export const RUN_EVENTS_STREAM_MAXLEN = 100_000;
+
 /** Persistence consumer group for the FlowRunVertexResult writer pipeline. */
 export const RUN_EVENTS_CONSUMER_GROUP = process.env.RUN_EVENTS_CONSUMER_GROUP ?? 'vertex-results-persistence';
 
