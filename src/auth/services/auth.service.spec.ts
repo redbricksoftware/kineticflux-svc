@@ -142,7 +142,13 @@ function repoStub<T extends object>(rows: T[]): RepoStub<T> {
       }
       return Promise.resolve({ affected: before - rows.length });
     }),
-    update: jest.fn(() => Promise.resolve({ affected: 1 })),
+    // Row-aware where a test has the row, for the same contract as `delete`.
+    update: jest.fn((where: WhereClause, patch: object) => {
+      if (!('refreshTokenSessionId' in where)) return Promise.resolve({ affected: 1 });
+      const hit = rows.filter((r) => matches(asRec(r), where));
+      hit.forEach((r) => (rows[rows.indexOf(r)] = { ...r, ...patch }));
+      return Promise.resolve({ affected: hit.length });
+    }),
     // Chained query builder for `repo.createQueryBuilder().delete().where(...).execute()`
     createQueryBuilder: jest.fn(() => ({ delete: jest.fn(() => dqb) })),
     // Inside a transaction the stubs are used as they are.
@@ -363,9 +369,10 @@ describe('AuthService.refresh', () => {
 
     expect(out.response.accessToken).toBe('new-token');
     expect(out.refreshToken).toBe('new-token');
-    expect(sessionRepo.delete).toHaveBeenCalledWith({
-      refreshTokenSessionId: 's1',
-    });
+    // The same row, found by the used code: deleted and inserted anew, a sign-out at this moment would miss it.
+    expect(sessionRepo.update).toHaveBeenCalledWith({ refreshTokenSessionId: 's1', jtiSha256: hashJti('theJti') }, expect.objectContaining({ expiresAt: expect.any(Date) as Date }));
+    expect(sessionRepo.rows).toHaveLength(1);
+    expect(sessionRepo.rows[0].jtiSha256).not.toBe(hashJti('theJti'));
   });
 
   it('only one of two concurrent refreshes of the same token succeeds (M3)', async () => {
@@ -417,6 +424,68 @@ describe('AuthService.refresh', () => {
       'http://test.local', // 11th: webBaseUrl
     );
     await expect(sut.refresh({ sub: 'u1', jti: 'theJti' })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+});
+
+// The answer to a refresh can be slower than a sign-out or a sign-in as somebody else.
+// The browser then takes its cookie last, and that cookie must be worth nothing (web-904).
+describe('AuthService: a refresh whose answer comes after the end of the session', () => {
+  const person = (userId: string) => ({ userId, emailOrUserName: userId, name: userId, hashedPassword: TEST_PWHASH, tokenVersion: 0, isAccountActive: true }) as User;
+
+  function build() {
+    const userSvc = new FakeUserService();
+    const sessionRepo = repoStub<RefreshTokenSession>([]);
+    let n = 0;
+    sessionRepo.create.mockImplementation((dto: object) => ({ ...dto, refreshTokenSessionId: `s${++n}` }));
+    const jwt = {
+      signAsync: jest.fn((payload: object) => Promise.resolve(JSON.stringify(payload))),
+      verifyAsync: jest.fn((token: string) => Promise.resolve().then(() => JSON.parse(token) as object)),
+    };
+    const users = repoStub<User>([person('anna'), person('ben')]);
+    const sut = new AuthService(userSvc as unknown as UserService, users, sessionRepo, jwt as unknown as JwtService, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
+    const as = (userId: string) => (userSvc.user = person(userId));
+    const read = (token: string) => JSON.parse(token) as { sub: string; jti: string; sid: string };
+    const signIn = (userId: string, cookie?: string) => {
+      as(userId);
+      return sut.login({ emailOrUserName: userId, password: 'right-password' }, cookie);
+    };
+    return { sut, sessionRepo, jwt, as, read, signIn };
+  }
+
+  beforeEach(() => {
+    fakeBcrypt.compare.mockReset();
+    fakeBcrypt.compare.mockImplementation((plain: string) => Promise.resolve(plain === 'right-password'));
+  });
+
+  it('is of no use after a sign-out with the cookie from before the refresh', async () => {
+    const { sut, sessionRepo, read, signIn } = build();
+    const before = read((await signIn('anna')).refreshToken);
+    const late = read((await sut.refresh(before)).refreshToken);
+    await sut.logout(before);
+    expect(sessionRepo.rows).toEqual([]);
+    await expect(sut.refresh(late)).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('is of no use after somebody else signed in in the same browser', async () => {
+    const { sut, read, signIn, as } = build();
+    const before = (await signIn('anna')).refreshToken;
+    const late = read((await sut.refresh(read(before))).refreshToken);
+    const ben = read((await signIn('ben', before)).refreshToken);
+    as('anna');
+    await expect(sut.refresh(late)).rejects.toBeInstanceOf(UnauthorizedException);
+    as('ben');
+    await expect(sut.refresh(ben)).resolves.toBeDefined();
+  });
+
+  it('a sign-in ends no session if the password is wrong, if it is the same person or if the cookie is not ours', async () => {
+    const { sut, sessionRepo, jwt, signIn } = build();
+    const cookie = (await signIn('anna')).refreshToken;
+    await expect(sut.login({ emailOrUserName: 'anna', password: 'wrong' }, cookie)).rejects.toBeInstanceOf(UnauthorizedException);
+    await signIn('anna', cookie);
+    expect(sessionRepo.rows).toHaveLength(2);
+    await signIn('ben', 'not a token');
+    expect(sessionRepo.rows).toHaveLength(3);
+    expect(jwt.verifyAsync).toHaveBeenCalledWith(cookie, { secret: 'refresh', algorithms: ['HS256'] });
   });
 });
 

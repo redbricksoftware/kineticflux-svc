@@ -5,7 +5,10 @@ import { Strategy } from 'passport-jwt';
 
 export interface RefreshTokenPayload {
   sub: string;
+  /** Used up by the next refresh. */
   jti: string;
+  /** The session, which stays the same through all refreshes. Missing in tokens from before web-904. */
+  sid?: string;
   iat?: number;
   exp?: number;
 }
@@ -14,7 +17,7 @@ export const REFRESH_TOKEN_SECRET_INJECT = 'REFRESH_TOKEN_SECRET_INJECT';
 
 export const REFRESH_COOKIE_NAME = 'kf_refresh';
 
-const extractFromCookie = (req: Request): string | null => {
+export const extractFromCookie = (req: Request): string | null => {
   const cookies = (req?.cookies ?? {}) as Record<string, unknown>;
   const v = cookies[REFRESH_COOKIE_NAME];
   return typeof v === 'string' && v.length > 0 ? v : null;
