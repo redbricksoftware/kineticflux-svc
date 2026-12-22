@@ -308,6 +308,8 @@ interface DispatchContext {
   autonomyOverrides: AssistAutonomyOverrides;
   /** Aborted when the client is gone (Stop, or the page was left). */
   stopped: AbortSignal;
+  /** See RunTurnParams.onSaveForTool. */
+  saveWorkingFlow?: () => Promise<void>;
 }
 
 // Outcome of dispatching a single tool call.
@@ -352,6 +354,8 @@ interface RunTurnParams {
   onConfirmResumePersist?: (suspended: { id: string; name: string; input: unknown }) => Promise<void>;
   /** FLOW only — persist the working graph before a form-prompt/confirmation suspend. */
   onSuspendPersist?: () => Promise<void>;
+  /** FLOW only — save the working graph before a tool that runs the draft. */
+  onSaveForTool?: () => Promise<void>;
   /** FLOW only — end-of-turn tail (unwired-flow lint + persist + undo snapshot). */
   onEndOfTurn?: (blocks: AssistMessageBlock[]) => Promise<void>;
 }
@@ -861,6 +865,13 @@ export class AssistService {
         // turn re-reads any mid-turn mutations (FU-8: no baseline → unconditional).
         await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks);
       },
+      onSaveForTool: async () => {
+        try {
+          lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks, lastPersistedHash);
+        } catch (e) {
+          throw new Error(describeFlowPersistError(e), { cause: e });
+        }
+      },
       onEndOfTurn: async (finalBlocks) => {
         // End-of-turn lint: if this turn called add_node AND the resulting flow
         // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
@@ -901,7 +912,28 @@ export class AssistService {
    * source of truth for the dispatch loop — keep both entries calling it.
    */
   private async runTurn(params: RunTurnParams): Promise<void> {
-    const { surface, conv, assistantMsg, blocks, provider, resolved, body, sink, abortCtrl, turnPerms, autonomyOverrides, orgId, actorUserId, flowId, workingFlowData, buildSystemPromptFor, onConfirmResumePersist, onSuspendPersist, onEndOfTurn } = params;
+    const {
+      surface,
+      conv,
+      assistantMsg,
+      blocks,
+      provider,
+      resolved,
+      body,
+      sink,
+      abortCtrl,
+      turnPerms,
+      autonomyOverrides,
+      orgId,
+      actorUserId,
+      flowId,
+      workingFlowData,
+      buildSystemPromptFor,
+      onConfirmResumePersist,
+      onSuspendPersist,
+      onSaveForTool,
+      onEndOfTurn,
+    } = params;
     // RES-SVC-15: the signal threaded into every provider call for this turn —
     // the caller's client-disconnect controller COMPOSED with a server-side
     // wall-clock deadline, so whichever fires first ends the turn. `abortCtrl`
@@ -1085,7 +1117,21 @@ export class AssistService {
           this.stream.emitToolResult(sink, assistantMsg.id, suspended.id, err, true);
           pendingMessages = [...pendingMessages, { role: 'user', content: [{ kind: 'tool_result', toolUseId: suspended.id, content: JSON.stringify(err), isError: true }] }];
         } else if (suspended) {
-          const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides, stopped: abortCtrl.signal };
+          const dctx: DispatchContext = {
+            turnPerms,
+            orgId,
+            actorUserId,
+            flowId,
+            conversationId: conv.id,
+            assistantMessageId: assistantMsg.id,
+            workingFlowData,
+            sink,
+            blocks,
+            history: allMsgs,
+            autonomyOverrides,
+            stopped: abortCtrl.signal,
+            saveWorkingFlow: onSaveForTool,
+          };
           const outcome = await this.dispatchOneTool(suspended, dctx);
           // outcome.kind is always 'result' here: confirmationStatus is
           // confirmed/declined (never undefined) so the gate can't re-suspend.
@@ -1333,7 +1379,21 @@ export class AssistService {
         }
 
         // Dispatch each tool call.
-        const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides, stopped: abortCtrl.signal };
+        const dctx: DispatchContext = {
+          turnPerms,
+          orgId,
+          actorUserId,
+          flowId,
+          conversationId: conv.id,
+          assistantMessageId: assistantMsg.id,
+          workingFlowData,
+          sink,
+          blocks,
+          history: allMsgs,
+          autonomyOverrides,
+          stopped: abortCtrl.signal,
+          saveWorkingFlow: onSaveForTool,
+        };
         const toolResults: Array<{ tool_use_id: string; content: string; isError?: boolean }> = [];
         for (const tu of toolUsesThisLoop) {
           const outcome = await this.dispatchOneTool(tu, dctx);
@@ -1783,7 +1843,7 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, stopped } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, stopped, saveWorkingFlow } = dctx;
     // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
     if (stopped.aborted) {
       const err = toToolFailure('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
@@ -1832,7 +1892,7 @@ export class AssistService {
       // quotes the org-resolved cap, not the platform default. Reused by the
       // self-driven-run backstop below.
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow);
 
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
@@ -2491,6 +2551,7 @@ export class AssistService {
     sink: SseSink,
     autonomyCaps: AssistAutonomyCaps,
     signal: AbortSignal,
+    saveWorkingFlow: (() => Promise<void>) | undefined,
   ): AssistToolContext {
     return {
       organizationId: orgId,
@@ -2501,6 +2562,7 @@ export class AssistService {
       workingFlowData,
       autonomyCaps,
       signal,
+      saveWorkingFlow,
       emit: (e: AssistStreamEvent) => sink.emit(e),
       services: {
         components: this.componentsService,

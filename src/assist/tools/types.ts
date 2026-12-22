@@ -43,6 +43,8 @@ export interface AssistToolContext {
    * Absent on the org surface, which is not flow-scoped.
    */
   workingFlowData?: AssistToolWorkingFlowData;
+  /** Saves `workingFlowData` to the draft if it has changed. For a tool that needs the saved draft. FLOW surface only. */
+  saveWorkingFlow?(): Promise<void>;
   emit(event: AssistStreamEvent): void;
   /** Aborted when the user has stopped the turn. For a tool that only waits: one that writes always finishes. */
   signal?: AbortSignal;

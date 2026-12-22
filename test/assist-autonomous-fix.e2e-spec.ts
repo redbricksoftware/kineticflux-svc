@@ -53,7 +53,7 @@ import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 // ─── Constants ─────────────────────────────────────────────────────────────
 
-const VERTEX_ID = 'v-auto-fix-test';
+const VERTEX_ID = '3f0c2a4e-6d1b-4c8f-9a57-2e9d1b7c4a10';
 const FIELD_NAME = 'url';
 const INITIAL_URL = 'https://old.example.com';
 const NEW_URL = 'https://new.example.com';
@@ -422,6 +422,20 @@ describe('Assist autonomous-fix loop (e2e)', () => {
         expect(run1Result.error).toBeUndefined();
       }
     });
+  });
+
+  it('a test run in the same turn runs the flow as the turn has edited it (svc-013-02, svc-016-01)', async () => {
+    const { orgId, flowId, token } = await seedScenario(ds, jwt, seededOrgs, seededUsers);
+    const set = (id: string, value: string) => toolUse(id, 'set_field_value', { vertexId: VERTEX_ID, fieldName: FIELD_NAME, value });
+    anthropic.enqueue([set('toolu_set_1', NEW_URL), stop()], [toolUse('toolu_run_1', 'run_flow', { mode: 'test' }), stop()], [toolUse('toolu_run_2', 'run_flow', { mode: 'test' }), stop()]);
+    anthropic.enqueue([textDelta('Tested.'), stop()]);
+
+    const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'set the url and test it twice' });
+
+    expect(turn.text).toContain('event: done');
+    const runs = await ds.getRepository(FlowRun).find({ where: { organizationId: orgId }, select: { flowRunId: true, flowVersionId: true, flowSnapshot: true } });
+    expect(runs.map((r) => readVertexField(r.flowSnapshot, VERTEX_ID, FIELD_NAME))).toEqual([NEW_URL, NEW_URL]);
+    expect(runs[0].flowVersionId).toBe(runs[1].flowVersionId); // the second run found nothing new to save
   });
 
   // ─── Case 4: Undo anchors to pre-loop graph ────────────────────────────────

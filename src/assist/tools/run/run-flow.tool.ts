@@ -20,6 +20,8 @@ export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { fl
   consequenceFor: (a) => (a.mode === 'prod' ? 'confirm' : undefined),
   confirmationSummary: (a) => ({ title: 'Run flow', detail: `Run this flow against ${a.mode === 'prod' ? 'production' : 'test'}.` }),
   handler: async (args, ctx) => {
+    // A test runs the saved draft, and edits of this turn are saved only at its end.
+    if (args.mode === 'test') await ctx.saveWorkingFlow?.();
     const run = await ctx.services.runsEnqueue.enqueue({
       organizationId: ctx.organizationId,
       flowId: ctx.flowId!,
@@ -27,6 +29,7 @@ export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { fl
       triggeredBy: RunTriggerENUM.ASSIST,
       inputs: args.inputs,
       mode: args.mode,
+      draftJustSaved: args.mode === 'test',
       autoRetry: false, // the assistant and the person in the chat wait for the result
     });
     return { flowRunId: run.flowRunId, status: run.status };
