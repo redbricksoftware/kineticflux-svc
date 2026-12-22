@@ -44,16 +44,21 @@ function makeTrigger(overrides: Record<string, unknown> = {}) {
     organizationId: 'org-1',
     enabled: true,
     vertexId: 'v-1',
-    config: { componentId: WHATSAPP_COMPONENT_ID, [VERIFY_TOKEN_CONFIG_KEY]: TOKEN },
+    config: { componentId: WHATSAPP_COMPONENT_ID },
     signingSecretRefId: 'secret-ref-1',
     ...overrides,
   };
 }
 
+/** The published graph, with the token the author entered on the trigger's node. */
+function publishedWith(verifyToken?: string) {
+  return { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-1', data: { [VERIFY_TOKEN_CONFIG_KEY]: verifyToken } }] } }) };
+}
+
 function makeSvc(overrides: Partial<{ triggersRead: unknown; flowsRead: unknown; flowVersionsRead: unknown; secretRefsRead: unknown; secretRefService: unknown; vault: unknown; delivery: unknown }> = {}) {
   const triggersRead = overrides.triggersRead ?? { findOne: jest.fn().mockResolvedValue(makeTrigger()) };
   const flowsRead = overrides.flowsRead ?? { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: 'fv-1' }) };
-  const flowVersionsRead = overrides.flowVersionsRead ?? { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-1' }] } }) };
+  const flowVersionsRead = overrides.flowVersionsRead ?? publishedWith(TOKEN);
   const secretRefsRead = overrides.secretRefsRead ?? { findOne: jest.fn() };
   const secretRefService = overrides.secretRefService ?? { resolve: jest.fn() };
   const vault = overrides.vault ?? { read: jest.fn() };
@@ -240,14 +245,14 @@ describe('verify() — token gate', () => {
     await expect(svc.verify({ ...baseArgs, query })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
-  it('rejects a trigger whose configured token is missing', async () => {
-    const { svc } = makeSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue(makeTrigger({ config: { componentId: WHATSAPP_COMPONENT_ID } })) } });
+  it('rejects a trigger whose published vertex has no token', async () => {
+    const { svc } = makeSvc({ flowVersionsRead: publishedWith() });
     await expect(svc.verify(baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('rejects a configured token below the shared minimum length', async () => {
     const short = 'a'.repeat(MIN_VERIFY_TOKEN_LENGTH - 1);
-    const { svc } = makeSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue(makeTrigger({ config: { componentId: WHATSAPP_COMPONENT_ID, [VERIFY_TOKEN_CONFIG_KEY]: short } })) } });
+    const { svc } = makeSvc({ flowVersionsRead: publishedWith(short) });
     await expect(svc.verify({ ...baseArgs, query: { ...baseArgs.query, 'hub.verify_token': short } })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
@@ -256,8 +261,23 @@ describe('verify() — token gate', () => {
   // throws.
   it('accepts a configured token at exactly the minimum length', async () => {
     const ok = 'a'.repeat(MIN_VERIFY_TOKEN_LENGTH);
-    const { svc } = makeSvc({ triggersRead: { findOne: jest.fn().mockResolvedValue(makeTrigger({ config: { componentId: WHATSAPP_COMPONENT_ID, [VERIFY_TOKEN_CONFIG_KEY]: ok } })) } });
+    const { svc } = makeSvc({ flowVersionsRead: publishedWith(ok) });
     await expect(svc.verify({ ...baseArgs, query: { ...baseArgs.query, 'hub.verify_token': ok } })).resolves.toMatchObject({ verification: { status: 200, body: CHALLENGE } });
+  });
+
+  // svc-114-02: rows made before the fix still hold the token of their first save.
+  it('honours the published token, not an older copy on the trigger row', async () => {
+    const old = 'kf-verify-older-token';
+    const triggersRead = { findOne: jest.fn().mockResolvedValue(makeTrigger({ config: { componentId: WHATSAPP_COMPONENT_ID, [VERIFY_TOKEN_CONFIG_KEY]: old } })) };
+
+    await expect(makeSvc({ triggersRead }).svc.verify(baseArgs)).resolves.toMatchObject({ verification: { status: 200, body: CHALLENGE } });
+    const withOld = { ...baseArgs, query: { ...baseArgs.query, 'hub.verify_token': old } };
+    await expect(makeSvc({ triggersRead }).svc.verify(withOld)).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(makeSvc({ triggersRead, flowVersionsRead: publishedWith() }).svc.verify(withOld)).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('trims a token pasted with a trailing newline', async () => {
+    await expect(makeSvc({ flowVersionsRead: publishedWith(`  ${TOKEN}\n`) }).svc.verify(baseArgs)).resolves.toMatchObject({ verification: { status: 200 } });
   });
 
   it('never leaks the supplied or configured token into the rejection audit row', async () => {

@@ -144,8 +144,8 @@ export const DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE: ConnectorWebhookSignatureSpec 
  *     original and most common reason.
  *  2. **The vendor MINTS the signing secret** ({@link SecretProvenanceENUM}),
  *     which changes the provisioning path whether or not the signature scheme
- *     differs. Both Slack triggers are here for this reason alone: their
- *     controller implements Slack's v0 scheme itself and never reads
+ *     differs. Both Slack triggers and Zendesk are here for this reason alone:
+ *     their controllers implement the vendor's scheme and never read
  *     `signatureStrategy`, so they restate the default trio verbatim and the
  *     entry exists purely to declare `VENDOR_MINTED`.
  *
@@ -462,6 +462,20 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
     },
   ],
   [
+    'zendesk.zendesk_events_trigger',
+    {
+      // Here ONLY to declare `secretProvenance`, like Slack above:
+      // ZendeskEventsTriggerController verifies Zendesk's scheme itself.
+      signatureStrategy: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE.signatureStrategy,
+      signatureHeader: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE.signatureHeader,
+      timestampHeader: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE.timestampHeader,
+      // Zendesk generates the secret when the webhook is created. An admin can
+      // reveal or reset it, not set it
+      // (developer.zendesk.com/documentation/webhooks/verifying/).
+      secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
+    },
+  ],
+  [
     'zoom.zoom_events_trigger',
     {
       // `x-zm-signature: v0=<hex hmacSha256('v0:' + ts + ':' + rawBody)>`.
@@ -497,9 +511,9 @@ export const EVENT_TYPE_KEY = 'eventType';
 export const SESSION_KEY_STRATEGY_KEY = 'sessionKeyStrategy';
 
 /**
- * Config key holding a vendor endpoint-VERIFICATION token (Meta's
- * `hub.verify_token`), copied verbatim from `node.data` like the filter keys
- * above.
+ * `node.data` key holding a vendor endpoint-VERIFICATION token (Meta's
+ * `hub.verify_token`). `WebhookIngressService.verify` reads it from the
+ * published graph; it is NOT copied into the trigger config.
  *
  * WHY THIS IS CANVAS CONFIG AND NOT A SECRET REF
  * ----------------------------------------------
@@ -513,9 +527,6 @@ export const SESSION_KEY_STRATEGY_KEY = 'sessionKeyStrategy';
  * subscription against this endpoint. Their deliveries would still fail
  * `X-Hub-Signature-256` against the stored App Secret, so nothing is ever
  * accepted on the strength of this token alone.
- *
- * Deliberately NOT in {@link CONNECTOR_MANAGED_SIGNATURE_KEYS}: it is
- * author-owned, so the MED-4 reconcile must never overwrite it from the table.
  */
 export const VERIFY_TOKEN_KEY = 'verifyToken';
 
@@ -531,14 +542,8 @@ export const VERIFY_TOKEN_KEY = 'verifyToken';
  * an opaque 401, visible to the operator only as "verification failed" inside
  * the vendor's dashboard.
  *
- * The floor matters as much as the ceiling. The flow-save path writes
- * `node.data` straight into `Trigger.config` without passing through
- * class-validator — the same gap LOW-1 closed for `eventTypes` — so without it
- * a two-character token would persist happily and fail forever.
- *
- * A value outside the bounds is DROPPED rather than rejected: a bad token must
- * never abort a flow save, and its absence makes the responder fail closed,
- * which is the correct outcome.
+ * A value outside the bounds counts as absent, which makes the responder fail
+ * closed.
  */
 export { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
 
@@ -773,16 +778,6 @@ export function buildConnectorWebhookExtraConfig(spec: ConnectorWebhookTriggerSp
   const single = normalizeEventType(nodeData[EVENT_TYPE_KEY]);
   if (single !== null) {
     extraConfig[EVENT_TYPE_KEY] = single;
-  }
-
-  // Endpoint-verification token (Meta). Written only when the canvas authored
-  // one, so every other connector trigger's persisted config stays
-  // byte-identical to what it produced before this key existed. Copied by KEY
-  // rather than by vendor — a second vendor using the same handshake needs no
-  // edit here.
-  const verifyToken = normalizeVerifyToken(nodeData[VERIFY_TOKEN_KEY]);
-  if (verifyToken !== null) {
-    extraConfig[VERIFY_TOKEN_KEY] = verifyToken;
   }
 
   // Chat session scoping: same "only when authored" rule, and here it is
