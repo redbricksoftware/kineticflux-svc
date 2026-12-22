@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, FlowRun, RunStatusENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
-import type { Queue } from 'bullmq';
+import type { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { FlowDeletedTriggerConsumer, type FlowDeletedPayload } from './flow-deleted.consumer.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -27,25 +27,10 @@ function makeTrigger(overrides: Partial<Trigger> & { triggerId: string; vertexId
   } as unknown as Trigger;
 }
 
-interface QueueMock {
-  name: string;
-  remove: jest.Mock;
-}
-
-function makeQueueMock(): QueueMock {
-  return {
-    name: 'runs-default',
-    remove: jest.fn().mockResolvedValue(1),
-  };
-}
-
 interface TriggerRepoMock {
   createQueryBuilder: jest.Mock;
 }
 interface TriggerReadRepoMock {
-  find: jest.Mock;
-}
-interface FlowRunReadRepoMock {
   find: jest.Mock;
 }
 
@@ -53,10 +38,8 @@ describe('FlowDeletedTriggerConsumer', () => {
   let consumer: FlowDeletedTriggerConsumer;
   let triggers: TriggerRepoMock;
   let triggersRead: TriggerReadRepoMock;
-  let flowRunsRead: FlowRunReadRepoMock;
-  let defaultQueue: QueueMock;
-  let highQueue: QueueMock;
-  let lowQueue: QueueMock;
+  let runs: { find: jest.Mock };
+  let runsCancel: { cancel: jest.Mock };
   let events: { sendMessage: jest.Mock };
   let qb: { update: jest.Mock; set: jest.Mock; where: jest.Mock; execute: jest.Mock };
   let warnSpy: jest.SpyInstance;
@@ -81,23 +64,14 @@ describe('FlowDeletedTriggerConsumer', () => {
     triggersRead = {
       find: jest.fn().mockResolvedValue([]),
     };
-    flowRunsRead = {
-      find: jest.fn().mockResolvedValue([]),
-    };
-    defaultQueue = makeQueueMock();
-    defaultQueue.name = 'runs-default';
-    highQueue = makeQueueMock();
-    highQueue.name = 'runs-high';
-    lowQueue = makeQueueMock();
-    lowQueue.name = 'runs-low';
+    runs = { find: jest.fn().mockResolvedValue([]) };
+    runsCancel = { cancel: jest.fn().mockResolvedValue({}) };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     consumer = new FlowDeletedTriggerConsumer(
       triggers as unknown as Repository<Trigger>,
       triggersRead as unknown as Repository<Trigger>,
-      flowRunsRead as unknown as Repository<FlowRun>,
-      defaultQueue as unknown as Queue,
-      highQueue as unknown as Queue,
-      lowQueue as unknown as Queue,
+      runs as unknown as Repository<FlowRun>,
+      runsCancel as unknown as RunsCancelService,
       events as unknown as KFEventEmitterV2,
     );
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -202,46 +176,26 @@ describe('FlowDeletedTriggerConsumer', () => {
     );
   });
 
-  // ── Queue-drain tests (Tier-2 §11.a) ────────────────────────────────────
+  // ── Runs that still wait (svc-114-01) ───────────────────────────────────
+  // Taking only the job away left the row QUEUED, and the QUEUED sweep of
+  // RunsReconcilerService put the job back: the deleted flow ran after all.
 
-  it('removes queued run-execution jobs matching flowId', async () => {
-    const OTHER_FLOW_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
-    // flowRunsRead returns 2 rows for the deleted flow + 1 for a different flow.
-    // The different-flow row should never reach queue.remove because the DB
-    // query is org+flow scoped — it won't be returned at all. We model this by
-    // having flowRunsRead return only the 2 matching rows.
-    flowRunsRead.find.mockResolvedValueOnce([{ flowRunId: 'run-1' } as FlowRun, { flowRunId: 'run-2' } as FlowRun]);
-    // Other flow's job (run-3) is intentionally NOT returned by the repo mock.
-    void OTHER_FLOW_ID;
-
+  it('cancels every run that still waits, also one for an agent, as a person would', async () => {
+    runs.find.mockResolvedValueOnce([{ flowRunId: 'run-1' }, { flowRunId: 'run-2' }]);
     await consumer.onFlowDeleted(payload);
-
-    // Each flowRunId is attempted across all 3 queues (remove is a no-op if not present).
-    for (const queue of [defaultQueue, highQueue, lowQueue]) {
-      expect(queue.remove).toHaveBeenCalledWith('run-1');
-      expect(queue.remove).toHaveBeenCalledWith('run-2');
-      expect(queue.remove).not.toHaveBeenCalledWith('run-3');
-    }
+    expect(runs.find).toHaveBeenCalledWith(expect.objectContaining({ where: { flowId: FLOW_ID, organizationId: ORG_ID, status: RunStatusENUM.QUEUED } }));
+    expect(runsCancel.cancel.mock.calls).toEqual([
+      [ORG_ID, 'run-1'],
+      [ORG_ID, 'run-2'],
+    ]);
   });
 
-  it('leaves active jobs untouched', async () => {
-    // Only QUEUED rows are returned by the read repo (active runs have status
-    // RUNNING, not QUEUED, so they are excluded by the where clause). We
-    // assert the DB query is scoped correctly and that only the queued run
-    // reaches remove().
-    flowRunsRead.find.mockImplementationOnce(({ where }) => {
-      expect(where).toMatchObject({ flowId: FLOW_ID, organizationId: ORG_ID, status: RunStatusENUM.QUEUED });
-      return Promise.resolve([{ flowRunId: 'run-queued' } as FlowRun]);
-    });
-
-    await consumer.onFlowDeleted(payload);
-
-    for (const queue of [defaultQueue, highQueue, lowQueue]) {
-      expect(queue.remove).toHaveBeenCalledWith('run-queued');
-      // run-active is never passed to remove because it is RUNNING in the DB
-      // and is therefore excluded from the read repo result.
-      expect(queue.remove).not.toHaveBeenCalledWith('run-active');
-    }
+  it('goes on with the other runs when one cannot be cancelled, and says which', async () => {
+    runs.find.mockResolvedValueOnce([{ flowRunId: 'run-1' }, { flowRunId: 'run-2' }]);
+    runsCancel.cancel.mockRejectedValueOnce(new Error('no answer'));
+    await expect(consumer.onFlowDeleted(payload)).resolves.toBeUndefined();
+    expect(runsCancel.cancel).toHaveBeenCalledTimes(2);
+    expect(warnSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ flow_run_id: 'run-1', error: 'no answer' }));
   });
 
   // ── W14: POLLING trigger unschedule on flow delete ──────────────────────
@@ -258,10 +212,8 @@ describe('FlowDeletedTriggerConsumer', () => {
     const consumerWithScheduler = new FlowDeletedTriggerConsumer(
       triggers as unknown as Repository<Trigger>,
       triggersRead as unknown as Repository<Trigger>,
-      flowRunsRead as unknown as Repository<FlowRun>,
-      defaultQueue as unknown as Queue,
-      highQueue as unknown as Queue,
-      lowQueue as unknown as Queue,
+      runs as unknown as Repository<FlowRun>,
+      runsCancel as unknown as RunsCancelService,
       events as unknown as KFEventEmitterV2,
       pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
     );
@@ -279,10 +231,8 @@ describe('FlowDeletedTriggerConsumer', () => {
     const consumerWithScheduler = new FlowDeletedTriggerConsumer(
       triggers as unknown as Repository<Trigger>,
       triggersRead as unknown as Repository<Trigger>,
-      flowRunsRead as unknown as Repository<FlowRun>,
-      defaultQueue as unknown as Queue,
-      highQueue as unknown as Queue,
-      lowQueue as unknown as Queue,
+      runs as unknown as Repository<FlowRun>,
+      runsCancel as unknown as RunsCancelService,
       events as unknown as KFEventEmitterV2,
       pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
     );
@@ -316,10 +266,8 @@ describe('FlowDeletedTriggerConsumer', () => {
     const consumerWithScheduler = new FlowDeletedTriggerConsumer(
       triggers as unknown as Repository<Trigger>,
       triggersRead as unknown as Repository<Trigger>,
-      flowRunsRead as unknown as Repository<FlowRun>,
-      defaultQueue as unknown as Queue,
-      highQueue as unknown as Queue,
-      lowQueue as unknown as Queue,
+      runs as unknown as Repository<FlowRun>,
+      runsCancel as unknown as RunsCancelService,
       events as unknown as KFEventEmitterV2,
       pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
     );
@@ -328,29 +276,5 @@ describe('FlowDeletedTriggerConsumer', () => {
     await expect(consumerWithScheduler.onFlowDeleted(payload)).resolves.toBeUndefined();
     // event was still emitted.
     expect(events.sendMessage).toHaveBeenCalledWith('trigger.disabled', expect.objectContaining({ triggerId: 't-poll' }));
-  });
-
-  it('continues draining when one remove() throws', async () => {
-    flowRunsRead.find.mockResolvedValueOnce([{ flowRunId: 'run-1' } as FlowRun, { flowRunId: 'run-2' } as FlowRun, { flowRunId: 'run-3' } as FlowRun]);
-
-    // Make defaultQueue.remove throw only for run-2 (job-2 in the spec).
-    defaultQueue.remove
-      .mockResolvedValueOnce(1) // run-1 on default — ok
-      .mockRejectedValueOnce(new Error('redis blip')) // run-2 on default — throws
-      .mockResolvedValueOnce(1); // run-3 on default — ok
-
-    await expect(consumer.onFlowDeleted(payload)).resolves.toBeUndefined();
-
-    // run-1 and run-3 were still attempted on all queues.
-    expect(defaultQueue.remove).toHaveBeenCalledWith('run-1');
-    expect(defaultQueue.remove).toHaveBeenCalledWith('run-3');
-    for (const queue of [highQueue, lowQueue]) {
-      expect(queue.remove).toHaveBeenCalledWith('run-1');
-      expect(queue.remove).toHaveBeenCalledWith('run-2');
-      expect(queue.remove).toHaveBeenCalledWith('run-3');
-    }
-
-    // A warn line is emitted for the failing remove.
-    expect(warnSpy).toHaveBeenCalledWith('flow.deleted queue drain remove failed', expect.objectContaining({ flow_run_id: 'run-2', error: 'redis blip' }));
   });
 });
