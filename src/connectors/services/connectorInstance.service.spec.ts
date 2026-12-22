@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { QueryFailedError } from 'typeorm';
 import type { Repository, DataSource, EntityManager } from 'typeorm';
 import { jest as jestEsm } from '@jest/globals';
@@ -10,7 +10,7 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { VaultOperationError } from '../../secretRefs/services/vault.client.js';
+import { VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { GoogleOauthService } from './googleOauth.service.js';
 
 // Minimal value-object stub; the SUT never reads embedded standardFields.
@@ -652,6 +652,21 @@ describe('ConnectorInstanceService', () => {
         expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_KEYPAIR);
       });
 
+      // Such a row works today, with the credential its authType names.
+      it.each([
+        [AT.SNOWFLAKE_PASSWORD, 'keypair', { name: 'Renamed' }],
+        [AT.SNOWFLAKE_PASSWORD, 'keypair', { credsJsonPatch: { warehouse: 'WH2' } }],
+        [AT.SNOWFLAKE_PASSWORD, 'keypair', { credsJson: { warehouse: 'WH2' } }],
+        [AT.SNOWFLAKE_PASSWORD, 'keypair', { credsJsonPatch: { password: 'new-password' } }],
+        [AT.SNOWFLAKE_KEYPAIR, 'password', { name: 'Renamed' }],
+      ])('keeps %s with authMode %s when both credentials are complete: %j', async (authType, authMode, dto) => {
+        const row = buildInstance({ connectorId: SNOWFLAKE_CONNECTOR_ID, name: 'Warehouse', authType, metadata: { ...COMMON, authMode } });
+        const { svc, instanceWrite, secretRefService } = build([row], [buildSnowflakeConnector()]);
+        secretRefService.resolve.mockResolvedValue(JSON.stringify({ privateKey: PRIVATE_KEY, password: 'test-password' }));
+        await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+        expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(authType);
+      });
+
       it('still saves when Vault cannot be read', async () => {
         const { svc, instanceWrite, secretRefService } = build([wrongRow()], [buildSnowflakeConnector()]);
         secretRefService.resolve.mockRejectedValue(new Error('vault is sealed'));
@@ -684,6 +699,36 @@ describe('ConnectorInstanceService', () => {
 
         expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.GITHUB_PAT);
         expect(await materialiseSaved(instanceWrite, secretRefService, connectorRegistry)).toEqual({ token: 'test-token-0123456789' });
+      });
+
+      describe('App credentials stored as GITHUB_PAT, while they cannot be read', () => {
+        const broken = () => buildInstance({ connectorId: GITHUB_CONNECTOR_ID, name: 'GitHub', authType: AT.GITHUB_PAT, metadata: { authMode: 'app', ...APP_IDS } });
+
+        it.each([
+          ['an App field changes', new VaultUnavailableException('vault is down', 0), { credsJsonPatch: { installationId: '42' } }],
+          ['the right authType is sent', new VaultUnavailableException('vault is down', 0), { name: 'Renamed', authType: AT.GITHUB_APP }],
+          ['Vault answers with an error', new VaultOperationError('denied', 403), { credsJsonPatch: { installationId: '42' } }],
+        ])('answers 503 with a retry hint when %s', async (_label, cause, dto) => {
+          const { svc, instanceWrite, secretRefService } = build([broken()], [buildGithubConnector()]);
+          secretRefService.resolve.mockRejectedValue(cause);
+          const err = await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR).catch((e: unknown) => e);
+
+          expect(err).toBeInstanceOf(ServiceUnavailableException);
+          expect((err as ServiceUnavailableException).getResponse()).toMatchObject({ code: 'CREDENTIALS_UNREADABLE', message: expect.stringMatching(/try again/i) as string, retryAfterSeconds: expect.any(Number) as number });
+          expect(instanceWrite.save).not.toHaveBeenCalled();
+        });
+
+        it('passes on a locked vault, which a retry does not solve', async () => {
+          const { svc, secretRefService } = build([broken()], [buildGithubConnector()]);
+          secretRefService.resolve.mockRejectedValue(new ConflictException('vault locked'));
+          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { installationId: '42' } }, ACTOR)).rejects.toBeInstanceOf(ConflictException);
+        });
+
+        it('keeps the 400 when the credentials are gone', async () => {
+          const { svc, secretRefService } = build([broken()], [buildGithubConnector()]);
+          secretRefService.resolve.mockRejectedValue(new VaultOperationError('missing', 404));
+          await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { installationId: '42' } }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+        });
       });
 
       it('update: a rename repairs App credentials stored as GITHUB_PAT', async () => {
