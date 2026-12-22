@@ -44,6 +44,11 @@ function rolePermissionEnums(role: Role | null | undefined): Set<PermissionENUM>
   return out;
 }
 
+/** Whether a role is one that platform staff may not grant (SVC-SEC-002). */
+export function confersVaultAuthority(role: Role): boolean {
+  return [...rolePermissionEnums(role)].some((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
+}
+
 /**
  * Org-membership row shape returned by `GET /organizations/:orgId/memberships`.
  * Joins user (name, email) and role (roleENUM, name) so the org Members page

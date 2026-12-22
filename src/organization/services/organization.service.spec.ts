@@ -2,6 +2,7 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import { Organization, RoleMembership } from '@kineticflux/shared-dto';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
+import type { FirstOwnerService } from './firstOwner.service.js';
 import { OrganizationService } from './organization.service.js';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
 import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service.js';
@@ -178,12 +179,13 @@ interface DataSourceStub {
   transaction: jest.Mock;
 }
 function makeDataSourceStub(): DataSourceStub {
-  const mgr: { update: jest.Mock; save: jest.Mock } = {
+  const mgr = {
     update: jest.fn(),
     save: jest.fn(),
+    create: jest.fn((_entity: unknown, row: object) => row),
   };
   mgr.update.mockResolvedValue({ affected: 1 });
-  mgr.save.mockResolvedValue({});
+  mgr.save.mockImplementation((_entity: unknown, row: object) => Promise.resolve(row));
   const transaction: jest.Mock = jest.fn();
   transaction.mockImplementation((cb: TxCallback) => cb(mgr as unknown as EntityManager));
   const dataSource: DataSource = { transaction } as unknown as DataSource;
@@ -200,6 +202,9 @@ type ProvisioningStub = TokenSvcProvisioningService & { provisionOrg: jest.Mock 
 function makePlatformAuditLogStub(): PlatformAuditLogStub {
   return { auditPlatformAction: jest.fn().mockResolvedValue(undefined) } as unknown as PlatformAuditLogStub;
 }
+
+/** Naming a first owner is covered by test/first-owner.e2e-spec.ts. */
+const noFirstOwner = {} as FirstOwnerService;
 
 function makeEventsStub(): EventsStub {
   return { emit: jest.fn().mockReturnValue(true), sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as EventsStub;
@@ -233,7 +238,7 @@ describe('OrganizationService', () => {
     const { dataSource, mgr, transaction } = makeDataSourceStub();
     const platformAuditLog = makePlatformAuditLogStub();
     const events = makeEventsStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource, platformAuditLog, events);
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource, platformAuditLog, events, noFirstOwner);
     return { sut, orgRepo, orgReadRepo, membershipReadRepo, tokenSvcProvisioning, dataSource, mgr, transaction, platformAuditLog, events };
   }
 
@@ -405,19 +410,19 @@ describe('OrganizationService', () => {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>([]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
-    const { dataSource } = makeDataSourceStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
+    const { dataSource, mgr } = makeDataSourceStub();
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub(), noFirstOwner);
 
-    await sut.create({ name: 'Acme  Co' });
+    await sut.create({ name: 'Acme  Co' }, { userId: 'u-super' });
 
-    const saved = callArg<Organization>(orgRepo.save);
+    const saved = callArg<Organization>(mgr.save, 1);
     expect(saved.slug).toBe('acme-co');
     expect(saved.name).toBe('Acme  Co');
   });
 
   it('create throws Conflict on slug collision', async () => {
     const { sut } = build([{ organizationId: 'org-A', slug: 'acme', name: 'X' } as Organization]);
-    await expect(sut.create({ name: 'Whatever', slug: 'acme' })).rejects.toBeInstanceOf(ConflictException);
+    await expect(sut.create({ name: 'Whatever', slug: 'acme' }, { userId: 'u-super' })).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('softDelete delegates to repo.softDelete', async () => {
@@ -425,7 +430,7 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>([{ organizationId: 'org-A' } as Organization]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource } = makeDataSourceStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub(), noFirstOwner);
     await sut.softDelete('org-A', 'u-actor');
     expect(orgRepo.softDelete).toHaveBeenCalledWith({
       organizationId: 'org-A',
@@ -441,7 +446,7 @@ describe('OrganizationService', () => {
     const { dataSource } = makeDataSourceStub();
     const platformAuditLog = makePlatformAuditLogStub();
     const events = makeEventsStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, platformAuditLog, events);
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, platformAuditLog, events, noFirstOwner);
 
     await sut.softDelete('org-A', 'u-actor');
 
@@ -462,7 +467,7 @@ describe('OrganizationService', () => {
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource } = makeDataSourceStub();
     const events = makeEventsStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), events);
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), events, noFirstOwner);
 
     await sut.softDelete('org-A', 'u-actor');
 
@@ -475,7 +480,7 @@ describe('OrganizationService', () => {
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource } = makeDataSourceStub();
     const platformAuditLog = makePlatformAuditLogStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, platformAuditLog, makeEventsStub());
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, platformAuditLog, makeEventsStub(), noFirstOwner);
 
     await expect(sut.softDelete('org-A', 'u-actor')).rejects.toBeInstanceOf(NotFoundException);
     expect(platformAuditLog.auditPlatformAction).not.toHaveBeenCalled();
@@ -490,9 +495,9 @@ describe('OrganizationService', () => {
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource } = makeDataSourceStub();
     const events = makeEventsStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), events);
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), events, noFirstOwner);
 
-    await sut.create({ name: 'NewOrg' });
+    await sut.create({ name: 'NewOrg' }, { userId: 'u-super' });
 
     expect(events.emit).toHaveBeenCalledWith('organization.created', expect.objectContaining({ name: 'NewOrg' }));
   });
@@ -503,7 +508,7 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>([org]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource, mgr } = makeDataSourceStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub(), noFirstOwner);
 
     await sut.update(regularActor, 'org-A', { flowFailureContacts: ['oncall@acme.com', 'eng@acme.com'] });
 
@@ -516,7 +521,7 @@ describe('OrganizationService', () => {
     const orgReadRepo = repoStub<Organization>([org]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
     const { dataSource, mgr } = makeDataSourceStub();
-    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub());
+    const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub(), noFirstOwner);
 
     await sut.update(regularActor, 'org-A', { name: 'Renamed' });
 

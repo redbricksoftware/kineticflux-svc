@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
+import { ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -8,6 +8,8 @@ import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-
 import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { auditActorFields, type AuditActor } from '../../auth/helpers/auditActor.js';
+import type { CreateOrganizationWithOwnerDTO } from '../dto/firstOwner.dto.js';
+import { type FirstOwner, FirstOwnerService } from './firstOwner.service.js';
 
 const PLATFORM_VIEW_PERMS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
 const DEFAULT_ORG_PAGE_SIZE = 20;
@@ -64,6 +66,7 @@ export class OrganizationService {
     private readonly dataSource: DataSource,
     private readonly platformAuditLog: PlatformAuditLogService,
     private readonly events: KFEventEmitterV2,
+    private readonly firstOwner: FirstOwnerService,
   ) {}
 
   async list(user: RequestUser, query: ListOrgsQueryDTO = {}): Promise<ListOrgsResponseDTO> {
@@ -156,7 +159,7 @@ export class OrganizationService {
     return row;
   }
 
-  async create(dto: CreateOrganizationDTO, actor?: AuditActor): Promise<Organization> {
+  async create(dto: CreateOrganizationWithOwnerDTO, actor: AuditActor): Promise<Organization> {
     const slug = dto.slug ?? deriveSlug(dto.name);
     const collision = await this.orgReadRepo.findOne({ where: { slug } });
     if (collision) throw new ConflictException(`Organization slug already taken: ${slug}`);
@@ -164,7 +167,13 @@ export class OrganizationService {
     // with the same slug can still race past it and hit the unique index.  Catch
     // the Postgres 23505 unique-violation and surface it as a clean 409 instead
     // of an opaque 500.
-    const org = await this.orgRepo.save(this.orgRepo.create({ name: dto.name, slug, isActive: true })).catch((err: unknown) => rethrowSlugConflict(err, slug));
+    const { org, owner } = await this.dataSource
+      .transaction(async (em): Promise<{ org: Organization; owner?: FirstOwner }> => {
+        const created = await em.save(Organization, em.create(Organization, { name: dto.name, slug, isActive: true }));
+        // In the same transaction: an owner who cannot be named leaves no organization behind.
+        return { org: created, owner: dto.firstOwnerEmail ? await this.firstOwner.nameIn(em, created.organizationId, dto.firstOwnerEmail, actor) : undefined };
+      })
+      .catch((err: unknown) => rethrowSlugConflict(err, slug));
     // Fire-and-forget — provisioning failure is logged but must not fail org creation.
     void this.tokenSvcProvisioning.provisionOrg(org);
     // SECURITY (audit svc-platform-proxies HIGH-3): emit creation event so downstream
@@ -175,6 +184,7 @@ export class OrganizationService {
       slug: org.slug,
       ...auditActorFields(actor),
     });
+    if (owner) await this.firstOwner.announce(owner, actor);
     return org;
   }
 
