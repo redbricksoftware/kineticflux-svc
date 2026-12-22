@@ -727,7 +727,7 @@ describe('AuthService.requestPasswordReset', () => {
     const params = callArg<{ to: string; subject: string; body: string }>(mailer.send, 0);
     expect(params.to).toBe('a@b');
     expect(params.subject).toContain('Reset');
-    expect(params.body).toMatch(/http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/);
+    expect(params.body).toMatch(/http:\/\/test\.local\/reset#token=u1\.[0-9a-f-]{36}/);
     expect(params.body).toContain('expires in 1 hour');
   });
 
