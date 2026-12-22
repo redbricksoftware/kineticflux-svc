@@ -30,7 +30,10 @@ const DNS_LOOKUP_TIMEOUT_MS = 3000;
  */
 export const MAX_DNS_LOOKUPS_PER_SCAN = 20;
 
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+// These patterns run synchronously over publisher-controlled text, so each must take
+// linear time. One character before the `@` is enough to know that there is an
+// address; a `+` there would rescan a long run of letters from every position.
+const EMAIL_RE = /[A-Za-z0-9._%+-]@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 // Broadened (Fix wave 1, Minor finding) to also catch multi-segment credential
 // param names like `client_secret=`, `x-auth-token=`, `basic_auth=` via an
 // optional run of `<segment>_`/`<segment>-` prefixes ahead of the core
@@ -47,7 +50,13 @@ const PRIVATE_HOSTNAME_RE = /^(localhost|.*\.local|.*\.internal|metadata\.google
 // (global, empty-`{{}}`-tolerant) and scan the RESIDUAL, so adjacent secrets /
 // URL-credentials / private targets / PII are still caught while a
 // pure-reference value collapses to whitespace and stays clean.
-const TEMPLATE_EXPR_RE_G = /\{\{[^}]*\}\}/g;
+// An unclosed `{{` is matched too, up to where it fails, and put back by
+// `stripTemplateExpressions`: otherwise each `{{` in a run rescans the rest.
+const TEMPLATE_EXPR_RE_G = /\{\{[^}]*(\}\})?/g;
+
+function stripTemplateExpressions(value: string): string {
+  return value.replace(TEMPLATE_EXPR_RE_G, (match: string, close: string | undefined) => (close ? ' ' : match));
+}
 
 /** Parsed + normalized (lowercased, IPv6-bracket-stripped) hostname, or null for an unparseable URL. */
 function parseHostname(raw: string): string | null {
@@ -180,7 +189,7 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
   // TEMPLATE_EXPR_RE_G) — do NOT exempt the whole string on the mere presence of
   // an expression. The original `value` is preserved for finding detail/URL
   // display; detection runs against `residual`.
-  const residual = value.replace(TEMPLATE_EXPR_RE_G, ' ');
+  const residual = stripTemplateExpressions(value);
   if (looksLikeSecret(residual)) {
     findings.push({ code: 'secret_shaped_value', nodeId, field, detail: 'Secret-shaped string in template config.' });
   }

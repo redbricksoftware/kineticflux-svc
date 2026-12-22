@@ -63,7 +63,7 @@ import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
 import type { FormatOnlyEntry, ValidationEntry } from '../internal/credentials/validation.types.js';
 import { ALL_VALIDATION_ENTRIES } from '../internal/credentials/vendors/index.js';
-import { collectRemovalErrors, isCredsFieldRemoval, isFieldEffectivelyRequired } from '../utils/credsRemoval.util.js';
+import { collectRemovalErrors, isCredsFieldRemoval, isFieldEffectivelyRequired, mergeCredsPatch } from '../utils/credsRemoval.util.js';
 
 // Single source of truth for the five generic_http auth modes. Consumed by BOTH
 // validateGenericHttpCredsShape (strict per-mode validation) and getCredsDTOClass's
@@ -373,14 +373,16 @@ export class CredentialValidationService {
    *      primitive kind (string for text/url/password/pem/select; number for
    *      number).
    *   4. Each present field must satisfy the per-vendor DTO's class-validator
-   *      decorators (`@Matches`, `@IsUrl`, `@Length`, etc.). `skipMissingProperties`
-   *      keeps a partial patch from failing on absent required fields — only
-   *      the keys actually present in the patch are validated.
+   *      decorators (`@Matches`, `@IsUrl`, `@Length`, etc.). The DTO sees the
+   *      patch merged onto `currentCreds`, because a rule may depend on another
+   *      field (S3's accessKeyId floor depends on `endpoint`), but only errors on
+   *      patched keys are reported. `skipMissingProperties` tolerates the vault
+   *      fields, which are absent from both.
    *
    * `currentCreds` is the field-set the patch overlays (the instance's stored
-   * metadata on the fast path). It is needed ONLY to evaluate `requiredWhen`
-   * for rule 2 — whether a field may be cleared depends on a discriminator the
-   * patch itself usually doesn't carry.
+   * metadata on the fast path). Rules 2 and 4 need it: whether a field may be
+   * cleared, or which format it must have, can depend on a field the patch
+   * itself usually doesn't carry.
    *
    * Address CLASS (private/loopback/metadata) is deliberately NOT checked here:
    * the SSRF guard runs at egress (resolveCredentialsEnvelope →
@@ -427,27 +429,26 @@ export class CredentialValidationService {
     }
 
     // Class-validator pass: pick the per-vendor DTO and run its decorators
-    // against the partial patch. `skipMissingProperties: true` is load-bearing
-    // — decorators on properties NOT present in the patch are skipped so a
-    // partial overlay can't fail on absent required fields. Decorators on
-    // properties present in the patch (regex, URL parse, length) DO fire,
-    // which is what catches the post-Task-29 fast-path validation gap.
+    // against the merged field-set. `skipMissingProperties: true` is load-bearing
+    // — the vault fields are not here, and must not fail as missing. Errors on
+    // stored fields the patch does not touch are dropped: a value saved under an
+    // older rule must not block an unrelated edit.
     //
     // `whitelist: true` is set WITHOUT `forbidNonWhitelisted: true` because
     // the schema-driven unknown-key block above already rejects extra keys;
     // adding the class-validator gate here would double-report on a typo.
     //
-    // Removal keys are dropped before this pass: they are asking for the field
+    // The merge deletes removed keys before this pass: they are asking for the field
     // to be gone, and every format decorator (@Matches, @IsPublicUrl, @Length)
     // would reject `''`/`null` as a malformed value.
     const DtoClass = this.getCredsDTOClass(connector, authType);
     if (DtoClass) {
-      const patchForDto = Object.fromEntries(Object.entries(patch).filter(([, value]) => !isCredsFieldRemoval(value)));
-      const instance = plainToInstance(DtoClass, patchForDto);
-      const dtoErrors = await validate(instance, {
+      const instance = plainToInstance(DtoClass, mergeCredsPatch(currentCreds, patch));
+      const mergedErrors = await validate(instance, {
         whitelist: true,
         skipMissingProperties: true,
       });
+      const dtoErrors = mergedErrors.filter((e) => Object.hasOwn(patch, e.property));
       if (dtoErrors.length > 0) {
         throw new BadRequestException({
           message: 'Invalid credsJsonPatch',

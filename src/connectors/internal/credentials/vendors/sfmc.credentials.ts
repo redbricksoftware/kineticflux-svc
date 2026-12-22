@@ -8,7 +8,7 @@ import { throwClassifiedMintError } from '../helpers.js';
 
 /**
  * Salesforce Marketing Cloud (SFMC) client_credentials OAuth2. Five-field envelope:
- *   - subdomain (TSSD, format mc[a-z0-9]+) — non-secret → instance.metadata
+ *   - subdomain (TSSD, see SFMC_SUBDOMAIN_PATTERN) — non-secret → instance.metadata
  *   - clientId — non-secret → instance.metadata
  *   - clientSecret — type=password → Vault (SecretRef)
  *   - accessToken — minted JIT via POST /v2/token — NOT persisted

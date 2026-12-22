@@ -90,11 +90,12 @@ const CREATE_SCHEMA_SQL = `
     "modifiedByUserId" uuid,
     "deletedDate"      timestamp with time zone,
     "createdDate"      timestamp with time zone DEFAULT now() NOT NULL,
-    "updatedDate"      timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT "UQ_role_memberships_user_role_org" UNIQUE ("userId", "roleId", "organizationId")
+    "updatedDate"      timestamp with time zone DEFAULT now() NOT NULL
   );
-  CREATE UNIQUE INDEX "UQ_role_memberships_user_role_platform"
-    ON public.role_memberships ("userId", "roleId") WHERE "organizationId" IS NULL;
+  CREATE UNIQUE INDEX "UQ_role_memberships_active_user_role_org"
+    ON public.role_memberships ("userId", "roleId", "organizationId") WHERE "isActive" = true;
+  CREATE UNIQUE INDEX "UQ_role_memberships_active_user_role_platform"
+    ON public.role_memberships ("userId", "roleId") WHERE "organizationId" IS NULL AND "isActive" = true;
 `;
 
 let container: StartedTestContainer;

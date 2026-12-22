@@ -121,6 +121,8 @@ export class FlowLockService {
       .innerJoin('r.rolePermissions', 'rp')
       .innerJoin('rp.permission', 'p')
       .where('rm."userId" = :userId', { userId })
+      // Removing a member or revoking a platform role keeps the row, inactive.
+      .andWhere('rm."isActive" = true')
       .andWhere('(rm."organizationId" = :orgId OR rm."organizationId" IS NULL)', { orgId: organizationId })
       .andWhere('p."permissionENUM" = :perm', { perm: permission })
       .getCount();

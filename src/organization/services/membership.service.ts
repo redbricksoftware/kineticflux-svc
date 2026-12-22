@@ -1,9 +1,22 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { PLATFORM_EXCLUDED_PERMISSIONS } from '../../auth/services/platformExcludedPermissions.js';
+
+/**
+ * Turns a violation of the active-membership unique index into a 409. Removed
+ * memberships are outside the index, so it fires only when the user already holds
+ * this role actively: a concurrent add, or reactivating an old row next to a newer one.
+ */
+function rethrowDuplicateAsConflict(err: unknown): never {
+  const pg = err as { code?: string; constraint?: string };
+  if (err instanceof QueryFailedError && pg.code === '23505' && pg.constraint === 'UQ_role_memberships_active_user_role_org') {
+    throw new ConflictException('User already has an active membership with this role in this organization.');
+  }
+  throw err;
+}
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 
@@ -168,14 +181,16 @@ export class MembershipService {
     });
     if (dup) throw new ConflictException(`User ${dto.userId} already has active membership in ${organizationId}.`);
 
-    const saved = await this.membershipRepo.save(
-      this.membershipRepo.create({
-        userId: dto.userId,
-        organizationId,
-        roleId: role.roleId,
-        isActive: true,
-      }),
-    );
+    const saved = await this.membershipRepo
+      .save(
+        this.membershipRepo.create({
+          userId: dto.userId,
+          organizationId,
+          roleId: role.roleId,
+          isActive: true,
+        }),
+      )
+      .catch(rethrowDuplicateAsConflict);
     // PATTERN-EVENT: a membership grant changes the user's effective access in
     // this org; downstream consumers (audit log, cache invalidation) need it.
     // `actorUserId` attributes WHO made the grant in the platform audit trail
@@ -192,6 +207,10 @@ export class MembershipService {
   }
 
   async update(organizationId: string, roleMembershipId: string, dto: UpdateMembershipDTO, actorUserId: string): Promise<RoleMembership> {
+    // The DTO's @IsOptional also lets an explicit null through.
+    if (dto.roleENUM === null || dto.isActive === null) {
+      throw new BadRequestException('roleENUM and isActive cannot be null. Leave out the one that does not change.');
+    }
     // PATTERN-ORGSCOPE: org-scope the lookup directly (predicate in the WHERE,
     // not a post-fetch code check) so a bare-PK match can't surface another
     // org's row.
@@ -202,7 +221,7 @@ export class MembershipService {
       throw new NotFoundException(`Membership not found: ${roleMembershipId}`);
     }
 
-    const patch: { roleId?: string; isActive?: boolean; deactivatedAt?: Date } = {};
+    const patch: { roleId?: string; isActive?: boolean; deactivatedAt?: Date | (() => string) } = {};
     let roleChanged = false;
     if (dto.roleENUM !== undefined) {
       if (PLATFORM_ROLES.has(dto.roleENUM)) {
@@ -219,19 +238,30 @@ export class MembershipService {
       await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, role, m.userId, 'update', roleMembershipId);
       patch.roleId = role.roleId;
       roleChanged = role.roleId !== m.roleId;
+    } else if (dto.isActive === true) {
+      // Reactivating a removed membership gives its role back, so it is a grant and
+      // the SVC-SEC-002 guard applies to the role the row holds. Read that role from
+      // the primary, and do not skip the guard when the replica row looks active:
+      // a lagging replica must not decide this.
+      const current = await this.membershipRepo.findOne({
+        where: { roleMembershipId, organizationId },
+        relations: { role: { rolePermissions: { permission: true } } },
+      });
+      if (!current) throw new NotFoundException(`Membership not found: ${roleMembershipId}`);
+      await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, current.role, current.userId, 'update', roleMembershipId);
     }
     let deactivated = false;
     if (dto.isActive !== undefined) {
       patch.isActive = dto.isActive;
+      patch.deactivatedAt = dto.isActive ? () => 'NULL' : new Date();
       if (!dto.isActive) {
-        patch.deactivatedAt = new Date();
         deactivated = m.isActive; // only counts as a deactivation if it was active
       }
     }
 
     // PATTERN-ORGSCOPE: org-scope the write itself — a bare-PK update could
     // touch another org's row if the read-replica pre-check is stale/raced.
-    await this.membershipRepo.update({ roleMembershipId, organizationId }, patch);
+    await this.membershipRepo.update({ roleMembershipId, organizationId }, patch).catch(rethrowDuplicateAsConflict);
 
     // RBAC revocation (H1/W3/W14): a role change OR a deactivation alters the
     // target user's effective permissions. Bump their tokenVersion so existing

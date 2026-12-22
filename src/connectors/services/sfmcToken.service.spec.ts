@@ -37,12 +37,16 @@ describe('SfmcTokenService', () => {
       expect(SfmcTokenService.isValidSubdomain('mc0123456789')).toBe(true);
       expect(SfmcTokenService.isValidSubdomain('mcabcdef123')).toBe(true);
       expect(SfmcTokenService.isValidSubdomain('mcXYZ987')).toBe(true);
+      // Salesforce's documented example (shared-dto-005-01).
+      expect(SfmcTokenService.isValidSubdomain('mc563885gzs27c5t9-63k636ttgm')).toBe(true);
     });
 
     it('rejects invalid subdomains', () => {
       expect(SfmcTokenService.isValidSubdomain('notmc')).toBe(false);
       expect(SfmcTokenService.isValidSubdomain('')).toBe(false);
-      expect(SfmcTokenService.isValidSubdomain('mc-with-hyphens')).toBe(false);
+      expect(SfmcTokenService.isValidSubdomain('mc-leading-hyphen')).toBe(false);
+      expect(SfmcTokenService.isValidSubdomain('mctrailing-')).toBe(false);
+      expect(SfmcTokenService.isValidSubdomain('mc123.evil.com')).toBe(false);
       expect(SfmcTokenService.isValidSubdomain('mc')).toBe(false); // just "mc" with no alphanumeric suffix
     });
   });
