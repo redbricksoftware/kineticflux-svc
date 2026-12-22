@@ -4396,6 +4396,24 @@ describe('AssistService — toNeutralMessages (ASMISC-14)', () => {
     expect(toolResult?.toolUseId).toBe('tu-1');
   });
 
+  it('pairs a submitted form with its own call when the form was called between other tools', () => {
+    const form = { title: 't', description: 'd', submitLabel: 's', fields: [] };
+    const rows = [
+      {
+        role: AssistMessageRoleENUM.ASSISTANT,
+        blocks: [
+          { kind: 'tool-call', callId: 'before', toolName: 'list_components', args: {} },
+          { kind: 'tool-call', callId: 'form-call', toolName: 'request_user_input', args: {} },
+          { kind: 'tool-call', callId: 'after', toolName: 'list_components', args: {} },
+          { kind: 'tool-result', callId: 'before', result: [] },
+          { kind: 'form-prompt', callId: 'form-uuid', form },
+        ],
+      },
+      { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'form-submission', callId: 'form-uuid', values: { a: '1' } }] },
+    ] as unknown as AssistMessage[];
+    expect(toMessages(rows).at(-1)).toEqual({ role: 'user', content: [{ kind: 'tool_result', toolUseId: 'form-call', content: '{"a":"1"}' }] });
+  });
+
   it('replays a failed tool-result with isError:true and a success without it', () => {
     const rows = [
       { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c-fail', result: { error: { code: 'tool_error', message: 'boom' } }, isError: true }] },

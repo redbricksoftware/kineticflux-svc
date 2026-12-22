@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { OpenAiProvider } from './openai.provider.js';
-import type { LlmStreamEvent } from './types.js';
+import type { LlmMessage, LlmStreamEvent } from './types.js';
 
 function fakeStreamClient(events: unknown[]): never {
   return {
@@ -272,5 +272,46 @@ describe('OpenAiProvider — reasoning models', () => {
   it('complete: a failed response is an error, not an empty answer', async () => {
     const create = jest.fn().mockResolvedValue({ status: 'failed', error: { message: 'boom' }, output: [] });
     await expect(new OpenAiProvider({ responses: { create } } as never).complete({ modelId: 'gpt-6-luna', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal)).rejects.toThrow(/boom/);
+  });
+});
+
+describe('OpenAiProvider with a stored history that has broken tool calls', () => {
+  // OpenAI answers 400 "No tool output found for function call …" for such a history.
+  const messages: LlmMessage[] = [
+    { role: 'user', content: [{ kind: 'text', text: 'connect slack' }] },
+    {
+      role: 'assistant',
+      content: [
+        { kind: 'tool_use', id: 'list', name: 'list_components', input: {} },
+        { kind: 'tool_use', id: 'form', name: 'request_user_input', input: {} },
+      ],
+    },
+    { role: 'user', content: [{ kind: 'tool_result', toolUseId: 'list', content: '[]' }] },
+    { role: 'user', content: [{ kind: 'text', text: 'never mind' }] },
+  ];
+  const repaired = [
+    { role: 'user', content: 'connect slack' },
+    { type: 'function_call', call_id: 'list', name: 'list_components', arguments: '{}' },
+    { type: 'function_call', call_id: 'form', name: 'request_user_input', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'list', output: '[]' },
+    { type: 'function_call_output', call_id: 'form', output: expect.stringContaining('did not complete') as unknown },
+    { role: 'user', content: 'never mind' },
+  ];
+
+  it('answers every call before sending a turn', async () => {
+    const create = jest.fn().mockResolvedValue(
+      (async function* () {
+        await Promise.resolve();
+        yield { type: 'response.completed', response: {} };
+      })(),
+    );
+    await collect(new OpenAiProvider({ responses: { create } } as never).streamTurn({ ...TURN, messages }, new AbortController().signal));
+    expect((create.mock.calls as unknown as Array<[{ input: unknown }]>)[0][0].input).toEqual(repaired);
+  });
+
+  it('answers every call before a single completion', async () => {
+    const create = jest.fn().mockResolvedValue({ status: 'completed', output: [] });
+    await new OpenAiProvider({ responses: { create } } as never).complete({ modelId: 'gpt-6.2-sol', messages, maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
+    expect((create.mock.calls as unknown as Array<[{ input: unknown }]>)[0][0].input).toEqual(repaired);
   });
 });

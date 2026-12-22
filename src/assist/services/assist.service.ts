@@ -2326,18 +2326,21 @@ export class AssistService {
     const out: LlmMessage[] = [];
 
     // #9: a request_user_input form uses its own uuid as the form callId, distinct
-    // from the request_user_input tool_use id. The form-prompt block is persisted
-    // immediately after that tool-call in the same ASSISTANT row, so map each form
-    // callId to the preceding tool-call's id; replaying the form-submission's
-    // tool_result under the real tool_use id (TOOL-row branch) pairs it correctly.
+    // from the request_user_input tool_use id. Tools run in the order they were
+    // called, and a row holds all calls of a response before their results, so a
+    // form-prompt belongs to the first request_user_input call still without a
+    // result; replaying the form-submission's tool_result under that id
+    // (TOOL-row branch) pairs it correctly.
     const formCallIdToToolUseId = new Map<string, string>();
     for (const r of rows) {
       if (r.role !== AssistMessageRoleENUM.ASSISTANT) continue;
-      let lastToolCallId: string | undefined;
+      const openFormCalls = new Set<string>();
       for (const b of r.blocks) {
-        if (b.kind === 'tool-call') lastToolCallId = b.callId;
-        else if (b.kind === 'form-prompt' && lastToolCallId !== undefined) {
-          formCallIdToToolUseId.set(b.callId, lastToolCallId);
+        if (b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.REQUEST_USER_INPUT) openFormCalls.add(b.callId);
+        else if (b.kind === 'tool-result') openFormCalls.delete(b.callId);
+        else if (b.kind === 'form-prompt') {
+          const [toolUseId] = openFormCalls;
+          if (toolUseId !== undefined) formCallIdToToolUseId.set(b.callId, toolUseId);
         }
       }
     }

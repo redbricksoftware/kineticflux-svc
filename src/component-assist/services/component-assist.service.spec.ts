@@ -940,6 +940,27 @@ describe('ComponentAssistService', () => {
     expect(second.messages[1].content[0]).toEqual({ type: 'thinking', thinking: '', signature: 'sig-1' });
   });
 
+  it('answers every call of the first attempt when it asks for a correction', async () => {
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    const call = (index: number, name: string, input: unknown) => ({ type: 'content_block_start', index, content_block: { type: 'tool_use', id: `tu-${index}`, name, input } });
+    const propose = (patch: Record<string, unknown>) => ({ patch, rationale: 'r' });
+    const stream = jest
+      .fn()
+      .mockReturnValueOnce(asyncIter([call(0, 'propose_config_update', propose({ nope: 1 })), call(1, 'made_up_tool', {}), call(2, 'propose_config_update', propose({ nah: 1 }))]))
+      .mockReturnValueOnce(asyncIter([call(3, 'propose_config_update', propose({ url: 'https://x' }))]));
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream } } as never));
+
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+
+    const second = (stream.mock.calls as unknown as Array<[{ messages: Array<{ content: Array<Record<string, unknown>> }> }]>)[1][0];
+    expect(second.messages[1].content.map((b) => b.id)).toEqual(['tu-0', 'tu-1', 'tu-2']);
+    expect(second.messages[2].content).toMatchObject([
+      { tool_use_id: 'tu-0', is_error: true, content: expect.stringContaining('one propose_config_update call') as unknown },
+      { tool_use_id: 'tu-1', is_error: true, content: expect.stringContaining('one propose_config_update call') as unknown },
+      { tool_use_id: 'tu-2', is_error: true, content: expect.stringContaining('Invalid field names: nah') as unknown },
+    ]);
+  });
+
   // ── dead-hold branch of liveCreditHoldId ───────────────────────────────────
   //
   // If the credit-hold heartbeat was reaped mid-request (isAlive() === false),

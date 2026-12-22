@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import type Anthropic from '@anthropic-ai/sdk';
 import type { LlmProvider, LlmTurnRequest, LlmCompleteRequest, LlmCompleteResult, LlmStreamEvent, LlmMessage, LlmStopReason, LlmToolCall, LlmToolDef } from './types.js';
 import { anthropicUsage } from './usage.js';
-import { mergeAdjacentUserToolResultTurns, dropOrphanedToolResults, repairOrphanedToolUses } from '../services/anthropic-message-repair.js';
+import { pairToolCalls } from './tool-pairing.js';
 
 type AnthropicWireMessage = { role: string; content: unknown };
 
@@ -44,7 +44,7 @@ function toStopReason(raw: string): LlmStopReason {
 /**
  * Anthropic adapter — wraps the `@anthropic-ai/sdk` Messages API behind the
  * neutral {@link LlmProvider} contract: the ephemeral `cache_control` system
- * block, the tool_use↔tool_result repair passes, and the streaming event →
+ * block, and the streaming event →
  * {@link LlmStreamEvent} mapping.
  *
  * Server-side fallbacks stay off on purpose: they answer a refused request on a
@@ -59,9 +59,7 @@ export class AnthropicProvider implements LlmProvider {
   ) {}
 
   async *streamTurn(req: LlmTurnRequest, signal: AbortSignal): AsyncIterable<LlmStreamEvent> {
-    // Neutral messages → Anthropic wire, then backstop broken tool_use↔tool_result
-    // pairings in both directions (same order + rationale as the old send boundary).
-    const messages = repairOrphanedToolUses(dropOrphanedToolResults(mergeAdjacentUserToolResultTurns(toAnthropicWire(req.messages))));
+    const messages = toAnthropicWire(pairToolCalls(req.messages));
     const system = req.system.cacheable ? [{ type: 'text', text: req.system.text, cache_control: { type: 'ephemeral' } }] : [{ type: 'text', text: req.system.text }];
 
     const stream = this.client.messages.stream(
@@ -151,7 +149,7 @@ export class AnthropicProvider implements LlmProvider {
         model: req.modelId,
         max_tokens: req.maxOutputTokens,
         ...(req.system ? { system: req.system.text } : {}),
-        messages: toAnthropicWire(req.messages) as never,
+        messages: toAnthropicWire(pairToolCalls(req.messages)) as never,
         ...(req.tools?.length ? { tools: this.wireTools(req.tools) as never } : {}),
         // Left unset unless a caller asks for a tool call, which preserves the
         // SDK default ("auto"). Current Claude models answer a forced call
@@ -212,9 +210,8 @@ function toolCallsOf(content: WireBlock[]): LlmToolCall[] {
 
 /**
  * Neutral {@link LlmMessage}[] → Anthropic wire messages. A user message that is
- * purely text emits a string `content` (matches the old toAnthropicMessages
- * output, which the repair passes' array-check depends on); a user message
- * carrying tool_result blocks emits an array, preserving any sibling `text`
+ * purely text emits a string `content`; a user message carrying tool_result
+ * blocks emits an array, preserving any sibling `text`
  * blocks alongside the `tool_result` blocks (FLOWIO-TYPES-FU (e): the
  * confirm-resume repair note rides with its tool_result in one user turn —
  * Anthropic's ContentBlockParam union allows text + tool_result together in a

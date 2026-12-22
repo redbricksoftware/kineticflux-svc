@@ -3,6 +3,7 @@ import type OpenAI from 'openai';
 import type { LlmProvider, LlmTurnRequest, LlmCompleteRequest, LlmCompleteResult, LlmStopReason, LlmStreamEvent, LlmToolCall } from './types.js';
 import { openaiResponsesUsage } from './usage.js';
 import { toResponsesInput, toResponsesTools } from './openai-serialize.js';
+import { pairToolCalls } from './tool-pairing.js';
 
 type ResponsesUsage = Parameters<typeof openaiResponsesUsage>[0];
 
@@ -58,7 +59,7 @@ export class OpenAiProvider implements LlmProvider {
       {
         model: req.modelId,
         instructions: req.system.text,
-        input: toResponsesInput(req.messages) as never,
+        input: toResponsesInput(pairToolCalls(req.messages)) as never,
         tools: toResponsesTools(req.tools) as never,
         max_output_tokens: req.maxOutputTokens,
         reasoning: { effort: req.effort },
@@ -112,7 +113,7 @@ export class OpenAiProvider implements LlmProvider {
       {
         model: req.modelId,
         ...(req.system ? { instructions: req.system.text } : {}),
-        input: toResponsesInput(req.messages) as never,
+        input: toResponsesInput(pairToolCalls(req.messages)) as never,
         max_output_tokens: req.maxOutputTokens,
         reasoning: { effort: req.effort },
         store: false,

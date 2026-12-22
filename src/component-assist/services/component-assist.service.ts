@@ -3,7 +3,7 @@ import { AssistProviderENUM, AssistToolNameENUM, uuidv7 } from '@kineticflux/sha
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import { stopReasonError } from '../../assist/llm/stop-reason-message.js';
-import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
+import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolCall, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
@@ -261,8 +261,9 @@ export class ComponentAssistService {
     //
     // State carried across attempts:
     let lastError: string | null = null;
-    // Track the prior assistant turn's tool_use block (if any) for retry.
-    let priorAssistantToolUseBlock: { id: string; input: Record<string, unknown>; rationale: string; replay: LlmReplay | undefined } | null = null;
+    // The prior attempt (if it proposed anything) for retry: every call it made,
+    // because each one needs a result, and which of them was the proposal.
+    let priorAttempt: { calls: LlmToolCall[]; proposalId: string; replay: LlmReplay | undefined } | null = null;
     // Spend across ALL attempts of this request. A validation retry is a second
     // real provider call, so both attempts' tokens belong to the single event
     // `messageId` keys — accumulating here rather than posting per attempt is
@@ -288,39 +289,23 @@ export class ComponentAssistService {
 
       for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
         // Build the messages array. On attempt 0 it is a plain user turn.
-        // On retry (attempt > 0, priorAssistantToolUseBlock != null) we extend
-        // the conversation with the prior assistant tool_use + a tool_result error.
-        let messages: LlmMessage[];
-        if (attempt === 0 || !priorAssistantToolUseBlock) {
-          messages = [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }];
-        } else {
-          // Multi-turn retry: prior turn → assistant tool_use → user tool_result error.
-          messages = [
-            { role: 'user', content: [{ kind: 'text', text: userPrompt }] },
-            {
-              role: 'assistant',
-              content: [
-                {
-                  kind: 'tool_use',
-                  id: priorAssistantToolUseBlock.id,
-                  name: proposeConfigUpdateTool.name,
-                  input: { patch: priorAssistantToolUseBlock.input, rationale: priorAssistantToolUseBlock.rationale },
-                },
-              ],
-              replay: priorAssistantToolUseBlock.replay,
-            },
+        // On retry (attempt > 0, priorAttempt != null) we extend the conversation
+        // with the prior assistant tool_use(s) + a tool_result error for each.
+        const messages: LlmMessage[] = [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }];
+        if (priorAttempt) {
+          const { calls, proposalId, replay: priorReplay } = priorAttempt;
+          messages.push(
+            { role: 'assistant', content: calls.map((c) => ({ kind: 'tool_use', ...c })), replay: priorReplay },
             {
               role: 'user',
-              content: [
-                {
-                  kind: 'tool_result',
-                  toolUseId: priorAssistantToolUseBlock.id,
-                  isError: true,
-                  content: lastError ?? 'Validation failed',
-                },
-              ],
+              content: calls.map((c) => ({
+                kind: 'tool_result',
+                toolUseId: c.id,
+                isError: true,
+                content: c.id === proposalId ? (lastError ?? 'Validation failed') : 'Ignored. Put every change into one propose_config_update call.',
+              })),
             },
-          ];
+          );
         }
         this.logger.debug(`attempt ${attempt + 1}/${MAX_VALIDATION_RETRIES} validFieldNames=${JSON.stringify(validFieldNames)}${lastError ? ` lastError="${lastError}"` : ''}`);
 
@@ -353,6 +338,7 @@ export class ComponentAssistService {
         let proposedPatch: Record<string, unknown> | null = null;
         let proposedRationale = '';
         let toolUseId = '';
+        const calls: LlmToolCall[] = [];
         let stopReason: LlmStopReason = 'complete';
         let replay: LlmReplay | undefined;
 
@@ -364,6 +350,7 @@ export class ComponentAssistService {
           // proposeConfigUpdateTool.name is AssistToolNameENUM. Cast to string for the
           // comparison rather than widening the stream event's type — a hallucinated/unknown
           // tool name must still be representable as a plain string there.
+          if (ev.type === 'tool-call') calls.push({ id: ev.id, name: ev.name, input: ev.input });
           if (ev.type === 'tool-call' && ev.name === (proposeConfigUpdateTool.name as string)) {
             toolUseId = ev.id;
             const input = (ev.input ?? {}) as { patch?: Record<string, unknown>; rationale?: string };
@@ -399,12 +386,12 @@ export class ComponentAssistService {
         if (!proposedPatch) {
           lastError = 'No proposal returned. Call propose_config_update.';
           this.logger.debug(`no proposal captured this turn — retrying`);
-          priorAssistantToolUseBlock = null; // No tool_use to reference in retry
+          priorAttempt = null; // No tool_use to reference in retry
           continue;
         }
 
-        // Capture the tool-use block for a potential retry (svc-10-F3).
-        priorAssistantToolUseBlock = { id: toolUseId, input: proposedPatch, rationale: proposedRationale, replay };
+        // Capture the attempt for a potential retry (svc-10-F3).
+        priorAttempt = { calls, proposalId: toolUseId, replay };
 
         // Validate every patch key against the manifest's input names.
         const invalid = Object.keys(proposedPatch).filter((k) => !validFieldNames.includes(k));
