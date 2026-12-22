@@ -48,7 +48,7 @@ export class AppController {
     description:
       'Public — no auth. Reports whether this pod can serve traffic: boot-complete plus the last-known state of every dependency probe. 200 when ready, 503 when not, with per-dependency detail in both cases. Wire this to the orchestrator READINESS check so a pod that is up but unable to serve is taken out of rotation without being restarted.',
   })
-  @ApiOkResponse({ description: 'Pod is ready to serve traffic.' })
+  @ApiOkResponse({ description: 'Pod is ready to serve traffic. `degraded` lists what is down without keeping it from serving, such as the run reaper.' })
   @ApiServiceUnavailableResponse({ description: 'Pod is alive but not ready; `reasons` says why.' })
   async ready(@Res({ passthrough: true }) res: Response): Promise<ReadinessReport> {
     const report = await this.readiness.check();

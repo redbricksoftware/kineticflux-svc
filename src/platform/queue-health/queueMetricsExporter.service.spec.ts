@@ -2,6 +2,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { QueueMetricsExporterService } from './queueMetricsExporter.service.js';
 import { QueueMetricsService, QueueMetric } from './queueMetrics.service.js';
+import { HealthStateService } from '../health/services/healthState.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 const mockMetrics: QueueMetric[] = [
@@ -12,14 +13,16 @@ const mockMetrics: QueueMetric[] = [
 describe('QueueMetricsExporterService', () => {
   let service: QueueMetricsExporterService;
   let getMetrics: jest.Mock<Promise<QueueMetric[]>, []>;
+  let readState: jest.Mock;
 
   beforeEach(async () => {
     getMetrics = jest.fn<Promise<QueueMetric[]>, []>();
     getMetrics.mockResolvedValue(mockMetrics);
     const mockQueueMetricsService = { getMetrics };
+    readState = jest.fn().mockResolvedValue({ status: 'up' });
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [QueueMetricsExporterService, { provide: QueueMetricsService, useValue: mockQueueMetricsService }],
+      providers: [QueueMetricsExporterService, { provide: QueueMetricsService, useValue: mockQueueMetricsService }, { provide: HealthStateService, useValue: { readState } }],
     }).compile();
 
     service = module.get<QueueMetricsExporterService>(QueueMetricsExporterService);
@@ -70,6 +73,59 @@ describe('QueueMetricsExporterService', () => {
       await service.refresh();
       expect(loggerWarnSpy).toHaveBeenCalledWith(expect.stringContaining('queue_metrics_refresh_failed'), expect.anything());
       loggerWarnSpy.mockRestore();
+    });
+  });
+
+  /** Without a reaper the run of a lost worker stays RUNNING for ever (svc-920-02): alert on 0. */
+  describe('kf_reaper_up', () => {
+    const text = async (): Promise<string> => {
+      await service.refresh();
+      return service.getMetricsText();
+    };
+
+    it.each([
+      ['up', 1],
+      ['down', 0],
+    ])('is taken from the last health check: %s', async (status, value) => {
+      readState.mockResolvedValue({ status });
+      expect(await text()).toMatch(new RegExp(`^kf_reaper_up ${value}$`, 'm'));
+      expect(readState).toHaveBeenCalledWith('reaper');
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['nobody has checked yet', () => Promise.resolve(null)],
+      ['the check could not run', () => Promise.resolve({ status: 'unknown' })],
+      ['Redis does not answer', () => Promise.reject(new Error('Command timed out'))],
+    ])('claims neither 0 nor the last value when %s', async (_name, answer) => {
+      expect(await service.getMetricsText()).toMatch(/^kf_reaper_up NaN$/im);
+      await text();
+      readState.mockImplementation(answer);
+      expect(await text()).toMatch(/^kf_reaper_up NaN$/im);
+    });
+
+    it('is refreshed although the queues did not answer', async () => {
+      getMetrics.mockRejectedValue(new Error('BullMQ down'));
+      expect(await text()).toMatch(/^kf_reaper_up 1$/m);
+    });
+
+    it('is an OTEL gauge, too, with no point while unknown', async () => {
+      const add = jest.spyOn(KFMetrics.reaperUp, 'addCallback');
+      const remove = jest.spyOn(KFMetrics.reaperUp, 'removeCallback');
+      try {
+        service.onModuleInit();
+        const callback = add.mock.calls[0][0] as (result: { observe: jest.Mock }) => Promise<void>;
+        const observe = jest.fn();
+        readState.mockResolvedValue({ status: 'down' });
+        await callback({ observe });
+        readState.mockRejectedValue(new Error('Command timed out'));
+        await callback({ observe });
+        expect(observe.mock.calls).toEqual([[0]]);
+        service.onModuleDestroy();
+        expect(remove).toHaveBeenCalledWith(callback);
+      } finally {
+        add.mockRestore();
+        remove.mockRestore();
+      }
     });
   });
 

@@ -11,6 +11,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { bullmqQueueShutdownGuardProvider } from '../../shared/bullmqShutdownGuard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { healthRedisProvider, HEALTH_REDIS_TOKEN } from '../health/healthRedis.provider.js';
+import { HealthStateService } from '../health/services/healthState.service.js';
 import { PlatformQueueHealthController } from './controllers/platformQueueHealth.controller.js';
 import { PlatformQueueHealthEventsController } from './controllers/platformQueueHealthEvents.controller.js';
 import { QueueMetricsController } from './queueMetrics.controller.js';
@@ -67,6 +68,7 @@ function envInt(name: string, fallback: number): number {
     QueueHealthSnapshotService,
     QueueHealthPollerService,
     QueueMetricsService,
+    HealthStateService,
     QueueMetricsExporterService,
     // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
     bullmqQueueShutdownGuardProvider([RUN_QUEUE_BY_TIER.DEFAULT, RUN_QUEUE_BY_TIER.HIGH, RUN_QUEUE_BY_TIER.LOW, 'usage-retry']),

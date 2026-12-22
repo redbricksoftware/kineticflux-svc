@@ -48,6 +48,8 @@ export interface ReadinessReport {
   checkedAt: string;
   /** Why the pod is not ready. Empty when ready. */
   reasons: string[];
+  /** Dependencies observed down without which the pod still serves. Never a reason for a 503. */
+  degraded: string[];
   dependencies: Record<string, DependencyReadiness>;
 }
 
@@ -109,6 +111,7 @@ export class ReadinessService implements OnApplicationBootstrap {
       this.log.warn(`readiness: event=redis_unreachable timeout_ms=${READINESS_STATE_TIMEOUT_MS} — health state hash could not be read`);
     }
 
+    const degraded: string[] = [];
     const dependencies: Record<string, DependencyReadiness> = {
       redis: {
         status: redisReachable ? 'up' : 'down',
@@ -130,9 +133,9 @@ export class ReadinessService implements OnApplicationBootstrap {
         lastCheckAt: entry?.lastCheckAt ?? null,
         lastErrorSummary: entry?.lastErrorSummary ?? null,
       };
-      // Only an observed `down` sheds the pod — see the class doc.
-      if (critical && status === 'down') {
-        reasons.push(`${probe.displayName} is down: ${entry?.lastErrorSummary ?? 'no detail'}`);
+      // Only an observed `down` of a critical one sheds the pod — see the class doc.
+      if (status === 'down') {
+        (critical ? reasons : degraded).push(`${probe.displayName} is down: ${entry?.lastErrorSummary ?? 'no detail'}`);
       }
     }
 
@@ -141,6 +144,7 @@ export class ReadinessService implements OnApplicationBootstrap {
       bootComplete: this.bootComplete,
       checkedAt: new Date().toISOString(),
       reasons,
+      degraded,
       dependencies,
     };
   }

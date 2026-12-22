@@ -12,6 +12,9 @@ export const KFMetrics = {
   queueDepth: meter.createObservableGauge('kf.queue.depth', {
     description: 'Current queue depth (waiting + delayed)',
   }),
+  reaperUp: meter.createObservableGauge('kf.reaper.up', {
+    description: 'Whether a run reaper is alive (1) or not (0). Without one the runs of lost workers stay RUNNING',
+  }),
   webhookDelivery: meter.createCounter('kf.webhook_delivery.total', {
     description: 'Outbound webhook delivery attempts',
   }),

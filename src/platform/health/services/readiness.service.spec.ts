@@ -8,7 +8,7 @@ function probe(id: string, displayName: string): HealthProbe {
   return { id, kind: 'store', displayName, probe: () => Promise.resolve({ status: 'up' as const }) };
 }
 
-const PROBES: HealthProbe[] = [probe('postgres-primary', 'Postgres (primary)'), probe('vault', 'Vault'), probe('token-svc', 'token-svc')];
+const PROBES: HealthProbe[] = [probe('postgres-primary', 'Postgres (primary)'), probe('vault', 'Vault'), probe('token-svc', 'token-svc'), probe('reaper', 'Run reaper')];
 
 function state(status: EntityState['status'], errorSummary: string | null = null): EntityState {
   return {
@@ -58,6 +58,21 @@ describe('ReadinessService', () => {
     const report = await svc.check();
     expect(report.status).toBe('ready');
     expect(report.dependencies.vault).toMatchObject({ status: 'down', critical: false, lastErrorSummary: 'connect ECONNREFUSED' });
+  });
+
+  /** Only the reaper ends or repeats the run of a lost worker (svc-920-02), so its absence has to be seen. */
+  it('stays ready but says that it is degraded when no reaper runs', async () => {
+    const svc = makeService(jest.fn().mockResolvedValue({ 'postgres-primary': state('up'), vault: state('up'), reaper: state('down', 'no live reapers') }));
+    svc.onApplicationBootstrap();
+
+    const report = await svc.check();
+    expect(report).toMatchObject({ status: 'ready', reasons: [], degraded: ['Run reaper is down: no live reapers'] });
+  });
+
+  it('is not degraded by what nobody has observed, and names a critical dependency only as a reason', async () => {
+    const svc = makeService(jest.fn().mockResolvedValue({ 'postgres-primary': state('down', 'gone') }));
+    svc.onApplicationBootstrap();
+    expect((await svc.check()).degraded).toEqual([]);
   });
 
   it('is not_ready when the Postgres writer is observed down', async () => {
