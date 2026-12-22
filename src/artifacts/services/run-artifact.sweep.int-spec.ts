@@ -25,7 +25,7 @@ import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard, MissingOrgFilterError } from '../../assist/guards/missing-org-filter.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { SignedUrlService } from './signed-url.service.js';
+import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
 import { RunArtifactService } from './run-artifact.service.js';
 
 describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F1)', () => {
@@ -196,5 +196,78 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
     expect(result.s3SweepAborted).toBe(false);
     const remaining = await ds.query<Array<{ runArtifactId: string }>>(`/* @cross-org: test assertion */ SELECT "runArtifactId" FROM "run_artifacts" WHERE "runArtifactId" = ANY($1::uuid[])`, [ids]);
     expect(remaining).toEqual([]);
+  });
+
+  describe('rows that cannot be deleted (svc-902-01)', () => {
+    const past = new Date(Date.now() - 60_000);
+    const ref = (n: string) => ({ bucket: 'b', bucketKey: 'k', region: 'us-east-1', connectorInstanceId: `ci-${n}`, endpoint: `https://${n}.example.com` });
+    const left = async (organizationId: string): Promise<string[]> => {
+      const rows: Array<{ filename: string }> = await ds.query(`SELECT "filename" FROM "run_artifacts" WHERE "organizationId" = $1 ORDER BY "filename"`, [organizationId]);
+      return rows.map((r) => r.filename);
+    };
+    /** The next sweep, `days` later: the waiting times shrink instead of the clock moving. */
+    const letDaysPass = (days: number, organizationId: string) => ds.query(`UPDATE "run_artifacts" SET "sweepRetryAt" = "sweepRetryAt" - $1 * interval '1 day' WHERE "organizationId" = $2`, [days, organizationId]);
+
+    afterEach(() => {
+      deleteObject.mockReset().mockResolvedValue('deleted');
+    });
+
+    it('reaches the rows of another organization behind 1,600 that fail', async () => {
+      const broken = await seedRun('broken');
+      const healthy = await seedRun('healthy');
+      await ds.query(
+        `INSERT INTO "run_artifacts" ("organizationId", "flowRunId", "vertexId", "destinationKind", "destinationRef", "filename", "mimeType", "sizeBytes", "checksum", "createdAt", "expiresAt")
+         SELECT $1, $2, 'v1', 'S3', $3::jsonb, 'f' || g, 'text/csv', 1, 'abc', now() - interval '2 days', $4 FROM generate_series(1, 1600) g`,
+        [broken.organizationId, broken.flowRunId, JSON.stringify(ref('gone')), past],
+      );
+      await seedArtifact(healthy, { expiresAt: past, filename: 'mine.csv' });
+      deleteObject.mockImplementation((org: string) => Promise.resolve(org === broken.organizationId ? 'connector_gone' : 'deleted'));
+
+      const result = await service.sweepExpired();
+
+      expect(await left(healthy.organizationId)).toEqual([]);
+      expect(result.s3SweepAborted).toBe(false);
+      expect(await left(broken.organizationId)).toHaveLength(1600);
+      // A few are enough to know; the others wait with them.
+      expect(deleteObject.mock.calls.filter(([org]) => org === broken.organizationId)).toHaveLength(5);
+      await letDaysPass(1, broken.organizationId);
+      deleteObject.mockClear();
+      await service.sweepExpired();
+      expect(deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('reaches a working endpoint behind three of the same organization that do not answer', async () => {
+      const org = await seedRun('dead');
+      for (const n of ['dead1', 'dead2', 'dead3', 'works']) {
+        await seedArtifact(org, { expiresAt: past, filename: n, destinationRef: ref(n) });
+        // Falls due while the endpoint waits; must not use up the limit again.
+        await seedArtifact(org, { expiresAt: new Date(Date.now() + 3_600_000), filename: `${n}-later`, destinationRef: ref(n) });
+      }
+      deleteObject.mockImplementation((_org: string, a: RunArtifact) => (a.filename.startsWith('dead') ? Promise.reject(new S3DeleteTimeoutError(20_000)) : Promise.resolve('deleted')));
+
+      await service.sweepExpired();
+      expect(await left(org.organizationId)).toContain('works');
+
+      await letDaysPass(1, org.organizationId);
+      await ds.query(`UPDATE "run_artifacts" SET "expiresAt" = $1 WHERE "organizationId" = $2`, [past, org.organizationId]);
+      await service.sweepExpired();
+      expect(await left(org.organizationId)).toEqual(['dead1', 'dead1-later', 'dead2', 'dead2-later', 'dead3', 'dead3-later']);
+    });
+
+    it('gets past objects that stay locked to the later ones of the same bucket, and waits longer each time', async () => {
+      const org = await seedRun('locked');
+      for (let i = 0; i < 6; i++) await seedArtifact(org, { expiresAt: past, filename: `locked${i}`, destinationRef: ref('one') });
+      await seedArtifact(org, { expiresAt: past, filename: 'open', destinationRef: ref('one') });
+      deleteObject.mockImplementation((_org: string, a: RunArtifact) => (a.filename.startsWith('locked') ? Promise.reject(new Error('AccessDenied')) : Promise.resolve('deleted')));
+
+      for (let sweep = 0; sweep < 3; sweep++) {
+        await service.sweepExpired();
+        await letDaysPass(2, org.organizationId);
+      }
+
+      expect(await left(org.organizationId)).toEqual(['locked0', 'locked1', 'locked2', 'locked3', 'locked4', 'locked5']);
+      const attempts: Array<{ sweepAttempts: number }> = await ds.query(`SELECT "sweepAttempts" FROM "run_artifacts" WHERE "organizationId" = $1 AND "filename" = 'locked0'`, [org.organizationId]);
+      expect(attempts[0].sweepAttempts).toBe(2);
+    });
   });
 });
