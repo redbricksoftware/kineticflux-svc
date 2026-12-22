@@ -233,6 +233,11 @@ describe('mapEventToUpsert', () => {
       expect(a.loopIterationPath).not.toBe(b.loopIterationPath);
     });
 
+    it('separates the same item number of two loops that share a step (runner-200-01)', () => {
+      const paths = ['L0123456789ab.0', 'Lba9876543210.0'];
+      expect(paths.map((p) => mapEventToUpsert(builtIn({ iterationIndex: 0, loopIterationPath: p }), 'a.b', null, orgId, seq)!.loopIterationPath)).toEqual(paths);
+    });
+
     it('falls back to iterationIndex-as-text for a runner predating the field', () => {
       expect(mapEventToUpsert(builtIn({ iterationIndex: 3 }), 'a.b', null, orgId, seq)!.loopIterationPath).toBe('3');
     });
@@ -1045,6 +1050,17 @@ describe('FlowRunVertexResultService', () => {
       const keys = rowLookupCalls().map((c) => c[1][2]);
       expect(keys).toEqual(['0.0', '1.0']);
       expect(writeRepo.insert).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a row for each loop that a step runs in (runner-200-01)', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      writeRepo.query.mockResolvedValue([]);
+      const paths = ['L0123456789ab.0', 'Lba9876543210.0'];
+
+      for (const loopIterationPath of paths) await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 0, loopIterationPath, inputPayload: {} });
+
+      expect(rowLookupCalls().map((c) => c[1][2])).toEqual(paths);
+      expect(writeRepo.insert.mock.calls.map((c) => (c[0] as { loopIterationPath: string }).loopIterationPath)).toEqual(paths);
     });
 
     it('falls back to the index when the path is malformed, rather than keying on junk', async () => {
