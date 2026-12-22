@@ -15,6 +15,7 @@ import { CROSS_ORG_MARKER_RX, ORG_PREDICATE_RX } from '../../assist/guards/missi
 
 // Typed mock bags so unbound-method does not fire and `.mock.calls` reads typed.
 interface WriteRepoMock {
+  query: jest.Mock;
   save: jest.Mock<Promise<RunArtifact[]>, [RunArtifact[]]>;
   delete: jest.Mock<Promise<{ affected: number }>, [Record<string, unknown>]>;
   find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
@@ -123,6 +124,7 @@ describe('RunArtifactService', () => {
       getRepository: jest.fn((_entity: unknown) => ({ save: txSave })),
     };
     writeRepo = {
+      query: jest.fn().mockResolvedValue([]),
       save: jest.fn() as WriteRepoMock['save'],
       delete: jest.fn() as WriteRepoMock['delete'],
       find: jest.fn() as WriteRepoMock['find'],
@@ -1142,25 +1144,30 @@ describe('RunArtifactService', () => {
       );
     }
 
-    it('aborts the S3 sweep after N consecutive fully-failed batches instead of looping forever', async () => {
-      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1), makeFullFailingS3Batch(2), makeFullFailingS3Batch(3)]);
-      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+    it('walks every page however many rows fail, asks the broken destination five times and never gives up on the others (svc-902-01)', async () => {
+      const ok = makeArtifact({ runArtifactId: 'ok-row', organizationId: ORG_B, expiresAt: new Date(Date.now() - 1000) });
+      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1), makeFullFailingS3Batch(2), makeFullFailingS3Batch(3), [ok]]);
+      signedUrlService.deleteObject.mockImplementation((_org: string, a: RunArtifact) => Promise.resolve(a.runArtifactId === 'ok-row' ? 'deleted' : 'creds_failed'));
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       const result = await service.sweepExpired();
 
-      // Terminates (no livelock) — bounded number of S3 pages fetched.
-      expect(s3Queries()).toHaveLength(3); // MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES
-      expect(result.deletedCount).toBe(0);
+      expect(s3Queries()).toHaveLength(5);
+      expect(signedUrlService.deleteObject).toHaveBeenCalledTimes(6);
+      expect(result).toEqual({ deletedCount: 1, s3SweepAborted: false });
+    });
+
+    it('stops at its time limit, says so, and still sweeps the passive rows', async () => {
+      queuePages(DestinationKindENUM.S3, [makeFullFailingS3Batch(0), makeFullFailingS3Batch(1)]);
+      (service as unknown as { s3SweepTimeLimitMs: number }).s3SweepTimeLimitMs = 0;
+
+      const result = await service.sweepExpired();
+
       expect(result.s3SweepAborted).toBe(true);
-      expect(writeRepo.delete).not.toHaveBeenCalled();
-      expect(events.emit).toHaveBeenCalledWith(
-        'artifact.sweep_aborted',
-        expect.objectContaining({
-          reason: 'consecutive_all_fail_batches',
-          consecutiveFailedBatches: 3,
-          deletedCount: 0,
-        }),
-      );
+      expect(s3Queries()).toHaveLength(1);
+      expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith('artifact.sweep_aborted', { reason: 'time_limit', deletedCount: 0 });
+      expect(sweepQueries.some((q) => q.params.kind === DestinationKindENUM.SFTP)).toBe(true);
     });
 
     it('advances the keyset cursor between S3 pages rather than re-issuing the identical query', async () => {
@@ -1212,8 +1219,8 @@ describe('RunArtifactService', () => {
       expect(s3Queries()[1].orderBy).toEqual(['a."createdAt"', 'a."runArtifactId"']);
     });
 
-    it('resets the consecutive-failure counter on a batch with at least one success, and does not abort', async () => {
-      const succeedingArtifact = makeArtifact({ runArtifactId: 'ok-row', expiresAt: new Date(Date.now() - 1000) });
+    it('goes on after a page on which every row failed', async () => {
+      const succeedingArtifact = makeArtifact({ runArtifactId: 'ok-row', expiresAt: new Date(Date.now() - 1000), destinationRef: { bucket: 'another', bucketKey: 'k', region: 'us-east-1' } });
       queuePages(DestinationKindENUM.S3, [
         makeFullFailingS3Batch(0), // page 1: all fail (full page)
         [succeedingArtifact], // page 2: one success, short page — loop exits naturally
