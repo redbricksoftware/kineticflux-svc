@@ -36,6 +36,7 @@ import { computeDuplicateName } from './flowNaming.js';
 import { type FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
+import { cancelWaitingRunsOfDeletedFlows } from '../../runs/services/runsOfDeletedFlows.js';
 
 export interface PublishResult {
   flowId: string;
@@ -920,23 +921,26 @@ export class FlowService {
   }
 
   async deleteFlow(organizationId: string, flowId: string, actorUserId: string): Promise<void> {
-    const result = await this.dataSource
-      .getRepository(Flow)
-      .createQueryBuilder()
-      .update(Flow)
-      .set({ standardFields: { deletedDate: () => 'NOW()' }, deletedByUserId: actorUserId })
-      .where('flowId = :flowId AND organizationId = :orgId AND "deletedDate" IS NULL', { flowId, orgId: organizationId })
-      .execute();
+    const cancelledRuns = await this.dataSource.transaction(async (em) => {
+      const result = await em
+        .createQueryBuilder()
+        .update(Flow)
+        .set({ standardFields: { deletedDate: () => 'NOW()' }, deletedByUserId: actorUserId })
+        .where('flowId = :flowId AND organizationId = :orgId AND "deletedDate" IS NULL', { flowId, orgId: organizationId })
+        .execute();
 
-    if (result.affected === 0) {
-      throw new NotFoundException(`Flow ${flowId} not found`);
-    }
+      if (result.affected === 0) {
+        throw new NotFoundException(`Flow ${flowId} not found`);
+      }
+      return cancelWaitingRunsOfDeletedFlows(em, { organizationId, flowId });
+    });
 
     await this.events.sendMessage('flow.deleted', {
       flowId,
       organizationId,
       deletedByUserId: actorUserId,
       deletedAt: new Date(),
+      cancelledRuns,
     });
   }
 

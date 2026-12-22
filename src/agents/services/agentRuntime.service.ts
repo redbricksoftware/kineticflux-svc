@@ -26,6 +26,7 @@ import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artif
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
+import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
 import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -457,6 +458,7 @@ export class AgentRuntimeService {
       })
       // As onlyClaimable, but on the primary and in the same statement as the claim.
       .andWhere('(attempt > 1 OR EXISTS (SELECT 1 FROM "organizations" org WHERE org."organizationId" = :orgId AND org."isActive"))')
+      .andWhere(FLOW_NOT_DELETED)
       .execute();
 
     if (result.affected === 0) {

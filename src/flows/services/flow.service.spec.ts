@@ -168,6 +168,8 @@ function makeDataSource(savedEntity: Flow): {
  * Builds a DataSource mock whose getRepository(Flow).createQueryBuilder() chain
  * can be configured with a pre-set `affected` count for deleteFlow tests.
  */
+const CANCELLED_RUNS = [{ flowRunId: 'run-1', organizationId: 'org', flowId: 'flow', flowName: 'Gone' }];
+
 function makeDeleteDataSource(affected: number): { dataSource: DataSource; em: MockEntityManager } {
   const { dataSource, em } = makeDataSource(buildFlow());
 
@@ -177,7 +179,8 @@ function makeDeleteDataSource(affected: number): { dataSource: DataSource; em: M
     where: jest.fn().mockReturnThis(),
     execute: jest.fn().mockResolvedValue({ affected }),
   };
-  (dataSource.getRepository as jest.Mock).mockReturnValue({ createQueryBuilder: () => qb });
+  (em as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder.mockReturnValue(qb);
+  (em.query as jest.Mock).mockResolvedValue(CANCELLED_RUNS);
 
   return { dataSource, em };
 }
@@ -1418,7 +1421,7 @@ describe('FlowService.getOwningOrgId', () => {
 
 describe('FlowService.deleteFlow', () => {
   it('sets deletedDate and deletedByUserId then emits flow.deleted', async () => {
-    const { dataSource } = makeDeleteDataSource(1);
+    const { dataSource, em } = makeDeleteDataSource(1);
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn().mockReturnValue(true) };
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
     const validator = { validate: jest.fn(), validateStructure: jest.fn(), validateCompleteness: jest.fn(), sanitizeForTemplate: jest.fn() };
@@ -1444,8 +1447,11 @@ describe('FlowService.deleteFlow', () => {
         flowId: FLOW_ID,
         organizationId: ORG,
         deletedByUserId: ACTOR,
+        cancelledRuns: CANCELLED_RUNS,
       }),
     );
+    // In the transaction of the deletion, or a server that stops leaves them waiting (svc-924-01).
+    expect(em.query).toHaveBeenCalledWith(expect.stringContaining(`"status" = 'CANCELLED'`), [FLOW_ID, ORG]);
   });
 
   it('throws NotFoundException when no row is affected (already deleted or not found)', async () => {
@@ -1479,8 +1485,8 @@ describe('FlowService.deleteFlow', () => {
       where: jest.fn().mockReturnThis(),
       execute: jest.fn().mockResolvedValueOnce({ affected: 1 }).mockResolvedValueOnce({ affected: 0 }),
     };
-    const { dataSource } = makeDataSource(buildFlow());
-    (dataSource.getRepository as jest.Mock).mockReturnValue({ createQueryBuilder: () => qb });
+    const { dataSource, em } = makeDataSource(buildFlow());
+    (em as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder.mockReturnValue(qb);
 
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn() };
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
