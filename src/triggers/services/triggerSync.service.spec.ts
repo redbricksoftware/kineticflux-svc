@@ -1,8 +1,8 @@
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerKindENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { EntityManager, Repository } from 'typeorm';
 import { TriggerCrudService, type CreateForVertexResult } from './triggerCrud.service.js';
-import { TriggerSyncService } from './triggerSync.service.js';
+import { graphForTriggers, TriggerSyncService } from './triggerSync.service.js';
 import { CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS } from './triggerSync.service.js';
 import { SecretProvenanceENUM, isVendorMintedConfig } from './connectorWebhookTriggers.js';
 
@@ -139,6 +139,36 @@ describe('TriggerSyncService', () => {
     const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
     expect(res).toEqual([]);
     expect(emMock.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ vertexId: 'v1', enabled: false }));
+  });
+
+  // svc-117-02: nothing ever switched the trigger of a step on again.
+  it.each(['generic.webhook_trigger', 'slack.slack_events_trigger'])('switches a trigger on again when its step comes back (%s)', async (componentId) => {
+    const graph = graphWith([{ id: 'v1', componentId }]);
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+    expect(existingRows[0]).toMatchObject({ enabled: false, disabledReason: TriggerDisabledReasonENUM.VERTEX_REMOVED });
+    emMock.save.mockClear();
+    const { events } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+    expect(existingRows[0]).toMatchObject({ enabled: true, disabledReason: null });
+    expect(emMock.save).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([{ via: 'send', name: 'trigger.updated', payload: { triggerId: 'tr-v1', organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID } }]);
+  });
+
+  it('but not one that a person switched off', async () => {
+    existingRows.push(makeRow({ vertexId: 'v1', enabled: false, disabledReason: null }));
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]), ACTOR_ID);
+    expect(existingRows[0]).toMatchObject({ enabled: false, disabledReason: null });
+  });
+
+  it('graphForTriggers: the published step decides, and the draft only adds its new ones', () => {
+    const published = graphWith([{ id: 'live', componentId: 'generic.webhook_trigger', requireSignature: true }]);
+    const draft = graphWith([
+      { id: 'live', componentId: 'generic.webhook_trigger', requireSignature: false },
+      { id: 'new', componentId: 'generic.webhook_trigger' },
+    ]);
+    expect(graphForTriggers(published, draft).nodes).toEqual([published.nodes[0], draft.nodes[1]]);
+    expect(graphForTriggers(null, draft)).toBe(draft);
   });
 
   it('handles vertex rename as soft-delete-old + insert-new', async () => {

@@ -21,7 +21,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { FlowService } from '../services/flow.service.js';
-import { FlowWithTriggerSecretsDTO } from '../dto/flowWithTriggerSecrets.dto.js';
+import { FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 
 @ApiTags('Flows')
 @ApiBearerAuth()
@@ -55,7 +55,7 @@ export class FlowController {
     description: 'Creates a new flow inside the organization with an empty graph by default. Emits flow.created. Requires FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
-  @ApiCreatedResponse({ type: Flow, description: 'The newly-created flow.' })
+  @ApiCreatedResponse({ type: FlowWithTriggerSecretsDTO, description: 'The newly-created flow, with the one-time `triggerSecrets` of the webhook triggers in its graph.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async create(@Param('orgId', ParseUUIDPipe) organizationId: string, @Body() body: CreateFlowDTO, @CurrentUser() user: RequestUser) {
@@ -111,11 +111,7 @@ export class FlowController {
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async patch(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: UpdateFlowDTO, @CurrentUser() user: RequestUser): Promise<FlowWithTriggerSecretsDTO> {
     const { flow, triggerSecrets } = await this.flowService.update(organizationId, flowId, body, user.sub);
-    if (triggerSecrets.length === 0) {
-      return flow;
-    }
-    const triggerSecretsMap = Object.fromEntries(triggerSecrets.map((s) => [s.vertexId, { signingSecret: s.signingSecret, pollingSecret: s.pollingSecret }]));
-    return Object.assign(flow, { triggerSecrets: triggerSecretsMap });
+    return withTriggerSecrets(flow, triggerSecrets);
   }
 
   @Delete(':flowId')
@@ -176,7 +172,7 @@ export class FlowController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Source flow id' })
-  @ApiCreatedResponse({ type: Flow, description: 'The newly-created copy.' })
+  @ApiCreatedResponse({ type: FlowWithTriggerSecretsDTO, description: 'The newly-created copy, with the one-time `triggerSecrets` of its webhook triggers.' })
   @ApiNotFoundResponse({ description: 'Source flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   async duplicate(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {

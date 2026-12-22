@@ -2,10 +2,11 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { FlowRun, RunStatusENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { FlowRun, RunStatusENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
+import { TriggerCrudService } from '../services/triggerCrud.service.js';
+import { TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
 
 /**
  * Payload shape for `flow.deleted` — must mirror `FlowService.deleteFlow`
@@ -20,18 +21,24 @@ export interface FlowDeletedPayload {
   deletedAt: Date;
 }
 
+/** Payload of `flow.restored`, from PlatformFlowRestoreController. */
+export interface FlowRestoredPayload {
+  flowId: string;
+  organizationId: string;
+  restoredByUserId: string;
+}
+
 /**
  * Reacts to flow soft-deletes by tearing down the still-live trigger surface
- * for that flow.
+ * for that flow, and to a restore by putting it back.
  *
  * Two effects per affected trigger:
  *
  *   1. Set `enabled = false` so the durable trigger state reflects the
  *      delete. Today this is belt-and-suspenders — `WebhookIngressService`
  *      already returns 410 by detecting `flow.deletedDate` (N3) — but it
- *      keeps the durable row consistent with reality and makes the future
- *      restore-flow UX explicit (restore will re-enable rather than rely on
- *      the deletedDate unwind).
+ *      keeps the durable row consistent with reality. The reason FLOW_DELETED
+ *      tells `onFlowRestored` which ones to switch on again.
  *
  *   2. Emit a structured audit log line that names the vendor + webhook URL
  *      path so an operator can manually revoke the matching subscription at
@@ -62,6 +69,7 @@ export class FlowDeletedTriggerConsumer {
     // The writer: a run that the replica does not have yet would run.
     @InjectRepository(FlowRun) private readonly runs: Repository<FlowRun>,
     private readonly runsCancel: RunsCancelService,
+    private readonly crud: TriggerCrudService,
     private readonly events: KFEventEmitterV2,
     // W14: inject the poll scheduler so POLLING triggers can be unscheduled
     // when their flow is deleted.  Optional so tests and non-scheduler
@@ -84,7 +92,7 @@ export class FlowDeletedTriggerConsumer {
       await this.triggers
         .createQueryBuilder()
         .update(Trigger)
-        .set({ enabled: false })
+        .set({ enabled: false, disabledReason: TriggerDisabledReasonENUM.FLOW_DELETED })
         .where('flowId = :flowId AND organizationId = :orgId AND enabled = true', {
           flowId: payload.flowId,
           orgId: payload.organizationId,
@@ -144,6 +152,25 @@ export class FlowDeletedTriggerConsumer {
     }
 
     await this.cancelWaitingRuns(payload.flowId, payload.organizationId);
+  }
+
+  /** Switches on again what the deletion switched off, and nothing that was off before it. */
+  @OnEvent('flow.restored')
+  async onFlowRestored({ flowId, organizationId, restoredByUserId }: FlowRestoredPayload): Promise<void> {
+    // The writer: the replica may not have the deletion yet.
+    const rows = await this.triggers.find({ where: { flowId, organizationId, enabled: false, disabledReason: TriggerDisabledReasonENUM.FLOW_DELETED } });
+    for (const row of rows) {
+      try {
+        await this.crud.resume(row, restoredByUserId);
+      } catch (err) {
+        this.log.error('Could not switch a trigger of a restored flow on again', {
+          trigger_id: row.triggerId,
+          flow_id: flowId,
+          org_id: organizationId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
   }
 
   private async cancelWaitingRuns(flowId: string, organizationId: string): Promise<void> {

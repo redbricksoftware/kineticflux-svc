@@ -1,8 +1,9 @@
 import { Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, FlowRun, RunStatusENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, FlowRun, RunStatusENUM, SignatureStrategyENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM } from '@kineticflux/shared-dto';
 import type { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { FlowDeletedTriggerConsumer, type FlowDeletedPayload } from './flow-deleted.consumer.js';
+import type { TriggerCrudService } from '../services/triggerCrud.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -29,6 +30,7 @@ function makeTrigger(overrides: Partial<Trigger> & { triggerId: string; vertexId
 
 interface TriggerRepoMock {
   createQueryBuilder: jest.Mock;
+  find: jest.Mock;
 }
 interface TriggerReadRepoMock {
   find: jest.Mock;
@@ -40,6 +42,7 @@ describe('FlowDeletedTriggerConsumer', () => {
   let triggersRead: TriggerReadRepoMock;
   let runs: { find: jest.Mock };
   let runsCancel: { cancel: jest.Mock };
+  let crud: { resume: jest.Mock };
   let events: { sendMessage: jest.Mock };
   let qb: { update: jest.Mock; set: jest.Mock; where: jest.Mock; execute: jest.Mock };
   let warnSpy: jest.SpyInstance;
@@ -60,11 +63,13 @@ describe('FlowDeletedTriggerConsumer', () => {
     };
     triggers = {
       createQueryBuilder: jest.fn().mockReturnValue(qb),
+      find: jest.fn().mockResolvedValue([]),
     };
     triggersRead = {
       find: jest.fn().mockResolvedValue([]),
     };
     runs = { find: jest.fn().mockResolvedValue([]) };
+    crud = { resume: jest.fn().mockResolvedValue(undefined) };
     runsCancel = { cancel: jest.fn().mockResolvedValue({}) };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     consumer = new FlowDeletedTriggerConsumer(
@@ -72,6 +77,7 @@ describe('FlowDeletedTriggerConsumer', () => {
       triggersRead as unknown as Repository<Trigger>,
       runs as unknown as Repository<FlowRun>,
       runsCancel as unknown as RunsCancelService,
+      crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
     );
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -109,7 +115,7 @@ describe('FlowDeletedTriggerConsumer', () => {
     });
 
     expect(triggers.createQueryBuilder).toHaveBeenCalledTimes(1);
-    expect(qb.set).toHaveBeenCalledWith({ enabled: false });
+    expect(qb.set).toHaveBeenCalledWith({ enabled: false, disabledReason: TriggerDisabledReasonENUM.FLOW_DELETED });
     expect(qb.where).toHaveBeenCalledWith(expect.stringContaining('flowId = :flowId'), { flowId: FLOW_ID, orgId: ORG_ID });
     expect(qb.execute).toHaveBeenCalledTimes(1);
 
@@ -176,6 +182,21 @@ describe('FlowDeletedTriggerConsumer', () => {
     );
   });
 
+  // ── Restore (svc-081-01) ────────────────────────────────────────────────
+
+  it('switches on again what the deletion of the flow switched off, and only that', async () => {
+    const [a, b] = [makeTrigger({ triggerId: 't1', vertexId: 'v1' }), makeTrigger({ triggerId: 't2', vertexId: 'v2' })];
+    triggers.find.mockResolvedValueOnce([a, b]);
+    crud.resume.mockRejectedValueOnce(new Error('db blip'));
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    await consumer.onFlowRestored({ flowId: FLOW_ID, organizationId: ORG_ID, restoredByUserId: ACTOR_ID });
+    expect(triggers.find).toHaveBeenCalledWith({ where: { flowId: FLOW_ID, organizationId: ORG_ID, enabled: false, disabledReason: TriggerDisabledReasonENUM.FLOW_DELETED } });
+    expect(crud.resume.mock.calls).toEqual([
+      [a, ACTOR_ID],
+      [b, ACTOR_ID],
+    ]);
+  });
+
   // ── Runs that still wait (svc-114-01) ───────────────────────────────────
   // Taking only the job away left the row QUEUED, and the QUEUED sweep of
   // RunsReconcilerService put the job back: the deleted flow ran after all.
@@ -214,6 +235,7 @@ describe('FlowDeletedTriggerConsumer', () => {
       triggersRead as unknown as Repository<Trigger>,
       runs as unknown as Repository<FlowRun>,
       runsCancel as unknown as RunsCancelService,
+      crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
       pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
     );
@@ -233,6 +255,7 @@ describe('FlowDeletedTriggerConsumer', () => {
       triggersRead as unknown as Repository<Trigger>,
       runs as unknown as Repository<FlowRun>,
       runsCancel as unknown as RunsCancelService,
+      crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
       pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
     );
@@ -268,6 +291,7 @@ describe('FlowDeletedTriggerConsumer', () => {
       triggersRead as unknown as Repository<Trigger>,
       runs as unknown as Repository<FlowRun>,
       runsCancel as unknown as RunsCancelService,
+      crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
       pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
     );
