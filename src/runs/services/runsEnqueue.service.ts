@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, ComponentKindENUM, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { assertNotSuspended, ORG_SUSPENDED, runRefusal } from './runAdmission.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -20,6 +21,7 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { withDeadline } from '../../shared/withDeadline.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 import { deriveFlowInputSchema } from '../../flows/services/flowInterfaceSchema.util.js';
+import { sliceToUpstreamCone } from '../upstreamCone.util.js';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 
@@ -73,6 +75,12 @@ export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
     if (effectiveModelSource === ModelSourceENUM.KF_TIER) return true;
   }
   return false;
+}
+
+/** Unknown components are not triggers: the caller may seed only what is known to be one. */
+function isTriggerNode(node: FlowGraph['nodes'][number]): boolean {
+  const { componentId } = node.data as { componentId?: unknown };
+  return typeof componentId === 'string' && MANIFEST_BY_ID.get(componentId)?.kind === ComponentKindENUM.TRIGGER;
 }
 
 /** User-facing message for the KF-tier / on-prem guardrail — shared by every rejection site so the wording never drifts. */
@@ -315,6 +323,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -434,6 +443,22 @@ export class RunsEnqueueService {
     // from any other trigger are ALREADY vertex-keyed by their own ingress and
     // pass through untouched.
     const inputsForRun: Record<string, unknown> = firedFlowInputTrigger && flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
+
+    // SECURITY (svc-094-01, ruling D13): the engine copies a root vertex's seed
+    // over its saved settings. For a trigger that is how the payload arrives; for
+    // any other step it would let a caller who may only run flows replace, say,
+    // the URL a stored connection is sent to. Refused rather than dropped, so
+    // nobody believes the values were used. An ingress names the vertex that its
+    // stored trigger row belongs to, and that row takes FLOW_EDIT to create.
+    const nodeById = new Map(version.data.nodes.map((n) => [n.id, n] as const));
+    const seededSteps = Object.keys(inputsForRun).filter((id) => id !== input.triggerVertexId && nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
+    if (seededSteps.length > 0) {
+      throw new BadRequestException({
+        code: 'RUN_INPUT_NOT_A_TRIGGER',
+        message: `Run inputs can only be given to a trigger, not to a step. Change the settings of the step in the flow instead: ${seededSteps.join(', ')}`,
+        vertexIds: seededSteps,
+      });
+    }
 
     // Guard ordering (roulette F2): the cheap, deterministic LOCAL guards
     // (KF-tier, artifact) run BEFORE the network budget gate below, so a
@@ -608,6 +633,9 @@ export class RunsEnqueueService {
       });
     }
 
+    const refusal = await runRefusal(em, input.organizationId, guardGraph);
+    if (refusal) throw new ConflictException(refusal);
+
     // Offload timing (runsenq-3): the S3 PUT (up to a 15s timeout) must run BEFORE
     // the transaction opens so it never extends a FOR-UPDATE lock hold / holds a
     // pooled DB connection across the network round-trip. enqueue()/enqueuePartial()
@@ -709,6 +737,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -877,6 +906,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -1157,8 +1187,7 @@ export class RunsEnqueueService {
   ): Promise<{ ok: true; org: Organization; flow: Flow & { publishedVersionId: string }; version: FlowVersion } | { ok: false; reason: string }> {
     const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
     if (!org) return { ok: false, reason: 'ORG_NOT_FOUND' };
-    // An inactive organization keeps its data and its sign-in, but starts no runs.
-    if (!org.isActive) return { ok: false, reason: 'ORG_INACTIVE' };
+    if (org.isActive === false) return { ok: false, reason: ORG_SUSPENDED.code };
 
     const flow = await em.getRepository(Flow).findOne({ where: { flowId, organizationId } });
     if (!flow) return { ok: false, reason: 'FLOW_NOT_FOUND' };
@@ -1205,6 +1234,11 @@ export class RunsEnqueueService {
     if (scheduledArtifactValidation.errors.length > 0) {
       return { ok: false, reason: 'ARTIFACT_DESTINATION_UNSUPPORTED' };
     }
+
+    // kickoffWithinTransaction would throw this. Known beforehand, a schedule skips
+    // its tick and a queue trigger leaves its messages where they are.
+    const refusal = await runRefusal(em, organizationId, version.data);
+    if (refusal) return { ok: false, reason: refusal.code };
 
     return { ok: true, org, flow: { ...flow, publishedVersionId: flow.publishedVersionId }, version };
   }
@@ -1329,50 +1363,6 @@ export class RunsEnqueueService {
         return this.defaultQueue;
     }
   }
-}
-
-/**
- * The upstream cone of `targetVertexId`: the target plus every transitive ancestor
- * reachable by walking edges backwards (source ← target). Mirrors the runner
- * worker's `sliceUpstream` contract — the exact vertex set a PARTIAL run executes —
- * and the BFS `previewReuse` uses to build its reuse subgraph. A target not present
- * in the graph yields just `{targetVertexId}`.
- */
-function computeUpstreamConeIds(graph: FlowGraph, targetVertexId: string): Set<string> {
-  const upstream = new Map<string, string[]>();
-  for (const e of graph.edges ?? []) {
-    const list = upstream.get(e.target);
-    if (list) list.push(e.source);
-    else upstream.set(e.target, [e.source]);
-  }
-  const cone = new Set<string>();
-  const queue: string[] = [targetVertexId];
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    if (cone.has(id)) continue;
-    cone.add(id);
-    for (const u of upstream.get(id) ?? []) queue.push(u);
-  }
-  return cone;
-}
-
-/**
- * Slice `graph` to the upstream cone of `targetVertexId` (see
- * `computeUpstreamConeIds`): nodes = cone members, edges = edges whose BOTH
- * endpoints are in the cone (the cone is closed under ancestry, so this preserves
- * every intra-cone edge). Used ONLY to scope enqueuePartial's KF-tier / artifact
- * guards to the sub-graph the worker actually executes, so a violating vertex
- * DOWNSTREAM of the target does not falsely block the partial run (runsenq-4). The
- * whole graph is still persisted as `flowSnapshot`; the worker's own `sliceUpstream`
- * over the cone is idempotent, so execution is unchanged.
- */
-function sliceToUpstreamCone(graph: FlowGraph, targetVertexId: string): FlowGraph {
-  const coneIds = computeUpstreamConeIds(graph, targetVertexId);
-  return {
-    ...graph,
-    nodes: (graph.nodes ?? []).filter((n) => coneIds.has(n.id)),
-    edges: (graph.edges ?? []).filter((e) => coneIds.has(e.source) && coneIds.has(e.target)),
-  };
 }
 
 /** True iff `obj` is a plain object whose only own enumerable key is `key`. */

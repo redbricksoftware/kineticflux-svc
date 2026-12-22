@@ -137,6 +137,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
       {} as unknown as ConnectorInstanceInternalService,
       {} as unknown as Redis,
       {} as unknown as PlatformSettingsService,
+      { get: () => Promise.resolve(null) } as unknown as Redis,
     );
     return { svc, emit };
   }
@@ -210,7 +211,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
     try {
       const { svc } = makeSvc();
 
-      await expect(svc.heartbeat(seed.flowRunId, agentCtx(seed.orgId))).resolves.toBeUndefined();
+      await expect(svc.heartbeat(seed.flowRunId, agentCtx(seed.orgId))).resolves.toEqual({ cancelRequested: false });
 
       const row = await reload(seed);
       expect(row.heartbeatAt).toBeInstanceOf(Date);
@@ -227,7 +228,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
       const staleSucceeded = { ...(await reload(seed)), status: RunStatusENUM.SUCCEEDED } as FlowRun;
       const { svc } = makeSvc(() => Promise.resolve(staleSucceeded));
 
-      await expect(svc.heartbeat(seed.flowRunId, agentCtx(seed.orgId))).resolves.toBeUndefined();
+      await expect(svc.heartbeat(seed.flowRunId, agentCtx(seed.orgId))).resolves.toEqual({ cancelRequested: false });
 
       const row = await reload(seed);
       expect(row.status).toBe(RunStatusENUM.RUNNING);

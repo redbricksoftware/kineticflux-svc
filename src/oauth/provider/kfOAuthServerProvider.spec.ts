@@ -169,7 +169,7 @@ describe('KfOAuthServerProvider', () => {
       createPendingAuthorization: jest.fn(),
       challengeForCode: jest.fn(),
       consumeCode: jest.fn(),
-      hasUnrevokedConsent: jest.fn().mockResolvedValue(true),
+      consentInForce: jest.fn().mockResolvedValue('consent-1'),
     };
     const tokens = {
       mintAccessToken: jest.fn().mockResolvedValue({ accessToken: 'ACCESS', expiresIn: 3600 }),
@@ -274,6 +274,7 @@ describe('KfOAuthServerProvider', () => {
         slug: SLUG,
         scope: 'mcp',
         tokenVersion: 7,
+        consentGrantId: 'consent-1',
       });
       expect(tokens.mintRefreshToken).toHaveBeenCalledWith({
         clientId: CLIENT_ID,
@@ -324,7 +325,7 @@ describe('KfOAuthServerProvider', () => {
 
       expect(tokens.peekRefreshRow).toHaveBeenCalledWith('old-refresh', CLIENT_ID);
       expect(users.findActiveById).toHaveBeenCalledWith(USER_ID);
-      expect(authorization.hasUnrevokedConsent).toHaveBeenCalledWith(USER_ID, CLIENT_ID, SERVER_ID);
+      expect(authorization.consentInForce).toHaveBeenCalledWith(expect.objectContaining({ userId: USER_ID, clientId: CLIENT_ID, mcpServerId: SERVER_ID }));
       expect(tokens.rotateRefreshToken).toHaveBeenCalledWith('old-refresh', CLIENT_ID);
       expect(tokens.mintAccessToken).toHaveBeenCalledWith(expect.objectContaining({ sub: `user:${USER_ID}`, slug: SLUG, tokenVersion: 7, scope: 'mcp' }));
       expect(result).toEqual({
@@ -348,7 +349,7 @@ describe('KfOAuthServerProvider', () => {
     it('throws InvalidGrantError when consent has been revoked — WITHOUT consuming the token (no rotate), and records TOKEN_REFUSED', async () => {
       const { provider, tokens, authorization, audit } = build();
       tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
-      authorization.hasUnrevokedConsent.mockResolvedValue(false);
+      authorization.consentInForce.mockResolvedValue(null);
 
       await expect(provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh')).rejects.toBeInstanceOf(InvalidGrantError);
       expect(tokens.rotateRefreshToken).not.toHaveBeenCalled();
@@ -384,7 +385,7 @@ describe('KfOAuthServerProvider', () => {
       await expect(provider.exchangeRefreshToken(makeSdkClient(), 'stale-refresh')).rejects.toBeInstanceOf(InvalidGrantError);
       // peek returned null → the pre-rotate checks are skipped and rotate still runs.
       expect(tokens.rotateRefreshToken).toHaveBeenCalledWith('stale-refresh', CLIENT_ID);
-      expect(authorization.hasUnrevokedConsent).not.toHaveBeenCalled();
+      expect(authorization.consentInForce).not.toHaveBeenCalled();
       expect(users.findActiveById).not.toHaveBeenCalled();
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
     });

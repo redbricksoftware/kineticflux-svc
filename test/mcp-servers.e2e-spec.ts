@@ -11,6 +11,7 @@ import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
+import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGrant.entity';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
@@ -121,8 +122,12 @@ describe('Virtual MCP servers (e2e)', () => {
 
   // ── token + client helpers ────────────────────────────────────────────────
 
-  /** Mint a USER-actor access token bound to `server` for `runtimeUser`. */
+  /** Mint a USER-actor access token bound to `server` for `runtimeUser`, with the consent it needs. */
   async function mintUserToken(server: McpServer): Promise<string> {
+    const consent = { userId: runtimeUser.user.userId, clientId: confidentialClientId, mcpServerId: server.mcpServerId };
+    const grants = ds.getRepository(OAuthConsentGrant);
+    await grants.upsert({ ...consent, organizationId: orgId, scopes: ['mcp'], grantedAt: new Date(), revokedAt: null }, ['userId', 'clientId', 'mcpServerId']);
+    const { consentGrantId } = await grants.findOneByOrFail({ ...consent, organizationId: orgId });
     const { accessToken } = await tokenService.mintAccessToken({
       sub: `user:${runtimeUser.user.userId}`,
       clientId: confidentialClientId,
@@ -131,6 +136,7 @@ describe('Virtual MCP servers (e2e)', () => {
       slug: server.slug,
       scope: 'mcp',
       tokenVersion: runtimeUser.user.tokenVersion,
+      consentGrantId,
     });
     return accessToken;
   }

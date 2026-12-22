@@ -29,7 +29,13 @@ interface S3VaultSecret {
   secretAccessKey?: unknown;
 }
 
-function materialiseS3(connectorInstanceId: string, instance: ConnectorInstance, parsed: S3VaultSecret): ResolvedS3Credentials {
+/**
+ * The S3 key pair of a connector instance, plus the merged field view it came
+ * from. Shared with `SignedUrlService`, which once read only the Vault half and
+ * so found no accessKeyId on any connector the create path had written
+ * (svc-006-01).
+ */
+export function readS3KeyPair(connectorInstanceId: string, instance: Pick<ConnectorInstance, 'metadata'>, parsed: S3VaultSecret): { accessKeyId: string; secretAccessKey: string; merged: Record<string, unknown> } {
   // Post-Task-3: schema-driven `splitCredsByClassification` puts secret-typed
   // fields (password/file/pem) in vault and everything else in metadata. The
   // two objects are disjoint by construction, so a single merged view lets
@@ -44,6 +50,12 @@ function materialiseS3(connectorInstanceId: string, instance: ConnectorInstance,
   if (typeof merged.secretAccessKey !== 'string' || !merged.secretAccessKey) {
     throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing secretAccessKey`);
   }
+  return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, merged };
+}
+
+function materialiseS3(connectorInstanceId: string, instance: ConnectorInstance, parsed: S3VaultSecret): ResolvedS3Credentials {
+  const { accessKeyId, secretAccessKey, merged } = readS3KeyPair(connectorInstanceId, instance, parsed);
+
   if (typeof merged.region !== 'string' || !merged.region) {
     throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.region is missing or not a string`);
   }
@@ -52,8 +64,8 @@ function materialiseS3(connectorInstanceId: string, instance: ConnectorInstance,
   }
 
   const result: ResolvedS3Credentials = {
-    accessKeyId: merged.accessKeyId,
-    secretAccessKey: merged.secretAccessKey,
+    accessKeyId,
+    secretAccessKey,
     region: merged.region,
     bucket: merged.bucket,
   };

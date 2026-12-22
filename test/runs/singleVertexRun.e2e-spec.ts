@@ -1,7 +1,7 @@
 import { JwtService } from '@nestjs/jwt';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { FlowRun, FlowRunKindENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunKindENUM, RunStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { resolve } from 'node:path';
@@ -67,7 +67,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/runs (e2e)
 
   it('executes the vertex on the worker and returns its output synchronously', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
+    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
     try {
       const res = await request(httpServer(app))
@@ -105,14 +105,10 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/runs (e2e)
 
   it('returns 400 for a vertex that is not in the flow graph', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
+    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
     try {
-      const res = await request(httpServer(app))
-        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/does-not-exist/runs`)
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .send({ inputs: {} })
-        .expect(400);
+      const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/does-not-exist/runs`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ inputs: {} }).expect(400);
 
       expect(jsonBody<{ code: string }>(res).code).toBe('INVALID_VERTEX_TARGET');
     } finally {

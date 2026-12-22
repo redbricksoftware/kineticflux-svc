@@ -20,6 +20,12 @@ export interface McpOAuthClaims {
   mcpServerId: string;
   scope: string;
   tokenVersion?: number;
+  /**
+   * `user:` subjects only: the consent this token was issued under. A revoked
+   * consent keeps its id, and connecting again creates a new one, so a token
+   * from before a revocation can never come back to life.
+   */
+  consentGrantId?: string;
   jti: string;
   iat: number;
   exp: number;

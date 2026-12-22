@@ -44,6 +44,7 @@ import { Redis } from 'ioredis';
 import { FlowRun, Role, RoleENUM, RoleMembership, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User, PermissionENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { HEALTH_REDIS_TOKEN } from '../src/platform/health/healthRedis.provider.js';
+import { QUEUE_HEALTH_SNAPSHOT_REDIS_KEY } from '../src/platform/queue-health/queueHealth.constants.js';
 import { bootstrapPlatformUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -214,6 +215,12 @@ describe('GET /platform/queue-health (e2e)', () => {
       }),
     );
     failedRunId = failedRun.flowRunId;
+
+    // The endpoint serves the snapshot that the poller caches in Redis for up to
+    // 60 s, so it can still hold one from this app's first tick or from the suite
+    // that ran before this one. Drop it, so that the requests below see the data
+    // seeded above.
+    await redis.del(QUEUE_HEALTH_SNAPSHOT_REDIS_KEY);
   });
 
   afterAll(async () => {

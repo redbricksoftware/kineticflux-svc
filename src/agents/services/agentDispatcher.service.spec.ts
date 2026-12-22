@@ -7,7 +7,7 @@ import { AgentDispatcherService } from './agentDispatcher.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
-import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
+import { agentLastSeenKey, agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import type { Response } from 'express';
 
 // ---------------------------------------------------------------------------
@@ -717,6 +717,55 @@ describe('AgentDispatcherService', () => {
     const seedOfflineCandidate = (run: FlowRun): void => {
       offlineCandidates = [run];
     };
+    /** The agent itself was last heard from `ms` ago. */
+    const lastSeen = (agentId: string, ms: number): void => slotStore.put(agentLastSeenKey('org-1'), agentId, Date.now() - ms);
+
+    // svc-002-03: the run's age says nothing about how long the AGENT is gone.
+    it('leaves an old backlog alone when the agent only just disconnected', async () => {
+      const res = makeRes();
+      await svc.registerConnection('agent-busy', 'org-1', 1, res as unknown as Response);
+      jest.setSystemTime(Date.now() + 3_600_000);
+      svc.unregisterConnection('agent-busy', res as unknown as Response);
+      await Promise.resolve();
+      const backlog = makeFlowRun({ flowRunId: 'run-backlog', executionTargetAgentId: 'agent-busy', enqueuedAt: new Date(Date.now() - 1_800_000) });
+      seedOfflineCandidate(backlog);
+
+      await svc.sweep();
+      expect(updateQbs).toHaveLength(0);
+
+      jest.setSystemTime(Date.now() + 299_000);
+      await svc.sweep();
+      expect(updateQbs).toHaveLength(0);
+
+      // Still gone after the whole timeout: now it is offline.
+      jest.setSystemTime(Date.now() + 2_000);
+      await svc.sweep();
+      expect(updateFor('run-backlog')).toBeDefined();
+    });
+
+    it('measures from the last keepalive when the pod holding the stream died without a close', async () => {
+      const res = makeRes();
+      await svc.registerConnection('agent-crash', 'org-1', 1, res as unknown as Response);
+      jest.setSystemTime(Date.now() + 3_600_000);
+      svc.touchConnection('agent-crash');
+      expect(slotStore.score(agentLastSeenKey('org-1'), 'agent-crash')).toBe(Date.now());
+    });
+
+    it('starts the clock for an agent nobody has a record of, and fails its runs once that runs out', async () => {
+      seedOfflineCandidate(makeFlowRun({ flowRunId: 'run-never', executionTargetAgentId: 'agent-never' }));
+
+      await svc.sweep();
+      expect(updateQbs).toHaveLength(0);
+
+      // A later sweep must not restart the clock.
+      jest.setSystemTime(Date.now() + 200_000);
+      await svc.sweep();
+      expect(updateQbs).toHaveLength(0);
+
+      jest.setSystemTime(Date.now() + 101_000);
+      await svc.sweep();
+      expect(updateFor('run-never')).toBeDefined();
+    });
 
     it('marks timed-out offline runs as FAILED and emits run.failed', async () => {
       const offlineRun = makeFlowRun({
@@ -725,6 +774,7 @@ describe('AgentDispatcherService', () => {
         enqueuedAt: new Date(Date.now() - 600_000),
       });
       seedOfflineCandidate(offlineRun);
+      lastSeen('agent-offline', 600_000);
 
       await svc.sweep();
 
@@ -746,6 +796,7 @@ describe('AgentDispatcherService', () => {
     it('guards the write with a status CAS and emits ONLY for rows that really transitioned', async () => {
       const offlineRun = makeFlowRun({ flowRunId: 'run-offline', executionTargetAgentId: 'agent-offline' });
       seedOfflineCandidate(offlineRun);
+      lastSeen('agent-offline', 600_000);
       // The agent claimed the run (QUEUED→RUNNING) between the replica read and
       // the write, so the CAS matches nothing.
       casTransitioned = () => [];
@@ -762,6 +813,7 @@ describe('AgentDispatcherService', () => {
     // svc-10-F5
     it('gates on GREATEST(enqueuedAt, retryAvailableAt) so a retrying run keeps its offline grace', async () => {
       seedOfflineCandidate(makeFlowRun({ flowRunId: 'run-offline', executionTargetAgentId: 'agent-offline' }));
+      lastSeen('agent-offline', 600_000);
 
       await svc.sweep();
 
@@ -787,6 +839,7 @@ describe('AgentDispatcherService', () => {
 
     it('DOES fail runs for an agent absent from the cluster registry (negative control)', async () => {
       slotStore.put(agentSseSlotsKey('org-1'), 'some-other-agent', Date.now());
+      lastSeen('agent-gone', 600_000);
       seedOfflineCandidate(makeFlowRun({ flowRunId: 'run-dead-agent', executionTargetAgentId: 'agent-gone' }));
 
       await svc.sweep();
@@ -798,6 +851,7 @@ describe('AgentDispatcherService', () => {
     it('ignores a cluster entry whose heartbeat has gone stale', async () => {
       // Score far in the past: the pod holding it died without releasing.
       slotStore.put(agentSseSlotsKey('org-1'), 'agent-zombie', 1);
+      lastSeen('agent-zombie', 600_000);
       seedOfflineCandidate(makeFlowRun({ flowRunId: 'run-zombie', executionTargetAgentId: 'agent-zombie' }));
 
       await svc.sweep();
@@ -806,6 +860,7 @@ describe('AgentDispatcherService', () => {
     });
 
     it('fails nothing while cluster connection state is unreadable, and stays disarmed through the recovery window', async () => {
+      lastSeen('agent-unknown', 600_000);
       slotStore.failing = true;
       seedOfflineCandidate(makeFlowRun({ flowRunId: 'run-unknown', executionTargetAgentId: 'agent-unknown' }));
 

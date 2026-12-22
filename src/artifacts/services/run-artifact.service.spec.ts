@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, MethodNotAllowedException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
 import { type FindManyOptions, type Relation } from 'typeorm';
@@ -8,7 +8,8 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { SignedUrlService } from './signed-url.service.js';
+import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
+import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 import { internalArtifactLockKey, RunArtifactService, SWEEP_CROSS_ORG_COMMENT } from './run-artifact.service.js';
 import { CROSS_ORG_MARKER_RX, ORG_PREDICATE_RX } from '../../assist/guards/missing-org-filter.guard.js';
 
@@ -221,7 +222,44 @@ describe('RunArtifactService', () => {
         }),
       );
 
-      expect(result).toBe(saved);
+      expect(result).toEqual(saved);
+    });
+
+    describe('S3 endpoint (svc-006-02)', () => {
+      const withEndpoint = (endpoint: unknown) => makeDto({ destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1', endpoint } });
+      const originalEnv = process.env.NODE_ENV;
+      afterEach(() => {
+        process.env.NODE_ENV = originalEnv;
+      });
+
+      it.each(['http://127.0.0.1:9200', 'http://169.254.169.254/latest', 'http://localhost:6379'])('rejects %s in a deployed environment and stores nothing', async (endpoint) => {
+        process.env.NODE_ENV = 'production';
+        writeRepo.find.mockResolvedValue([]);
+        await expect(service.createBatch(ORG_A, RUN_ID, [makeDto({ vertexId: 'ok' }), withEndpoint(endpoint)])).rejects.toMatchObject({ response: { code: 'CONNECTOR_HOST_NOT_ALLOWED' } });
+        expect(writeRepo.save).not.toHaveBeenCalled();
+      });
+
+      it('rejects an endpoint that is not a string', async () => {
+        writeRepo.find.mockResolvedValue([]);
+        await expect(service.createBatch(ORG_A, RUN_ID, [withEndpoint({ hostname: '127.0.0.1' })])).rejects.toBeInstanceOf(BadRequestException);
+        expect(writeRepo.save).not.toHaveBeenCalled();
+      });
+
+      // The bytes are already in S3 and this row is the only pointer to them. The
+      // name is checked again before every use.
+      it('stores the row when the name cannot be resolved right now', async () => {
+        process.env.NODE_ENV = 'production';
+        writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([savedForDto()]);
+        await service.createBatch(ORG_A, RUN_ID, [withEndpoint('https://s3.does-not-exist.invalid')]);
+        expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      });
+
+      it('stores a public endpoint', async () => {
+        process.env.NODE_ENV = 'production';
+        writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([savedForDto()]);
+        await service.createBatch(ORG_A, RUN_ID, [withEndpoint('https://8.8.8.8')]);
+        expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('emits artifact.created once per row in batch', async () => {
@@ -295,6 +333,19 @@ describe('RunArtifactService', () => {
       expect(events.emit).toHaveBeenCalledWith('artifact.created', expect.objectContaining({ organizationId: ORG_A }));
     });
 
+    it('returns one row per request record, in request order (svc-005-02, svc-006-07)', async () => {
+      // The runner and the agent pair their placeholders with this response by
+      // index, and a find() with no ORDER BY promises nothing.
+      const a = savedForDto({ runArtifactId: 'id-a' });
+      const b = savedForDto({ runArtifactId: 'id-b', vertexId: 'v2', checksum: 'def' });
+      const duplicateOfA = savedForDto({ runArtifactId: 'id-a2' });
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([b, a, duplicateOfA]);
+
+      const result = await service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto({ vertexId: 'v2', checksum: 'def' }), makeDto()]);
+
+      expect(result.map((r) => r.runArtifactId)).toEqual(['id-a', 'id-b', 'id-a']);
+    });
+
     it('persists and emits EVERY record when a batch has all-distinct dedupeKeys (runart-4 negative control)', async () => {
       let persisted: RunArtifact[] = [];
       writeRepo.save.mockImplementation((toSave) => {
@@ -345,11 +396,11 @@ describe('RunArtifactService', () => {
     });
 
     it("negative control: a vertexId that merely CONTAINS 'run' is still accepted (F4)", async () => {
-      const saved = [makeArtifact({ vertexId: 'run-summary' })];
+      const saved = [savedForDto({ vertexId: 'run-summary' })];
       writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce(saved);
       writeRepo.save.mockResolvedValue(saved);
 
-      await expect(service.createBatch(ORG_A, RUN_ID, [makeDto({ vertexId: 'run-summary' })])).resolves.toBe(saved);
+      await expect(service.createBatch(ORG_A, RUN_ID, [makeDto({ vertexId: 'run-summary' })])).resolves.toEqual(saved);
       expect(writeRepo.save).toHaveBeenCalledTimes(1);
     });
 
@@ -625,15 +676,37 @@ describe('RunArtifactService', () => {
       expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.any(Object));
     });
 
-    it("still removes the row on 'creds_failed' — deliberate carve-out, no retry can ever reach the object (F8)", async () => {
+    it("removes the row on 'connector_gone' — no retry can ever reach the object (F8)", async () => {
       readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.S3 }));
-      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+      signedUrlService.deleteObject.mockResolvedValue('connector_gone');
       writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       await service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1');
 
       expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
       expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.any(Object));
+    });
+
+    // Used to assert the opposite. A Vault outage or a locked vault also answers
+    // 'creds_failed', and dropping the row then loses the only pointer to an
+    // object that still exists. (svc-006-01, svc-006-05)
+    it("keeps the row and answers 503 on 'creds_failed'", async () => {
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.S3 }));
+      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+      expect(writeRepo.delete).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('answers 405 for a platform-stored object and keeps the row', async () => {
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationRef: { bucket: 'b', bucketKey: 'k', region: 'us-east-1', connectorInstanceId: PLATFORM_S3_SENTINEL } }));
+
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toBeInstanceOf(MethodNotAllowedException);
+
+      expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
+      expect(writeRepo.delete).not.toHaveBeenCalled();
     });
   });
 
@@ -932,10 +1005,32 @@ describe('RunArtifactService', () => {
       expect(result.deletedCount).toBe(1);
     });
 
-    it('leaves S3 row in place when creds fail, emits sweep_failed', async () => {
+    it('asks an endpoint that did not answer only once per sweep, and keeps its rows', async () => {
+      const row = (id: string, organizationId: string, endpoint?: string) => makeArtifact({ runArtifactId: id, organizationId, expiresAt: new Date(Date.now() - 1000), destinationRef: { bucket: 'b', bucketKey: id, region: 'us-east-1', endpoint } });
+      const dead = 'https://dead.example.com';
+      queuePages(DestinationKindENUM.S3, [[row('a1', ORG_A, dead), row('a2', ORG_A, dead), row('a3', ORG_A, 'https://live.example.com'), row('b1', ORG_B, dead), row('a4', ORG_A)]]);
+      signedUrlService.deleteObject.mockImplementation((_org: string, r: RunArtifact) => ((r.destinationRef as { endpoint?: string }).endpoint === dead ? Promise.reject(new S3DeleteTimeoutError(20_000)) : Promise.resolve('deleted')));
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      await service.sweepExpired();
+
+      expect((signedUrlService.deleteObject.mock.calls as Array<[string, RunArtifact]>).map(([, r]) => r.runArtifactId)).toEqual(['a1', 'a3', 'b1', 'a4']);
+      expect(writeRepo.delete.mock.calls.map(([c]) => (c as { runArtifactId: string }).runArtifactId)).toEqual(['a3', 'a4']);
+      expect(events.emit).toHaveBeenCalledWith('artifact.sweep_failed', expect.objectContaining({ runArtifactId: 'a2', reason: 'delete_error' }));
+    });
+
+    it('stops asking the custom endpoints of an org after three of them did not answer', async () => {
+      const rows = Array.from({ length: 6 }, (_, i) => makeArtifact({ runArtifactId: `r${i}`, expiresAt: new Date(Date.now() - 1000), destinationRef: { bucket: 'b', bucketKey: 'k', region: 'us-east-1', endpoint: `https://dead${i}.example.com` } }));
+      queuePages(DestinationKindENUM.S3, [rows]);
+      signedUrlService.deleteObject.mockRejectedValue(new S3DeleteTimeoutError(20_000));
+      await service.sweepExpired();
+      expect(signedUrlService.deleteObject).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(['creds_failed', 'connector_gone'])('leaves S3 row in place on %s, emits sweep_failed', async (outcome) => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
       queuePages(DestinationKindENUM.S3, [[s3Artifact]]);
-      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+      signedUrlService.deleteObject.mockResolvedValue(outcome);
 
       const result = await service.sweepExpired();
 
@@ -944,7 +1039,7 @@ describe('RunArtifactService', () => {
         'artifact.sweep_failed',
         expect.objectContaining({
           runArtifactId: ARTIFACT_ID,
-          reason: 'creds_failed',
+          reason: outcome,
         }),
       );
       expect(result.deletedCount).toBe(0);

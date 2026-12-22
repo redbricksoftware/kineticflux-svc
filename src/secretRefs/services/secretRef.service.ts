@@ -13,6 +13,8 @@ import { VaultClient } from './vault.client.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
 import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecretCache.service.js';
 import { OrgVaultUnsealService } from '../../orgVault/services/orgVaultUnseal.service.js';
+import { VaultLockService } from '../../orgVault/services/vaultLock.service.js';
+import { currentVaultRunId } from '../../orgVault/vaultRunContext.js';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../orgVault/utils/aesGcm.util.js';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
 
@@ -102,7 +104,24 @@ export class SecretRefService {
     // RES-X-4: appended LAST — see orgVault.service.ts's constructor comment
     // for why (minimizes churn on positional-arg test construction).
     private readonly orgVaultUnseal: OrgVaultUnsealService,
+    private readonly vaultLock: VaultLockService,
   ) {}
+
+  /** LOCKED, and not on behalf of a run that was already in progress (D14). */
+  private async isLockedForCaller(orgVault: OrganizationVault | null): Promise<boolean> {
+    return orgVault?.status === OrgVaultStatusENUM.LOCKED && !(await this.vaultLock.mayStillRead(orgVault.organizationId, currentVaultRunId()));
+  }
+
+  /**
+   * A copy of K_derived at `kekVersion` that the caller owns and zeroes. The
+   * shared caches are off limits while the vault is locked.
+   */
+  private async ownedKey(orgVault: OrganizationVault, kekVersion: number): Promise<Buffer | undefined> {
+    if (orgVault.status === OrgVaultStatusENUM.LOCKED) return this.vaultLock.keyForRunInProgress(orgVault, kekVersion);
+    const { organizationId } = orgVault;
+    const shared = this.kDerivedCache.getForKekVersion(organizationId, kekVersion) ?? (await this.orgVaultUnseal.ensureUnsealed(organizationId, kekVersion));
+    return shared && Buffer.from(shared);
+  }
 
   async list(organizationId: string, kind?: string): Promise<SecretRef[]> {
     return this.readRepo.find({
@@ -301,7 +320,7 @@ export class SecretRefService {
     if (orgVault?.status === OrgVaultStatusENUM.STRANDED) {
       throw new ConflictException("VAULT_STRANDED — the organization's KEK is gone from Vault; secrets cannot be written (see runbooks/vault-dev-reinit.md)");
     }
-    if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
+    if (!orgVault || orgVault.status === OrgVaultStatusENUM.UNINITIALIZED || (await this.isLockedForCaller(orgVault))) {
       throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
     }
     return orgVault;
@@ -625,17 +644,18 @@ export class SecretRefService {
       // branch, plaintext-overwriting the ciphertext KV path of an existing PHASE2
       // ref — which resolve() (ACTIVE + PHASE2 + wrappedDek) can then never unwrap.
       // The write must wait until an admin re-unlocks the vault via /verify-token.
-      if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
+      // A run in progress may still store the token it just refreshed.
+      if (await this.isLockedForCaller(orgVault)) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
       }
-
-      const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
 
       // secretrefser-1-1 (write-side twin of resolve()'s refIsPhase2 read gate): a
       // ref whose STORED value is ALREADY ciphertext. Either marker alone counts, so
       // a half-migrated row (only one of the two set) is treated as encrypted rather
       // than guessed — identical to resolve()'s refIsPhase2.
       const refIsPhase2 = ref.migrationState === SecretRefMigrationStateENUM.PHASE2 || ref.wrappedDek != null;
+
+      const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE || (orgVault?.status === OrgVaultStatusENUM.LOCKED && refIsPhase2);
 
       if (isPhase2) {
         // Hold the shared rotation lock across the encrypt + KV-write + row save
@@ -706,7 +726,7 @@ export class SecretRefService {
     // K_derived can be durably auto-unsealed should be able to UPDATE a PHASE2
     // secret exactly as freely as it can CREATE one; leaving only createPhase2
     // wired would make update() the one write path still requiring a human.
-    const kDerived = this.kDerivedCache.getForKekVersion(organizationId, lockedVault.kekVersion) ?? (await this.orgVaultUnseal.ensureUnsealed(organizationId, lockedVault.kekVersion));
+    const kDerived = await this.ownedKey(lockedVault, lockedVault.kekVersion);
     if (!kDerived) {
       throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
     }
@@ -715,6 +735,7 @@ export class SecretRefService {
     const valueCt = aesGcmEncrypt(Buffer.from(newValue, 'utf8'), dek);
     const valueCtPacked = packAesGcm(valueCt);
     const innerBlob = aesGcmEncrypt(dek, kDerived);
+    kDerived.fill(0);
     const innerBlobPacked = packAesGcm(innerBlob);
     const wrappedDek = await this.vault.transitEncrypt(lockedVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
 
@@ -867,7 +888,10 @@ export class SecretRefService {
     // ConflictException (409), not orgVault's ServiceUnavailable (503): every other
     // VAULT_LOCKED throw in THIS service is a 409, and callers already handle that
     // contract. Both are non-retryable-by-the-caller; an admin must /verify-token.
-    if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
+    //
+    // D14: a run that was in progress when the vault was locked may finish.
+    const locked = orgVault?.status === OrgVaultStatusENUM.LOCKED;
+    if (await this.isLockedForCaller(orgVault)) {
       await this.recordResolveRefusalAudit(organizationId, secretRefId, callerContext, 'vault-locked-on-resolve');
       throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
     }
@@ -893,7 +917,7 @@ export class SecretRefService {
     // A ref counts as Phase-2 if EITHER marker is set, so a row with only one of
     // the two also refuses rather than guessing.
     const refIsPhase2 = ref.migrationState === SecretRefMigrationStateENUM.PHASE2 || ref.wrappedDek != null;
-    const canReadPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE && ref.migrationState === SecretRefMigrationStateENUM.PHASE2 && ref.wrappedDek != null;
+    const canReadPhase2 = (orgVault?.status === OrgVaultStatusENUM.ACTIVE || locked) && ref.migrationState === SecretRefMigrationStateENUM.PHASE2 && ref.wrappedDek != null;
     if (refIsPhase2 && !canReadPhase2) {
       await this.recordResolveRefusalAudit(organizationId, secretRefId, callerContext, 'phase2-ref-unreadable-on-resolve');
       // ConflictException (409) matches the VAULT_LOCKED gate above so callers'
@@ -938,8 +962,8 @@ export class SecretRefService {
       // happens alongside a cache HIT, which would already have exited that
       // branch), so `refKekVersion` and `ref.kekVersion` stay in lockstep.
       const refKekVersion = ref.kekVersion;
-      let kDerivedShared = this.kDerivedCache.getForKekVersion(organizationId, refKekVersion);
-      if (!kDerivedShared) {
+      let kDerivedShared = locked ? await this.vaultLock.keyForRunInProgress(orgVault, refKekVersion) : this.kDerivedCache.getForKekVersion(organizationId, refKekVersion);
+      if (!kDerivedShared && !locked) {
         // F5: a cache miss for THIS ref's kekVersion has two causes that look
         // identical from here — the vault genuinely needs /verify-token, or the
         // replica handed us a pre-rotation row whose kekVersion finalizeRotation
@@ -958,7 +982,7 @@ export class SecretRefService {
       // durably auto-unsealing from the Transit-sealed blob before giving up.
       // Returns undefined on any refusal/failure, so the VAULT_LOCKED throw
       // below is unchanged when auto-unseal doesn't apply.
-      if (!kDerivedShared) {
+      if (!kDerivedShared && !locked) {
         kDerivedShared = await this.orgVaultUnseal.ensureUnsealed(organizationId, refKekVersion);
       }
       if (!kDerivedShared) {
@@ -972,7 +996,7 @@ export class SecretRefService {
       // corrupt/failed plaintext for a legitimate concurrent read. Own a copy for
       // the decrypt's duration (mirrors runRotationTask's clone-before-use) and zero
       // the COPY in finally — never the cache's shared buffer.
-      const kDerived = Buffer.from(kDerivedShared);
+      const kDerived = locked ? kDerivedShared : Buffer.from(kDerivedShared);
       // SVC-SEC-004: Phase-1 reads self-audit through vault.read → execute() →
       // recordAccess, but Phase-2's tokenCreate/transitDecrypt/kvReadVersion calls
       // all BYPASS execute(), so a migrated org's credential resolutions would leave

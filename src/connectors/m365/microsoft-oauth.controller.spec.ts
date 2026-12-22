@@ -8,9 +8,10 @@
  *   - honours WEB_ORIGIN as the postMessage target, never '*'
  */
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import type { MicrosoftOauthService } from '../services/microsoftOauth.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { requestFromStartingBrowser } from '../../../test-support/oauthBinding.js';
 
 const { MicrosoftOauthController } = await import('./microsoft-oauth.controller.js');
 
@@ -18,6 +19,8 @@ const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
 interface ResMock {
+  req: Request;
+  clearCookie: jest.Mock;
   status: jest.Mock;
   type: jest.Mock;
   send: jest.Mock<unknown, [string]>;
@@ -32,6 +35,9 @@ interface SvcMock {
 
 function mockRes(): ResMock {
   return {
+    // svc-038-01: these cases finish in the browser that started the flow.
+    req: requestFromStartingBrowser('the-state', 's', 'state'),
+    clearCookie: jest.fn().mockReturnThis(),
     status: jest.fn().mockReturnThis(),
     type: jest.fn().mockReturnThis(),
     send: (jest.fn() as jest.Mock<unknown, [string]>).mockReturnThis(),

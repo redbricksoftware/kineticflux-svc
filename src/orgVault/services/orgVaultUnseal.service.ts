@@ -192,7 +192,8 @@ export class OrgVaultUnsealService {
     const fields = await this.buildSealFields(orgId, kDerived, kekVersion, orgVault);
     if (Object.keys(fields).length === 0) return;
     try {
-      await this.orgVaultWrite.update({ organizationId: orgId }, fields);
+      // Only while ACTIVE: a lock that landed meanwhile must not get its seal back.
+      await this.orgVaultWrite.update({ organizationId: orgId, status: OrgVaultStatusENUM.ACTIVE }, fields);
     } catch (err) {
       this.logger.warn(`sealOpportunistically: failed to persist seal blob for org ${orgId}: ${err instanceof Error ? err.message : String(err)}`);
     }

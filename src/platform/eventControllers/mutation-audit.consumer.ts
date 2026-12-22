@@ -1290,6 +1290,23 @@ export class MutationAuditConsumer {
     });
   }
 
+  // ─── oauth.consent.revoked (svc-071-01 — a connected app was cut off) ────────
+
+  /** `userId` is whose connection it was; the actor is that same person or an admin of the organization. */
+  @OnEvent('oauth.consent.revoked')
+  async onOauthConsentRevoked(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actorStrict(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'oauth.consent.revoked',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'oauth_consent',
+      targetResourceId: asStringOrNull(p['consentGrantId']),
+      metadata: { userId: p['userId'] ?? null, clientId: p['clientId'] ?? null, mcpServerId: p['mcpServerId'] ?? null },
+    });
+  }
+
   // ─── membership.grant_blocked (SVC-SEC-002 — blocked cross-org vault-role grant) ─
 
   /**

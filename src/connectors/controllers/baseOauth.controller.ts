@@ -1,6 +1,7 @@
-import { HttpStatus } from '@nestjs/common';
+import { HttpStatus, UseInterceptors } from '@nestjs/common';
 import type { Response } from 'express';
 import { getCspNonce } from '../../httpHardening.js';
+import { clearBrowserBinding, isStartedByThisBrowser, OauthBrowserBindingInterceptor } from './oauthBrowserBinding.js';
 import { buildOauthCloseHtml, sanitizeOauthError } from './oauthTargetOrigin.js';
 
 /**
@@ -37,6 +38,7 @@ export type OauthCallbackResult = { connectorInstanceId: string } & Record<strin
  * This is the controller analogue of how the service base
  * (`AuthCodeOauthBaseService`) factored out the duplicated state plumbing.
  */
+@UseInterceptors(OauthBrowserBindingInterceptor)
 export abstract class BaseOauthController {
   /** Uniform deployment-config probe response shape. */
   protected statusResponse(configured: boolean): { configured: boolean } {
@@ -49,6 +51,8 @@ export abstract class BaseOauthController {
    *
    *  - missing `code` OR `state` → HTTP 400 + a `{ ok: false }` close page
    *    ("Missing code or state.").
+   *  - a browser that did not start this flow → HTTP 200 + a `{ ok: false }`
+   *    close page, before the state is spent or the code exchanged (svc-038-01).
    *  - success → HTTP 200 + a `{ ok: true, instanceId, ...extras }` close page.
    *  - thrown error → HTTP 200 + a `{ ok: false, message }` close page, where
    *    `message` is produced by {@link sanitizeOauthError} (only OUR
@@ -82,6 +86,16 @@ export abstract class BaseOauthController {
         .send(buildOauthCloseHtml(messageType, { ok: false, message: 'Missing code or state.' }, undefined, title, nonce));
       return;
     }
+    // res.req rather than a parameter, so that no vendor controller can forget it.
+    if (!isStartedByThisBrowser(res.req, state)) {
+      const message = 'This connection was not started in this browser, or it took too long. Start it again and finish it in the same browser.';
+      res
+        .status(HttpStatus.OK)
+        .type('text/html')
+        .send(buildOauthCloseHtml(messageType, { ok: false, message }, undefined, title, nonce));
+      return;
+    }
+    clearBrowserBinding(res.req, res, state);
     try {
       const { connectorInstanceId, ...extras } = await run(code, state);
       res

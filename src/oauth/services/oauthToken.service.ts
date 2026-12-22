@@ -35,7 +35,7 @@ const REFRESH_REPLAY_GRACE_MS = 10_000;
  *   secret is passed explicitly on every sign AND verify so no ambient
  *   `JwtModule` secret can be substituted). No DB row, no revocation list —
  *   the 1h lifetime bounds exposure; resource-time checks (Task 11 guard)
- *   handle password-change / client-disable revocation.
+ *   handle password-change / client-disable / consent revocation.
  * - **Refresh tokens** are opaque random strings; only their sha256 is
  *   stored. Rotation is single-use via an atomic SOFT-consume CAS (`UPDATE …
  *   SET consumedAt = now() WHERE consumedAt IS NULL … RETURNING`), and the
@@ -57,11 +57,11 @@ export class OAuthTokenService {
   ) {}
 
   /**
-   * Mints a §6 access token. `tokenVersion` is embedded ONLY for `user:`
-   * subjects (client tokens must never carry one). Signed HS256 with the
+   * Mints a §6 access token. `tokenVersion` and `consentGrantId` are embedded
+   * ONLY for `user:` subjects (client tokens must never carry them). Signed HS256 with the
    * dedicated MCP secret; `iat`/`exp` are added by the 1h `expiresIn`.
    */
-  async mintAccessToken(p: { sub: McpOAuthClaims['sub']; clientId: string; organizationId: string; mcpServerId: string; slug: string; scope: string; tokenVersion?: number }): Promise<{ accessToken: string; expiresIn: number }> {
+  async mintAccessToken(p: { sub: McpOAuthClaims['sub']; clientId: string; organizationId: string; mcpServerId: string; slug: string; scope: string; tokenVersion?: number; consentGrantId?: string }): Promise<{ accessToken: string; expiresIn: number }> {
     const isUser = p.sub.startsWith('user:');
     const claims: Omit<McpOAuthClaims, 'iat' | 'exp'> = {
       iss: getPublicBaseUrl(),
@@ -73,6 +73,7 @@ export class OAuthTokenService {
       scope: p.scope,
       jti: randomUUID(),
       ...(isUser && p.tokenVersion !== undefined ? { tokenVersion: p.tokenVersion } : {}),
+      ...(isUser && p.consentGrantId !== undefined ? { consentGrantId: p.consentGrantId } : {}),
     };
 
     const accessToken = await this.jwt.signAsync(claims, {

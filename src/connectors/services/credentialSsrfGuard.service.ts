@@ -281,6 +281,22 @@ export class CredentialSsrfGuardService {
   }
 
   /**
+   * Whether there is a string to check. A missing value is the schema validator's
+   * business. A value of any other type is refused: the client library behind it
+   * may accept one (the AWS SDK takes an endpoint object, kafkajs a broker array)
+   * and dial a target nobody checked. (svc-007-01)
+   */
+  private isPresent(value: unknown, property: string): value is string {
+    if (value === undefined || value === null || value === '') return false;
+    if (typeof value === 'string') return true;
+    throw new BadRequestException({
+      message: `${property} must be a string`,
+      code: CONNECTOR_HOST_NOT_ALLOWED,
+      errors: [{ property, constraints: { isString: `${property} must be a string` } }],
+    });
+  }
+
+  /**
    * The shared body of all three public guards below. Resolves `rawUrl` through
    * `assertPublicUrlAsync` and converts its untyped `Error` into this service's
    * structured rejection, reported against `field`.
@@ -324,7 +340,7 @@ export class CredentialSsrfGuardService {
     // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
     // localhost/LAN connector targets are legitimate local integrations.
     if (!isDeployedEnv()) return;
-    if (typeof host !== 'string') return;
+    if (host !== '' && !this.isPresent(host, 'host')) return;
     await this.assertPublicTarget(`https://${host}`, 'host');
   }
 
@@ -348,7 +364,7 @@ export class CredentialSsrfGuardService {
     // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
     // localhost/LAN connector targets are legitimate local integrations.
     if (!isDeployedEnv()) return;
-    if (typeof host !== 'string') return;
+    if (host !== '' && !this.isPresent(host, 'host')) return;
     await this.assertPublicTarget(`https://${host}`, 'host');
   }
 
@@ -378,7 +394,7 @@ export class CredentialSsrfGuardService {
     labelRe: RegExp = CONNECTOR_SUBDOMAIN_RE,
     formatHint = 'a bare subdomain label (letters, digits and hyphens; no dots, slashes or other punctuation)',
   ): Promise<void> {
-    if (typeof label !== 'string' || !label) return;
+    if (!this.isPresent(label, field)) return;
     if (!labelRe.test(label)) {
       throw new BadRequestException({
         code: INVALID_CONNECTOR_HOST_LABEL,
@@ -408,7 +424,7 @@ export class CredentialSsrfGuardService {
    * policy as the constructed-host format checks.
    */
   private async enforceDatadogSiteSsrfGuard(site: unknown): Promise<void> {
-    if (typeof site !== 'string' || !site) return;
+    if (!this.isPresent(site, 'site')) return;
     const normalised = site.toLowerCase();
     if (!DATADOG_ALLOWED_SITES.has(normalised)) {
       throw new BadRequestException({
@@ -467,11 +483,12 @@ export class CredentialSsrfGuardService {
 
     const raw = credsJson['serviceAccountJson'];
     // Absent/blank is the schema validator's business, not ours.
-    if (typeof raw !== 'string' || raw.length === 0) return;
+    if (raw === undefined || raw === null || raw === '') return;
 
+    // Anything but a string is judged as it is, by the shape check below. (svc-007-01)
     let parsed: unknown;
     try {
-      parsed = JSON.parse(raw);
+      parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
     } catch {
       throw new BadRequestException({
         code: INVALID_GOOGLE_SERVICE_ACCOUNT,
@@ -722,10 +739,7 @@ export class CredentialSsrfGuardService {
         // LDAP url is tenant-supplied (ldap://host:port or ldaps://host:port).
         // Rewrite to https:// so assertPublicUrlAsync can do DNS-resolving validation.
         // Guard rejects private/loopback/link-local/metadata targets. (Wave-3 Batch 29b)
-        if (typeof credsJson.url === 'string' && credsJson.url) {
-          const normalised = credsJson.url.replace(/^ldaps?:\/\//i, 'https://');
-          await this.enforceUrlSsrfGuard(normalised, 'url', 'LDAP');
-        }
+        await this.enforceUrlSsrfGuard(typeof credsJson.url === 'string' ? credsJson.url.replace(/^ldaps?:\/\//i, 'https://') : credsJson.url, 'url', 'LDAP');
         break;
       // onelogin: runner builds https://${subdomain}.onelogin.com.
       // The subdomain is tenant-supplied; the testInstance path reaches this guard
@@ -785,9 +799,7 @@ export class CredentialSsrfGuardService {
       // fast path (isNoneVaultlessMode) has no URL field — only OAUTH2_CC does.
       // Guard when the field is present.
       case 'generic_http':
-        if (typeof credsJson.tokenUrl === 'string' && credsJson.tokenUrl) {
-          await this.enforceUrlSsrfGuard(credsJson.tokenUrl, 'tokenUrl', 'Generic HTTP');
-        }
+        await this.enforceUrlSsrfGuard(credsJson.tokenUrl, 'tokenUrl', 'Generic HTTP');
         break;
       // s3 (SVC-SEC-002): endpoint is a tenant-supplied custom S3-compatible
       // host (Minio/R2/etc). @IsPublicUrl on S3CredentialsDTO is string-only
@@ -795,9 +807,7 @@ export class CredentialSsrfGuardService {
       // A-record resolves to a private/loopback/metadata address passed it.
       // DNS-resolving guard when the field is present (unset = AWS S3 itself).
       case 's3':
-        if (typeof credsJson.endpoint === 'string' && credsJson.endpoint) {
-          await this.enforceUrlSsrfGuard(credsJson.endpoint, 'endpoint', 'S3');
-        }
+        await this.enforceUrlSsrfGuard(credsJson.endpoint, 'endpoint', 'S3');
         break;
       default:
         break;
@@ -837,7 +847,7 @@ export class CredentialSsrfGuardService {
     // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
     // localhost/LAN connector targets are legitimate local integrations.
     if (!isDeployedEnv()) return;
-    if (typeof connectionString !== 'string' || !connectionString) return;
+    if (!this.isPresent(connectionString, 'connectionString')) return;
     const hosts = parseMongoConnectionHosts(connectionString);
     if (hosts.length === 0) {
       throw new BadRequestException({
@@ -923,7 +933,7 @@ export class CredentialSsrfGuardService {
     // An absent/empty field is the schema validator's business, not ours —
     // matching every other guard here. A NON-empty string that parses to nothing
     // is ours, and is rejected below.
-    if (typeof brokers !== 'string' || !brokers) return;
+    if (!this.isPresent(brokers, 'brokers')) return;
     for (const broker of brokers.split(',')) {
       // Kafka broker addresses have no userinfo component. An '@' would let
       // `https://${host}` parse the part after '@' as the host, checking the wrong
@@ -958,7 +968,7 @@ export class CredentialSsrfGuardService {
     // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
     // localhost/LAN connector targets are legitimate local integrations.
     if (!isDeployedEnv()) return;
-    if (typeof rawUrl !== 'string' || !rawUrl) return;
+    if (!this.isPresent(rawUrl, field)) return;
 
     // DNS-resolving in every DEPLOYED environment — matches enforceHostSsrfGuard
     // / enforceSftpHostSsrfGuard. The pre-Task-1.1 prod-only gate fell back to

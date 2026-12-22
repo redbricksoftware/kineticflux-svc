@@ -3,7 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { createHash } from 'node:crypto';
-import { Flow, Trigger, TriggerKindENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, Organization, Trigger, TriggerKindENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestMessage } from './triggerMessageIngest.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -128,6 +128,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
   @OnEvent('trigger.updated')
   @OnEvent('trigger.deleted')
   @OnEvent('trigger.disabled')
+  @OnEvent('organization.updated') // may have been suspended or reactivated
   onTriggerMutated(): void {
     void this.reconcile().catch((err: unknown) => this.logger.error('Event-driven stream reconcile failed', { err }));
   }
@@ -180,6 +181,9 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       .createQueryBuilder('trigger')
       .comment('@cross-org: stream runtime reconciles all orgs')
       .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedDate IS NULL')
+      // A suspended organization starts no runs, so leave its messages with the
+      // vendor: the consumer stops on this sweep and resumes from its offset later.
+      .innerJoin(Organization, 'org', 'org.organizationId = trigger.organizationId AND org.isActive = true')
       .where('trigger.kind = :kind', { kind: TriggerKindENUM.STREAMING })
       .andWhere('trigger.enabled = true')
       .select(['trigger.triggerId', 'trigger.organizationId', 'trigger.flowId', 'trigger.vertexId', 'trigger.config'])

@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { canonicalServerUrl, getPublicBaseUrl } from '../oauth.config.js';
 import { McpServerLookupService } from '../services/mcpServerLookup.service.js';
@@ -41,6 +42,8 @@ function bearerChallenge(prmUrl: string, error?: BearerError): string {
  *  6. client row exists AND is not disabled (`disabledAt` null)     → else 403
  *  7. `sub` scheme is `user:` or `client:` (else 403, fail-closed); for
  *     `user:` subjects, user exists AND `tokenVersion` matches      → else 403
+ *  8. for `user:` subjects, the consent the token was issued under
+ *     still stands (svc-071-01)                                     → else 401
  *
  * Status split (RFC 6750): 401 for an unusable/invalid token (steps 1-2);
  * 403 (`insufficient_scope`) for a cryptographically-valid token pointed at the
@@ -69,6 +72,7 @@ export class McpOAuthGuard implements CanActivate {
     private readonly serverLookup: McpServerLookupService,
     private readonly clientService: OAuthClientService,
     private readonly userService: UserService,
+    private readonly authorization: OAuthAuthorizationService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -137,6 +141,18 @@ export class McpOAuthGuard implements CanActivate {
       // Missing/inactive user, OR a missing/mismatched tokenVersion, is a reject.
       // `undefined` claim tokenVersion is treated as a mismatch, NOT a skip.
       if (!user || claims.tokenVersion === undefined || user.tokenVersion !== claims.tokenVersion) deny();
+
+      // ── Step 8: the user's consent still stands ───────────────────────────
+      // Read on every request, from the primary, so that revoking a connected
+      // app takes effect on every server at once. 401 invalid_token is the
+      // RFC 6750 answer for a revoked token: the client starts a new
+      // authorization, and the user is asked again.
+      const consentGrantId = claims.consentGrantId;
+      const stands = consentGrantId !== undefined && (await this.authorization.isConsentStanding({ consentGrantId, userId, clientId: claims.client_id, mcpServerId: claims.mcpServerId, organizationId: claims.organizationId }));
+      if (!stands) {
+        res.setHeader('WWW-Authenticate', bearerChallenge(prmUrl, 'invalid_token'));
+        throw new UnauthorizedException('access to this app was revoked');
+      }
     }
 
     req.mcpActor = {

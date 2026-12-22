@@ -17,6 +17,8 @@ import { OAuthTokenService } from './services/oauthToken.service.js';
 import { OAuthAuthorizationService } from './services/oauthAuthorization.service.js';
 import { KfOAuthClientsStore } from './provider/kfOAuthClientsStore.js';
 import { KfOAuthServerProvider } from './provider/kfOAuthServerProvider.js';
+import { ConnectedAppsService } from './services/connectedApps.service.js';
+import { ConnectedAppsController, OrganizationConnectedAppsController } from './controllers/connectedApps.controller.js';
 import { OAuthConsentController } from './controllers/oauthConsent.controller.js';
 import { ProtectedResourceMetadataController } from './controllers/protectedResourceMetadata.controller.js';
 import { McpOAuthGuard } from './guards/mcpOAuth.guard.js';
@@ -55,6 +57,8 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     // RFC 9728 protected-resource-metadata discovery endpoint for spec D's
     // virtual MCP servers. Both live at ROOT; svc has no global prefix.
     OAuthConsentController,
+    ConnectedAppsController,
+    OrganizationConnectedAppsController,
     ProtectedResourceMetadataController,
   ],
   providers: [
@@ -62,6 +66,7 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     OAuthClientService,
     OAuthTokenService,
     OAuthAuthorizationService,
+    ConnectedAppsService,
     // SDK bridge (task 8): the store + provider that adapt the services above to
     // the MCP SDK's OAuthRegisteredClientsStore / OAuthServerProvider contracts,
     // driven by the task-9 mcpAuthRouter.

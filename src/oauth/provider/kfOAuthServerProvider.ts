@@ -5,6 +5,7 @@ import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprot
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { InvalidGrantError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull, OAuthTokens, OAuthTokenRevocationRequest } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
 import { getWebBaseUrl, parseCanonicalServerUrl } from '../oauth.config.js';
 import { OAuthClientService } from '../services/oauthClient.service.js';
 import { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
@@ -27,6 +28,9 @@ function refusalReason(err: unknown): string {
   if (e && typeof e.name === 'string') return e.name;
   return 'error';
 }
+
+/** What identifies a consent; an authorization code and a refresh token both carry it. */
+type ConsentKey = Pick<OAuthRefreshToken, 'userId' | 'clientId' | 'mcpServerId' | 'organizationId'>;
 
 /**
  * SDK bridge (spec C task 8): implements the MCP SDK's `OAuthServerProvider`
@@ -120,6 +124,8 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
         throw new InvalidGrantError('user is no longer active');
       }
 
+      const consentGrantId = await this.requireConsent(row);
+
       const { accessToken, expiresIn } = await this.tokens.mintAccessToken({
         sub: `user:${row.userId}`,
         clientId: client.client_id,
@@ -128,6 +134,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
         slug,
         scope: row.scopes.join(' '),
         tokenVersion: user.tokenVersion,
+        consentGrantId,
       });
 
       const refreshToken = await this.tokens.mintRefreshToken({
@@ -138,6 +145,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
         scopes: row.scopes,
         resource: row.resource,
       });
+      await this.confirmConsent(row, consentGrantId, refreshToken);
 
       this.audit.record(OAUTH_EVENTS.TOKEN_ISSUED, {
         clientId: client.client_id,
@@ -188,7 +196,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
    * This is standard OAuth — a refresh token survives a password change. Access
    * tokens are the short-lived credential the resource guard (task 11) rejects
    * once the stamped `tokenVersion` goes stale; consent-revoke
-   * (`hasUnrevokedConsent`) is the durable kill switch for the whole chain. This
+   * (`consentInForce`) is the durable kill switch for the whole chain. This
    * is deliberate, not a forgotten check; do NOT add a schema column to "fix" it.
    *
    * The old T6 residual documented here — "a genuine CONCURRENT double-submit can
@@ -210,13 +218,12 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
       // Validate BEFORE consuming, against a non-consuming peek of the live row.
       const peeked = await this.tokens.peekRefreshRow(refreshToken, client.client_id);
       let user = peeked ? await this.users.findActiveById(peeked.userId) : null;
+      let consentGrantId: string | null = null;
       if (peeked) {
         if (!user) {
           throw new InvalidGrantError('user is no longer active');
         }
-        if (!(await this.authorization.hasUnrevokedConsent(peeked.userId, client.client_id, peeked.mcpServerId))) {
-          throw new InvalidGrantError('consent has been revoked');
-        }
+        consentGrantId = await this.requireConsent(peeked);
         if (resource && resource.href !== peeked.resource) {
           throw new InvalidGrantError('resource does not match the refresh token');
         }
@@ -225,6 +232,8 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
       // Consume: single-use atomic CAS. Reached either after the checks passed, or
       // on a peek-miss (which this call turns into a plain miss / reuse detection).
       const { row, newRaw } = await this.tokens.rotateRefreshToken(refreshToken, client.client_id);
+      consentGrantId = consentGrantId ?? (await this.requireConsent(row));
+      await this.confirmConsent(row, consentGrantId, newRaw);
 
       // Reuse the user fetched during the checks; the `?? fetch` covers only the
       // (effectively impossible) peek-null-yet-rotate-success race so minting
@@ -248,6 +257,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
         slug,
         scope: row.scopes.join(' '),
         tokenVersion: user.tokenVersion,
+        consentGrantId,
       });
 
       this.audit.record(OAUTH_EVENTS.TOKEN_ISSUED, {
@@ -269,6 +279,24 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
       this.audit.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: client.client_id, grantType: 'refresh_token', reason: refusalReason(err) });
       throw err;
     }
+  }
+
+  /** The consent these tokens are issued under. A user who revoked it gets none (svc-071-01). */
+  private async requireConsent(row: ConsentKey): Promise<string> {
+    const consentGrantId = await this.authorization.consentInForce(row);
+    if (!consentGrantId) throw new InvalidGrantError('consent has been revoked');
+    return consentGrantId;
+  }
+
+  /**
+   * Checks the consent once more after the refresh token was stored. A
+   * revocation that ran in between deleted the refresh tokens it could see, and
+   * this one may have been stored too late for that, so it is taken back here.
+   */
+  private async confirmConsent(row: ConsentKey, consentGrantId: string, refreshToken: string): Promise<void> {
+    if ((await this.authorization.consentInForce(row)) === consentGrantId) return;
+    await this.tokens.revokeRefreshToken(refreshToken, row.clientId);
+    throw new InvalidGrantError('consent has been revoked');
   }
 
   /**

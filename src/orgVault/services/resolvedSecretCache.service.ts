@@ -118,6 +118,11 @@ export class ResolvedSecretCacheService implements OnApplicationShutdown {
     }
   }
 
+  /** Organizations this process currently holds a plaintext for. */
+  orgIds(): string[] {
+    return [...new Set([...this.cache.keys()].map((k) => k.slice(0, k.indexOf(':'))))];
+  }
+
   /** Drop and overwrite every entry for one org (vault lock / rotation teardown). */
   dropOrg(orgId: string): void {
     const prefix = `${orgId}:`;

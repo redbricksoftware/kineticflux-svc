@@ -62,8 +62,8 @@ function makeRecord(flowRunId: string, vertexId: string, checksum: string, filen
 // SVC-TEST-008: artifact HTTP-surface security matrix (real DB, no mocks).
 //
 // A fake (non-existent) connectorInstanceId means SignedUrlService's creds
-// resolution gracefully returns null/'creds_failed' (resolveS3CredsUncached
-// finds no ConnectorInstance row and logs+returns null — see
+// resolution gracefully returns null/'connector_gone' (resolveS3CredsUncached
+// finds no ConnectorInstance row on replica or primary — see
 // signed-url.service.ts) rather than throwing or reaching real S3. That
 // degrade-gracefully path is exactly what a stale/deleted connector hits in
 // production, so these tests exercise real service code without needing a

@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Repository } from 'typeorm';
 import { Queue } from 'bullmq';
-import { Flow, Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
+import { Flow, Organization, Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
@@ -350,6 +350,13 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     });
     if (!trigger) {
       this.logger.warn('Poll job fired for unknown or disabled trigger — skipping', { triggerId, organizationId });
+      return;
+    }
+
+    // Polling takes messages from some vendors for good, and a suspended
+    // organization could not start the runs. Leave them where they are.
+    if (!(await this.triggersRead.manager.existsBy(Organization, { organizationId, isActive: true }))) {
+      this.logger.debug('Organization is suspended: not polling', { triggerId, organizationId });
       return;
     }
 

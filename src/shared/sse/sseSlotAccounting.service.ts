@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { SHARED_REDIS_CLIENT } from '../shared.constants.js';
-import { SSE_SLOT_KEY_SAFETY_TTL_SECONDS, SSE_SLOT_STALE_AFTER_MS } from './sseSlots.constants.js';
+import { LAST_SEEN_KEY_TTL_SECONDS, SSE_SLOT_KEY_SAFETY_TTL_SECONDS, SSE_SLOT_STALE_AFTER_MS } from './sseSlots.constants.js';
 
 export interface SlotAdmission {
   admitted: boolean;
@@ -129,6 +129,50 @@ export class SseSlotAccountingService {
       return new Set(members);
     } catch (err) {
       this.logger.warn('SSE slot liveness read failed — cluster-wide connection state is unknown', { key, err: String(err) });
+      return null;
+    }
+  }
+
+  /**
+   * Note that `id` was heard from just now. Kept apart from the slot, which a
+   * disconnect removes, so that {@link lastSeen} can tell how long it has been
+   * gone. Never throws: a missed note is made up for by the next one.
+   */
+  async recordSeen(key: string, id: string): Promise<void> {
+    try {
+      await this.redis.multi().zadd(key, Date.now(), id).expire(key, LAST_SEEN_KEY_TTL_SECONDS).exec();
+    } catch (err) {
+      this.logger.warn('last-seen write failed', { key, err: String(err) });
+    }
+  }
+
+  /**
+   * When each of `ids` was last heard from (epoch ms).
+   *
+   * An id with no record is recorded as seen NOW (`NX`, so a later call does not
+   * move it): its absence is then measured from the first time anyone asked. That
+   * neither calls an unknown agent long gone nor waits for it forever.
+   *
+   * Returns `null` when Redis is unreadable, like {@link liveMembers}.
+   */
+  async lastSeen(key: string, ids: readonly string[]): Promise<Map<string, number> | null> {
+    if (ids.length === 0) return new Map();
+    try {
+      const now = Date.now();
+      const multi = this.redis.multi();
+      for (const id of ids) multi.zadd(key, 'NX', now, id).zscore(key, id);
+      const results = await multi.expire(key, LAST_SEEN_KEY_TTL_SECONDS).exec();
+      const seen = new Map<string, number>();
+      for (const [i, id] of ids.entries()) {
+        // Two replies per id; the score is the second.
+        const entry = results?.[i * 2 + 1];
+        const score = entry && entry[0] === null && entry[1] !== null ? Number(entry[1]) : NaN;
+        if (!Number.isFinite(score)) throw new Error(`no score for ${id}`);
+        seen.set(id, score);
+      }
+      return seen;
+    } catch (err) {
+      this.logger.warn('last-seen read failed', { key, err: String(err) });
       return null;
     }
   }

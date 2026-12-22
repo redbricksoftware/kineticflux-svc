@@ -10,7 +10,7 @@ import { jest as jestEsm } from '@jest/globals';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { getQueueToken } from '@nestjs/bullmq';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 import { Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -66,7 +66,7 @@ function makeTrigger(overrides: Partial<Trigger> = {}): Trigger {
 describe('TriggerPollScheduler', () => {
   let scheduler: TriggerPollSchedulerType;
 
-  let triggersRead: jest.Mocked<Pick<Repository<Trigger>, 'find' | 'findOne' | 'createQueryBuilder'>>;
+  let triggersRead: jest.Mocked<Pick<Repository<Trigger>, 'find' | 'findOne' | 'createQueryBuilder' | 'manager'>>;
   let triggersWrite: jest.Mocked<Pick<Repository<Trigger>, 'save'>>;
   let cursorsRead: jest.Mocked<Pick<Repository<TriggerPollCursor>, 'findOne'>>;
   let cursorsWrite: jest.Mocked<Pick<Repository<TriggerPollCursor>, 'upsert'>>;
@@ -99,6 +99,8 @@ describe('TriggerPollScheduler', () => {
       find: jest.fn(),
       findOne: jest.fn(),
       createQueryBuilder: jest.fn().mockReturnValue(mockQb),
+      // The organization is active.
+      manager: { existsBy: jest.fn().mockResolvedValue(true) } as unknown as EntityManager,
     };
 
     triggersWrite = { save: jest.fn() };

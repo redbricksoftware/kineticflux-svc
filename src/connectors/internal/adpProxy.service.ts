@@ -15,6 +15,7 @@ import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 import { readMetadataString, requireFieldFromMerged, throwClassifiedMintError } from './credentials/helpers.js';
 import { isTransientMintError, TransientMintError } from './mintErrorClassifier.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { readingForRun } from '../../orgVault/vaultRunContext.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 
 // ─── Public constants (also exported for tests) ───────────────────────────────
@@ -436,7 +437,7 @@ export class AdpProxyService {
     }
 
     // ── 5. Load ADP credentials from Vault ───────────────────────────────────
-    const creds = await this.loadAdpCreds(connectorInstanceId, instance);
+    const creds = await readingForRun(flowRunId, () => this.loadAdpCreds(connectorInstanceId, instance));
 
     // ── 6. Validate tokenUrl against ADP allowlist ────────────────────────────
     assertAllowedTokenUrl(creds.tokenUrl);

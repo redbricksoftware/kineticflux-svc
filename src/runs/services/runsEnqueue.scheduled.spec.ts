@@ -151,7 +151,7 @@ function buildEmMock(entityResults: { org?: Organization | null; flow?: Flow | n
     }
     return { findOne: jest.fn().mockResolvedValue(null) };
   };
-  return { getRepository: jest.fn(repoMock) } as unknown as EntityManager;
+  return { getRepository: jest.fn(repoMock), query: jest.fn().mockResolvedValue([{}]) } as unknown as EntityManager;
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +228,15 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
 
     expect(result).toEqual({ fire: false, reason: 'FLOW_DISABLED' });
     expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+  });
+
+  it('skips the tick, rather than throwing, when the vault is locked and the flow needs a secret', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion() });
+    (em.query as jest.Mock).mockResolvedValue([{ needsLockedVault: true }]);
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'VAULT_LOCKED' });
   });
 
   it('returns ORG_NOT_FOUND when the org is missing', async () => {
@@ -392,12 +401,12 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 
-  it('returns ORG_INACTIVE for an inactive organization (D11: block runs only)', async () => {
+  it('returns ORG_SUSPENDED for an inactive organization (D11: block runs only)', async () => {
     const em = buildEmMock({ org: buildOrg({ isActive: false }), flow: buildFlow(), version: buildVersion() });
 
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
-    expect(result).toEqual({ fire: false, reason: 'ORG_INACTIVE' });
+    expect(result).toEqual({ fire: false, reason: 'ORG_SUSPENDED' });
   });
 
   it('includes scheduledFor and timezone in the inputs payload', async () => {

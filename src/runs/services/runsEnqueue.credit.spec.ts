@@ -144,6 +144,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       mockTransactionEm = {
         save: jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-credit-1' })),
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as Partial<DataSource['manager']>;
       mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
 
