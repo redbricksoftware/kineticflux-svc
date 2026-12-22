@@ -487,3 +487,35 @@ describe('redactSecretsFromText', () => {
     });
   });
 });
+
+/** The patterns run on the event loop over text that a caller controls (svc-903-01). */
+describe('takes linear time on 250 KB of hostile text', () => {
+  const N = 250_000;
+  it.each<[string, (s: string) => unknown, string]>([
+    ['a name in capitals', isSensitiveKey, 'A'.repeat(N)],
+    ['a name in capitals that ends in lower case', isSensitiveKey, `${'A'.repeat(N)}1`],
+    ['punctuation inside a bearer token', redactSecretsFromText, `Bearer ${'.'.repeat(N)}x`],
+    ['quotes inside a bearer token', redactSecretsFromText, `Bearer ${'"'.repeat(N)}x`],
+    ['dashes inside a candidate', redactSecretsFromText, `a${'-'.repeat(N)}b`],
+    ['blanks after the marker', redactSecretsFromText, `Authorization:${' '.repeat(N)}Bearer${' '.repeat(N)}`],
+    ['repeated markers', redactSecretsFromText, 'Authorization: Bearer '.repeat(N / 20)],
+    ['a value of dashes', looksLikeSecret, `a${'-'.repeat(N)}!`],
+    ['a value of dotted parts', looksLikeSecret, 'aaaaaaaa.'.repeat(N / 9)],
+  ])(
+    '%s',
+    (_name, run, text) => {
+      const started = performance.now();
+      run(text);
+      // The quadratic versions took 30 s; a linear one takes a few milliseconds.
+      expect(performance.now() - started).toBeLessThan(1000);
+    },
+    120_000,
+  );
+
+  it('still splits capitals and peels punctuation as before', () => {
+    expect(['APIKey', 'myHTTPToken', 'XMLHttpSecret', 'ABToken', 'AWSSecretKey', 'AToken'].map(isSensitiveKey)).toEqual(Array(6).fill(true));
+    expect(['MONKEY', 'HTTPMonkey', 'TOKENizer'].map(isSensitiveKey)).toEqual([false, false, false]);
+    expect(redactSecretsFromText('Bearer aB3xK9qLmZ2p...")')).toBe(`Bearer ${SECRET_REDACTION_SENTINEL}...")`);
+    expect(redactSecretsFromText('was AKIAABCDEFGHIJKLMNOP.~-')).toBe(`was ${SECRET_REDACTION_SENTINEL}.~-`);
+  });
+});

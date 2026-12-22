@@ -768,7 +768,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
 
   function activeUserWithLiveToken(): User {
     return {
-      userId: 'u1',
+      userId: '01a00000-0000-7000-8000-000000000001',
       emailOrUserName: 'a@b',
       name: 'A',
       tokenVersion: 0,
@@ -793,7 +793,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
     userSvc.user = null;
     await expect(
       sut.confirmPasswordReset({
-        token: 'unknown.real-uuid',
+        token: '01a00000-0000-7000-8000-000000000002.real-uuid',
         newPassword: 'newpass12',
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -807,7 +807,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
     };
     await expect(
       sut.confirmPasswordReset({
-        token: 'u1.real-uuid',
+        token: '01a00000-0000-7000-8000-000000000001.real-uuid',
         newPassword: 'newpass12',
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -821,7 +821,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
     };
     await expect(
       sut.confirmPasswordReset({
-        token: 'u1.real-uuid',
+        token: '01a00000-0000-7000-8000-000000000001.real-uuid',
         newPassword: 'newpass12',
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -835,7 +835,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
     };
     await expect(
       sut.confirmPasswordReset({
-        token: 'u1.real-uuid',
+        token: '01a00000-0000-7000-8000-000000000001.real-uuid',
         newPassword: 'newpass12',
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -846,7 +846,7 @@ describe('AuthService.confirmPasswordReset (rejections)', () => {
     userSvc.user = activeUserWithLiveToken();
     await expect(
       sut.confirmPasswordReset({
-        token: 'u1.wrong-uuid',
+        token: '01a00000-0000-7000-8000-000000000001.wrong-uuid',
         newPassword: 'newpass12',
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -865,6 +865,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     const userSvc = new FakeUserService();
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const userRepo = repoStub<User>([]);
+    (userRepo.update as unknown as jest.Mock).mockImplementation(() => Promise.resolve({ affected: 1 }));
     const jwt = {
       signAsync: jest.fn(() => Promise.resolve('tok')),
     } as unknown as JwtService;
@@ -876,7 +877,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
   it('writes the new password, bumps tokenVersion, clears reset cols + mustChangePassword, and deletes all sessions', async () => {
     const { sut, userSvc, userRepo, sessionRepo } = build();
     userSvc.user = {
-      userId: 'u1',
+      userId: '01a00000-0000-7000-8000-000000000001',
       emailOrUserName: 'a@b',
       name: 'A',
       tokenVersion: 7,
@@ -887,7 +888,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     } as User;
 
     await sut.confirmPasswordReset({
-      token: 'u1.real-uuid',
+      token: '01a00000-0000-7000-8000-000000000001.real-uuid',
       newPassword: 'correct-horse-battery-staple-92',
     });
 
@@ -900,7 +901,8 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     expect(userRepo.update).toHaveBeenCalledTimes(1);
     const where = callArg<Record<string, unknown>>(userRepo.update, 0);
     const payload = callArg<{ hashedPassword: string; tokenVersion: number; passwordResetCodeHash: null; passwordResetCodeExpiresAt: null; mustChangePassword: boolean }>(userRepo.update, 1);
-    expect(where).toEqual({ userId: 'u1' });
+    // The code is part of the condition: that is what makes the link work once.
+    expect(where).toEqual({ userId: '01a00000-0000-7000-8000-000000000001', passwordResetCodeHash: 'bc(real-uuid)' });
     expect(payload.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(payload.tokenVersion).toBe(8);
     expect(payload.passwordResetCodeHash).toBeNull();
@@ -911,7 +913,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
 
     // all refresh sessions for this user are deleted
     expect(sessionRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
-    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
+    expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: '01a00000-0000-7000-8000-000000000001' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalledTimes(1);
   });
 });
@@ -935,7 +937,7 @@ describe('AuthService.toSummary', () => {
   }
 
   const baseUser: User = {
-    userId: 'u1',
+    userId: '01a00000-0000-7000-8000-000000000001',
     emailOrUserName: 'a@b',
     name: 'A',
     tokenVersion: 0,

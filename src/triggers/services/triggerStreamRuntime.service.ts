@@ -3,12 +3,14 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { createHash } from 'node:crypto';
-import { Flow, Organization, Trigger, TriggerKindENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { ConnectorInstance, Flow, Organization, OrganizationVault, OrgVaultStatusENUM, Trigger, TriggerKindENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestMessage } from './triggerMessageIngest.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
+import { VAULT_LOCK_FANOUT_CHANNEL } from '../../shared/eventing/fanout.constants.js';
+import { type FanoutSubscription, RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
 
 /**
  * Mirrors runner's streaming trigger contract
@@ -81,16 +83,19 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
   private readonly pendingRestarts = new Map<string, NodeJS.Timeout>();
   private readonly restartAttempts = new Map<string, number>();
   private reconcileTimer: NodeJS.Timeout | null = null;
+  private vaultLocks: FanoutSubscription | null = null;
   private reconciling = false;
   private reconcileQueued = false;
   private shuttingDown = false;
 
   constructor(
-    @InjectRepository(Trigger, 'read')
-    private readonly triggersRead: Repository<Trigger>,
+    // The primary, not a replica: a vault lock counts from the moment it commits.
+    @InjectRepository(Trigger)
+    private readonly triggers: Repository<Trigger>,
     private readonly connectorInstanceInternal: ConnectorInstanceInternalService,
     private readonly ingest: TriggerMessageIngest,
     private readonly shutdownCoordinator: ShutdownCoordinator,
+    private readonly bus: RedisFanoutBus,
   ) {}
 
   /** Called by connector modules at startup. Key format: `vendor.componentName`. */
@@ -110,11 +115,14 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       void this.reconcile().catch((err: unknown) => this.logger.error('Stream reconcile sweep failed', { err }));
     }, STREAM_RECONCILE_INTERVAL_MS);
     this.reconcileTimer.unref?.();
+    // Every server hears of a vault lock at once. Without Redis the sweep finds it.
+    this.vaultLocks = this.bus.subscribe(VAULT_LOCK_FANOUT_CHANNEL, () => this.onTriggerMutated());
   }
 
   async stopAll(): Promise<void> {
     this.shuttingDown = true;
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    this.vaultLocks?.unsubscribe();
     for (const timer of this.pendingRestarts.values()) clearTimeout(timer);
     this.pendingRestarts.clear();
     await Promise.all([...this.sessions.keys()].map((triggerId) => this.stopSession(triggerId)));
@@ -177,15 +185,20 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
   }
 
   private async loadDesired(): Promise<Map<string, DesiredTrigger>> {
-    const rows = await this.triggersRead
+    const rows = await this.triggers
       .createQueryBuilder('trigger')
       .comment('@cross-org: stream runtime reconciles all orgs')
       .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedDate IS NULL')
       // A suspended organization starts no runs, so leave its messages with the
       // vendor: the consumer stops on this sweep and resumes from its offset later.
       .innerJoin(Organization, 'org', 'org.organizationId = trigger.organizationId AND org.isActive = true')
+      // An open consumer holds decrypted credentials, so it ends when the vault is
+      // locked (svc-903-03) and resumes from its offset after the unlock.
+      .leftJoin(OrganizationVault, 'vault', 'vault.organizationId = trigger.organizationId AND vault.status = :locked', { locked: OrgVaultStatusENUM.LOCKED })
+      .leftJoin(ConnectorInstance, 'conn', `conn.organizationId = trigger.organizationId AND CAST(conn.connectorInstanceId AS text) = trigger.config->>'connectorInstanceId'`)
       .where('trigger.kind = :kind', { kind: TriggerKindENUM.STREAMING })
       .andWhere('trigger.enabled = true')
+      .andWhere('(vault.organizationId IS NULL OR conn.secretRefId IS NULL)')
       .select(['trigger.triggerId', 'trigger.organizationId', 'trigger.flowId', 'trigger.vertexId', 'trigger.config'])
       .getRawMany<{
         trigger_triggerId: string;

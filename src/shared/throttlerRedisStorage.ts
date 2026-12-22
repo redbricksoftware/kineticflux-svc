@@ -1,11 +1,27 @@
-import { Inject, Injectable } from '@nestjs/common';
-import type { ThrottlerStorage } from '@nestjs/throttler';
+import { createHash } from 'node:crypto';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { ThrottlerGenerateKeyFunction, ThrottlerStorage } from '@nestjs/throttler';
 import type { Redis } from 'ioredis';
+import { LocalThrottleCounters } from './localThrottleCounters.js';
 import { SHARED_REDIS_CLIENT } from './shared.constants.js';
 
 // ThrottlerStorageRecord is not re-exported from the package barrel, so derive
 // it from the ThrottlerStorage.increment return type (stays on the public API).
 type ThrottlerStorageRecord = Awaited<ReturnType<ThrottlerStorage['increment']>>;
+
+const COUNTED_LOCALLY_WITHOUT_REDIS = 'local-without-redis:';
+
+/** While Redis is down, one request in this time asks it again. The others do not wait for its timeout. */
+export const REDIS_RETRY_INTERVAL_MS = 5_000;
+
+/**
+ * `generateKey` for `@Throttle` on a route that has to keep working while Redis
+ * is down and still needs a limit (D42): each server then counts by itself, so
+ * the limit is per server. Every guard of the route takes the key from here, the
+ * one per address and the one per account.
+ */
+export const countLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) =>
+  COUNTED_LOCALLY_WITHOUT_REDIS + createHash('sha256').update(`${context.getClass().name}-${context.getHandler().name}-${throttlerName}-${tracker}`).digest('hex');
 
 /**
  * Cluster-global rate-limit storage for `@nestjs/throttler`.
@@ -75,9 +91,50 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
     return { totalHits, timeToExpire, isBlocked, timeToBlockExpire }
   `;
 
-  constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
+  private readonly logger = new Logger(ThrottlerRedisStorage.name);
+  private readonly local = new LocalThrottleCounters();
+  /** The last moment at which Redis was known to be away or to have lost its counts. */
+  private lastOutageAt = -Infinity;
+  /** Set while Redis is away: until then nobody asks it. */
+  private askRedisAgainAt: number | null = null;
+
+  constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {
+    // A Redis that restarts between two requests answers both of them, but its counts are gone.
+    redis.on('close', () => {
+      this.lastOutageAt = Date.now();
+    });
+  }
 
   async increment(key: string, ttl: number, limit: number, blockDuration: number, throttlerName: string): Promise<ThrottlerStorageRecord> {
+    if (!key.startsWith(COUNTED_LOCALLY_WITHOUT_REDIS)) return this.incrementInRedis(key, ttl, limit, blockDuration, throttlerName);
+
+    // Counted here at all times, so that the count is complete when Redis goes away.
+    const { startedAt, ...local } = this.local.hit(`${throttlerName}:${key}`, ttl, limit, blockDuration);
+    const now = Date.now();
+    if (this.askRedisAgainAt !== null) {
+      if (now < this.askRedisAgainAt) return local;
+      this.askRedisAgainAt = now + REDIS_RETRY_INTERVAL_MS;
+    }
+    try {
+      const shared = await this.incrementInRedis(key, ttl, limit, blockDuration, throttlerName);
+      if (this.askRedisAgainAt !== null) {
+        this.askRedisAgainAt = null;
+        this.lastOutageAt = Date.now();
+        this.logger.log('Redis answers again: sign-in limits are shared by all servers');
+      }
+      // Redis does not know the attempts made without it. Until the window that
+      // an outage touched has ended, the count of this server holds as well, so
+      // nobody gets new attempts by making Redis come and go.
+      return local.isBlocked && startedAt <= this.lastOutageAt ? local : shared;
+    } catch (err) {
+      this.lastOutageAt = Date.now();
+      if (this.askRedisAgainAt === null) this.logger.warn(`Redis does not answer: this server counts sign-in attempts by itself (${err instanceof Error ? err.message : String(err)})`);
+      this.askRedisAgainAt = this.lastOutageAt + REDIS_RETRY_INTERVAL_MS;
+      return local;
+    }
+  }
+
+  private async incrementInRedis(key: string, ttl: number, limit: number, blockDuration: number, throttlerName: string): Promise<ThrottlerStorageRecord> {
     const hitKey = `kf:throttle:${throttlerName}:${key}`;
     const blockKey = `kf:throttle:block:${throttlerName}:${key}`;
     const raw = (await this.redis.eval(ThrottlerRedisStorage.INCREMENT_LUA, 2, hitKey, blockKey, String(ttl), String(limit), String(blockDuration))) as [number, number, number, number];

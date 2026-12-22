@@ -6,6 +6,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { WorksWithoutRedis } from '../../shared/guards/rateLimit.guard.js';
 import { OrgVaultService } from '../services/orgVault.service.js';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto.js';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto.js';
@@ -165,11 +166,14 @@ export class OrgVaultController {
   }
 
   @Post('lock')
+  @WorksWithoutRedis()
   @HttpCode(200)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Lock the org vault',
-    description: 'Evicts K_derived from the in-process cache so the vault cannot be used to decrypt secrets until ' + '/verify-token is called again. Requires MANAGE_ORG_VAULT.',
+    description:
+      'Secrets cannot be read on any server until /verify-token or a recovery unlocks the vault, and flows that use secrets cannot start. ' +
+      'A run in progress may use secrets until it ends, but only if auto-unseal is on. With auto-unseal off it fails at its next encrypted secret. Works while Redis is down. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: "{ status: 'LOCKED' }" })

@@ -1,5 +1,7 @@
 import type { Redis } from 'ioredis';
-import { ThrottlerRedisStorage } from './throttlerRedisStorage.js';
+import { createHash } from 'node:crypto';
+import { LocalThrottleCounters } from './localThrottleCounters.js';
+import { countLocallyWithoutRedis, REDIS_RETRY_INTERVAL_MS, ThrottlerRedisStorage } from './throttlerRedisStorage.js';
 
 /**
  * Hand-rolled in-memory Redis that faithfully emulates the INCREMENT_LUA the
@@ -53,7 +55,7 @@ function makeRedis(clock: { now: number }): Redis {
     return Promise.resolve([totalHits, timeToExpire, isBlocked, timeToBlockExpire]);
   }) as unknown as Redis['eval'];
 
-  return { eval: evalFn } as unknown as Redis;
+  return { eval: evalFn, on: jest.fn() } as unknown as Redis;
 }
 
 describe('ThrottlerRedisStorage', () => {
@@ -117,5 +119,109 @@ describe('ThrottlerRedisStorage', () => {
     const fresh = await storage.increment('ip:7', ttl, 5, 0, 'default');
     expect(fresh.totalHits).toBe(1);
     expect(fresh.isBlocked).toBe(false);
+  });
+});
+
+describe('a route that is counted by each server while Redis is down (D42)', () => {
+  const TTL = 60_000;
+  const LIMIT = 3;
+  const context = { getClass: () => ({ name: 'AuthController' }), getHandler: () => ({ name: 'login' }) } as unknown as Parameters<typeof countLocallyWithoutRedis>[0];
+  const key = (tracker: string): string => countLocallyWithoutRedis(context, tracker, 'default');
+
+  /** A Redis whose state the test decides; `counts` is what it remembers. */
+  function setup() {
+    const clock = { now: Date.now() };
+    let redis = makeRedis(clock);
+    let down = false;
+    let onClose = (): void => undefined;
+    const evalFn = jest.fn((...args: unknown[]) => (down ? Promise.reject(new Error('Command timed out')) : (redis.eval as unknown as (...a: unknown[]) => Promise<unknown>)(...args)));
+    const storage = new ThrottlerRedisStorage({ eval: evalFn, on: (_event: string, listener: () => void) => (onClose = listener) } as unknown as Redis);
+    return {
+      evalFn,
+      setDown: (value: boolean) => void (down = value),
+      restartEmpty: () => {
+        redis = makeRedis(clock);
+        onClose();
+      },
+      pass: (ms: number) => {
+        clock.now += ms;
+        jest.setSystemTime(clock.now);
+      },
+      attempt: async (tracker = 'user:a') => (await storage.increment(key(tracker), TTL, LIMIT, TTL, 'default')).isBlocked,
+      storage,
+    };
+  }
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('keeps the key apart per route, throttler and tracker, and never holds the user name', () => {
+    expect(key('user:a')).toMatch(/^local-without-redis:[0-9a-f]{64}$/);
+    expect(key('user:a')).not.toBe(key('user:b'));
+    expect(key('user:a')).toContain(createHash('sha256').update('AuthController-login-default-user:a').digest('hex'));
+  });
+
+  it('counts here during the outage and blocks after the limit', async () => {
+    const t = setup();
+    t.setDown(true);
+    expect([await t.attempt(), await t.attempt(), await t.attempt(), await t.attempt(), await t.attempt('user:b')]).toEqual([false, false, false, true, false]);
+    t.pass(TTL);
+    expect(await t.attempt()).toBe(false);
+  });
+
+  it('still fails for every other route', async () => {
+    const t = setup();
+    t.setDown(true);
+    await expect(t.storage.increment('0123abcd', TTL, LIMIT, TTL, 'default')).rejects.toThrow('Command timed out');
+  });
+
+  it('asks a Redis that is down once in a while only, and returns to it', async () => {
+    const t = setup();
+    t.setDown(true);
+    for (const who of ['a', 'b', 'c', 'd']) await t.attempt(who);
+    expect(t.evalFn).toHaveBeenCalledTimes(1);
+    t.pass(REDIS_RETRY_INTERVAL_MS);
+    await Promise.all([t.attempt('e'), t.attempt('f')]);
+    expect(t.evalFn).toHaveBeenCalledTimes(2);
+    t.setDown(false);
+    t.pass(REDIS_RETRY_INTERVAL_MS);
+    for (const who of ['g', 'h', 'i']) await t.attempt(who);
+    expect(t.evalFn).toHaveBeenCalledTimes(5);
+  });
+
+  it('attempts before, during and after an outage add up, however often Redis comes and goes', async () => {
+    const t = setup();
+    const blocked = [await t.attempt()];
+    for (let i = 0; i < 4; i++) {
+      t.setDown(i % 2 === 0);
+      t.pass(REDIS_RETRY_INTERVAL_MS);
+      blocked.push(await t.attempt());
+    }
+    expect(blocked).toEqual([false, false, false, true, true]);
+  });
+
+  it('a Redis that restarts empty between two attempts gives no new ones', async () => {
+    const t = setup();
+    for (let i = 0; i < LIMIT; i++) expect(await t.attempt()).toBe(false);
+    t.restartEmpty();
+    expect(await t.attempt()).toBe(true);
+  });
+
+  it('while Redis works its count alone decides: windows of this server start at other times', async () => {
+    const t = setup();
+    // Another server opened the shared window 50 s ago.
+    const shared = key('user:a');
+    await t.evalFn('', 2, `kf:throttle:default:${shared}`, `kf:throttle:block:default:${shared}`, String(TTL), '3', '0');
+    t.pass(50_000);
+    expect([await t.attempt(), await t.attempt()]).toEqual([false, false]);
+    t.pass(10_001);
+    expect([await t.attempt(), await t.attempt(), await t.attempt()]).toEqual([false, false, false]);
+  });
+
+  it('memory is bounded, and a flood of made-up names does not wipe the count of an account under attack', () => {
+    const counters = new LocalThrottleCounters(100);
+    for (let i = 0; i < 3; i++) counters.hit('victim', TTL, LIMIT, TTL);
+    for (let i = 0; i < 1_000; i++) counters.hit(`made-up-${i}`, TTL, LIMIT, TTL);
+    expect(counters.size).toBeLessThanOrEqual(100);
+    expect(counters.hit('victim', TTL, LIMIT, TTL).isBlocked).toBe(true);
   });
 });

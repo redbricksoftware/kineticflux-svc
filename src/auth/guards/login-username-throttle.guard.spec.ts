@@ -22,7 +22,7 @@ function makeRedis(): Redis {
     const isBlocked = totalHits > limit ? 1 : 0;
     return Promise.resolve([totalHits, expiresAt - now, isBlocked, isBlocked ? expiresAt - now : 0]);
   }) as unknown as Redis['eval'];
-  return { eval: evalFn } as unknown as Redis;
+  return { eval: evalFn, on: jest.fn() } as unknown as Redis;
 }
 
 // Subclass to reach the protected getTracker in a type-safe way (no `as any`).

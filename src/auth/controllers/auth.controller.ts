@@ -12,6 +12,7 @@ import { AccessTokenGuard } from '../guards/accessToken.guard.js';
 import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.guard.js';
 import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
 import { AuthService, BuiltSession } from '../services/auth.service.js';
+import { countLocallyWithoutRedis } from '../../shared/throttlerRedisStorage.js';
 import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy.js';
 
 // SECURITY (audit C2): tight rate limit on credential-handling routes.
@@ -20,6 +21,8 @@ import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy.js';
 // a 300/min default for everything else. This is IP-based; a per-username
 // layer is a follow-up.
 const AUTH_THROTTLE = { default: { ttl: 60_000, limit: 10 } } as const;
+/** Sign-in and session refresh keep working while Redis is down, with the same limit counted by each server (D42). */
+const SESSION_THROTTLE = { default: { ...AUTH_THROTTLE.default, generateKey: countLocallyWithoutRedis } };
 
 /**
  * True when the inbound request reached us over HTTPS. Trusts ONLY `req.secure`,
@@ -74,7 +77,7 @@ export class AuthController {
   @Post('login')
   @Public()
   @UseGuards(LoginUsernameThrottleGuard)
-  @Throttle(AUTH_THROTTLE)
+  @Throttle(SESSION_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Log in with email and password',
@@ -92,7 +95,7 @@ export class AuthController {
 
   @Post('refresh_token')
   @Public()
-  @Throttle(AUTH_THROTTLE)
+  @Throttle(SESSION_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @UseGuards(RefreshTokenGuard)
   @ApiCookieAuth('kf_refresh')
