@@ -1,10 +1,12 @@
-import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
+import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -23,6 +25,11 @@ import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/servi
  * replay window.
  */
 const ZENDESK_MAX_AGE_SEC = 60;
+
+/** Deliveries that were accepted; the full key is `<prefix><triggerId>:<event id>`. */
+const ZENDESK_DELIVERY_DEDUP_KEY_PREFIX = 'kf:zendesk:delivery:';
+/** Longer than a delivery can be replayed, and than Zendesk goes on retrying it. */
+const ZENDESK_DELIVERY_DEDUP_TTL_SECONDS = 60 * 60;
 
 function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boolean {
   const ts = new Date(timestamp).getTime();
@@ -107,6 +114,7 @@ export class ZendeskEventsTriggerController {
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
+    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   @ApiOperation({
@@ -256,13 +264,17 @@ export class ZendeskEventsTriggerController {
       return;
     }
 
-    // svc-15-F5 at-least-once contract: Zendesk retries on timeout/non-2xx so
-    // duplicate FlowRuns are possible when a delivery is slow or drops the
-    // response.  The Zendesk payload carries a stable `id`
-    // that could be used for per-(trigger,eventId) dedup (same pattern as the
-    // Slack chat branch).  Dedup is deferred to a follow-up migration so flow
-    // authors should treat Zendesk triggers as at-least-once; idempotent
-    // downstream flows are the recommended mitigation today.
+    // One run per event: a retry has the same `id`, a replay also the same signature.
+    // Claimed after the signature check, so that nobody else can block an event.
+    const eventId = (payload as Record<string, unknown> | null)?.['id'];
+    const dedupKey = `${ZENDESK_DELIVERY_DEDUP_KEY_PREFIX}${triggerId}:${typeof eventId === 'string' && eventId ? eventId : signature}`;
+    try {
+      if ((await this.redis.set(dedupKey, '1', 'EX', ZENDESK_DELIVERY_DEDUP_TTL_SECONDS, 'NX')) !== 'OK') return;
+    } catch (err) {
+      // A second run is better than a lost event.
+      this.logger.warn(`Zendesk trigger ${triggerId}: dedup check failed; enqueuing without dedup: ${(err as Error).message}`);
+    }
+
     try {
       // The runner's ZendeskEventsTrigger normalizes, so it gets the body as it came.
       await this.runs.enqueue({
@@ -276,7 +288,11 @@ export class ZendeskEventsTriggerController {
         },
       });
     } catch (err) {
-      if (!(err instanceof PostCommitEnqueueError)) throw err;
+      if (!(err instanceof PostCommitEnqueueError)) {
+        // No run was created: a redelivery must be able to create it.
+        await this.redis.del(dedupKey).catch(() => undefined);
+        throw err;
+      }
       // The run exists and the runs reconciler re-enqueues it. Answering 5xx
       // would make Zendesk redeliver and create a second one.
       this.logger.warn(`Zendesk trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);

@@ -86,6 +86,9 @@ function ticketEventBody(type = 'ticket.created', ticketId = 42): string {
 // Module setup
 // ---------------------------------------------------------------------------
 
+/** Dedup keys that are in Redis. */
+const claims = new Set<string>();
+
 describe('ZendeskEventsTriggerController', () => {
   let controller: ZendeskEventsTriggerController;
   let triggersRead: { findOne: jest.Mock };
@@ -97,6 +100,7 @@ describe('ZendeskEventsTriggerController', () => {
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
 
+    claims.clear();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ZendeskEventsTriggerController],
       providers: [
@@ -121,6 +125,8 @@ describe('ZendeskEventsTriggerController', () => {
           provide: IB_REDIS_CLIENT,
           useValue: {
             eval: jest.fn().mockResolvedValue(1),
+            set: jest.fn((key: string) => (claims.has(key) ? Promise.resolve(null) : Promise.resolve(claims.add(key) && 'OK'))),
+            del: jest.fn((key: string) => Promise.resolve(Number(claims.delete(key)))),
           },
         },
       ],
@@ -148,6 +154,37 @@ describe('ZendeskEventsTriggerController', () => {
 
       expect(outcome).toBe(rejection);
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    describe('the same delivery again', () => {
+      const deliver = (body: string, timestamp = new Date().toISOString()) => controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(timestamp, body), timestamp);
+
+      beforeEach(() => {
+        triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+        secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      });
+
+      it('starts one run for a retry with a new timestamp', async () => {
+        const body = ticketEventBody();
+        await deliver(body);
+        await deliver(body, new Date(Date.now() + 5_000).toISOString());
+        expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('starts one run for a replay of a body without an id', async () => {
+        const { id: _id, ...withoutId } = JSON.parse(ticketEventBody()) as Record<string, unknown>;
+        const timestamp = new Date().toISOString();
+        await deliver(JSON.stringify(withoutId), timestamp);
+        await deliver(JSON.stringify(withoutId), timestamp);
+        expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('starts a run for the redelivery when the first one failed', async () => {
+        runs.enqueue.mockRejectedValueOnce(new Error('db down'));
+        await expect(deliver(ticketEventBody())).rejects.toThrow('db down');
+        await deliver(ticketEventBody());
+        expect(runs.enqueue).toHaveBeenCalledTimes(2);
+      });
     });
 
     it('returns 204 and enqueues the delivery once', async () => {
