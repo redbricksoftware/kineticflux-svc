@@ -20,11 +20,12 @@ import type { StandardFields } from '@kineticflux/shared-dto/shared/models/stand
 import { RunStatusENUM } from '@kineticflux/shared-dto/shared/enums/flowRun.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
-import { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
+import { type OldValues, SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { type VaultHandover, VaultHandoverService } from './vaultHandover.service.js';
+import { KekRetirementService } from './kekRetirement.service.js';
 import { VaultLockService } from './vaultLock.service.js';
 import { OrgVaultService } from './orgVault.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
@@ -188,6 +189,9 @@ export interface OrgVaultTestHarness {
   /** SecretValuePurgeService mock. */
   values: ReturnType<typeof makeValuesMock>;
 
+  /** KekRetirementService mock. */
+  keks: ReturnType<typeof makeKeksMock>;
+
   /** VaultClient mock. */
   vaultClient: VaultClientMock;
 
@@ -275,12 +279,15 @@ function makeHandoversMock() {
     record: jest.fn().mockResolvedValue(undefined),
     complete: jest.fn().mockResolvedValue(undefined),
     discard: jest.fn().mockResolvedValue(undefined),
-    acknowledge: jest.fn().mockResolvedValue(undefined),
-    tokenToReturn: jest.fn().mockResolvedValue(undefined),
+    tokenShown: jest.fn().mockResolvedValue(undefined),
+    sharesShown: jest.fn().mockResolvedValue(undefined),
+    returnable: jest.fn<Promise<VaultHandover | undefined>, unknown[]>().mockResolvedValue(undefined),
+    isFromKey: jest.fn<boolean, unknown[]>().mockReturnValue(false),
+    mayReturn: jest.fn().mockResolvedValue(false),
+    unconfirmedSince: jest.fn<Promise<Date | null>, [string]>().mockResolvedValue(null),
     openToken: jest.fn<Promise<string | undefined>, unknown[]>().mockResolvedValue(undefined),
     openFromKey: jest.fn<Promise<Buffer | undefined>, unknown[]>().mockResolvedValue(undefined),
     pendingKey: jest.fn<Promise<Buffer | undefined>, unknown[]>().mockResolvedValue(undefined),
-    settle: jest.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -291,6 +298,19 @@ function makeValuesMock() {
     claim: jest.fn().mockResolvedValue(true),
     discard: jest.fn().mockResolvedValue(undefined),
     purge: jest.fn().mockResolvedValue(true),
+    allowMove: jest.fn().mockResolvedValue(undefined),
+    stopKeeping: jest.fn().mockResolvedValue(undefined),
+    sweep: jest.fn().mockResolvedValue(undefined),
+    oldValues: jest.fn<Promise<OldValues>, [string]>().mockResolvedValue({ values: 0, plaintextValues: 0, destroyedBy: null }),
+  };
+}
+
+function makeKeksMock() {
+  return {
+    record: jest.fn().mockResolvedValue(undefined),
+    stopKeeping: jest.fn().mockResolvedValue(undefined),
+    sweep: jest.fn().mockResolvedValue(undefined),
+    oldKeyUsableUntil: jest.fn<Promise<Date | null>, [string]>().mockResolvedValue(null),
   };
 }
 
@@ -316,9 +336,10 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   // Locking is SQL across instances: vaultLock.int-spec.ts covers it for real.
   const vaultLock = makeVaultLockMock();
 
-  // Both are SQL too: keyLifecycle*.int-spec.ts cover them for real.
+  // These are SQL too: keyLifecycle*.int-spec.ts cover them for real.
   const handovers = makeHandoversMock();
   const values = makeValuesMock();
+  const keks = makeKeksMock();
 
   const vaultEventBus = {
     publish: jest.fn() as jest.MockedFunction<VaultEventBusService['publish']>,
@@ -384,6 +405,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       { provide: VaultLockService, useValue: vaultLock },
       { provide: VaultHandoverService, useValue: handovers },
       { provide: SecretValuePurgeService, useValue: values },
+      { provide: KekRetirementService, useValue: keks },
       { provide: VaultClient, useValue: vaultClient },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
       { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
@@ -544,6 +566,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
     vaultLock,
     handovers,
     values,
+    keks,
     vaultClient,
     dataSource,
     seedActiveOrg,

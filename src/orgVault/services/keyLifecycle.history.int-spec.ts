@@ -192,8 +192,12 @@ describeVault('random histories of an organization vault', () => {
       }
     },
     sweep: async (pod) => {
-      await ds.query(`UPDATE "secret_value_purges" SET "createdAt" = now() - interval '1 hour'`);
+      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour'`);
+      await ds.query(`UPDATE "organization_vault_kek_retirements" SET "destroyAfter" = now() - interval '1 hour'`);
       await pod.sweeper.sweep();
+    },
+    destroyOldData: async (pod, m) => {
+      await pod.vault.destroyOldData(m.orgId, m.userId);
     },
   };
   const names = Object.keys(OPS);
@@ -292,7 +296,7 @@ describeVault('random histories of an organization vault', () => {
       const vault = await row(m);
       learn(m, await judge.vault.rotate(m.orgId, { currentToken: tokenFor(m, vault, vault.canaryCiphertext)! }, m.userId));
       await check(m);
-      await ds.query(`UPDATE "secret_value_purges" SET "createdAt" = now() - interval '1 hour' WHERE "organizationId" = $1`, [m.orgId]);
+      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [m.orgId]);
       await judge.sweeper.sweep();
       await check(m);
       const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${m.orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });

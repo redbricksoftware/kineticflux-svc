@@ -1,4 +1,6 @@
 import type { Redis } from 'ioredis';
+import { hkdfSync } from 'node:crypto';
+import { aesGcmEncrypt, packAesGcm } from '../../../orgVault/utils/aesGcm.util.js';
 import { type SecretRefService, SecretValueSupersededException } from '../../../secretRefs/services/secretRef.service.js';
 import { RotatedSecretStore } from './rotatedSecret.store.js';
 
@@ -10,7 +12,10 @@ function build(update: jest.Mock, resolve = jest.fn()) {
   const redis = {
     set: jest.fn((key: string, value: string) => Promise.resolve(void kept.set(key, value))),
     get: jest.fn((key: string) => Promise.resolve(kept.get(key) ?? null)),
+    mget: jest.fn((...keys: string[]) => Promise.resolve(keys.map((key) => kept.get(key) ?? null))),
     del: jest.fn((key: string) => Promise.resolve(Number(kept.delete(key)))),
+    // The only script is "delete it if it is still this one".
+    eval: jest.fn((_script: string, _keys: number, key: string, copy: string) => Promise.resolve(kept.get(key) === copy ? Number(kept.delete(key)) : 0)),
   };
   return { store: new RotatedSecretStore(redis as unknown as Redis, { update, resolve } as unknown as SecretRefService), redis, kept };
 }
@@ -84,10 +89,42 @@ describe('RotatedSecretStore', () => {
     await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: 'newer', stored: 'newer' });
   });
 
+  it.each(['while it writes to the vault', 'before it keeps its own'])('a server that wakes up late, %s, leaves alone the newer token that is only in Redis (svc-921-05)', async (when) => {
+    // T3 was made from T2 by another server, while the vault was down again.
+    let vault = OLD;
+    const T3 = JSON.stringify({ accessToken: 'access-2', refreshToken: 'refresh-2' });
+    const other = jest.fn().mockRejectedValue(new Error('vault down'));
+    let keepT3: () => Promise<unknown> = () => Promise.resolve();
+    const late = build(
+      jest.fn(async () => {
+        if (when.startsWith('while')) await keepT3();
+        vault = NEW;
+      }),
+    );
+    const newer = new RotatedSecretStore(late.redis as unknown as Redis, { update: other, resolve: jest.fn() } as unknown as SecretRefService);
+    keepT3 = () => newer.save('org', 'ref', NEW, T3, 'system');
+    if (when.startsWith('before')) {
+      const keeping = keepT3();
+      await jest.runAllTimersAsync();
+      await keeping;
+    }
+    await save(late.store);
+    await expect(newer.latest('org', 'ref', vault)).resolves.toEqual({ value: T3, stored: NEW });
+  });
+
+  it('finds what a server of an earlier version has kept', async () => {
+    const { store, kept } = build(jest.fn().mockResolvedValue({}));
+    const key = Buffer.from(hkdfSync('sha256', OLD, 'ref', 'kf-rotated-secret', 32));
+    kept.set('kf:connector:rotated-secret:ref', packAesGcm(aesGcmEncrypt(Buffer.from(NEW, 'utf8'), key)));
+    await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: NEW, stored: NEW });
+    expect(kept.size).toBe(0);
+  });
+
   it('reports the failure when Redis is down too, and reads the vault value', async () => {
     const { store, redis } = build(jest.fn().mockRejectedValue(new Error('vault down')));
     redis.set.mockRejectedValue(new Error('redis down'));
     redis.get.mockRejectedValue(new Error('redis down'));
+    redis.mget.mockRejectedValue(new Error('redis down'));
     await expect(save(store)).resolves.toMatchObject({ message: 'vault down' });
     await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: OLD, stored: OLD });
   });

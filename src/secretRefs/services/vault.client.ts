@@ -463,21 +463,30 @@ export class VaultClient {
    * that cannot learn the true version must not proceed to guess one.
    */
   async transitReadLatestVersion(keyName: string): Promise<number> {
+    return this.readTransitKeyVersion(keyName, 'latest_version', 'transitReadLatestVersion');
+  }
+
+  /** The lowest version of a Transit key that Vault still decrypts with. */
+  async transitReadMinDecryptionVersion(keyName: string): Promise<number> {
+    return this.readTransitKeyVersion(keyName, 'min_decryption_version', 'transitReadMinDecryptionVersion');
+  }
+
+  private async readTransitKeyVersion(keyName: string, field: 'latest_version' | 'min_decryption_version', op: string): Promise<number> {
     const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}`,
       (token) => ({
         method: 'GET',
         headers: { 'X-Vault-Token': token },
       }),
-      'transitReadLatestVersion',
+      op,
     );
-    if (!res.ok) throw this.statusFailure('transitReadLatestVersion', res.status);
-    const data = this.assertObject(this.assertObject(await res.json(), 'transitReadLatestVersion', 'root').data, 'transitReadLatestVersion', 'data');
-    const latest = this.assertNumber(data.latest_version, 'transitReadLatestVersion', 'data.latest_version');
-    if (!Number.isInteger(latest) || latest < 1) {
-      throw new InternalServerErrorException('Vault transitReadLatestVersion returned a malformed response (expected a positive integer at data.latest_version)');
+    if (!res.ok) throw this.statusFailure(op, res.status);
+    const data = this.assertObject(this.assertObject(await res.json(), op, 'root').data, op, 'data');
+    const version = this.assertNumber(data[field], op, `data.${field}`);
+    if (!Number.isInteger(version) || version < 1) {
+      throw new InternalServerErrorException(`Vault ${op} returned a malformed response (expected a positive integer at data.${field})`);
     }
-    return latest;
+    return version;
   }
 
   async transitConfigKey(keyName: string, opts: { minDecryptionVersion?: number }): Promise<void> {

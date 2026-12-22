@@ -4,6 +4,7 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceEN
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import type { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import type { VaultHandoverService } from './vaultHandover.service.js';
+import type { KekRetirementService } from './kekRetirement.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ABANDON_AFTER_MS, COLD_RETRY_INTERVAL_MS, MigrationSweeperService } from './migrationSweeper.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
@@ -123,6 +124,7 @@ describe('MigrationSweeperService', () => {
   let leaderLock: { acquire: jest.Mock; release: jest.Mock };
   let handovers: { sweep: jest.Mock };
   let values: { sweep: jest.Mock };
+  let keks: { sweep: jest.Mock };
   let sweeper: MigrationSweeperService;
 
   beforeEach(() => {
@@ -133,6 +135,7 @@ describe('MigrationSweeperService', () => {
     vaultClient = makeVaultClientMock();
     handovers = { sweep: jest.fn().mockResolvedValue(undefined) };
     values = { sweep: jest.fn().mockResolvedValue(undefined) };
+    keks = { sweep: jest.fn().mockResolvedValue(undefined) };
     const em = {
       findOne: (_e: unknown, { where }: { where: Partial<SecretRef> }) => Promise.resolve(rows.find((r) => r.secretRefId === where.secretRefId && r.migrationState === where.migrationState && r.vaultPath === where.vaultPath) ?? null),
       update: (_e: unknown, ...args: unknown[]) => secretRefWrite.update(...args) as Promise<unknown>,
@@ -149,6 +152,7 @@ describe('MigrationSweeperService', () => {
       leaderLock as unknown as RedisLeaderLockService,
       handovers as unknown as VaultHandoverService,
       values as unknown as SecretValuePurgeService,
+      keks as unknown as KekRetirementService,
     );
   });
 
@@ -272,6 +276,7 @@ describe('MigrationSweeperService', () => {
     await sweeper.sweep();
     expect(handovers.sweep).toHaveBeenCalledTimes(1);
     expect(values.sweep).toHaveBeenCalledTimes(1);
+    expect(keks.sweep).toHaveBeenCalledTimes(1);
   });
 
   // -------------------------------------------------------------------------

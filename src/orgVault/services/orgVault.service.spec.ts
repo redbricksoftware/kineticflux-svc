@@ -785,7 +785,7 @@ describe('OrgVaultService', () => {
 
       const recorded = h.repos.orgVaultWrite.update.mock.calls.findIndex(([, data]) => data.pendingKekVersion === 2 && typeof data.pendingCanaryCiphertext === 'string');
       expect(recorded).toBeGreaterThanOrEqual(0);
-      expect(h.handovers.record).toHaveBeenCalledWith(expect.anything(), ORG_ID, expect.objectContaining({ kekVersion: 2 }), expect.objectContaining({ sealedToken: 'sealed-token' }));
+      expect(h.handovers.record).toHaveBeenCalledWith(expect.anything(), ORG_ID, expect.objectContaining({ kekVersion: 2 }), expect.objectContaining({ sealedToken: 'sealed-token' }), 'token');
       const rewrapSetRead = h.repos.secretRefWrite.find.mock.invocationCallOrder[0];
       expect(h.repos.orgVaultWrite.update.mock.invocationCallOrder[recorded]).toBeLessThan(rewrapSetRead);
       expect(h.handovers.record.mock.invocationCallOrder[0]).toBeLessThan(rewrapSetRead);
@@ -833,7 +833,7 @@ describe('OrgVaultService', () => {
         const pendingCanaryCiphertext = buildCanary(deriveKDerived(NEW_TOKEN, ORG_ID), canaryExpected);
         h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, pendingKekVersion: 2, pendingCanaryCiphertext });
         setTransitVersion(2);
-        h.handovers.find.mockResolvedValue({ toKekVersion: 2, fromCanaryCiphertext: canaryCiphertext, sealedToken: 't', sealedFromKey: 'k', completedAt: null });
+        h.handovers.find.mockResolvedValue({ toKekVersion: 2, fromCanaryCiphertext: canaryCiphertext, sealedToken: 't', sealedFromKey: 'k', completedAt: null, returnTo: 'token' });
         h.handovers.openToken.mockResolvedValue(NEW_TOKEN);
 
         const result = await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
@@ -852,7 +852,7 @@ describe('OrgVaultService', () => {
         h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, pendingKekVersion: 2, pendingCanaryCiphertext });
         setTransitVersion(2);
         h.seedSecretRef(ORG_ID, { kekVersion: 2 });
-        h.handovers.find.mockResolvedValue({ toKekVersion: 2, fromCanaryCiphertext: canaryCiphertext, sealedToken: 't', sealedFromKey: 'k', completedAt: null });
+        h.handovers.find.mockResolvedValue({ toKekVersion: 2, fromCanaryCiphertext: canaryCiphertext, sealedToken: 't', sealedFromKey: 'k', completedAt: null, returnTo: 'token' });
         h.handovers.openToken.mockResolvedValue(RECORDED);
 
         const result = await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
@@ -934,15 +934,15 @@ describe('OrgVaultService', () => {
     // -----------------------------------------------------------------------
     // 8. min_decryption_version set after rewrap
     // -----------------------------------------------------------------------
-    it('retires the old KEK versions only after the change is committed, and a failure of that does not fail the rotation', async () => {
+    it('lists the old KEK versions to be retired with the end of the change, and leaves them usable for now (svc-919-05)', async () => {
       const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
       h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
-      h.handovers.settle.mockRejectedValue(new Error('Vault is down'));
 
       await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).resolves.toMatchObject({ kekVersion: 2 });
 
       expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: ORG_ID }), expect.objectContaining({ kekVersion: 2 }), undefined);
-      expect(h.handovers.settle.mock.invocationCallOrder[0]).toBeGreaterThan(h.handovers.complete.mock.invocationCallOrder[0]);
+      expect(h.keks.record).toHaveBeenCalledWith(expect.anything(), ORG_ID, 2);
+      expect(h.vaultClient.transitConfigKey).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ minDecryptionVersion: expect.anything() as unknown }));
     });
 
     // -----------------------------------------------------------------------
@@ -1422,7 +1422,7 @@ describe('OrgVaultService', () => {
     it('one of the two tokens is enough when the change recorded the other', async () => {
       const { canaryCiphertext, canaryExpected, pendingCanaryCiphertext, kOld } = buildPendingVault(ORG_ID, CURRENT_TOKEN, NEW_TOKEN);
       const seed = () => h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, pendingKekVersion: 2, pendingCanaryCiphertext });
-      h.handovers.find.mockResolvedValue({ toKekVersion: 2, fromCanaryCiphertext: canaryCiphertext, sealedToken: 't', sealedFromKey: 'k', completedAt: null });
+      h.handovers.find.mockResolvedValue({ toKekVersion: 2, fromCanaryCiphertext: canaryCiphertext, sealedToken: 't', sealedFromKey: 'k', completedAt: null, returnTo: 'token' });
       h.handovers.openToken.mockResolvedValue(NEW_TOKEN);
       h.handovers.openFromKey.mockResolvedValue(Buffer.from(kOld));
 
@@ -1505,7 +1505,7 @@ describe('OrgVaultService', () => {
       await h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
 
       expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ kekVersion: 2 }), undefined);
-      expect(h.handovers.settle).toHaveBeenCalledWith(ORG_ID);
+      expect(h.keks.record).toHaveBeenCalledWith(expect.anything(), ORG_ID, 2);
 
       // OrganizationVault finalize update
       const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
@@ -1694,7 +1694,7 @@ describe('OrgVaultService', () => {
       await new Promise((resolve) => setImmediate(resolve));
 
       expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ kekVersion: 2 }), undefined);
-      expect(h.handovers.settle).toHaveBeenCalledWith(ORG_ID);
+      expect(h.keks.record).toHaveBeenCalledWith(expect.anything(), ORG_ID, 2);
 
       // rotation.completed event published
       const completedCall = h.vaultEventBus.publish.mock.calls.find(([, event]) => event === 'rotation.completed');
@@ -1762,7 +1762,7 @@ describe('OrgVaultService', () => {
 
       // The end of the change must NOT have run
       expect(h.handovers.complete).not.toHaveBeenCalled();
-      expect(h.handovers.settle).not.toHaveBeenCalled();
+      expect(h.keks.record).not.toHaveBeenCalled();
 
       // rotation.failed event must have been published
       const failedCall = h.vaultEventBus.publish.mock.calls.find(([, event]) => event === 'rotation.failed');
@@ -2145,7 +2145,7 @@ describe('OrgVaultService', () => {
 
       // Rotation pipeline executed
       expect(h.vaultClient.transitRotateKey).toHaveBeenCalledWith(`org-kek-${ORG_ID}`);
-      expect(h.handovers.settle).toHaveBeenCalledWith(ORG_ID);
+      expect(h.keks.record).toHaveBeenCalledWith(expect.anything(), ORG_ID, 2);
 
       // OrganizationVault updated (pending marker + finalize)
       const updateCalls = (h.repos.orgVaultWrite.update as jest.Mock).mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
@@ -2346,7 +2346,7 @@ describe('OrgVaultService', () => {
     // -----------------------------------------------------------------------
     // 1. PHASE1 ref → PHASE2: a new path, one transaction, then the plaintext goes
     // -----------------------------------------------------------------------
-    it('writes the encrypted value to a new path, moves the ref to it, and only then destroys the plaintext', async () => {
+    it('writes the encrypted value to a new path, moves the ref to it, and lists the plaintext to be destroyed', async () => {
       seedUnlocked();
       const ref = phase1('ref-1');
       const oldPath = ref.vaultPath;
@@ -2361,9 +2361,8 @@ describe('OrgVaultService', () => {
       expect(kv.get(oldPath)).toBe('super-secret-plaintext'); // never overwritten
       expect(kv.get(ref.vaultPath)).not.toContain('super-secret-plaintext');
       expect(h.values.claim).toHaveBeenCalledWith(expect.anything(), ORG_ID, ref.vaultPath);
-      expect(h.values.discard).toHaveBeenCalledWith(expect.anything(), ORG_ID, oldPath);
-      expect(h.values.purge.mock.calls).toEqual([[ORG_ID, oldPath]]);
-      expect(h.values.purge.mock.invocationCallOrder[0]).toBeGreaterThan(h.repos.secretRefWrite.update.mock.invocationCallOrder[0]);
+      expect(h.values.discard).toHaveBeenCalledWith(expect.anything(), ORG_ID, oldPath, true);
+      expect(h.values.purge).not.toHaveBeenCalled(); // its time comes later (svc-919-05)
       h.expectAuditLog({ organizationId: ORG_ID, action: SecretAccessActionENUM.MIGRATION_WRAP, succeeded: true, secretRefId: 'ref-1' });
     });
 
@@ -2747,7 +2746,7 @@ describe('OrgVaultService', () => {
       });
 
       // The query is scoped to the org already; this is the check behind it.
-      h.repos.secretRefRead.find.mockResolvedValue([ref]);
+      h.repos.secretRefWrite.find.mockResolvedValue([ref]);
       await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({ status: 403 });
 
       expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled();
@@ -2763,7 +2762,7 @@ describe('OrgVaultService', () => {
       const runner = { boundOrganizationId: 'wrong-org-id' };
 
       // No refs needed — check happens before ref loading.
-      h.repos.secretRefRead.find.mockResolvedValue([]);
+      h.repos.secretRefWrite.find.mockResolvedValue([]);
 
       await expect(h.service.resolveSecretsForRun(RUN_ID, [], runner)).rejects.toMatchObject({ status: 403, message: 'RUNNER_ORG_MISMATCH' });
     });
@@ -2775,7 +2774,7 @@ describe('OrgVaultService', () => {
       h.seedActiveOrg(ORG_ID);
       h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
 
-      h.repos.secretRefRead.find.mockResolvedValue([]);
+      h.repos.secretRefWrite.find.mockResolvedValue([]);
 
       const result = await h.service.resolveSecretsForRun(RUN_ID, [], { boundOrganizationId: null });
 
@@ -2789,7 +2788,7 @@ describe('OrgVaultService', () => {
     it('FlowRun lookup carries the @cross-org: marker so the MissingOrgFilter guard allows it', async () => {
       h.seedActiveOrg(ORG_ID);
       h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
-      h.repos.secretRefRead.find.mockResolvedValue([]);
+      h.repos.secretRefWrite.find.mockResolvedValue([]);
 
       await h.service.resolveSecretsForRun(RUN_ID, [], {});
 
@@ -2817,7 +2816,7 @@ describe('OrgVaultService', () => {
 
       await h.service.resolveSecretsForRun(RUN_ID, ['ref-x'], {});
 
-      const findArg = (h.repos.secretRefRead.find.mock.calls[0]?.[0] ?? {}) as { where?: { organizationId?: string } };
+      const findArg = (h.repos.secretRefWrite.find.mock.calls[0]?.[0] ?? {}) as { where?: { organizationId?: string } };
       expect(findArg.where?.organizationId).toBe(ORG_ID);
     });
 

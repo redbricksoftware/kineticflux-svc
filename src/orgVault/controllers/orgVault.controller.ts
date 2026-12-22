@@ -72,7 +72,7 @@ export class OrgVaultController {
     description:
       'DEPRECATED — prefer POST /rotate/preview + POST /rotate/commit (bug #34 + #36). ' +
       'Changes the key in one go. If it is interrupted, or its answer is lost, repeat it with the same currentToken: ' +
-      'it completes the same change and returns the same new token, until that has been used once. Requires MANAGE_ORG_VAULT.',
+      'it completes the same change and returns the same new token, for ten minutes and until that has been used once. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Rotation completed. generatedToken present only when no newToken was supplied.' })
@@ -182,6 +182,23 @@ export class OrgVaultController {
     return this.orgVaultService.getStatus(orgId);
   }
 
+  @Post('destroy-old-data')
+  @HttpCode(200)
+  @Throttle(VERIFY_TOKEN_THROTTLE)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Destroy now what vault changes have replaced',
+    description:
+      'Replaced and deleted secret values, unencrypted ones from before a migration, and old KEK versions are kept for a set time (VAULT_OLD_DATA_KEEP_MS, 7 days by default), ' +
+      'so that a backup of the database can be used. Call this after a rotation that was made because the token has leaked, or when no unencrypted value may be left. ' +
+      'Afterwards secrets cannot be read with any older backup. Returns what is left, as in /status: not zero when Vault fails or there is a lot; svc then goes on by itself. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: '{ values, plaintextValues, oldKeyUsable, destroyedBy }' })
+  async destroyOldData(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.destroyOldData(orgId, user.sub);
+  }
+
   @Post('lock')
   @WorksWithoutRedis()
   @HttpCode(200)
@@ -225,7 +242,7 @@ export class OrgVaultController {
     summary: 'Recover org vault via Shamir shares',
     description:
       'Reassembles the key from the provided shares and changes it to a new token. If it is interrupted, or its answer is lost, repeat it ' +
-      'with the same shares: it completes the same change and returns the same new token, until that has been used once. Requires MANAGE_ORG_VAULT.',
+      'with the same shares: it completes the same change and returns the same new token, for ten minutes and until that has been used once. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Recovery successful. generatedToken present only when no newToken was supplied.' })

@@ -45,7 +45,7 @@ export class VaultUnlockAttemptTrackerService {
    *
    * `now` is injectable for deterministic tests.
    */
-  isLockedOut(orgId: string, now: number = Date.now()): boolean {
+  isLockedOut(orgId: string, now: number = Date.now(), max: number = VAULT_VERIFY_MAX_FAILURES): boolean {
     const slot = this.slots.get(orgId);
     if (!slot) return false;
     if (now - slot.lastFailureAt >= VAULT_VERIFY_LOCKOUT_WINDOW_MS) {
@@ -53,7 +53,7 @@ export class VaultUnlockAttemptTrackerService {
       this.slots.delete(orgId);
       return false;
     }
-    return slot.failures >= VAULT_VERIFY_MAX_FAILURES;
+    return slot.failures >= max;
   }
 
   /**

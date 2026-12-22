@@ -51,7 +51,7 @@ describe('OrgVaultService.resolveSecretsForRun', () => {
         kekVersion: undefined,
       }),
     );
-    h.repos.secretRefRead.find.mockResolvedValue(refs);
+    h.repos.secretRefWrite.find.mockResolvedValue(refs);
     h.repos.secretRefWrite.find.mockResolvedValue(refs);
     return refs;
   }

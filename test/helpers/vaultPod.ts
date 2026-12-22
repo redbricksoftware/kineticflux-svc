@@ -10,6 +10,7 @@ import { OrgVaultUnsealService } from '../../src/orgVault/services/orgVaultUnsea
 import { ResolvedSecretCacheService } from '../../src/orgVault/services/resolvedSecretCache.service.js';
 import type { VaultEventBusService } from '../../src/orgVault/services/vaultEventBus.service.js';
 import { MigrationSweeperService } from '../../src/orgVault/services/migrationSweeper.service.js';
+import { KekRetirementService } from '../../src/orgVault/services/kekRetirement.service.js';
 import { VaultHandoverService } from '../../src/orgVault/services/vaultHandover.service.js';
 import { VaultLockService } from '../../src/orgVault/services/vaultLock.service.js';
 import { SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY } from '../../src/orgVault/services/vaultPolicyProvisioner.service.js';
@@ -144,6 +145,7 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
   const values = new ResolvedSecretCacheService();
   const handovers = new VaultHandoverService(ds, client);
   const purges = new SecretValuePurgeService(ds, client);
+  const keks = new KekRetirementService(ds, client);
   const attempts = new VaultUnlockAttemptTrackerService();
   const unseal = new OrgVaultUnsealService(w(OrganizationVault), w(SecretAccessLog), client, keys, handovers);
   const lock = new VaultLockService(ds, client, keys, values, fanout, handovers);
@@ -167,8 +169,9 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
     lock,
     handovers,
     purges,
+    keks,
   );
-  const sweeper = new MigrationSweeperService(r(SecretRef), w(SecretRef), w(SecretAccessLog), client, { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService, handovers, purges);
+  const sweeper = new MigrationSweeperService(r(SecretRef), w(SecretRef), w(SecretAccessLog), client, { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService, handovers, purges, keks);
   const secrets = new SecretRefService(r(SecretRef), w(SecretRef), w(FlowSecretBinding), w(OrganizationVault), w(SecretAccessLog), client, emitter, keys, values, ds, unseal, lock, purges);
 
   const forget = (): void => {

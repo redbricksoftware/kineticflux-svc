@@ -2,10 +2,29 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { VaultClient } from './vault.client.js';
 
-/** Long enough for any write to have claimed its path. Not needed for safety, see {@link SecretValuePurgeService}. */
-const PURGE_AFTER = '10 minutes';
+/** How long a reserved path may stay unused. Long enough for any write to have claimed it. Not needed for safety, see {@link SecretValuePurgeService}. */
+const UNUSED_AFTER = '10 minutes';
+
+/**
+ * How long something that a change has replaced, a value of a secret or a version
+ * of the organization's KEK, is kept before it is destroyed (svc-919-05). A
+ * database of before the change needs it: a replica that lags at a failover, or a
+ * restored backup. So this is how old a backup may be. `destroy-old-data` does
+ * not wait for it.
+ */
+export const VAULT_OLD_DATA_KEEP_MS = requirePosIntEnv('VAULT_OLD_DATA_KEEP_MS', process.env['VAULT_OLD_DATA_KEEP_MS'], 7 * 24 * 60 * 60 * 1000, 0);
+
+/** Values that no secret uses any more and that still exist in Vault. */
+export interface OldValues {
+  values: number;
+  /** How many of them are not encrypted: from before the migration to an organization vault. */
+  plaintextValues: number;
+  /** When the last of them is due. */
+  destroyedBy: Date | null;
+}
 
 /**
  * Where the values of secrets are stored in Vault KV, and when they are destroyed.
@@ -20,6 +39,7 @@ const PURGE_AFTER = '10 minutes';
  *    transaction that gives the path to a secret takes it off with {@link claim}.
  *    A write that never gets that far leaves nothing behind.
  *  - {@link discard} lists the path a secret has left, in the same transaction.
+ *    Its value is destroyed after {@link VAULT_OLD_DATA_KEEP_MS}.
  *
  * Only {@link purge} destroys values. It holds the row lock on the entry, which
  * `claim` needs too: either the secret has the path and there is no entry, or
@@ -37,7 +57,7 @@ export class SecretValuePurgeService {
   /** A new path to write one value to. Without the `secret/data/` prefix, which VaultClient adds. */
   async reserve(organizationId: string): Promise<string> {
     const vaultPath = `orgs/${organizationId}/${uuidv7()}`;
-    await this.discard(this.dataSource, organizationId, vaultPath);
+    await this.dataSource.query(`INSERT INTO "secret_value_purges" ("vaultPath", "organizationId", "wasInUse", "destroyAfter") VALUES ($1, $2, false, now() + interval '${UNUSED_AFTER}')`, [vaultPath, organizationId]);
     return vaultPath;
   }
 
@@ -47,11 +67,25 @@ export class SecretValuePurgeService {
     return rows[0].n === 1;
   }
 
-  async discard(em: Pick<EntityManager, 'query'>, organizationId: string, vaultPath: string): Promise<void> {
-    await em.query(`INSERT INTO "secret_value_purges" ("vaultPath", "organizationId") VALUES ($1, $2) ON CONFLICT DO NOTHING`, [vaultPath, organizationId]);
+  /**
+   * Before a secret is moved to another path in this transaction. The database
+   * refuses that from anybody who does not say so (svc-921-01): see the migration
+   * that creates the list.
+   */
+  async allowMove(em: EntityManager, organizationId: string): Promise<void> {
+    await em.query(`SELECT set_config('kf.secret_value_move', $1, true)`, [organizationId]);
   }
 
-  /** Destroy the value at a listed path, all versions of it. A failure is left to {@link sweep}. */
+  async discard(em: EntityManager, organizationId: string, vaultPath: string, plaintext: boolean): Promise<void> {
+    await em.query(`INSERT INTO "secret_value_purges" ("vaultPath", "organizationId", "plaintext", "destroyAfter") VALUES ($1, $2, $3, now() + $4 * interval '1 millisecond') ON CONFLICT DO NOTHING`, [
+      vaultPath,
+      organizationId,
+      plaintext,
+      VAULT_OLD_DATA_KEEP_MS,
+    ]);
+  }
+
+  /** Destroy the value at a listed path now, all versions of it. A failure is left to {@link sweep}. */
   async purge(organizationId: string, vaultPath: string): Promise<boolean> {
     try {
       await this.dataSource.transaction(async (em) => {
@@ -68,10 +102,28 @@ export class SecretValuePurgeService {
     }
   }
 
-  async sweep(): Promise<void> {
-    const due: Array<{ organizationId: string; vaultPath: string }> = await this.dataSource.query(`SELECT "organizationId", "vaultPath" FROM "secret_value_purges" WHERE "createdAt" < now() - interval '${PURGE_AFTER}' ORDER BY "createdAt" LIMIT 500`);
+  async oldValues(organizationId: string): Promise<OldValues> {
+    const [found]: OldValues[] = await this.dataSource.query(
+      `SELECT count(*)::int AS "values", (count(*) FILTER (WHERE "plaintext"))::int AS "plaintextValues", max("destroyAfter") AS "destroyedBy" FROM "secret_value_purges" WHERE "organizationId" = $1 AND "wasInUse"`,
+      [organizationId],
+    );
+    return found;
+  }
+
+  /** All that the organization has replaced is due now. */
+  async stopKeeping(em: EntityManager, organizationId: string): Promise<void> {
+    await em.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() WHERE "organizationId" = $1 AND "wasInUse" AND "destroyAfter" > now()`, [organizationId]);
+  }
+
+  /** Destroy what is due, of one organization or of all, until `deadline` at the latest. */
+  async sweep(organizationId?: string, deadline = Infinity): Promise<void> {
+    const due: Array<{ organizationId: string; vaultPath: string }> = await this.dataSource.query(
+      `SELECT "organizationId", "vaultPath" FROM "secret_value_purges" WHERE "destroyAfter" <= now() AND ($1::uuid IS NULL OR "organizationId" = $1) ORDER BY "destroyAfter" LIMIT 500`,
+      [organizationId ?? null],
+    );
     let failures = 0;
     for (const { organizationId, vaultPath } of due) {
+      if (Date.now() > deadline) return;
       if (!(await this.purge(organizationId, vaultPath)) && ++failures === 5) return; // Vault or Postgres is down: next time
     }
   }

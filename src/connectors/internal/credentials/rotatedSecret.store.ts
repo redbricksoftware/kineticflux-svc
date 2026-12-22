@@ -8,6 +8,8 @@ import { SecretRefService, SecretValueSupersededException } from '../../../secre
 const KEY_PREFIX = process.env['KF_ROTATED_SECRET_KEY_PREFIX'] ?? 'kf:connector:rotated-secret:';
 /** Long enough for a connection that is used once a week. */
 const KEEP_SEC = 8 * 24 * 60 * 60;
+/** Delete a copy only while it is still this one (svc-921-05). */
+const DELETE_IF_SAME = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`;
 const RETRY_DELAYS_MS = [250, 1_000];
 
 /**
@@ -19,6 +21,8 @@ const RETRY_DELAYS_MS = [250, 1_000];
  *
  * The copy in Redis is encrypted with a key made from the value it replaces: only who can
  * read the vault can read it, and it is void as soon as the vault has another value.
+ * The name of the key is made from that value too, so a server that is late, and still
+ * works from an older value, cannot replace the copy of a newer one.
  * Call both methods with the refresh lease held.
  */
 @Injectable()
@@ -52,7 +56,7 @@ export class RotatedSecretStore {
         return value;
       }
     }
-    if (kept) await this.drop(secretRefId);
+    if (kept) await this.drop(kept);
     return value;
   }
 
@@ -61,24 +65,19 @@ export class RotatedSecretStore {
    * yet. That one is stored now if possible; `stored` in the answer is what the vault has then.
    */
   async latest(organizationId: string, secretRefId: string, stored: string): Promise<{ value: string; stored: string }> {
-    let kept: string | null;
-    try {
-      kept = await this.redis.get(KEY_PREFIX + secretRefId);
-    } catch {
-      kept = null;
-    }
+    const kept = await this.find(secretRefId, stored);
     if (!kept) return { value: stored, stored };
 
     let value: string;
     try {
-      value = aesGcmDecrypt(unpackAesGcm(kept), keyFrom(secretRefId, stored)).toString('utf8');
+      value = aesGcmDecrypt(unpackAesGcm(kept.copy), keyFrom(secretRefId, stored)).toString('utf8');
     } catch {
       // The vault has another value than the one this replaced: it was stored after all, or changed since.
       return { value: stored, stored };
     }
     try {
       await this.secretRefService.update(organizationId, secretRefId, { value, replaces: stored }, 'system-oauth-refresh');
-      await this.drop(secretRefId);
+      await this.drop(kept);
       return { value, stored: value };
     } catch (err) {
       if (err instanceof SecretValueSupersededException) {
@@ -90,20 +89,37 @@ export class RotatedSecretStore {
     return { value, stored };
   }
 
-  private async keep(secretRefId: string, stored: string, value: string): Promise<boolean> {
+  private async find(secretRefId: string, stored: string): Promise<KeptCopy | undefined> {
+    // The second one is where earlier versions of svc have kept it.
+    const keys = [keyNameFrom(secretRefId, stored), KEY_PREFIX + secretRefId];
+    const copies = await this.redis.mget(...keys).catch(() => []);
+    return keys.flatMap((key, i) => (copies[i] ? [{ key, copy: copies[i] }] : []))[0];
+  }
+
+  private async keep(secretRefId: string, stored: string, value: string): Promise<KeptCopy | undefined> {
+    const kept = { key: keyNameFrom(secretRefId, stored), copy: packAesGcm(aesGcmEncrypt(Buffer.from(value, 'utf8'), keyFrom(secretRefId, stored))) };
     try {
-      await this.redis.set(KEY_PREFIX + secretRefId, packAesGcm(aesGcmEncrypt(Buffer.from(value, 'utf8'), keyFrom(secretRefId, stored))), 'EX', KEEP_SEC);
-      return true;
+      await this.redis.set(kept.key, kept.copy, 'EX', KEEP_SEC);
+      return kept;
     } catch (err) {
       this.logger.warn(`Renewed token of SecretRef ${secretRefId} could not be kept in Redis: ${(err as Error).message}`);
-      return false;
+      return undefined;
     }
   }
 
-  private async drop(secretRefId: string): Promise<void> {
+  private async drop({ key, copy }: KeptCopy): Promise<void> {
     // A copy that stays behind is harmless: it no longer decrypts.
-    await this.redis.del(KEY_PREFIX + secretRefId).catch(() => undefined);
+    await this.redis.eval(DELETE_IF_SAME, 1, key, copy).catch(() => undefined);
   }
+}
+
+interface KeptCopy {
+  key: string;
+  copy: string;
+}
+
+function keyNameFrom(secretRefId: string, stored: string): string {
+  return `${KEY_PREFIX}${secretRefId}:${Buffer.from(hkdfSync('sha256', stored, secretRefId, 'kf-rotated-secret-key', 16)).toString('hex')}`;
 }
 
 function keyFrom(secretRefId: string, stored: string): Buffer {

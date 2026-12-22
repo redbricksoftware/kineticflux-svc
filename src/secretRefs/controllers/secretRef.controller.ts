@@ -1,4 +1,4 @@
-import { Body, ConflictException, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, ConflictException, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreateSecretRefDTO, DependentFlowDTO, NodeTypeENUM, PermissionENUM, SecretKindENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
@@ -7,6 +7,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
+import { SetSecretValueDTO } from '../dtos/setSecretValue.dto.js';
 import { SecretRefService } from '../services/secretRef.service.js';
 
 @ApiTags('SecretRefs')
@@ -101,6 +102,25 @@ export class SecretRefController {
       isActive: created.isActive,
       createdAt: created.standardFields?.createdDate ?? null,
     };
+  }
+
+  @Put(':secretRefId/value')
+  @RequirePermissions(PermissionENUM.SECRET_MANAGE)
+  @ApiOperation({
+    summary: 'Give a secret ref a new value',
+    description:
+      'Stores a new value under the same id and name, so everything that uses the secret goes on with it. Works without the old value: this repairs the secrets ' +
+      'that /vault/rotate and /vault/recover name in a 422 SECRET_UNREADABLE, also deleted ones that a flow still uses. The value is NEVER returned. Requires SECRET_MANAGE.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id.' })
+  @ApiOkResponse({ description: 'The secret ref (metadata only).' })
+  @ApiBadRequestResponse({ description: 'Validation failure (missing value, value too long, etc.).' })
+  @ApiNotFoundResponse({ description: 'Secret ref not found in this organization.' })
+  @ApiConflictResponse({ description: 'The vault is locked or stranded, or the secret has got another value at the same moment (SECRET_VALUE_SUPERSEDED).' })
+  async setValue(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Body() body: SetSecretValueDTO, @CurrentUser() user: RequestUser, @Req() req: Request) {
+    const saved = await this.service.setValue(organizationId, secretRefId, body.value, user.sub, req.ip);
+    return { secretRefId: saved.secretRefId, name: saved.name, kind: saved.kind, isActive: saved.isActive };
   }
 
   @Delete(':secretRefId')

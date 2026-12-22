@@ -290,7 +290,7 @@ describeVault('an operation on the vault is stopped at every step', () => {
       await read(other, o);
 
       // Nothing is left behind.
-      await ds.query(`UPDATE "secret_value_purges" SET "createdAt" = now() - interval '1 hour' WHERE "organizationId" = $1`, [o.orgId]);
+      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [o.orgId]);
       await ds.query(`UPDATE "organization_vault_handovers" SET "completedAt" = now() - interval '1 hour' WHERE "organizationId" = $1 AND "completedAt" IS NOT NULL`, [o.orgId]);
       await other.sweeper.sweep();
       const refs = await ds.getRepository(SecretRef).findBy({ organizationId: o.orgId });

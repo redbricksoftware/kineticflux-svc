@@ -90,24 +90,8 @@ export class SecretRefService {
   private readonly logger = new Logger(SecretRefService.name);
 
   constructor(
-    // F5: `readRepo` serves the query paths (list, listVariableNamesForFlow,
-    // resolveByVariableName) and the FIRST attempt inside resolve(). resolve()
-    // is the busiest read in the service — every credential-bearing vertex of
-    // every run goes through it — so keeping it on the replica is deliberate.
-    // But the two writers that immediately precede a resolve, `reissueActive`
-    // (OAuth reconnect) and `finalizeRotation`, both make replica lag
-    // user-visible: a missing row 404s at the runner, and a pre-rotation
-    // kekVersion reports VAULT_LOCKED for a perfectly healthy secret. resolve()
-    // therefore falls back to `repo` (the WRITER) on exactly those two signals —
-    // a replica miss, and a K_derived cache miss for the replica's kekVersion.
-    // `resolveByVariableName` carries the same miss-fallback for its own
-    // name → secretRefId lookup (Assist creates a ref and dereferences it moments
-    // later), so `list` and `listVariableNamesForFlow` are the only pure-replica
-    // readers left — both are display-only and tolerate lag.
-    // The trade-off: one extra writer round-trip on paths that were about to
-    // throw, in exchange for not failing correct requests. The fallback carries
-    // the identical (secretRefId, organizationId, isActive) predicate, so it is
-    // never a scoping bypass.
+    // The replica serves only what is displayed or looked up as metadata. A value
+    // is always read by a row from the writer: see resolve().
     @InjectRepository(SecretRef, 'read')
     private readonly readRepo: Repository<SecretRef>,
     @InjectRepository(SecretRef) private readonly repo: Repository<SecretRef>,
@@ -445,7 +429,7 @@ export class SecretRefService {
    *
    * A new value goes to a new Vault path, and one transaction moves the row
    * there. In a Phase 2 ACTIVE org it is encrypted, also for a ref that was
-   * PHASE1; the plaintext it had is destroyed (svc-101-05). When the vault is
+   * PHASE1. What it had is destroyed some time later (svc-101-05, svc-919-05). When the vault is
    * NOT ACTIVE, a genuinely Phase-1 ref (plaintext by design) gets a new
    * plaintext, but a PHASE2 ref FAILS CLOSED (VAULT_LOCKED / VAULT_STRANDED /
    * SECRET_REF_UNREADABLE).
@@ -468,17 +452,30 @@ export class SecretRefService {
     return saved;
   }
 
+  /**
+   * A new value for a secret, from a person who has it. This is the way out for
+   * one that cannot be decrypted any more, which stops a key change (ruling
+   * D53, svc-919-06), so nothing of the old value is needed. That can also be a
+   * deleted one that a flow still uses; it stays deleted.
+   */
+  async setValue(organizationId: string, secretRefId: string, value: string, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
+    const saved = await this.replaceValue(organizationId, secretRefId, { value }, actorUserId, ipAddress, true);
+    this.resolvedSecretCache.invalidate(organizationId, secretRefId);
+    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
+    return saved;
+  }
+
   private async rename(organizationId: string, secretRefId: string, name: string | undefined): Promise<SecretRef> {
     return this.dataSource.transaction(async (m) => {
-      const ref = await this.lockActiveRef(m, organizationId, secretRefId);
+      const ref = await this.lockRef(m, { secretRefId, organizationId, isActive: true });
       if (name === undefined) return ref;
       await m.update(SecretRef, { secretRefId, organizationId }, { name });
       return Object.assign(ref, { name });
     });
   }
 
-  private async lockActiveRef(m: EntityManager, organizationId: string, secretRefId: string): Promise<SecretRef> {
-    const ref = await m.findOne(SecretRef, { where: { secretRefId, organizationId, isActive: true }, lock: { mode: 'pessimistic_write' } });
+  private async lockRef(m: EntityManager, where: { secretRefId: string; organizationId: string; isActive?: boolean }): Promise<SecretRef> {
+    const ref = await m.findOne(SecretRef, { where, lock: { mode: 'pessimistic_write' } });
     if (!ref) throw new NotFoundException('SecretRef not found');
     return ref;
   }
@@ -489,7 +486,8 @@ export class SecretRefService {
     return rows[0]?.valueVersion;
   }
 
-  private async replaceValue(organizationId: string, secretRefId: string, { value, name, replaces }: UpdateSecretRefPayload & { value: string }, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
+  private async replaceValue(organizationId: string, secretRefId: string, { value, name, replaces }: UpdateSecretRefPayload & { value: string }, actorUserId: string, ipAddress?: string, evenDeleted = false): Promise<SecretRef> {
+    const which = { secretRefId, organizationId, ...(evenDeleted ? {} : { isActive: true }) };
     // Once, not at every attempt: whatever makes this start again, a value that
     // was stored since then is newer. And before anything else is read.
     const version = await this.valueVersion(this.dataSource, organizationId, secretRefId);
@@ -501,7 +499,7 @@ export class SecretRefService {
       if (now !== replaces) throw new SecretValueSupersededException(secretRefId);
     }
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const before = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
+      const before = await this.repo.findOne({ where: which });
       if (!before) throw new NotFoundException('SecretRef not found');
       // SVC-BUG-009: gate the LOCKED-check + phase routing on the WRITER (read-your-write).
       const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId } });
@@ -522,12 +520,14 @@ export class SecretRefService {
 
       const moved = await this.dataSource.transaction(async (m) => {
         if (!(await this.vaultUnchanged(m, orgVault, organizationId))) return undefined;
-        const ref = await this.lockActiveRef(m, organizationId, secretRefId);
+        const ref = await this.lockRef(m, which);
         // Migrated meanwhile: it must not become plaintext again.
         if (!encrypted && isPhase2Ref(ref)) return undefined;
         if ((await this.valueVersion(m, organizationId, secretRefId)) !== version) return 'superseded';
         if (!(await this.values.claim(m, organizationId, vaultPath))) return undefined;
         const left = ref.vaultPath;
+        const leavesPlaintext = !isPhase2Ref(ref);
+        await this.values.allowMove(m, organizationId);
         const changes = {
           vaultPath,
           ...(name === undefined ? {} : { name }),
@@ -536,19 +536,16 @@ export class SecretRefService {
         // `pendingKvDestroyVersion` is about the path the ref leaves, which is destroyed as a whole.
         await m.update(SecretRef, { secretRefId, organizationId }, { ...changes, pendingKvDestroyVersion: () => 'NULL' });
         await m.query(`UPDATE "secret_refs" SET "valueVersion" = "valueVersion" + 1 WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
-        await this.values.discard(m, organizationId, left);
+        await this.values.discard(m, organizationId, left, leavesPlaintext);
         // F7: the audit row describes a re-wrap that landed, so it commits with it.
         if (encrypted) await m.save(SecretAccessLog, this.dekWrapAudit(organizationId, secretRefId, actorUserId));
-        return { ref: Object.assign(ref, changes, { pendingKvDestroyVersion: undefined }), left };
+        return { ref: Object.assign(ref, changes, { pendingKvDestroyVersion: undefined }) };
       });
       if (moved === 'superseded') {
         await this.values.purge(organizationId, vaultPath);
         throw new SecretValueSupersededException(secretRefId);
       }
-      if (moved) {
-        await this.values.purge(organizationId, moved.left);
-        return moved.ref;
-      }
+      if (moved) return moved.ref;
     }
     throw this.keepsChanging();
   }
@@ -628,14 +625,10 @@ export class SecretRefService {
     // Other callers (list, audit, restore) may legitimately need to see inactive
     // refs and use their own repo lookups — this filter is scoped to resolve() only.
     //
-    // F5: the row read stays on the REPLICA for the hot path (this is the busiest
-    // secret-read in the service — every vertex of every run goes through it),
-    // but a replica MISS falls back to the writer. `reissueActive` creates a ref
-    // and the OAuth-reconnect flow resolves it almost immediately afterwards, so
-    // a lagging replica turned a healthy reconnect into a 404 at the runner. Not a
-    // scoping bypass: the writer query carries the identical predicate.
-    const where = { secretRefId, organizationId, isActive: true };
-    const ref = (await this.readRepo.findOne({ where })) ?? (await this.repo.findOne({ where }));
+    // From the writer. What a new value has replaced still exists for some time,
+    // so a lagging replica would not fail but return the old value (svc-919-05),
+    // and it does not have a ref that has just been created (F5).
+    const ref = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
     if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found or inactive`);
     return this.readCurrent(ref, callerContext);
   }
@@ -655,9 +648,8 @@ export class SecretRefService {
         return await this.readValue(ref, orgVault, callerContext);
       } catch (err) {
         if (!(err instanceof ReadFailure)) throw err;
-        // The row may be old: from a lagging replica, or because the secret got a
-        // new value, or its key was changed, since it was read. Then what it
-        // points to is gone. Read it again from the writer (svc-100-02). The same
+        // The row may be old, because the secret got a new value, or its key was
+        // changed, since it was read. Read it again (svc-100-02). The same
         // goes for the vault row: a key change or a lock that has ended since takes
         // the way to the key with it.
         const fresh = attempt < MAX_ATTEMPTS ? await this.repo.findOne({ where }) : null;
@@ -862,20 +854,9 @@ export class SecretRefService {
    * @throws NotFoundException when no active SecretRef with that name exists in the org.
    */
   async resolveByVariableName(organizationId: string, variableName: string, callerContext = 'assist-creds-ref-resolver'): Promise<string> {
-    // F5, one level up: the name → secretRefId map stays on the REPLICA, but a
-    // replica MISS falls back to the writer. The Assist credential flow creates a
-    // ref and dereferences it moments later (the user supplies a value, then
-    // create_connector_instance / test_credentials passes the `{ variableName }`
-    // back), so a lagging replica 404s a ref that certainly exists — and resolve()'s
-    // own F5 fallback cannot rescue it, because the miss happens here, before
-    // resolve() is ever reached. The kekVersion half of F5 needs no mirror: this
-    // method hands off a secretRefId and resolve() owns the row read from there.
-    // Not a scoping bypass — the writer query carries the identical
-    // (organizationId, name, isActive) predicate.
-    let ref = await this.readRepo.findOne({ where: { organizationId, name: variableName, isActive: true } });
-    if (!ref) {
-      ref = await this.repo.findOne({ where: { organizationId, name: variableName, isActive: true } });
-    }
+    // From the writer: the Assist credential flow creates a ref and dereferences
+    // it moments later, and a name can have moved on to another ref.
+    const ref = await this.repo.findOne({ where: { organizationId, name: variableName, isActive: true } });
     if (!ref) throw new NotFoundException(`SecretRef variable "${variableName}" not found or inactive`);
     return this.resolve(organizationId, ref.secretRefId, callerContext);
   }
@@ -962,21 +943,17 @@ export class SecretRefService {
     }
 
     // Hard branch: the DELETE audit, the removal of the row and the entry that
-    // has its value destroyed are one transaction, and the value is destroyed
-    // after it: all versions of it, the original plaintext included (F3). So a
-    // removal that is rolled back keeps its value, and one that commits leaves
-    // nothing behind even if Vault is down now: the sweep destroys it later.
-    const vaultPath = await this.dataSource.transaction(async (m) => {
+    // has its value destroyed are one transaction. The sweep destroys the value
+    // when the time to keep it is over: all versions of it, the original
+    // plaintext included (F3). A removal that is rolled back keeps its value.
+    await this.dataSource.transaction(async (m) => {
       // Read under a lock: a write in progress may just have moved it.
       const row = await m.findOne(SecretRef, { where: { secretRefId, organizationId }, lock: { mode: 'pessimistic_write' } });
       if (!row) throw new NotFoundException('SecretRef not found');
-      const { vaultPath } = row;
       await m.save(SecretAccessLog, deleteAudit);
-      await this.values.discard(m, organizationId, vaultPath);
+      await this.values.discard(m, organizationId, row.vaultPath, !isPhase2Ref(row));
       await m.remove(SecretRef, row);
-      return vaultPath;
     });
-    await this.values.purge(organizationId, vaultPath);
     await this.events.sendMessage('secretref.deleted', {
       secretRefId,
       organizationId,
