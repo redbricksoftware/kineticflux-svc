@@ -643,7 +643,7 @@ describe('OAuthAuthorizationService', () => {
 
       // Sanity: the lagging read repo genuinely does not have the row (the
       // bug this regression test guards against would 500/InvalidGrantError here).
-      await expect(laggingReadCodeRepo.findOne({ where: { codeSha256: sha256Hex(code), clientId: CLIENT_ID } } as never)).resolves.toBeNull();
+      await expect(laggingReadCodeRepo.findOne({ where: { codeSha256: sha256Hex(code), clientId: CLIENT_ID } })).resolves.toBeNull();
 
       await expect(localService.challengeForCode(code, CLIENT_ID)).resolves.toBe(CHALLENGE);
     });
