@@ -33,6 +33,7 @@ import { SquareTokenService } from '../services/squareToken.service.js';
 import type { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import type { Redis } from 'ioredis';
+import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
@@ -362,6 +363,9 @@ function build(
   const ssrfGuardFn = jest.fn().mockResolvedValue(undefined);
   const ssrfGuard = { enforceSchemaRegisteredUrlSsrfGuard: ssrfGuardFn } as unknown as CredentialSsrfGuardService;
 
+  // Without a renewal that failed to reach the vault it only passes on; see rotatedSecret.store.spec.ts.
+  const rotatedSecrets = new RotatedSecretStore({ get: () => Promise.resolve(null), set: () => Promise.resolve('OK'), del: () => Promise.resolve(1) } as unknown as Redis, secretRefService);
+
   // Single-flight lease over materialisation. Pass-through by default (run the
   // work, no Redis) so every pre-existing test in this file is unaffected; the
   // lease's own behaviour — including that the resolver actually takes it — is
@@ -403,6 +407,7 @@ function build(
     flowRunRead,
     flowRunPrimary,
     ssrfGuard,
+    rotatedSecrets,
     refreshLease,
   );
   return {
@@ -2979,7 +2984,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
 
     await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-    expect(runExclusiveFn).toHaveBeenCalledWith(INSTANCE_ID, expect.any(Function));
+    expect(runExclusiveFn).toHaveBeenCalledWith(SECRET_REF_ID, expect.any(Function));
   });
 
   it('a Redis outage degrades to today’s lock-free behaviour rather than failing the resolve', async () => {

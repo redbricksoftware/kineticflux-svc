@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, ConnectorInstanceUsage, CredentialTestStatusENUM, Flow, FlowVersion, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, ConnectorInstanceUsage, CredentialTestStatusENUM, Flow, FlowVersion, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../../src/app.module.js';
 import type { AssistToolContext } from '../../src/assist/tools/types.js';
@@ -13,9 +13,13 @@ import { ConnectorRegistryService } from '../../src/connectors/services/connecto
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { EMPTY_FLOW_GRAPH, deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
+const urlOf = (input: Parameters<typeof fetch>[0]): string => (input instanceof Request ? input.url : input.toString());
+const refreshTokenOf = (init?: RequestInit): string | null => new URLSearchParams(init?.body as string | URLSearchParams).get('refresh_token');
+
 /** ConnectorInstanceService against the real database, with Vault in memory and no vendor calls. */
 describe('connector instance lifecycle (e2e)', () => {
   const vault = new Map<string, string>();
+  let vaultIsDown = false;
   const actor = randomUUID();
   let app: INestApplication;
   let ds: DataSource;
@@ -27,7 +31,7 @@ describe('connector instance lifecycle (e2e)', () => {
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(VaultClient)
       .useValue({
-        write: (path: string, value: string) => Promise.resolve(void vault.set(path, value)),
+        write: (path: string, value: string) => (vaultIsDown ? Promise.reject(new Error('vault is down')) : Promise.resolve(void vault.set(path, value))),
         read: (path: string) => Promise.resolve(vault.get(path)),
         writePolicy: () => Promise.resolve(),
         kvDeleteMetadata: (path: string) => Promise.resolve(void vault.delete(path)),
@@ -67,7 +71,9 @@ describe('connector instance lifecycle (e2e)', () => {
   describe('svc-031-01: a connection whose token was renewed', () => {
     it('can still be tested and get a new client secret, and is renewed again after that', async () => {
       let minted = 0;
-      jest.spyOn(global, 'fetch').mockImplementation(() => {
+      jest.spyOn(global, 'fetch').mockImplementation((input) => {
+        // Services of the app that work in the background use fetch too.
+        if (!urlOf(input).startsWith('https://login.microsoftonline.com/')) return Promise.reject(new Error('no network in this test'));
         minted += 1;
         return Promise.resolve(new Response(JSON.stringify({ access_token: `access-${minted}`, refresh_token: `refresh-${minted}`, expires_in: 3600 })));
       });
@@ -151,6 +157,104 @@ describe('connector instance lifecycle (e2e)', () => {
       await expect(service.delete(orgId, connectorInstanceId, actor)).rejects.toMatchObject({ response: { code: 'CONNECTOR_INSTANCE_IN_USE' } });
       await service.delete(orgId, connectorInstanceId, actor, true);
       expect(await exists()).toBe(false);
+    });
+  });
+
+  it('svc-032-02: a renewed token that Vault did not take is used, and stored, the next time', async () => {
+    const redeemed: (string | null)[] = [];
+    jest.spyOn(global, 'fetch').mockImplementation((input, init) => {
+      if (!urlOf(input).startsWith('https://login.microsoftonline.com/')) return Promise.reject(new Error('no network in this test'));
+      redeemed.push(refreshTokenOf(init));
+      return Promise.resolve(new Response(JSON.stringify({ access_token: `access-${redeemed.length}`, refresh_token: `refresh-${redeemed.length}`, expires_in: 3600 })));
+    });
+    const credsJson = { tenantId: randomUUID(), clientId: randomUUID(), clientSecret: 's', accessToken: 'access-0', refreshToken: 'refresh-0' };
+    const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'Office, Vault down', credsJson } as never, actor);
+    const accessToken = async () => ((await app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(connectorInstanceId, orgId)).creds as { accessToken: string }).accessToken;
+
+    vaultIsDown = true;
+    try {
+      expect(await accessToken()).toBe('access-1');
+      expect(await accessToken()).toBe('access-1');
+    } finally {
+      vaultIsDown = false;
+    }
+    expect((await reload(connectorInstanceId)).stored).toMatchObject({ refreshToken: 'refresh-0' });
+    expect(await accessToken()).toBe('access-1');
+    expect((await reload(connectorInstanceId)).stored).toMatchObject({ refreshToken: 'refresh-1' });
+    expect(redeemed).toEqual(['refresh-0']);
+  });
+
+  describe('the secret of an OAuth connection', () => {
+    async function connection(name: string, metadata: Record<string, unknown>, sharedWith?: ConnectorInstance) {
+      const refs = ds.getRepository(SecretRef);
+      const vaultPath = `oauth/${randomUUID()}`;
+      const secretRefId = sharedWith?.secretRefId ?? (await refs.save(refs.create({ organizationId: orgId, name: `Slack OAuth — ${name}`, kind: SecretKindENUM.GENERIC, vaultPath, isActive: true }))).secretRefId;
+      if (!sharedWith) vault.set(vaultPath, JSON.stringify({ botToken: 'xoxb-1' }));
+      const instances = ds.getRepository(ConnectorInstance);
+      return instances.save(instances.create({ organizationId: orgId, connectorId: await connectorId('slack'), name, secretRefId, authType: ConnectorAuthTypeENUM.BOT_TOKEN, enabled: true, metadata }));
+    }
+    const secretIsActive = (i: ConnectorInstance) => ds.getRepository(SecretRef).existsBy({ secretRefId: i.secretRefId!, organizationId: orgId, isActive: true });
+
+    it('is retired with the connection', async () => {
+      jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ ok: true }))));
+      const instance = await connection('T1', { oauthAccountId: 'T1' });
+      await service.delete(orgId, instance.connectorInstanceId, actor);
+      expect(await secretIsActive(instance)).toBe(false);
+    });
+
+    it('is kept, and not revoked, while another connection uses it', async () => {
+      const revoke = jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ ok: true }))));
+      const first = await connection('T2', { oauthAccountId: 'T2' });
+      const second = await connection('T2 again', { oauthAccountId: 'T2' }, first);
+      await service.delete(orgId, first.connectorInstanceId, actor);
+      expect(revoke.mock.calls.filter(([url]) => urlOf(url).includes('slack.com'))).toHaveLength(0);
+      expect(await secretIsActive(second)).toBe(true);
+      await service.delete(orgId, second.connectorInstanceId, actor);
+      expect(revoke.mock.calls.filter(([url]) => urlOf(url).includes('slack.com'))).toHaveLength(1);
+      expect(await secretIsActive(second)).toBe(false);
+    });
+
+    it('is kept when the user chose it by hand', async () => {
+      jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ ok: true }))));
+      const instance = await connection('T3', {});
+      await service.delete(orgId, instance.connectorInstanceId, actor);
+      expect(await secretIsActive(instance)).toBe(true);
+    });
+
+    it('is kept when a client claims an account id of its own', async () => {
+      const refs = ds.getRepository(SecretRef);
+      const { secretRefId } = await refs.save(refs.create({ organizationId: orgId, name: 'my own secret', kind: SecretKindENUM.GENERIC, vaultPath: `user/${randomUUID()}`, isActive: true }));
+      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('generic_http'), name: 'Forged', authType: ConnectorAuthTypeENUM.BEARER, secretRefId, metadata: { oauthAccountId: 'T1' } } as never, actor);
+      const updated = await service.update(orgId, connectorInstanceId, { metadata: { oauthAccountId: 'T1' } }, actor);
+      expect(updated.metadata).not.toHaveProperty('oauthAccountId');
+      await service.delete(orgId, connectorInstanceId, actor);
+      expect(await secretIsActive(updated)).toBe(true);
+    });
+
+    it('stays known when the metadata is replaced', async () => {
+      const instance = await connection('T4', { oauthAccountId: 'T4' });
+      const updated = await service.update(orgId, instance.connectorInstanceId, { metadata: { note: 'x' } }, actor);
+      expect(updated.metadata).toEqual({ note: 'x', oauthAccountId: 'T4' });
+    });
+
+    it('is renewed once when two connections that share it are used at the same time', async () => {
+      const redeemed: (string | null)[] = [];
+      jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+        if (!urlOf(input).startsWith('https://login.microsoftonline.com/')) throw new Error('no network in this test');
+        redeemed.push(refreshTokenOf(init));
+        const n = redeemed.length;
+        await new Promise((r) => setTimeout(r, 200));
+        return new Response(JSON.stringify({ access_token: `access-${n}`, refresh_token: `refresh-${n}`, expires_in: 3600 }));
+      });
+      const metadata = { tenantId: randomUUID(), clientId: randomUUID() };
+      const first = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'Office A', credsJson: { ...metadata, clientSecret: 's', accessToken: 'access-0', refreshToken: 'refresh-0' } } as never, actor);
+      const instances = ds.getRepository(ConnectorInstance);
+      const { connectorInstanceId: _id, ...rest } = await instances.findOneByOrFail({ connectorInstanceId: first.connectorInstanceId, organizationId: orgId });
+      const second = await instances.save(instances.create({ ...rest, name: 'Office B' }));
+      const resolver = app.get(ConnectorInstanceInternalService);
+      const creds = await Promise.all([first, second].map((i) => resolver.resolveCredentialsEnvelope(i.connectorInstanceId, orgId)));
+      expect(redeemed).toEqual(['refresh-0']);
+      expect(creds.map((c) => (c.creds as { accessToken: string }).accessToken)).toEqual(['access-1', 'access-1']);
     });
   });
 

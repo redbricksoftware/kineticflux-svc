@@ -84,6 +84,18 @@ const REVOCABLE_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(REVOCAT
  */
 const INSTANCE_SECRET_REF_PREFIX = 'connector-instance:';
 
+/**
+ * Metadata as given, but with the account id that svc itself recorded. A client can send any
+ * metadata; the account id decides which connection a reconnect replaces and whether the
+ * secret goes when the connection is deleted, so it is never taken from there.
+ */
+function withOAuthAccountId(metadata: Record<string, unknown> | null, accountId: unknown): Record<string, unknown> | null {
+  if (metadata?.[OAUTH_ACCOUNT_ID_KEY] === accountId) return metadata;
+  const rest = { ...metadata };
+  delete rest[OAUTH_ACCOUNT_ID_KEY];
+  return accountId === undefined ? rest : { ...rest, [OAUTH_ACCOUNT_ID_KEY]: accountId };
+}
+
 function instanceSecretRefName(instanceName: string): string {
   return `${INSTANCE_SECRET_REF_PREFIX}${instanceName}`;
 }
@@ -313,7 +325,7 @@ export class ConnectorInstanceService {
         name: dto.name,
         secretRefId,
         authType: persistedAuthType,
-        metadata: resolvedMetadata,
+        metadata: withOAuthAccountId(resolvedMetadata, undefined),
         enabled: true,
         lastUsedAt: null,
         // environment defaults to PRODUCTION when omitted. lastTestStatus and
@@ -409,6 +421,7 @@ export class ConnectorInstanceService {
     // needed to tell whether the backing SecretRef is the one this service
     // created for it (and therefore whether a rename should carry it).
     const previousName = instance.name;
+    const oauthAccountId = instance.metadata?.[OAUTH_ACCOUNT_ID_KEY];
 
     // If renaming, check uniqueness
     if (dto.name !== undefined && dto.name !== instance.name) {
@@ -778,7 +791,7 @@ export class ConnectorInstanceService {
 
     // Credentials changed by hand can belong to another account, so a reconnect of the old one must not find this connection.
     const credsChanged = pendingRotation !== null || instance.secretRefId !== oldSecretRefId || (dto.credsJsonPatch !== undefined && !metadataPatchIsNoOp);
-    if (credsChanged && instance.metadata?.[OAUTH_ACCOUNT_ID_KEY]) instance.metadata = { ...instance.metadata, [OAUTH_ACCOUNT_ID_KEY]: null };
+    instance.metadata = withOAuthAccountId(instance.metadata, credsChanged && oauthAccountId ? null : oauthAccountId);
 
     // No-op short-circuit: a metadata-only fast-path PATCH whose merged metadata
     // equals what's already stored AND which mutates nothing else. Skip the row
@@ -1050,7 +1063,9 @@ export class ConnectorInstanceService {
     // SECURITY (S10): revoke the OAuth token at the provider, now that the row is gone
     // for certain: a token cannot be un-revoked if the delete is refused (svc-034-01).
     // Best-effort, and before the secret below is retired, because it reads the token.
-    await this.revokeOAuthTokenIfApplicable(instance, organizationId);
+    // Another connection can use the same secret: then its token must go on working.
+    const secretInUse = retiredSecretRefId !== null && (await this.instanceWrite.existsBy({ organizationId, secretRefId: retiredSecretRefId }));
+    if (!secretInUse) await this.revokeOAuthTokenIfApplicable(instance, organizationId);
 
     // Retire the backing SecretRef. Provider-side revocation above covers only
     // three (vendor, authType) pairs; for every other auth type this is the ONLY
@@ -1060,7 +1075,9 @@ export class ConnectorInstanceService {
     // makes re-creating an instance under the same name fail with a misleading
     // "A secret with that name already exists" 409.
     //
-    // ONLY refs this service minted (see INSTANCE_SECRET_REF_PREFIX). Do NOT
+    // ONLY refs this service minted (see INSTANCE_SECRET_REF_PREFIX) or an OAuth
+    // connect made for this instance (it recorded the account id, which a client
+    // cannot set). Do NOT
     // lean on softDelete being "binding-aware" to protect a user's secret: its
     // retain branch counts FlowSecretBinding rows, and the sole writer of those
     // is flow.service.ts (flow → secret VARIABLE bindings). A connector instance
@@ -1081,7 +1098,8 @@ export class ConnectorInstanceService {
     // Best-effort throughout: the instance row is already gone, so neither the
     // ownership lookup nor the retirement may fail the user's delete. An
     // unreadable ref means unknown ownership, which means leave it alone.
-    if (retiredSecretRefId !== null && (await this.isServiceOwnedSecretRef(organizationId, retiredSecretRefId))) {
+    const madeByOAuth = typeof instance.metadata?.[OAUTH_ACCOUNT_ID_KEY] === 'string';
+    if (retiredSecretRefId !== null && !secretInUse && (madeByOAuth || (await this.isServiceOwnedSecretRef(organizationId, retiredSecretRefId)))) {
       try {
         await this.secretRefService.softDelete(organizationId, retiredSecretRefId, actorUserId);
       } catch (err) {

@@ -384,6 +384,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
       return Promise.resolve(match ?? null);
     }),
     findOneOrFail: jest.fn(),
+    existsBy: jest.fn().mockResolvedValue(false),
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...buildInstance(), ...d })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? INSTANCE_ID })),
     remove: jest.fn().mockResolvedValue(undefined),
