@@ -16,6 +16,7 @@ import {
   UserSummaryDTO,
 } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
+import { isUUID } from 'class-validator';
 import { createHash, randomUUID } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
@@ -175,10 +176,12 @@ export class AuthService {
     plaintext: string;
   } {
     const idx = token.indexOf('.');
-    if (idx < 1 || idx === token.length - 1) {
+    const userId = token.slice(0, Math.max(idx, 0));
+    // Postgres answers an id that is not a UUID with an error, not with "no such user".
+    if (!isUUID(userId) || idx === token.length - 1) {
       throw new BadRequestException();
     }
-    return { userId: token.slice(0, idx), plaintext: token.slice(idx + 1) };
+    return { userId, plaintext: token.slice(idx + 1) };
   }
 
   async requestPasswordReset(dto: PasswordResetRequestDTO): Promise<void> {

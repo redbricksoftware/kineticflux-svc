@@ -56,6 +56,7 @@ export class AdminUserController {
   @ApiBadRequestResponse({ description: 'Validation failure, for example a temporaryPassword, which is no longer accepted.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
+  @ApiConflictResponse({ description: 'A user with this email address exists.' })
   create(@Body() dto: CreateAccountDTO, @CurrentUser() user: RequestUser): Promise<CreatedAccountDTO> {
     return this.service.create(dto, auditActorOf(user));
   }
@@ -65,14 +66,14 @@ export class AdminUserController {
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
   @ApiOperation({
     summary: 'Email the link to set a password again',
-    description: 'For a user who has not set their own password yet. The earlier link stops working. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
+    description: 'For a user who has not set their own password yet. The earlier link stops working, and so does a temporary password that staff once chose. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
   })
   @ApiParam({ name: 'userId', type: String, format: 'uuid', description: 'UUID of the user.' })
   @ApiOkResponse({ type: SetPasswordLinkResultDTO, description: 'Whether the email went out.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
   @ApiNotFoundResponse({ description: 'No user with the given ID.' })
-  @ApiConflictResponse({ description: 'PASSWORD_ALREADY_SET: the user has a password of their own.' })
+  @ApiConflictResponse({ description: 'PASSWORD_ALREADY_SET: the user has a password of their own. ACCOUNT_CLOSED: the account is closed.' })
   sendSetPasswordLink(@Param('userId', ParseUUIDPipe) userId: string, @CurrentUser() user: RequestUser): Promise<SetPasswordLinkResultDTO> {
     return this.service.sendSetPasswordLink(userId, auditActorOf(user));
   }

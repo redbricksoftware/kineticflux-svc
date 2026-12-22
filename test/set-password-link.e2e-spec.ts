@@ -1,13 +1,15 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import * as bcrypt from 'bcrypt';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, PlatformAuditLog, RefreshTokenSession, User } from '@kineticflux/shared-dto';
+import { PermissionENUM, PlatformAuditLog, RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { MailService, type SendMailParams } from '../src/mail/mail.service.js';
 import { bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
+import { deleteSeededOrg } from './helpers/seedFixtures.js';
 import { prodValidationPipe } from './helpers/validationPipe.js';
 
 /** New accounts get an emailed link to choose their own password; staff never see one (ruling D35). */
@@ -18,6 +20,7 @@ describe('The link to set a first password (e2e)', () => {
   const mails: SendMailParams[] = [];
   const send = jest.fn<Promise<void>, [SendMailParams]>();
   const emails: string[] = [];
+  const organizations: string[] = [];
   const PASSWORD = 'correct-horse-battery-staple-92';
 
   const post = (path: string, body: object = {}): request.Test => request(httpServer(app)).post(path).set('Authorization', `Bearer ${staff.accessToken}`).send(body);
@@ -58,9 +61,11 @@ describe('The link to set a first password (e2e)', () => {
     for (const emailOrUserName of emails) {
       const user = await ds.getRepository(User).findOneBy({ emailOrUserName });
       if (!user) continue;
+      await ds.getRepository(RoleMembership).delete({ userId: user.userId });
       await ds.getRepository(RefreshTokenSession).createQueryBuilder().delete().where('"userId" = :id', { id: user.userId }).execute();
       await ds.getRepository(User).delete({ userId: user.userId });
     }
+    for (const organizationId of organizations) await deleteSeededOrg(ds, organizationId);
     await ds.getRepository(PlatformAuditLog).delete({ actorUserId: staff.user.userId });
     await deleteBootstrappedUser(ds, staff);
     await app.close();
@@ -126,6 +131,60 @@ describe('The link to set a first password (e2e)', () => {
     const refused = await post(`/admin/users/${userId}/set-password-link`).expect(409);
     expect(refused.body).toMatchObject({ code: 'PASSWORD_ALREADY_SET' });
     await post('/admin/users/01a00000-0000-7000-8000-000000000000/set-password-link').expect(404);
+  });
+
+  it('ends a password that staff chose, with the sessions it opened (svc-907-02)', async () => {
+    const { userId, email } = await invite();
+    // As created before D35.
+    await ds.getRepository(User).update({ userId }, { mustChangePassword: true, hashedPassword: await bcrypt.hash('chosen-by-staff', 4), passwordResetCodeHash: () => 'NULL' });
+    const { accessToken } = jsonBody<{ accessToken: string }>(await login(email, 'chosen-by-staff').expect(200));
+    const profile = (): request.Test => request(httpServer(app)).get('/auth/profile').set('Authorization', `Bearer ${accessToken}`);
+    await profile().expect(200);
+
+    await post(`/admin/users/${userId}/set-password-link`).expect(200);
+    await login(email, 'chosen-by-staff').expect(401);
+    await profile().expect(401);
+    expect(await ds.getRepository(RefreshTokenSession).countBy({ user: { userId } })).toBe(0);
+
+    await confirm(tokenIn(mails.at(-1)!)).expect(204);
+    await login(email).expect(200);
+    const org = await post('/organizations', { name: `Set by the person ${Date.now()}`, firstOwnerEmail: email }).expect(201);
+    organizations.push(jsonBody<{ organizationId: string }>(org).organizationId);
+  });
+
+  it('never wipes a password that the person sets at the same moment', async () => {
+    for (let i = 0; i < 5; i++) {
+      const { userId, email, token } = await invite();
+      const [set, again] = await Promise.all([confirm(token), post(`/admin/users/${userId}/set-password-link`)]);
+      expect([
+        [204, 409],
+        [400, 200],
+      ]).toContainEqual([set.status, again.status]);
+      await login(email).expect(set.status === 204 ? 200 : 401);
+    }
+  });
+
+  it('is not sent to a closed account (svc-907-04)', async () => {
+    const { userId } = await invite();
+    await ds.getRepository(User).update({ userId }, { isAccountActive: false });
+    const refused = await post(`/admin/users/${userId}/set-password-link`).expect(409);
+    expect(refused.body).toMatchObject({ code: 'ACCOUNT_CLOSED' });
+    expect(mails).toHaveLength(1);
+  });
+
+  it('wrong input is answered with 400 or 409, not 500 (svc-907-03)', async () => {
+    for (const token of ['x.y', 'not-a-uuid.01a00000-0000-7000-8000-000000000000', '.x', 'x.']) await confirm(token).expect(400);
+    const { userId } = await invite();
+    const patch = (path: string, body: object): request.Test => request(httpServer(app)).patch(path).set('Authorization', `Bearer ${staff.accessToken}`).send(body);
+    for (const body of [{ isAccountActive: null }, { name: null }]) await patch(`/admin/users/${userId}`, body).expect(400);
+    const org = jsonBody<{ organizationId: string }>(await post('/organizations', { name: `Nulls ${Date.now()}` }).expect(201));
+    organizations.push(org.organizationId);
+    for (const body of [{ isActive: null }, { name: null }, { slug: null }, { flowFailureContacts: null }]) await patch(`/organizations/${org.organizationId}`, body).expect(400);
+    for (let i = 0; i < 5; i++) {
+      const emailOrUserName = newEmail();
+      const answers = await Promise.all([1, 2].map(() => post('/admin/users', { emailOrUserName, name: 'Twice' })));
+      expect(answers.map((a) => a.status).sort()).toEqual([201, 409]);
+    }
   });
 
   it('is reported when the mail could not be sent, and the account can be sent another', async () => {

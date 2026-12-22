@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
+import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, ListUsersQueryDTO, ListUsersResponseDTO, RefreshTokenSession, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { DataSource, IsNull, Repository } from 'typeorm';
+import { rejectNulls } from '../../shared/rejectNulls.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { newPasswordLinkCode, type PasswordLinkCode, passwordLinkUrl } from '../utils/passwordLink.util.js';
 import { MailService } from '../../mail/mail.service.js';
@@ -207,22 +208,37 @@ export class AdminUserService {
     if (existing) throw new ConflictException(`User with email ${dto.emailOrUserName} already exists.`);
 
     const code = await newPasswordLinkCode(SET_PASSWORD_LINK_TTL_MS);
-    const saved = await this.userRepo.save(this.userRepo.create({ emailOrUserName: dto.emailOrUserName, name: dto.name, userVerified: false, isAccountActive: true, tokenVersion: 0, mustChangePassword: false, ...code.stored }));
+    const saved = await this.userRepo.save(this.userRepo.create({ emailOrUserName: dto.emailOrUserName, name: dto.name, userVerified: false, isAccountActive: true, tokenVersion: 0, mustChangePassword: false, ...code.stored })).catch((err: unknown) => {
+      // A second request at the same moment, or a replica that did not have the row yet.
+      throw isPgUniqueViolation(err) ? new ConflictException(`User with email ${dto.emailOrUserName} already exists.`) : err;
+    });
     // SECURITY/AUDIT (audit M4): admin user mutations must emit domain events so
     // the platform audit log and downstream consumers see who/what changed.
     this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName, mustChangePassword: false, ...auditActorFields(actor) });
     return { ...toUserSummary(saved), setPasswordLinkSent: await this.mailSetPasswordLink(saved, code) };
   }
 
-  /** Send the link again, for a person who has no password of their own yet. The earlier link stops working. */
+  /**
+   * Send the link again, for a person who has no password of their own yet. The
+   * earlier link stops working, and so does a password from before D35, which
+   * staff chose and may still know, with every session that it opened.
+   */
   async sendSetPasswordLink(userId: string, actor?: AuditActor): Promise<SetPasswordLinkResultDTO> {
-    const user = await this.userRepo.findOne({ where: { userId } });
-    if (!user) throw new NotFoundException(`User not found: ${userId}`);
-    if (user.hashedPassword && !user.mustChangePassword) {
-      throw new ConflictException({ code: 'PASSWORD_ALREADY_SET', message: 'This person has set a password. They can choose a new one with "Forgot password" on the sign-in page.' });
-    }
     const code = await newPasswordLinkCode(SET_PASSWORD_LINK_TTL_MS);
-    await this.userRepo.update({ userId }, code.stored);
+    const user = await this.dataSource.transaction(async (em) => {
+      // Locked, so that a password the person sets at this moment is not wiped.
+      const row = await em.findOne(User, { where: { userId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException(`User not found: ${userId}`);
+      if (!row.isAccountActive) {
+        throw new ConflictException({ code: 'ACCOUNT_CLOSED', message: 'This account is closed, so the link would not work. Reactivate the account first.' });
+      }
+      if (row.hashedPassword && !row.mustChangePassword) {
+        throw new ConflictException({ code: 'PASSWORD_ALREADY_SET', message: 'This person has set a password. They can choose a new one with "Forgot password" on the sign-in page.' });
+      }
+      await em.update(User, { userId }, { ...code.stored, hashedPassword: () => 'NULL', mustChangePassword: false, tokenVersion: () => '"tokenVersion" + 1' });
+      await em.delete(RefreshTokenSession, { user: { userId } });
+      return row;
+    });
     const setPasswordLinkSent = await this.mailSetPasswordLink(user, code);
     this.events.emit('user.set_password_link.sent', { userId, setPasswordLinkSent, ...auditActorFields(actor) });
     return { setPasswordLinkSent };
@@ -246,6 +262,7 @@ export class AdminUserService {
   }
 
   async update(userId: string, dto: UpdateUserDTO, actor?: AuditActor): Promise<UserSummaryDTO> {
+    rejectNulls(dto, ['name', 'isAccountActive']);
     await this.requireUser(userId); // 404 guard
     const patch: { name?: string; isAccountActive?: boolean } = {};
     if (dto.name !== undefined) patch.name = dto.name;

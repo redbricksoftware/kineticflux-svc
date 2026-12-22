@@ -6,6 +6,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
 import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service.js';
+import { rejectNulls } from '../../shared/rejectNulls.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { auditActorFields, type AuditActor } from '../../auth/helpers/auditActor.js';
 import type { CreateOrganizationWithOwnerDTO } from '../dto/firstOwner.dto.js';
@@ -189,6 +190,7 @@ export class OrganizationService {
   }
 
   async update(actor: RequestUser, organizationId: string, dto: UpdateOrganizationDTO): Promise<Organization> {
+    rejectNulls(dto, ['name', 'slug', 'isActive', 'flowFailureContacts']);
     const currentOrg = await this.get(organizationId);
 
     // Guard: externalOrgId can only be set/cleared by platform admins.
