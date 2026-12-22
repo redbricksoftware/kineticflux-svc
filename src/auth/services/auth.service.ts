@@ -301,19 +301,19 @@ export class AuthService {
     const jti = randomUUID();
     const refreshMaxAgeMs = expiresInToMs(this.refreshExpiresIn);
 
-    const { user, sid } = await this.sessionRepo.manager.transaction(async (em) => {
+    const { user, sid, signedInAt } = await this.sessionRepo.manager.transaction(async (em) => {
       const sessions = em.withRepository(this.sessionRepo);
       const row = await em.withRepository(this.userRepo).findOne({ where: { userId, isAccountActive: true }, lock: { mode: 'pessimistic_read' } });
       if (!row || !mayOpen(row)) throw new UnauthorizedException();
       const fields = { jtiSha256: hashJti(jti), expiresAt: new Date(Date.now() + refreshMaxAgeMs), lastUsed: new Date() };
       if (renewed) {
-        const { refreshTokenSessionId, jtiSha256 } = renewed;
+        const { refreshTokenSessionId, jtiSha256, standardFields } = renewed;
         const { affected } = await sessions.update({ refreshTokenSessionId, jtiSha256 }, fields);
         if (affected !== 1) throw new UnauthorizedException();
-        return { user: row, sid: refreshTokenSessionId };
+        return { user: row, sid: refreshTokenSessionId, signedInAt: standardFields.createdDate };
       }
-      const { refreshTokenSessionId } = await sessions.save(sessions.create({ ...fields, platform: 'web', user: row }));
-      return { user: row, sid: refreshTokenSessionId };
+      const { refreshTokenSessionId, standardFields } = await sessions.save(sessions.create({ ...fields, platform: 'web', user: row }));
+      return { user: row, sid: refreshTokenSessionId, signedInAt: standardFields.createdDate };
     });
 
     const accessToken = await this.jwt.signAsync(
@@ -322,6 +322,9 @@ export class AuthService {
         username: user.emailOrUserName,
         tokenVersion: user.tokenVersion,
         userPermissions,
+        // By the clock of the database, so that sessions of two servers compare. The web app
+        // needs that when the answer to a refresh comes after another person signed in.
+        auth_time: signedInAt && signedInAt.getTime() / 1000,
       },
       {
         secret: this.accessSecret,

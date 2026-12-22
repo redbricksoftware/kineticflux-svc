@@ -9,6 +9,7 @@ import {
   ComponentCategoryENUM,
   ComponentKindENUM,
   type ComponentManifestDTO,
+  FlowEdgeKindENUM,
   FlowGraph,
   FlowIoTypeENUM,
   InputTypeENUM,
@@ -1763,6 +1764,17 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     expect(errs).toEqual([{ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: 'after', inputName: 'strInput' }]);
   });
 
+  it('$loop.item in a handler of a body step and of a step before the loop -> an error: it also runs outside', async () => {
+    const g = singleLoopGraph({ strInput: 'x' });
+    const step = (id: string, strInput: string) => ({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.body-component', strInput } });
+    g.nodes.push(step('before', 'x'), step('handler', '{{$loop.item}}'));
+    for (const source of ['before', 'bodyVertex']) {
+      g.edges.push({ id: `${source}-failed`, source, target: 'handler', sourceHandle: '__error__', targetHandle: 'error', data: { kind: FlowEdgeKindENUM.ERROR } });
+    }
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([{ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: 'handler', inputName: 'strInput' }]);
+  });
+
   it('$loop.item outside loop body -> TEMPLATE_LOOP_REF_OUTSIDE_BODY', async () => {
     // A lone vertex with no Loop in the graph
     const g: FlowGraph = {
@@ -1982,6 +1994,25 @@ describe('FlowGraphValidator.findWarnings — steps that can never run (D26)', (
 
   it('names a step that needs both the result and the failure of one step', () => {
     expect(validator.findWarnings(graph('a'))).toMatchObject([{ code: 'STEP_NEVER_RUNS', nodeId: 'both' }]);
+  });
+
+  it.each([
+    ['needs data of two loops', 'failure', [{ code: 'STEP_NEVER_RUNS', nodeId: 'both' }]],
+    ['takes one input from either of two loops', 'result', []],
+  ])('a step that %s', (_name, secondInput, warnings) => {
+    const g = graph('a');
+    g.nodes = ['1', '2'].flatMap((n) => [
+      { id: `loop${n}`, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.loop', endVertexId: `end${n}` } },
+      { id: `end${n}`, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.loop-end' } },
+      { id: `step${n}`, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.producer', config: {} } },
+    ]);
+    g.nodes.push({ id: 'both', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.both', config: {}, failure: secondInput === 'result' ? 'x' : undefined } });
+    g.edges = ['1', '2'].flatMap((n) => [
+      { id: `in${n}`, source: `loop${n}`, sourceHandle: 'item', target: `step${n}`, targetHandle: 'value' },
+      { id: `out${n}`, source: `step${n}`, sourceHandle: 'out', target: `end${n}`, targetHandle: 'bodyResult' },
+      { id: `both${n}`, source: `step${n}`, sourceHandle: 'out', target: 'both', targetHandle: n === '1' ? 'result' : secondInput },
+    ]);
+    expect(validator.findWarnings(g)).toMatchObject(warnings);
   });
 
   it('does not refuse the flow for it', async () => {

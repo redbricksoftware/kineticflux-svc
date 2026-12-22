@@ -2,7 +2,8 @@
 import { Injectable, Optional } from '@nestjs/common';
 import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
-import { loopBodies } from '@kineticflux/shared-dto/flow-graph/loopBody';
+import { joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
+import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 import { propagateSizes, type SizePropagationResult } from './size-propagation.js';
@@ -192,15 +193,14 @@ export class CostEstimatorService {
     // resolve iteration count (override > sample > default), then post-multiply
     // those vertices' costs after the per-vertex dispatch.
 
-    const edges = (flowData.edges ?? []).map((e) => ({ from: e.source, output: e.sourceHandle ?? '', to: e.target }));
+    const edges = joinEdgesOf({ nodes: flowData.nodes ?? [], edges: flowData.edges ?? [] }, (id) => this.manifestById[id]);
     const loops = (flowData.nodes ?? []).flatMap((node) => {
       const contract = this.manifestById[getComponentId(node) ?? '']?.costContract;
       const endId = contract?.kind === 'loop' ? nodeData(node)[contract.bodyVertexEndIdInput] : undefined;
       return typeof endId === 'string' && endId ? [{ loopId: node.id, endId }] : [];
     });
-    const bodies = loopBodies(loops, edges);
+    const scopes = loopScopes(loops, edges);
 
-    const loopBodyByVertexId = new Map<string, LoopBody[]>();
     const loopIterationsByVertexId = new Map<string, LoopBody>();
 
     for (const node of flowData.nodes ?? []) {
@@ -216,7 +216,7 @@ export class CostEstimatorService {
         continue;
       }
 
-      const { steps } = bodies.get(node.id)!;
+      const steps = scopes.bodyOf(node.id);
       const reachesEnd = edges.some((e) => e.to === endVertexId && (steps.has(e.from) || (e.from === node.id && e.output === LOOP_BODY_SOURCE_HANDLE)));
       const bodyVertexIds: ReadonlySet<string> = reachesEnd ? steps : new Set();
       if (!reachesEnd) {
@@ -251,11 +251,6 @@ export class CostEstimatorService {
 
       const body: LoopBody = { bodyVertexIds, iterations, source };
       loopIterationsByVertexId.set(node.id, body);
-      for (const bv of bodyVertexIds) {
-        const list = loopBodyByVertexId.get(bv) ?? [];
-        list.push(body);
-        loopBodyByVertexId.set(bv, list);
-      }
     }
 
     // ---- Per-vertex cost dispatch ----
@@ -418,9 +413,14 @@ export class CostEstimatorService {
     // value past numeric(12,6) — and past 1e21, where toFixed() switches to
     // exponential notation and breaks the response DTO's money regex outright.
     for (const v of perVertex) {
-      const memberships = loopBodyByVertexId.get(v.vertexId) ?? [];
-      if (memberships.length === 0) continue;
-      const multiplier = memberships.reduce((acc, m) => acc * m.iterations, 1);
+      // A step runs in every scope that can start it: once in the flow, and once per item
+      // of a loop, times those of the loops around that.
+      const runsIn = scopes.scopesOf(v.vertexId).map((scope) => {
+        const around = scopes.loopsAround(scope).flatMap((id) => loopIterationsByVertexId.get(id) ?? []);
+        return around.filter((l) => l.bodyVertexIds.has(v.vertexId)).reduce((acc, l) => acc * l.iterations, 1);
+      });
+      const multiplier = runsIn.reduce((acc, n) => acc + n, 0);
+      if (multiplier === 1) continue;
       const rawExpected = parseFloat(v.expectedUsd) * multiplier;
       const low = toUsdAmount(parseFloat(v.lowUsd) * multiplier);
       const expected = toUsdAmount(rawExpected);

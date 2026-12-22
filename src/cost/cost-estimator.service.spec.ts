@@ -4,6 +4,7 @@ import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/comp
 import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import { ComponentCategoryENUM } from '@kineticflux/shared-dto/enums/componentCategory.enum';
 import { ComponentKindENUM } from '@kineticflux/shared-dto/enums/componentKind.enum';
+import { FlowEdgeKindENUM } from '@kineticflux/shared-dto/enums/flowEdgeKind.enum';
 import { InputTypeENUM } from '@kineticflux/shared-dto/enums/inputType.enum';
 import { BOOTSTRAP_PRICING } from './pricing-table.js';
 import type { PricingCacheService } from './pricing-cache.service.js';
@@ -423,7 +424,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
    *
    * Mirrors what the canvas actually persists: the body hangs off the Loop's
    * `item` handle and terminates at the paired LoopEnd. Body membership follows
-   * `loopBodies` of shared-dto, the rule of the engine, so a fixture without the `item` handle or without a
+   * `loopScopes` of shared-dto, the rule of the engine, so a fixture without the `item` handle or without a
    * path into LoopEnd describes a graph that could not run.
    */
   function loopFlow(loopEndId = 'loopEnd'): FlowGraph {
@@ -537,6 +538,30 @@ describe('CostEstimatorService — Loop body multiplication', () => {
     });
     expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'body')!.expectedUsd)).toBeCloseTo(0.1, 6);
     expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'summary')!.expectedUsd)).toBeCloseTo(0.001, 6);
+  });
+
+  it('counts a step that runs in several places in each of them', () => {
+    const { nodes, edges } = loopFlow();
+    const copy = (id: string) => (id === 'loop' || id === 'body' || id === 'loopEnd' ? `${id}2` : id);
+    const r = makeLoopSvc().estimate({
+      flowData: {
+        nodes: [
+          ...nodes,
+          ...nodes.map((n) => ({ ...n, id: copy(n.id), data: { ...n.data, ...(n.id === 'loop' ? { loopEndId: 'loopEnd2' } : {}) } })),
+          ...['before', 'handler'].map((id) => ({ id, position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } })),
+        ],
+        edges: [
+          ...edges,
+          ...edges.map((e) => ({ ...e, id: `${e.id}-2`, source: copy(e.source), target: copy(e.target) })),
+          ...['before', 'body', 'body2'].map((source) => ({ id: `failed-${source}`, source, target: 'handler', sourceHandle: '__error__', targetHandle: 'error', data: { kind: FlowEdgeKindENUM.ERROR } })),
+        ],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+      sampleSizesByVertexId: {},
+      sampleArrayLengthsByLoopVertexId: { loop: 100, loop2: 10 },
+    });
+    // Once in the flow, and once per item of each loop.
+    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'handler')!.expectedUsd)).toBeCloseTo(0.111, 6);
   });
 
   it('multiplies a side branch of the body, and not a step that also follows the loop', () => {
