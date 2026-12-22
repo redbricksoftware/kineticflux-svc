@@ -196,6 +196,19 @@ describe('TriggerStreamRuntime', () => {
     expect(fn).toHaveBeenCalledTimes(2); // the third had to wait for a place
   });
 
+  it('starts nothing when the shutdown comes while the triggers are being loaded', async () => {
+    const { runtime, qb } = makeDeps();
+    let loaded!: (rows: unknown[]) => void;
+    qb.getRawMany.mockReturnValue(new Promise((resolve) => (loaded = resolve)));
+    const fn = jest.fn().mockResolvedValue(makeSession());
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    const reconciling = runtime.reconcile();
+    await runtime.stopAll();
+    loaded([ROW]);
+    await reconciling;
+    expect(fn).not.toHaveBeenCalled();
+  });
+
   it('stops every session with the consumers — while the run queues a message needs are still open', async () => {
     const { runtime, coordinator } = makeDeps();
     const session = makeSession();
@@ -308,6 +321,23 @@ describe('TriggerStreamRuntime', () => {
       runtime.registerStreamFunction('kafka', 'kafka-consume', jest.fn(never));
       // Nest would await a returned promise before the replica listens.
       expect(runtime.onApplicationBootstrap()).toBeUndefined();
+      await runtime.stopAll();
+    });
+
+    it('lets one that was not tried yet pass a failed one that waited longer', async () => {
+      const { runtime, qb } = makeDeps([row('failed', 'org-1')]);
+      const fn = jest.fn((c: Call) => (c.config.triggerId === 'failed' ? Promise.reject(new Error('refused')) : never()));
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn as never);
+      await runtime.reconcile();
+      const rows = [row('failed', 'org-1'), row('slow-1', 'org-1'), row('slow-2', 'org-1')];
+      qb.getRawMany.mockResolvedValue(rows);
+      void runtime.reconcile(); // takes both places of the organization for 15 s
+      await settle();
+      qb.getRawMany.mockResolvedValue([...rows, row('new', 'org-1')]);
+      await jest.advanceTimersByTimeAsync(14_000); // the backoff is over: 'failed' waits for a place, then 'new'
+      expect(fn.mock.calls.map(idOf)).toEqual(['failed', 'slow-1', 'slow-2']);
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(fn.mock.calls.map(idOf)).toEqual(['failed', 'slow-1', 'slow-2', 'new', 'failed']);
       await runtime.stopAll();
     });
 

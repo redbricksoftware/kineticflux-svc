@@ -112,6 +112,22 @@ describe('QueueHealthPollerService', () => {
       expect(sseSpy).not.toHaveBeenCalled();
     });
 
+    it('does not compare an old worker list with a newer one when it was the store that was slow', async () => {
+      const lists = [[w('w1')], [w('w1')], [w('w1'), w('w2')]];
+      const build = jest.fn(() => Promise.resolve(buildResult(lists.shift()!)));
+      const { poller, leaderState, emitCalls } = makeRig({ build }, makeLeaderLock([true, true, true]));
+      await poller.runOnce();
+
+      let stored!: () => void;
+      jest.spyOn(leaderState, 'setLatest').mockReturnValueOnce(new Promise((resolve) => (stored = resolve)));
+      void poller.runOnce();
+      await jest.advanceTimersByTimeAsync(15_000);
+      await poller.runOnce();
+      stored();
+      await settle();
+      expect(emitCalls().map(([, e]) => [e.workerId, e.next])).toEqual([['w2', 'online']]);
+    });
+
     it('goes on after a snapshot that failed', async () => {
       const build = jest
         .fn<Promise<QueueHealthBuildResult>, []>()
