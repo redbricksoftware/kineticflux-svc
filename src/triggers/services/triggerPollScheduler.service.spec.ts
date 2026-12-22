@@ -82,7 +82,7 @@ describe('TriggerPollScheduler', () => {
   let events: jest.Mocked<Pick<KFEventEmitterV2, 'sendMessage'>>;
   let ingestService: jest.Mocked<Pick<TriggerMessageIngest, 'ingest' | 'countUnsettledDelivery'>>;
   let enqueueService: jest.Mocked<Pick<RunsEnqueueService, 'messageTriggerBlockReason'>>;
-  let gate: jest.Mocked<Pick<TriggerPollGate, 'allowance' | 'pause' | 'grow'>>;
+  let gate: jest.Mocked<Pick<TriggerPollGate, 'allowance' | 'pause'>>;
 
   // QueryBuilder mock used for reconcileRepeatableJobs
   const mockQb = {
@@ -119,7 +119,7 @@ describe('TriggerPollScheduler', () => {
     // reacts correctly to ENQUEUED / DUPLICATE / rejection.
     ingestService = { ingest: jest.fn().mockResolvedValue('ENQUEUED'), countUnsettledDelivery: jest.fn().mockResolvedValue(1) };
     enqueueService = { messageTriggerBlockReason: jest.fn().mockResolvedValue(null) };
-    gate = { allowance: jest.fn().mockResolvedValue({ paused: false }), pause: jest.fn().mockResolvedValue(undefined), grow: jest.fn().mockResolvedValue(undefined) };
+    gate = { allowance: jest.fn().mockResolvedValue({ paused: false, oneAtATime: false }), pause: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -520,7 +520,6 @@ describe('TriggerPollScheduler', () => {
         for (const e of rejections) expect(e).toMatchObject({ stopBatch: true });
         expect(gate.pause).toHaveBeenCalledTimes(1);
         expect(gate.pause).toHaveBeenCalledWith(TRIGGER_ID);
-        expect(gate.grow).not.toHaveBeenCalled();
       });
     });
 
@@ -534,30 +533,25 @@ describe('TriggerPollScheduler', () => {
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
       expect((rejected[0] as { stopBatch?: boolean }).stopBatch).toBeUndefined();
       expect(gate.pause).not.toHaveBeenCalled();
-      expect(gate.grow).not.toHaveBeenCalled();
     });
 
     it('does not poll a paused trigger', async () => {
-      gate.allowance.mockResolvedValue({ paused: true, maxMessages: 1 });
+      gate.allowance.mockResolvedValue({ paused: true, oneAtATime: true });
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
       expect(received).toBe(0);
       expect(enqueueService.messageTriggerBlockReason).not.toHaveBeenCalled();
     });
 
-    it('passes the batch size on, and raises it once a batch went through', async () => {
-      gate.allowance.mockResolvedValue({ paused: false, maxMessages: 2 });
-      let seen: number | undefined;
-      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (c, cr, o) => {
-        seen = o.maxMessages;
-        return brokerPoll(c, cr, o);
+    it('tells the poll function to take one message at a time after trouble', async () => {
+      const seen: Array<boolean | undefined> = [];
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', (_c, _cr, o) => {
+        seen.push(o.oneAtATime);
+        return Promise.resolve({ messages: [] });
       });
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
-      expect(seen).toBe(2);
-      expect(gate.grow).toHaveBeenCalledWith(TRIGGER_ID);
-
-      gate.grow.mockClear();
-      await scheduler.executePoll(TRIGGER_ID, ORG_A); // the queue is empty: that proves nothing
-      expect(gate.grow).not.toHaveBeenCalled();
+      gate.allowance.mockResolvedValue({ paused: false, oneAtATime: true });
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      expect(seen).toEqual([false, true]);
     });
 
     it.each([
