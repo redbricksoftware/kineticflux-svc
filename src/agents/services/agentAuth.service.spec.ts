@@ -193,6 +193,20 @@ describe('AgentAuthService', () => {
     expect(() => check(['nonsense'], '203.0.113.5')).toThrow(/allowlist/i);
   });
 
+  it('matches an IPv4 client that a dual-stack socket reports as ::ffff:a.b.c.d (svc-002-02)', () => {
+    const svcWithCheckIp = svc as unknown as { checkIp: (a: string[] | null, ip: string) => void };
+    const check = (a: string[] | null, ip: string): void => {
+      svcWithCheckIp.checkIp(a, ip);
+    };
+    expect(() => check(['203.0.113.5'], '::ffff:203.0.113.5')).not.toThrow();
+    expect(() => check(['203.0.113.0/24'], '::ffff:cb00:7105')).not.toThrow();
+    expect(() => check(['203.0.113.0/24'], '::ffff:203.0.114.5')).toThrow(/allowlist/i);
+    // An entry written in the mapped form keeps matching.
+    expect(() => check(['::ffff:203.0.113.0/120'], '::ffff:203.0.113.5')).not.toThrow();
+    // A plain IPv6 address is not one of these.
+    expect(() => check(['203.0.113.5'], '::cb00:7105')).toThrow(/allowlist/i);
+  });
+
   it('SVC-BUG-007: an unparseable source IP is denied (401), not surfaced as a 500', () => {
     const svcWithCheckIp = svc as unknown as { checkIp: (a: string[] | null, ip: string) => void };
     const check = (a: string[] | null, ip: string): void => {
