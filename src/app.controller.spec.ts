@@ -23,6 +23,7 @@ const READY: ReadinessReport = {
   bootComplete: true,
   checkedAt: '2026-08-18T00:00:00.000Z',
   reasons: [],
+  degraded: [],
   dependencies: {},
 };
 
