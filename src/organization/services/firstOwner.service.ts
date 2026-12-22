@@ -94,6 +94,10 @@ export class FirstOwnerService {
     if (!user?.isAccountActive) {
       throw new UnprocessableEntityException({ code: 'FIRST_OWNER_NO_ACCOUNT', message: 'No active account has this email address. Create the account first, then name its holder as the owner.' });
     }
+    if (user.mustChangePassword) {
+      // From before accounts were created with a link (D35): staff chose this password and may still know it.
+      throw new UnprocessableEntityException({ code: 'FIRST_OWNER_HAS_STAFF_PASSWORD', message: 'This account still has a password that platform staff chose. Send its holder a link to set their own first.' });
+    }
     if (user.userId === actor.userId || (await em.existsBy(RoleMembership, { userId: user.userId, organizationId: IsNull(), isActive: true }))) {
       throw new ForbiddenException({ code: 'FIRST_OWNER_IS_STAFF', message: 'Platform staff cannot own an organization, because its owner controls the vault keys (SVC-SEC-002). Name somebody from the organization.' });
     }

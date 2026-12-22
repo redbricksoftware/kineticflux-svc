@@ -1,9 +1,10 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { AdminUserDetailDTO, CreateUserDTO, GrantPlatformRoleDTO, ListUsersQueryDTO, ListUsersResponseDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
+import { AdminUserDetailDTO, GrantPlatformRoleDTO, ListUsersQueryDTO, ListUsersResponseDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../guards/permissionsREST.guard.js';
+import { CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
 import { AdminUserService } from '../services/adminUser.service.js';
 import { CurrentUser } from '../decorators/user.decorator.js';
 import type { RequestUser } from '../decorators/user.decorator.js';
@@ -49,14 +50,31 @@ export class AdminUserController {
   @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
   @ApiOperation({
     summary: 'Create a user (admin)',
-    description: 'Creates a new user with a temporary password the admin must distribute out-of-band. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
+    description: 'Creates a new user and emails them a link to set their own password. It works once and expires after 3 days. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
   })
-  @ApiCreatedResponse({ type: UserSummaryDTO, description: 'The newly created user.' })
-  @ApiBadRequestResponse({ description: 'Validation failure or email already in use.' })
+  @ApiCreatedResponse({ type: CreatedAccountDTO, description: 'The newly created user, and whether the email went out.' })
+  @ApiBadRequestResponse({ description: 'Validation failure, for example a temporaryPassword, which is no longer accepted.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
-  create(@Body() dto: CreateUserDTO, @CurrentUser() user: RequestUser): Promise<UserSummaryDTO> {
+  create(@Body() dto: CreateAccountDTO, @CurrentUser() user: RequestUser): Promise<CreatedAccountDTO> {
     return this.service.create(dto, auditActorOf(user));
+  }
+
+  @Post(':userId/set-password-link')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN])
+  @ApiOperation({
+    summary: 'Email the link to set a password again',
+    description: 'For a user who has not set their own password yet. The earlier link stops working. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
+  })
+  @ApiParam({ name: 'userId', type: String, format: 'uuid', description: 'UUID of the user.' })
+  @ApiOkResponse({ type: SetPasswordLinkResultDTO, description: 'Whether the email went out.' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
+  @ApiNotFoundResponse({ description: 'No user with the given ID.' })
+  @ApiConflictResponse({ description: 'PASSWORD_ALREADY_SET: the user has a password of their own.' })
+  sendSetPasswordLink(@Param('userId', ParseUUIDPipe) userId: string, @CurrentUser() user: RequestUser): Promise<SetPasswordLinkResultDTO> {
+    return this.service.sendSetPasswordLink(userId, auditActorOf(user));
   }
 
   @Patch(':userId')

@@ -232,8 +232,9 @@ describe('AdminUserService', () => {
     const transaction = jest.fn((cb: (em: unknown) => Promise<unknown>) => cb(txnEm));
     const dataSource = { transaction } as unknown as import('typeorm').DataSource;
 
-    const sut: AdminUserServiceType = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo, dataSource, events);
-    return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo, dataSource, transaction, txnEm, events };
+    const mailer = { send: jest.fn(() => Promise.resolve()), sendTemplate: jest.fn() };
+    const sut: AdminUserServiceType = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo, dataSource, events, mailer, 'https://app.test');
+    return { sut, mailer, userRepo, userReadRepo, membershipRepo, membershipReadRepo, dataSource, transaction, txnEm, events };
   }
 
   it('list returns paginated envelope with default page/pageSize', async () => {
@@ -313,7 +314,7 @@ describe('AdminUserService', () => {
     expect(u2out?.platformRole).toBe(RoleENUM.PLATFORM_ADMIN);
   });
 
-  it('create hashes password, sets userVerified=true, saves, returns user', async () => {
+  it('create stores no password and an unverified address, saves, returns user (D35)', async () => {
     // build() seeds no users, so the case-insensitive dup-check QB (getOne)
     // resolves null — no email collision.
     const { sut, userRepo } = build();
@@ -321,29 +322,23 @@ describe('AdminUserService', () => {
     const out = await sut.create({
       emailOrUserName: 'new@b',
       name: 'New',
-      temporaryPassword: 'correct-horse-battery-staple-92',
     });
 
     expect(userRepo.save).toHaveBeenCalled();
     const saved = callArg<Partial<User>>(userRepo.save);
-    expect(saved.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
-    expect(saved.userVerified).toBe(true);
+    expect(saved.hashedPassword).toBeUndefined();
+    expect(saved.userVerified).toBe(false);
     expect(saved.emailOrUserName).toBe('new@b');
     expect(out.emailOrUserName).toBe('new@b');
   });
 
-  it('sets mustChangePassword on the created user and event payload', async () => {
-    // arrange per the existing create() happy-path test above.
+  it('create does not force a password change: the person chooses the first one', async () => {
     const { sut, userRepo, events } = build();
 
-    await sut.create({
-      emailOrUserName: 'new@acme.com',
-      name: 'New User',
-      temporaryPassword: 'Str0ng!Passw0rd',
-    });
+    await sut.create({ emailOrUserName: 'new@acme.com', name: 'New User' });
 
-    expect(userRepo.create).toHaveBeenCalledWith(expect.objectContaining({ mustChangePassword: true }));
-    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.created', expect.objectContaining({ mustChangePassword: true }));
+    expect(callArg<Partial<User>>(userRepo.save).mustChangePassword).toBe(false);
+    expect(events.emit).toHaveBeenCalledWith('user.created', expect.objectContaining({ mustChangePassword: false }));
   });
 
   it('create throws Conflict on duplicate email, case-insensitively (H3)', async () => {
@@ -356,7 +351,6 @@ describe('AdminUserService', () => {
       sut.create({
         emailOrUserName: 'new@b',
         name: 'X',
-        temporaryPassword: 'longenough',
       }),
     ).rejects.toBeInstanceOf(ConflictException);
     // The dup-check matches case-insensitively via LOWER(emailOrUserName) =
@@ -618,7 +612,7 @@ describe('AdminUserService', () => {
     const { sut, userRepo, events } = build();
     (userRepo as { save: jest.Mock }).save = jest.fn((e: Partial<User>) => Promise.resolve({ ...e, userId: 'u-new' }));
 
-    await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'correct-horse-battery-staple-92' });
+    await sut.create({ emailOrUserName: 'new@b', name: 'New' });
 
     expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.created', expect.objectContaining({ userId: 'u-new', emailOrUserName: 'new@b' }));
   });
@@ -742,9 +736,9 @@ describe('AdminUserService', () => {
     it('create() returns only the UserSummary allowlist (no hashedPassword)', async () => {
       const { sut, userReadRepo } = build();
       userReadRepo.findOne = jest.fn(() => Promise.resolve(null)); // no email collision
-      const out = await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'correct-horse-battery-staple-92' });
+      const out = await sut.create({ emailOrUserName: 'new@b', name: 'New' });
       expectNoSensitiveKeys(out as unknown as Record<string, unknown>);
-      expect(Object.keys(out).sort()).toEqual([...USER_SUMMARY_KEYS].sort());
+      expect(Object.keys(out).sort()).toEqual([...USER_SUMMARY_KEYS, 'setPasswordLinkSent'].sort());
     });
 
     it('update() returns only the UserSummary allowlist (no hashedPassword)', async () => {

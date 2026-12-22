@@ -3,6 +3,7 @@ loadEnv();
 
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import * as bcrypt from 'bcrypt';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { User } from '@kineticflux/shared-dto';
@@ -12,8 +13,8 @@ import { httpServer, jsonBody } from '../../test/helpers/http.js';
 
 /**
  * PL-1 — end-to-end lifecycle of the forced temp-password change, against a
- * real Nest app + real HTTP (not mocked repos): AdminUserService.create flags
- * mustChangePassword -> a genuine POST /auth/login with the temp password ->
+ * real Nest app + real HTTP (not mocked repos): an account flagged
+ * mustChangePassword (none is created that way since D35, but some exist) -> a genuine POST /auth/login with the temp password ->
  * the global PasswordChangeRequiredGuard blocks every non-allowlisted route ->
  * POST /auth/change-password clears the flag and mints a fresh session -> the
  * old (pre-change) access token is dead (tokenVersion bump).
@@ -83,10 +84,10 @@ describe('PL-1 forced password-change lifecycle (int)', () => {
   });
 
   it('runs the full admin-create -> forced-change -> cleared lifecycle', async () => {
-    // 1. AdminUserService.create({ email, name, temporaryPassword }) -> user flagged.
-    const created = await adminUsers.create({ emailOrUserName: email, name: 'PL1 Lifecycle', temporaryPassword: TEMP_PASSWORD });
+    // 1. An account from before D35, when staff chose a temporary password.
+    const created = await adminUsers.create({ emailOrUserName: email, name: 'PL1 Lifecycle' });
     userId = created.userId;
-    expect(created.mustChangePassword).toBe(true);
+    await ds.getRepository(User).update({ userId }, { hashedPassword: await bcrypt.hash(TEMP_PASSWORD, 12), mustChangePassword: true });
 
     // 2. POST /auth/login (temp password) -> 200; body.user.mustChangePassword === true.
     const loginRes = await request(httpServer(app)).post('/auth/login').send({ emailOrUserName: email, password: TEMP_PASSWORD }).expect(200);
