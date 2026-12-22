@@ -121,14 +121,15 @@ export class AuthService {
       const storedRounds = bcrypt.getRounds(user.hashedPassword);
       if (storedRounds < PASSWORD_HASH_TARGET_ROUNDS) {
         const upgraded = await bcrypt.hash(dto.password, PASSWORD_HASH_TARGET_ROUNDS);
-        await this.userRepo.update({ userId: user.userId }, { hashedPassword: upgraded });
+        // Not if the password was changed or taken away meanwhile, or this would restore it.
+        await this.userRepo.update({ userId: user.userId, tokenVersion: user.tokenVersion }, { hashedPassword: upgraded });
       }
     } catch (err) {
       // Never block login on a rehash bookkeeping error — but surface it.
       // Identifiers only (PATTERN-NOLOG-SECRET — no password / hash).
       this.logger.warn(`bcrypt rehash on login skipped for userId=${user.userId}: ${err instanceof Error ? err.message : 'unknown error'}`);
     }
-    return this.buildSession(user);
+    return this.buildSession(user.userId, ({ tokenVersion }) => tokenVersion === user.tokenVersion);
   }
 
   async refresh(payload: { sub: string; jti: string }): Promise<BuiltSession> {
@@ -145,11 +146,7 @@ export class AuthService {
     // `delete` on the PK is atomic in Postgres, so exactly one concurrent
     // caller observes affected===1; the loser sees 0 and is rejected. This
     // makes the rotation a compare-and-swap on the session row.
-    const deleted = await this.sessionRepo.delete({
-      refreshTokenSessionId: matched.refreshTokenSessionId,
-    });
-    if (deleted.affected !== 1) throw new UnauthorizedException();
-    return this.buildSession(user);
+    return this.buildSession(user.userId, async (_user, sessions) => (await sessions.delete({ refreshTokenSessionId: matched.refreshTokenSessionId })).affected === 1);
   }
 
   async changePassword(userId: string, dto: ChangePasswordDTO): Promise<BuiltSession> {
@@ -160,15 +157,15 @@ export class AuthService {
 
     assertPasswordStrength(dto.newPassword, [user.emailOrUserName, user.name]);
     const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
-    await this.userRepo.update({ userId }, { hashedPassword, tokenVersion: user.tokenVersion + 1, mustChangePassword: false });
+    // Not if the old password was changed or taken away since it was checked above.
+    const { affected } = await this.userRepo.update({ userId, tokenVersion: user.tokenVersion }, { hashedPassword, tokenVersion: user.tokenVersion + 1, mustChangePassword: false });
+    if (affected !== 1) throw new UnauthorizedException();
     await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
     // D5: the caller just proved the new password in an authenticated request —
     // mint them a fresh session on the spot. Every OTHER session stays dead
-    // (tokenVersion bump + purge above). MUST re-read the user so the new
-    // access token carries tokenVersion+1, or the strategy's DB check rejects it.
-    const refreshed = await this.userService.findActiveById(userId);
-    if (!refreshed) throw new UnauthorizedException();
-    return this.buildSession(refreshed);
+    // (tokenVersion bump + purge above). buildSession reads the user again, so
+    // the new access token carries tokenVersion+1, which the strategy's DB check wants.
+    return this.buildSession(userId, ({ tokenVersion }) => tokenVersion === user.tokenVersion + 1);
   }
 
   private parseResetToken(token: string): {
@@ -273,8 +270,23 @@ export class AuthService {
     return session ?? null;
   }
 
-  async buildSession(user: User, platform: string = 'web', deviceInfo?: string): Promise<BuiltSession> {
-    const userPermissions = await this.userService.computeUserPermissions(user.userId);
+  /**
+   * Opens a session if `mayOpen` still holds. Whatever ends all sessions of a
+   * person changes the user row and deletes the sessions. With that row locked,
+   * a session is opened either before, and is deleted, or not at all (svc-911-02).
+   */
+  private async buildSession(userId: string, mayOpen: (user: User, sessions: Repository<RefreshTokenSession>) => boolean | Promise<boolean>): Promise<BuiltSession> {
+    const userPermissions = await this.userService.computeUserPermissions(userId);
+    const jti = randomUUID();
+    const refreshMaxAgeMs = expiresInToMs(this.refreshExpiresIn);
+
+    const user = await this.sessionRepo.manager.transaction(async (em) => {
+      const sessions = em.withRepository(this.sessionRepo);
+      const row = await em.withRepository(this.userRepo).findOne({ where: { userId, isAccountActive: true }, lock: { mode: 'pessimistic_read' } });
+      if (!row || !(await mayOpen(row, sessions))) throw new UnauthorizedException();
+      await sessions.save(sessions.create({ jtiSha256: hashJti(jti), platform: 'web', expiresAt: new Date(Date.now() + refreshMaxAgeMs), lastUsed: new Date(), user: row }));
+      return row;
+    });
 
     const accessToken = await this.jwt.signAsync(
       {
@@ -289,24 +301,10 @@ export class AuthService {
       } as JwtSignOptions,
     );
 
-    const jti = randomUUID();
     const refreshToken = await this.jwt.signAsync({ sub: user.userId, jti }, {
       secret: this.refreshSecret,
       expiresIn: this.refreshExpiresIn,
     } as JwtSignOptions);
-
-    const refreshMaxAgeMs = expiresInToMs(this.refreshExpiresIn);
-    const expiresAt = new Date(Date.now() + refreshMaxAgeMs);
-    await this.sessionRepo.save(
-      this.sessionRepo.create({
-        jtiSha256: hashJti(jti),
-        platform,
-        deviceInfo,
-        expiresAt,
-        lastUsed: new Date(),
-        user,
-      }),
-    );
 
     return {
       response: {
