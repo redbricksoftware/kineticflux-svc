@@ -5,6 +5,7 @@ import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { WorksWithoutRedis } from '../../shared/guards/rateLimit.guard.js';
 import { OrgVaultService } from '../services/orgVault.service.js';
 
 @ApiTags('Admin – OrgVault')
@@ -17,6 +18,7 @@ export class AdminOrgVaultController {
   constructor(private readonly orgVaultService: OrgVaultService) {}
 
   @Post('lock')
+  @WorksWithoutRedis()
   @HttpCode(200)
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({

@@ -6,6 +6,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { WorksWithoutRedis } from '../../shared/guards/rateLimit.guard.js';
 import { OrgVaultService } from '../services/orgVault.service.js';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto.js';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto.js';
@@ -165,6 +166,7 @@ export class OrgVaultController {
   }
 
   @Post('lock')
+  @WorksWithoutRedis()
   @HttpCode(200)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({

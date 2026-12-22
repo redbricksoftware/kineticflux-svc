@@ -73,7 +73,8 @@ export class VaultLockService implements OnApplicationBootstrap, OnApplicationSh
       await em.update(OrganizationVault, { organizationId }, { status: OrgVaultStatusENUM.LOCKED, sealedKDerived: () => 'NULL', sealedKekVersion: () => 'NULL' });
     });
     this.evict(organizationId);
-    await this.bus.publish(VAULT_LOCK_FANOUT_CHANNEL, { organizationId });
+    // Not awaited: the lock holds already, and without Redis this only fails after a while.
+    void this.bus.publish(VAULT_LOCK_FANOUT_CHANNEL, { organizationId });
   }
 
   /**
