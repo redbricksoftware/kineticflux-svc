@@ -1914,3 +1914,39 @@ describe('FlowGraphValidator — validateStructure — reserved node id', () => 
     expect(errs.some((e) => e.code === 'RESERVED_NODE_ID' && e.nodeId === 'now')).toBe(true);
   });
 });
+
+describe('FlowGraphValidator.findWarnings — steps that can never run (D26)', () => {
+  // `a` is wired twice: once for its result and once for its failure.
+  const REQUIRES_BOTH: ComponentManifestDTO = {
+    ...PRODUCER,
+    componentId: 'test.both',
+    inputs: [
+      { type: InputTypeENUM.HANDLE, name: 'result', displayName: 'result', accepts: 'X', required: true },
+      { type: InputTypeENUM.HANDLE, name: 'failure', displayName: 'failure', accepts: 'Error', required: true },
+    ],
+  };
+  const FAILS: ComponentManifestDTO = { ...PRODUCER, outputs: [...PRODUCER.outputs, { type: 'HANDLE', name: '__error__', displayName: 'Error', handleType: 'Error', errorPort: true }] };
+  const graph = (failureFrom: string): FlowGraph => ({
+    nodes: [
+      ...['a', 'b'].map((id) => ({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.producer', config: {} } })),
+      { id: 'both', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.both', config: {} } },
+    ],
+    edges: [
+      { id: 'e1', source: 'a', sourceHandle: 'out', target: 'both', targetHandle: 'result' },
+      { id: 'e2', source: failureFrom, sourceHandle: '__error__', target: 'both', targetHandle: 'failure' },
+    ],
+  });
+  const validator = new FlowGraphValidator([FAILS, REQUIRES_BOTH]);
+
+  it('names a step that needs both the result and the failure of one step', () => {
+    expect(validator.findWarnings(graph('a'))).toMatchObject([{ code: 'STEP_NEVER_RUNS', nodeId: 'both' }]);
+  });
+
+  it('does not refuse the flow for it', async () => {
+    await expect(validator.validate(graph('a'), ORG, buildEntityManager([]))).resolves.toEqual([]);
+  });
+
+  it('says nothing when the result and the failure can arrive together', () => {
+    expect(validator.findWarnings(graph('b'))).toEqual([]);
+  });
+});

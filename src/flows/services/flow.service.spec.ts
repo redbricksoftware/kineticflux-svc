@@ -221,6 +221,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     validate: jest.fn().mockResolvedValue([]),
     validateStructure: jest.fn().mockReturnValue([]),
     validateCompleteness: jest.fn().mockResolvedValue([]),
+    findWarnings: jest.fn().mockReturnValue([]),
     sanitizeForTemplate: jest.fn().mockImplementation((d: unknown) => d),
   };
   const events = {
@@ -844,6 +845,21 @@ describe('FlowService.publish', () => {
     // Should NOT update the flow row (idempotent path)
     expect(em.update).not.toHaveBeenCalled();
     expect(events.sendMessage).not.toHaveBeenCalledWith('flow.published', expect.anything());
+  });
+
+  it.each([
+    ['a new version', PUB_VERSION_ID],
+    ['a version that is already published', DRAFT_VERSION_ID],
+  ])('publishes %s and returns the warnings about it (D26)', async (_name, publishedVersionId) => {
+    const flow = buildFlow({ publishedVersionId, draftVersionId: DRAFT_VERSION_ID });
+    const { sut, em, validator } = build(flow);
+    const version = buildVersion({ flowVersionId: DRAFT_VERSION_ID });
+    em.findOne.mockImplementation((cls) => Promise.resolve(cls === FlowVersion ? version : flow));
+    const warnings = [{ code: 'STEP_NEVER_RUNS', nodeId: 'n1', inputNames: ['value'] }];
+    validator.findWarnings.mockReturnValue(warnings);
+
+    await expect(sut.publish(ORG, FLOW_ID, ACTOR)).resolves.toMatchObject({ publishedVersionId: DRAFT_VERSION_ID, warnings });
+    expect(validator.findWarnings).toHaveBeenCalledWith(version.data);
   });
 
   it('throws BadRequestException with NO_DRAFT_TO_PUBLISH when no draft', async () => {
