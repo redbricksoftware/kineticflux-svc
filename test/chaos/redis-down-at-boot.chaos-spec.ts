@@ -111,7 +111,7 @@ describe('chaos: svc boots with Redis unreachable', () => {
   });
 
   it('bounds the readiness probe rather than hanging on the Redis round-trip', async () => {
-    // READINESS_STATE_TIMEOUT_MS is 1.5s; anything beyond ~3s means the bound
+    // READINESS_REDIS_TIMEOUT_MS is 300 ms; anything beyond ~3s means the bound
     // was removed and the probe is waiting on ioredis' offline queue again.
     const startedAt = Date.now();
     await request(httpServer(app)).get('/health/ready').expect(200);
