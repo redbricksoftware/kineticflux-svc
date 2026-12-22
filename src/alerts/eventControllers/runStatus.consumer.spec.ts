@@ -123,4 +123,15 @@ describe('RunStatusAlertConsumer', () => {
       expect(alerts.create).not.toHaveBeenCalled();
     });
   });
+
+  describe('onTriggerMessageStuck', () => {
+    it('raises a WARNING on the flow that no successful run resolves', async () => {
+      const { consumer, alerts } = build();
+      await consumer.onTriggerMessageStuck({ organizationId: ORG_A, flowId: FLOW_ID, triggerId: 't-1', vendor: 'sqs', count: 2, sampleMessageId: 'm-1', deliveries: 3, reason: 'No run could be created: x.' });
+      const arg = alerts.create.mock.calls[0][0];
+      expect(arg).toMatchObject({ organizationId: ORG_A, kind: AlertKindENUM.DLQ_DEPTH, severity: AlertSeverityENUM.WARNING, source: AlertSourceENUM.FLOW, sourceId: FLOW_ID });
+      expect(arg.body).toContain('No run could be created: x.');
+      expect(arg.body).toContain('m-1 was delivered 3 times');
+    });
+  });
 });

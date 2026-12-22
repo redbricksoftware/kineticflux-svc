@@ -15,6 +15,7 @@ import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
+import { RunAlreadyExistsError } from '../exceptions/runAlreadyExists.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { withDeadline } from '../../shared/withDeadline.js';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
@@ -131,6 +132,12 @@ export interface EnqueueSingleVertexInput {
 export interface EnqueueRunInput {
   organizationId: string;
   flowId: string;
+  /**
+   * Id for the new run, chosen by a caller whose source may deliver the same work
+   * twice. If a run with this id exists already, enqueue throws
+   * {@link RunAlreadyExistsError} and creates nothing.
+   */
+  flowRunId?: string;
   triggeredBy: RunTriggerENUM;
   /** Trigger that initiated this run; null/omitted for manual or scheduled runs. */
   triggerId?: string | null;
@@ -237,6 +244,8 @@ export interface QueueDescriptor {
 export interface KickoffTransactionInput {
   organizationId: string;
   flowId: string;
+  /** See EnqueueRunInput.flowRunId. Minted by the entity when omitted. */
+  flowRunId?: string;
   triggeredBy: RunTriggerENUM;
   /** Trigger that initiated this run; null for manual or scheduled runs. */
   triggerId?: string | null;
@@ -488,6 +497,7 @@ export class RunsEnqueueService {
         {
           organizationId: input.organizationId,
           flowId: input.flowId,
+          flowRunId: input.flowRunId,
           triggeredBy: input.triggeredBy,
           triggerId: input.triggerId ?? null,
           actorUserId: input.actorUserId,
@@ -610,9 +620,20 @@ export class RunsEnqueueService {
     // normal path is behavior-identical; only the PUT's timing moves.
     const { enqueueNonce, inputsToStore } = prepared ?? (await this.prepareRunPayload(input.organizationId, input.inputs));
 
+    // `flow_runs` is partitioned, so its primary key is (flowRunId, enqueuedAt)
+    // and does not make flowRunId unique. The lock serialises two deliveries of
+    // the same message; whoever comes second sees the committed row.
+    if (input.flowRunId) {
+      await em.query(`SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))`, [`flow-run:${input.flowRunId}`]);
+      if (await em.getRepository(FlowRun).existsBy({ flowRunId: input.flowRunId, organizationId: input.organizationId })) {
+        throw new RunAlreadyExistsError(input.flowRunId);
+      }
+    }
+
     const run = await em.save(
       FlowRun,
       em.create(FlowRun, {
+        ...(input.flowRunId ? { flowRunId: input.flowRunId } : {}),
         organizationId: input.organizationId,
         flowId: input.flowId,
         actorUserId: input.actorUserId ?? null,
@@ -1211,6 +1232,22 @@ export class RunsEnqueueService {
       }
       return 'OVER_BUDGET';
     }
+  }
+
+  /**
+   * Why a message trigger may not start runs right now, or null when it may. The
+   * poll dispatcher asks this BEFORE it takes messages from the customer's queue:
+   * a message that cannot get a run is safest where it is. Receiving it anyway
+   * would use up its delivery attempts and push it to the dead-letter queue.
+   */
+  async messageTriggerBlockReason(organizationId: string, flowId: string, vertexId: string): Promise<string | null> {
+    const admission = await this.resolvePublishedForTrigger(this.dataSource.manager, organizationId, flowId, vertexId);
+    return admission.ok ? this.creditBlockReason(organizationId) : admission.reason;
+  }
+
+  /** Whether this run was created. Reads the writer: a replica may lag behind the commit. */
+  async runExists(organizationId: string, flowRunId: string): Promise<boolean> {
+    return this.runsRepo.existsBy({ flowRunId, organizationId });
   }
 
   /**

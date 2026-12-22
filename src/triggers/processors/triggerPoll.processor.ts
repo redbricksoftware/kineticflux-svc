@@ -3,7 +3,15 @@ import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common'
 import { Job } from 'bullmq';
 import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollJobData } from '../services/triggerPollScheduler.service.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
+import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
+
+/**
+ * Polls one pod runs at the same time. A long poll on an empty queue takes up to
+ * 20 s, so at BullMQ's default of 1 a few idle triggers delay everyone else's
+ * (runner-110-02).
+ */
+const POLL_CONCURRENCY = posIntEnv(process.env.TRIGGER_POLL_CONCURRENCY, 10);
 
 /**
  * BullMQ processor for the `trigger-poll` queue.
@@ -15,7 +23,7 @@ import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
  * (rate limit, temporary API outage) should not stall the queue and cause
  * exponential backoff. The trigger will fire again on its next repeatable interval.
  */
-@Processor(TRIGGER_POLL_QUEUE)
+@Processor(TRIGGER_POLL_QUEUE, { concurrency: POLL_CONCURRENCY })
 @Injectable()
 export class TriggerPollProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly logger = new Logger(TriggerPollProcessor.name);

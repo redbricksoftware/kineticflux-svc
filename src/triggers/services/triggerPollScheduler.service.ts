@@ -7,7 +7,9 @@ import { Flow, Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
-import { TriggerMessageIngest } from './triggerMessageIngest.service.js';
+import { TriggerMessageIngest, type IngestTriggerRef } from './triggerMessageIngest.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 
@@ -45,6 +47,12 @@ export interface PollResult {
 export interface PollOptions {
   signal: AbortSignal;
   cursor?: string;
+  /**
+   * Durable-ingest callback for sources that delete or acknowledge messages (SQS,
+   * Pub/Sub). Resolves only when the message has its flow run; the poll function
+   * acknowledges exactly the messages whose call resolved.
+   */
+  onMessage: (msg: PollMessage) => Promise<void>;
 }
 
 export type PollFunction = (config: TriggerPollConfig, creds: unknown, opts: PollOptions) => Promise<PollResult>;
@@ -69,6 +77,28 @@ const MAX_POLL_INTERVAL_MS = 300_000;
  * Refuse to boot on a bad operator-set value instead.
  */
 const POLL_EXECUTION_TIMEOUT_MS = requirePosIntEnv('POLL_EXECUTION_TIMEOUT_MS', process.env.POLL_EXECUTION_TIMEOUT_MS, 60_000);
+
+/**
+ * Deliveries after which a message that is still in its queue is reported to the
+ * organization. The first ones are left to a short outage or a crash.
+ */
+const STUCK_AFTER_DELIVERIES = 3;
+
+/** Event raised when messages keep coming back; the alerts module turns it into an alert. */
+export const TRIGGER_MESSAGE_STUCK_EVENT = 'trigger.message_stuck';
+
+export interface TriggerMessageStuckPayload {
+  organizationId: string;
+  flowId: string;
+  triggerId: string;
+  vendor: string;
+  /** Messages reported by this poll. */
+  count: number;
+  /** One of them, for the lookup in the vendor's console. */
+  sampleMessageId: string;
+  deliveries: number;
+  reason: string;
+}
 
 export interface PollJobData {
   triggerId: string;
@@ -97,6 +127,11 @@ const RECONCILE_TIMEOUT_MS = 10_000;
 /** Sentinel distinguishing the timeout branch from a real completion. */
 const RECONCILE_TIMED_OUT = Symbol('RECONCILE_TIMED_OUT');
 
+/** Short reason for the alert. Never the message content. */
+function describeError(err: unknown): string {
+  return `No run could be created: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
+}
+
 @Injectable()
 export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(TriggerPollScheduler.name);
@@ -122,6 +157,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     private readonly connectorInstanceInternal: ConnectorInstanceInternalService,
     private readonly events: KFEventEmitterV2,
     private readonly ingest: TriggerMessageIngest,
+    private readonly enqueueService: RunsEnqueueService,
   ) {}
 
   /**
@@ -274,11 +310,15 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
    * Core poll execution. Called by the BullMQ processor when a job fires.
    *
    * 1. Load trigger (org-scoped).
-   * 2. Resolve connector instance credentials.
-   * 3. Load cursor.
-   * 4. Call vendor poll function.
-   * 5. Enqueue a flow run per message.
-   * 6. Update cursor if nextCursor returned.
+   * 2. Ask whether it may start runs. If not, the source is not touched.
+   * 3. Resolve connector instance credentials.
+   * 4. Load cursor.
+   * 5. Call vendor poll function. A source that acknowledges messages hands them
+   *    to `onMessage`, and acknowledges those that got their run.
+   * 6. Enqueue a flow run per returned message (sources read through a cursor).
+   * 7. Update cursor if nextCursor returned and no message failed.
+   *
+   * A message without a run always stays in its source, or behind the cursor.
    */
   async executePoll(triggerId: string, organizationId: string): Promise<void> {
     // 1. Load trigger — must scope by organizationId per org-filter guard.
@@ -299,7 +339,17 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       return;
     }
 
-    // 2. Resolve credentials via the connector instance.
+    // 2. Do not take messages that cannot get a run: a disabled or unpublished
+    // flow, an inactive organization, no credits, no answer about credits. They
+    // wait in the queue, and receiving them would use up their delivery attempts.
+    const blockReason = await this.enqueueService.messageTriggerBlockReason(organizationId, trigger.flowId, trigger.vertexId);
+    if (blockReason) {
+      KFMetrics.triggerPollBlocked.add(1, { vendor, reason: blockReason });
+      this.logger.log(`Poll skipped, messages stay in the source: ${blockReason}`, { triggerId, organizationId, flowId: trigger.flowId });
+      return;
+    }
+
+    // 3. Resolve credentials via the connector instance.
     const connectorInstanceId = config['connectorInstanceId'] as string | undefined;
     let creds: unknown = null;
     if (connectorInstanceId) {
@@ -313,13 +363,13 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       }
     }
 
-    // 3. Load cursor.
+    // 4. Load cursor.
     const cursorRow = await this.cursorsRead.findOne({
       where: { triggerId, organizationId },
     });
     const cursor = cursorRow?.cursorValue ?? undefined;
 
-    // 4. Look up poll function.
+    // Look up poll function.
     const pollKey = `${vendor}.${componentName}`;
     const pollFn = this.pollFunctions.get(pollKey);
     if (!pollFn) {
@@ -327,29 +377,63 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       return;
     }
 
+    const ref: IngestTriggerRef = { triggerId: trigger.triggerId, organizationId, flowId: trigger.flowId, vertexId: trigger.vertexId };
+    const stuck: Array<{ messageId: string; deliveries: number; reason: string }> = [];
+    let delivered = 0;
+    let anyEnqueueFailed = false;
+    let blocked: string | null = null;
+
+    const noteUnsettled = async (messageId: string, reason: string): Promise<void> => {
+      const deliveries = await this.ingest.countUnsettledDelivery(triggerId, messageId);
+      if (deliveries >= STUCK_AFTER_DELIVERIES) stuck.push({ messageId, deliveries, reason });
+    };
+
+    const onMessage = async (message: PollMessage): Promise<void> => {
+      if (blocked) throw new Error(`Not ingested: ${blocked}`);
+      delivered++;
+      try {
+        const outcome = await this.ingest.ingest(ref, message, RunTriggerENUM.POLLING);
+        // Its run exists, so an earlier acknowledgement did not arrive. Once is a
+        // crash; again and again means the credentials may not remove messages.
+        if (outcome === 'DUPLICATE') await noteUnsettled(message.id, 'Its run was created, but the message could not be removed from the queue. Check that the connection may delete (SQS) or acknowledge (Pub/Sub) messages.');
+      } catch (err) {
+        anyEnqueueFailed = true;
+        // Not the error object: a database error carries the message content in its
+        // parameters, and this repeats on every redelivery.
+        this.logger.error('Failed to enqueue flow run for poll message; it stays in the source', { error: describeError(err), triggerId, organizationId, messageId: message.id });
+        // Did the whole trigger stop being able to start runs, or is it this one
+        // message? Only the second kind is worth reporting, and only the first
+        // makes it pointless to try the rest of the batch.
+        blocked = await this.enqueueService.messageTriggerBlockReason(organizationId, trigger.flowId, trigger.vertexId).catch(() => 'DATABASE_UNAVAILABLE');
+        if (!blocked) await noteUnsettled(message.id, describeError(err));
+        throw err;
+      }
+    };
+
     // 5. Execute poll. Abort on worker shutdown or once the per-poll deadline
     // elapses, whichever comes first — the vendor poll function forwards the
     // signal to its SDK client so long-polls cancel promptly.
     const signal = AbortSignal.any([this.shutdownController.signal, AbortSignal.timeout(POLL_EXECUTION_TIMEOUT_MS)]);
     let result: Awaited<ReturnType<PollFunction>>;
     try {
-      result = await pollFn({ vendor, componentName, config }, creds, { signal, cursor });
+      result = await pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage });
     } catch (err) {
       this.logger.error('Poll function threw an error', { err, triggerId, organizationId, pollKey });
       return;
+    } finally {
+      await this.reportStuck(ref, vendor, stuck);
     }
 
-    if (!result.messages.length) {
+    if (!result.messages.length && delivered === 0) {
       this.logger.debug('Poll returned 0 messages', { triggerId, organizationId, pollKey });
       return;
     }
 
-    // 6. Enqueue one flow run per message, deduped per (trigger, message) via
-    // the shared ingest path (TriggerMessageIngest).
-    let anyEnqueueFailed = false;
+    // 6. Enqueue one flow run per returned message, deduped per (trigger, message)
+    // via the shared ingest path (TriggerMessageIngest).
     for (const message of result.messages) {
       try {
-        const outcome = await this.ingest.ingest({ triggerId: trigger.triggerId, organizationId, flowId: trigger.flowId, vertexId: trigger.vertexId }, message, RunTriggerENUM.POLLING);
+        const outcome = await this.ingest.ingest(ref, message, RunTriggerENUM.POLLING);
         if (outcome === 'DUPLICATE') {
           this.logger.debug('Skipping already-seen poll message', { triggerId, organizationId, messageId: message.id });
         }
@@ -361,10 +445,10 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
 
     // 7. Advance cursor if provided — but ONLY if every message enqueued
     // successfully (M22). Advancing past a message we failed to enqueue would
-    // make the next poll start *after* it, so the vendor never re-delivers it
-    // and the released dedup marker is useless. Holding the cursor lets the
-    // next poll re-fetch from the same point; the dedup markers we DID claim
-    // keep the already-enqueued messages from being processed twice.
+    // make the next poll start *after* it, so the vendor never re-delivers it.
+    // Holding the cursor lets the next poll re-fetch from the same point; the
+    // run ids reserved for the messages that did enqueue keep them from being
+    // processed twice.
     if (result.nextCursor !== undefined && !anyEnqueueFailed) {
       await this.cursorsWrite.upsert(
         {
@@ -374,11 +458,30 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
         },
         ['triggerId'],
       );
-    } else if (anyEnqueueFailed) {
+    } else if (result.nextCursor !== undefined) {
       this.logger.warn('Holding poll cursor: at least one enqueue failed this cycle — will re-poll from the same cursor', { triggerId, organizationId });
     }
 
-    this.logger.log('Poll complete', { triggerId, organizationId, messageCount: result.messages.length, nextCursor: result.nextCursor, cursorAdvanced: result.nextCursor !== undefined && !anyEnqueueFailed });
+    this.logger.log('Poll complete', { triggerId, organizationId, messageCount: delivered + result.messages.length, nextCursor: result.nextCursor, cursorAdvanced: result.nextCursor !== undefined && !anyEnqueueFailed });
+  }
+
+  /** One event per poll, not one per message. Best-effort: it must not fail the poll. */
+  private async reportStuck(ref: IngestTriggerRef, vendor: string, stuck: Array<{ messageId: string; deliveries: number; reason: string }>): Promise<void> {
+    if (stuck.length === 0) return;
+    const worst = stuck.reduce((a, b) => (b.deliveries > a.deliveries ? b : a));
+    this.logger.warn(`${stuck.length} message(s) keep coming back`, { ...ref, ...worst });
+    await this.events
+      .sendMessage(TRIGGER_MESSAGE_STUCK_EVENT, {
+        organizationId: ref.organizationId,
+        flowId: ref.flowId,
+        triggerId: ref.triggerId,
+        vendor,
+        count: stuck.length,
+        sampleMessageId: worst.messageId,
+        deliveries: worst.deliveries,
+        reason: worst.reason,
+      } satisfies TriggerMessageStuckPayload)
+      .catch((err: unknown) => this.logger.warn('Failed to report stuck messages', { err, triggerId: ref.triggerId }));
   }
 
   private async addRepeatableJob(triggerId: string, organizationId: string, config: Record<string, unknown>): Promise<void> {

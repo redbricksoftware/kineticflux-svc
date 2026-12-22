@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
+import type { TriggerMessageStuckPayload } from '../../triggers/services/triggerPollScheduler.service.js';
 import { AlertService } from '../services/alerts.service.js';
 
 /**
@@ -68,6 +69,30 @@ export class RunStatusAlertConsumer {
         errorType: payload.errorType ?? 'UNKNOWN',
         latestRunId: payload.flowRunId,
       },
+    });
+  }
+
+  /**
+   * Messages of a queue trigger (SQS, Pub/Sub) that keep coming back, because no
+   * run can be created for them or because they cannot be removed. They stay in
+   * the customer's queue, so without this nobody would hear of them.
+   *
+   * Not RUN_FAILED: the next good message would mark that as recovered. One alert
+   * per flow and hour, the default window of the alert list; polls in between
+   * merge into it.
+   */
+  @OnEvent('trigger.message_stuck')
+  async onTriggerMessageStuck(payload: TriggerMessageStuckPayload): Promise<void> {
+    await this.alerts.create({
+      organizationId: payload.organizationId,
+      kind: AlertKindENUM.DLQ_DEPTH,
+      severity: AlertSeverityENUM.WARNING,
+      title: `Messages stay in the ${payload.vendor} queue of a flow`,
+      body: `${payload.reason} Message ${payload.sampleMessageId} was delivered ${payload.deliveries} times. It stays in the queue until this is fixed or the queue's own dead-letter or retention rule removes it.`,
+      source: AlertSourceENUM.FLOW,
+      sourceId: payload.flowId,
+      impact: { count: payload.count, triggerId: payload.triggerId, sampleMessageId: payload.sampleMessageId },
+      debounceMs: 60 * 60 * 1000,
     });
   }
 
