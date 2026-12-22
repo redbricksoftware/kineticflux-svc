@@ -381,7 +381,7 @@ describe('AdminTokenSvcController — catalog routes', () => {
 
   describe('POST catalog/models', () => {
     it('forwards the body and emits token_svc.model.created naming the acting admin', async () => {
-      const body: CreateModelDTO = { llmId: 'llm-1', slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' };
+      const body: CreateModelDTO = { llmSlug: 'anthropic', slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' };
       const row: ModelRowDTO = { id: 'model-1', llmId: 'llm-1', slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', isActive: true, retiredAt: null };
       clientMock.adminPost.mockResolvedValueOnce(row);
 
