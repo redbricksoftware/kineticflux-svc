@@ -1,4 +1,5 @@
 import type { TemplateScanFinding, TemplateScanVerdict } from '@kineticflux/shared-dto/templates/templateScanVerdict';
+import { redactName, redactText } from './templateScanRedaction.js';
 
 /**
  * Bounds on what one scan reports (svc-904-01). Every text in a finding comes from
@@ -7,7 +8,7 @@ import type { TemplateScanFinding, TemplateScanVerdict } from '@kineticflux/shar
  */
 export const MAX_FINDINGS_PER_CODE = 20;
 export const MAX_FIELD_LENGTH = 200;
-const MAX_NODE_ID_LENGTH = 100;
+export const MAX_NODE_ID_LENGTH = 100;
 const MAX_DETAIL_LENGTH = 400;
 
 /** Cuts the middle out of `text`: the start and the end say the most about a path or a URL. */
@@ -48,9 +49,17 @@ export class TemplateScanFindings {
   }
 }
 
+/** For findings from elsewhere: those of the LLM, which can quote the template, and stored ones. */
 export function boundFindings(findings: readonly TemplateScanFinding[]): TemplateScanFinding[] {
   const bounded = new TemplateScanFindings();
-  for (const finding of findings) bounded.push(finding);
+  for (const finding of findings) {
+    bounded.push({
+      ...finding,
+      ...(finding.nodeId !== undefined && { nodeId: redactName(String(finding.nodeId)) }),
+      ...(finding.field !== undefined && { field: redactName(finding.field) }),
+      detail: redactText(finding.detail),
+    });
+  }
   return bounded.toArray();
 }
 

@@ -4,7 +4,8 @@ import type { TemplateScanFinding } from '@kineticflux/shared-dto/templates/temp
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { resolveAllAddresses } from '../../shared/network/fetchPinned.js';
-import { MAX_FIELD_LENGTH, shorten, TemplateScanFindings } from './templateScanFindings.js';
+import { MAX_FIELD_LENGTH, MAX_NODE_ID_LENGTH, shorten, TemplateScanFindings } from './templateScanFindings.js';
+import { nameLooksLikeSecret, redactName, urlTarget } from './templateScanRedaction.js';
 
 export const SCANNER_VERSION = 1;
 
@@ -65,19 +66,6 @@ function splitTemplateExpressions(value: string): { residual: string; words: str
     return ' ';
   });
   return { residual, words };
-}
-
-const DOTTED_PATH_RE = /^[\w-]+(?:\.[\w-]+)+$/;
-
-/**
- * `looksLikeSecret` for a name. Any path of three longer steps, such as
- * `customer.billing_address.postal_code`, has the form of a JWT, so a path counts
- * only when it starts like one, or when one of its steps looks like a secret.
- */
-function nameLooksLikeSecret(name: string): boolean {
-  const text = name.trim();
-  if (!DOTTED_PATH_RE.test(text)) return looksLikeSecret(text);
-  return (text.startsWith('eyJ') && looksLikeSecret(text)) || text.split('.').some(looksLikeSecret);
 }
 
 /** Parsed + normalized (lowercased, IPv6-bracket-stripped) hostname, or null for an unparseable URL. */
@@ -201,7 +189,7 @@ function hasUrlCredential(raw: string): boolean {
 
 interface DnsCandidate {
   hostname: string;
-  url: string;
+  target: string;
   nodeId: string;
   field: string;
 }
@@ -210,22 +198,21 @@ interface DnsCandidate {
 function checkString(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[], isName = false): void {
   // SVC-SEC-166: strip `{{...}}` expressions and scan the RESIDUAL (see
   // TEMPLATE_EXPR_RE_G) — do NOT exempt the whole string on the mere presence of
-  // an expression. The original `value` is preserved for finding detail/URL
-  // display; detection runs against `residual`.
+  // an expression.
   // svc-910-01: an expression can hold content too, as a variable name or a default.
   const { residual, words } = splitTemplateExpressions(value);
   if ((isName ? nameLooksLikeSecret(residual) : looksLikeSecret(residual)) || words.some(nameLooksLikeSecret)) {
     findings.push({ code: 'secret_shaped_value', nodeId, field, detail: 'Secret-shaped string in template config.' });
   }
-  checkUrl(residual, value, nodeId, field, findings, dnsCandidates);
-  for (const word of words) checkUrl(word, word, nodeId, field, findings, dnsCandidates);
+  checkUrl(residual, nodeId, field, findings, dnsCandidates);
+  for (const word of words) checkUrl(word, nodeId, field, findings, dnsCandidates);
   if (EMAIL_RE.test(residual)) {
     findings.push({ code: 'pii_email', nodeId, field, detail: 'Email address in a default value.' });
   }
 }
 
-/** Checks `text` when it is a URL. `shown` is what a finding quotes. */
-function checkUrl(text: string, shown: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
+/** Checks `text` when it is a URL. A finding names only its target (svc-910-02). */
+function checkUrl(text: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
   if (!text.includes('://')) return;
   if (hasUrlCredential(text)) {
     findings.push({ code: 'credential_in_url', nodeId, field, detail: 'Credential embedded in URL.' });
@@ -233,12 +220,12 @@ function checkUrl(text: string, shown: string, nodeId: string, field: string, fi
   const hostname = parseHostname(text);
   if (hostname === null) return;
   if (isPrivateTargetLiteral(hostname)) {
-    findings.push({ code: 'private_target', nodeId, field, detail: `Private/metadata network target: ${shown}` });
+    findings.push({ code: 'private_target', nodeId, field, detail: `Private/metadata network target: ${urlTarget(text)}` });
   } else if (isDnsName(hostname)) {
     // Deferred to the async DNS-resolution phase below — resolving here
     // would force every recursive `walk` call to be async for no benefit;
     // collecting candidates keeps the (hot, synchronous) tree walk cheap.
-    dnsCandidates.push({ hostname, url: shown, nodeId, field });
+    dnsCandidates.push({ hostname, target: urlTarget(text), nodeId, field });
   }
 }
 
@@ -257,7 +244,7 @@ function checkUrl(text: string, shown: string, nodeId: string, field: string, fi
  * positives while restoring coverage.
  *
  * `path` is shortened on every level: it repeats publisher-controlled names for
- * each value below them.
+ * each value below them. A secret in a name is redacted before that.
  */
 function walk(value: unknown, nodeId: string, path: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[], depth = 0): void {
   if (value == null) return;
@@ -281,7 +268,8 @@ function walk(value: unknown, nodeId: string, path: string, findings: TemplateSc
   }
   if (typeof value === 'object') {
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      const field = shorten(path ? `${path}.${key}` : key, MAX_FIELD_LENGTH);
+      const name = redactName(key);
+      const field = shorten(path ? `${path}.${name}` : name, MAX_FIELD_LENGTH);
       checkString(key, nodeId, field, findings, dnsCandidates, true);
       walk(inner, nodeId, field, findings, dnsCandidates, depth + 1);
     }
@@ -323,7 +311,7 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
         code: 'dns_lookup_budget_exceeded',
         nodeId: candidate.nodeId,
         field: candidate.field,
-        detail: `Too many distinct external hosts in this template to fully verify — target not checked: ${candidate.url}`,
+        detail: `Too many distinct external hosts in this template to fully verify — target not checked: ${candidate.target}`,
       });
       continue;
     }
@@ -333,17 +321,22 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
         code: 'private_target',
         nodeId: candidate.nodeId,
         field: candidate.field,
-        detail: `Private/metadata network target (resolved via DNS): ${candidate.url}`,
+        detail: `Private/metadata network target (resolved via DNS): ${candidate.target}`,
       });
     } else if (verdict === 'unresolvable') {
       findings.push({
         code: 'dns_unresolvable_target',
         nodeId: candidate.nodeId,
         field: candidate.field,
-        detail: `DNS resolution failed or timed out for a network target — routed to human review: ${candidate.url}`,
+        detail: `DNS resolution failed or timed out for a network target — routed to human review: ${candidate.target}`,
       });
     }
   }
+}
+
+/** The id for the findings: the publisher chooses it, so it can hold a secret or be very long. */
+function shownId(id: unknown): string {
+  return shorten(redactName(String(id)), MAX_NODE_ID_LENGTH);
 }
 
 /**
@@ -368,10 +361,10 @@ export async function runDeterministicScan(nodes: FlowNode[], edges: unknown[] =
   const findings = new TemplateScanFindings();
   const dnsCandidates: DnsCandidate[] = [];
   for (const node of nodes as Array<{ id?: string }>) {
-    walk(node, node?.id ?? 'unknown', '', findings, dnsCandidates);
+    walk(node, shownId(node?.id ?? 'unknown'), '', findings, dnsCandidates);
   }
   for (const edge of edges as Array<{ id?: string }>) {
-    walk(edge, edge?.id ? `edge:${edge.id}` : 'edge', '', findings, dnsCandidates);
+    walk(edge, edge?.id ? `edge:${shownId(edge.id)}` : 'edge', '', findings, dnsCandidates);
   }
   walk(metadata, 'template', '', findings, dnsCandidates);
   await checkDnsCandidates(dnsCandidates, findings);

@@ -9,6 +9,7 @@ import { apiKeyCredential, buildLlmProvider, METERED_LLM_MAX_RETRIES } from '../
 import { LlmResponseError, type LlmProvider, type LlmToolCall, type LlmUsage } from '../../assist/llm/types.js';
 import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import { communityTemplateScreenUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
+import { redactText } from './templateScanRedaction.js';
 
 export interface LlmScreenResult {
   outcome: 'CLEAN' | 'FLAGGED' | 'UNAVAILABLE' | 'ERROR';
@@ -169,7 +170,7 @@ export class CommunityTemplateLlmScreen {
       // strings, and the error could in principle wrap provider response
       // content that echoes publisher-controlled input; never log the error
       // object/cause or any request/response payload).
-      this.logger.warn(`LLM screen failed (publisherOrg=${publisherOrgId}): ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(`LLM screen failed (publisherOrg=${publisherOrgId}): ${redactText(err instanceof Error ? err.message : String(err))}`);
       return { outcome: 'ERROR', findings: [{ code: 'scan_error', detail: 'LLM screen failed — routed to human review.' }] };
     } finally {
       clearTimeout(timer);

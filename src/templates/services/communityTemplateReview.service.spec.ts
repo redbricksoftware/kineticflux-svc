@@ -253,6 +253,17 @@ describe('CommunityTemplateReviewService', () => {
       expect(row.pendingScanVerdict?.findings.at(-1)?.code).toBe('findings_truncated');
     });
 
+    it('svc-910-02: redacts a verdict that was stored with secrets', async () => {
+      const secret = 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS';
+      const finding = { code: 'private_target', nodeId: secret, field: `data.headers.${secret}`, detail: 'Private/metadata network target: http://user:hunter22@10.0.0.5/x?token=tok_1' };
+      const verdict = { scannerVersion: 1, scannedAt: '2026-01-01T00:00:00.000Z', findings: [finding], llm: 'CLEAN' as const };
+      templateRead.createQueryBuilder.mockReturnValue(makeQueueQb([makeTemplate({ scanVerdict: verdict, pendingScanVerdict: verdict })], [{ orgName: 'Acme', openReportOrgCount: '0' }]));
+      const [row] = await service.listQueue();
+      const redacted = [{ code: 'private_target', nodeId: '[REDACTED]', field: 'data.headers.[REDACTED]', detail: 'Private/metadata network target: http://10.0.0.5/…' }];
+      expect(row.scanVerdict?.findings).toEqual(redacted);
+      expect(row.pendingScanVerdict?.findings).toEqual(redacted);
+    });
+
     it('maps raw org name + openReportOrgCount onto the admin row DTO (scanVerdict + publisher identity included)', async () => {
       const t = makeTemplate({ scanVerdict: { scannerVersion: 1, scannedAt: '2026-01-01T00:00:00.000Z', findings: [], llm: 'CLEAN' } });
       const qb = makeQueueQb([t], [{ orgName: 'Acme Rockets', openReportOrgCount: '2' }]);

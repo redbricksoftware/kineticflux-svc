@@ -230,6 +230,45 @@ describe('runDeterministicScan', () => {
     });
   });
 
+  describe('svc-910-02: findings do not show the secret', () => {
+    const target = 'http://admin:hunter22@10.0.0.5:8080/hook/T0AB?token=tok_12345&x=1';
+
+    it.each([
+      ['a URL with user, password and token as a value', nodeWith({ url: target }), { field: 'data.url', detail: 'Private/metadata network target: http://10.0.0.5:8080/…' }],
+      ['the same as a key', nodeWith({ map: { [target]: 1 } }), { field: 'data.map.http://10.0.0.5:8080/…' }],
+      ['a secret as a key', nodeWith({ headers: { [SECRET]: 'me@example.com' } }), { code: 'pii_email', field: 'data.headers.[REDACTED]' }],
+      ['a secret as a node id', nodeWith({ note: 'me@example.com' }, SECRET), { code: 'pii_email', nodeId: '[REDACTED]', field: 'data.note' }],
+      ['a secret within a long key', nodeWith({ [`${'long key '.repeat(15)}${SECRET}`]: 'me@example.com' }), { code: 'pii_email' }],
+    ])('%s', async (_label, node, expected) => {
+      const findings = await runDeterministicScan([node]);
+      expect(findings).toContainEqual(expect.objectContaining(expected));
+      expect(JSON.stringify(findings)).not.toMatch(/admin|hunter22|tok_|T0AB|sk-ant|jK0aS/);
+    });
+
+    it.each([
+      ['private', () => dns.lookup.mockResolvedValue([METADATA_IP])],
+      ['unknown', () => dns.lookup.mockRejectedValue(new Error('ENOTFOUND'))],
+    ])('a URL whose host is %s in DNS', async (_label, mockLookup) => {
+      mockLookup();
+      const findings = await runDeterministicScan([nodeWith({ url: 'https://admin:hunter22@h.example.com/T0AB?token=tok_1' })]);
+      expect(findings.at(-1)?.detail).toMatch(/: https:\/\/h\.example\.com\/…$/);
+      expect(JSON.stringify(findings)).not.toMatch(/admin|hunter22|tok_|T0AB/);
+    });
+
+    it('a URL beyond the limit of DNS lookups', async () => {
+      dns.lookup.mockResolvedValue([PUBLIC_IP]);
+      const urls = Array.from({ length: MAX_DNS_LOOKUPS_PER_SCAN + 1 }, (_, i) => `https://h${i}.example.com/T0AB`);
+      const findings = await runDeterministicScan([nodeWith({ urls })]);
+      expect(findings).toEqual([expect.objectContaining({ code: 'dns_lookup_budget_exceeded', detail: expect.stringMatching(/https:\/\/h20\.example\.com\/…$/) as string })]);
+    });
+
+    it('the id of an edge drawn on the canvas stays readable', async () => {
+      const id = 'xy-edge__019f0e1d-7b1c-7c3a-9f2e-3a5b7c9d1e2fresponse-019f0e1d-7b1c-7c3a-9f2e-3a5b7c9d1e30input';
+      const findings = await runDeterministicScan([], [{ id, data: { note: 'me@example.com' } }]);
+      expect(findings).toContainEqual(expect.objectContaining({ code: 'pii_email', field: 'data.note', nodeId: expect.stringMatching(/^edge:xy-edge__019f0e1d.*input$/) as string }));
+    });
+  });
+
   describe('svc-904-01: the result stays small, and a cut one is never clean', () => {
     const MAX_JSON = 100_000;
     /** `count` flagged values below one field with a long name. */
@@ -304,6 +343,9 @@ describe('runDeterministicScan', () => {
       ['a variable of many words', nodeWith({ v: `{{${fill("'x' ")}}}` })],
       // Smaller, because each URL has a high but constant cost.
       ['a variable of many URLs', nodeWith({ v: `{{${'http://a_b/?a_ '.repeat(10_000)}}}` })],
+      ['many keys', nodeWith({ rows: Array.from({ length: 100_000 }, () => ({ 'a-b': 1 })) })],
+      ['keys of a few hundred characters', nodeWith({ rows: Array.from({ length: 1_700 }, () => ({ [`a${'-'.repeat(590)}a`]: 1 })) })],
+      ['keys with a URL', nodeWith({ rows: Array.from({ length: 10_000 }, () => ({ 'http://u:p@a_b/?a=b': 1 })) })],
       ['many variables', nodeWith({ v: fill('{{a.b}} ') })],
     ])('%s', async (_label, node) => {
       const start = performance.now();

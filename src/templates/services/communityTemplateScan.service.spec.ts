@@ -1,4 +1,5 @@
 import { jest as jestEsm } from '@jest/globals';
+import { Logger } from '@nestjs/common';
 import { TemplateReviewStatusENUM } from '@kineticflux/shared-dto/enums/templateReviewStatus.enum';
 import type { LlmScreenResult } from './communityTemplateLlmScreen.service.js';
 
@@ -146,6 +147,25 @@ describe('CommunityTemplateScanService.scan', () => {
       expect(setArg(qb).pendingReviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
       expect(setArg(qb).name).toBeUndefined();
     });
+  });
+
+  it('svc-910-02: stores the findings of the LLM without the secrets that they quote', async () => {
+    const detail = 'secret: node n1 sends sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS to https://user:hunter22@example.com/x?token=tok_1';
+    const { svc, qb } = makeSvc({ ...base }, { outcome: 'FLAGGED', findings: [{ code: 'llm_flag', detail }] });
+    await svc.scan('t1');
+    expect(setArg(qb).scanVerdict).toMatchObject({ findings: [{ code: 'llm_flag', detail: 'secret: node n1 sends [REDACTED] to https://example.com/…' }] });
+  });
+
+  it('svc-910-02: logs a failed scan without a secret in the error', async () => {
+    const { svc, qb } = makeSvc({ ...base });
+    qb.getOne.mockRejectedValue(new Error('cannot read sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS'));
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    await svc.scan('t1');
+    const logged = JSON.stringify(error.mock.calls);
+    error.mockRestore();
+    expect(logged).toContain('cannot read [REDACTED]');
+    expect(logged).not.toContain('sk-ant');
+    expect(logged).toContain('communityTemplateScan.service.spec');
   });
 
   it('LLM UNAVAILABLE → PENDING_REVIEW (never LIVE, fail-closed)', async () => {

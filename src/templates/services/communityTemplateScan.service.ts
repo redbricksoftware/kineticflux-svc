@@ -11,6 +11,7 @@ import { TEMPLATE_SCAN_COMPLETED } from '../events/template.events.js';
 import { promoteTemplateMetadataSet } from './pendingTemplateMetadata.js';
 import { runDeterministicScan, SCANNER_VERSION } from './communityTemplateScan.rules.js';
 import { boundFindings } from './templateScanFindings.js';
+import { redactError } from './templateScanRedaction.js';
 import { CommunityTemplateLlmScreen } from './communityTemplateLlmScreen.service.js';
 
 /** Rows stuck in SCANNING longer than this are orphans (pod died mid-scan) → fail-closed to human review. */
@@ -138,7 +139,7 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
         this.logger.warn(`scan(${templateId}) verdict write matched 0 rows (row already left SCANNING) — skipping scan_completed event`);
       }
     } catch (err) {
-      this.logger.error(`scan(${templateId}) failed — failing closed to PENDING_REVIEW`, err instanceof Error ? err.stack : String(err));
+      this.logger.error(`scan(${templateId}) failed — failing closed to PENDING_REVIEW`, redactError(err));
       try {
         await this.templateWrite
           .createQueryBuilder()
