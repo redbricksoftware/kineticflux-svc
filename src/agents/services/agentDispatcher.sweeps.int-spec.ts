@@ -8,6 +8,7 @@ import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTri
 import type { Response } from 'express';
 import { ENTITIES } from '../../app.module.js';
 import { AgentDispatcherService } from './agentDispatcher.service.js';
+import { RunsReconcilerService } from '../../runs/services/runsReconciler.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentLastSeenKey } from '../../shared/sse/sseSlots.constants.js';
 import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
@@ -267,6 +268,34 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
   // -------------------------------------------------------------------------
   // F5 — offline eligibility keys on GREATEST(enqueuedAt, retryAvailableAt)
   // -------------------------------------------------------------------------
+
+  it('one setting decides about the RUNNING run of an agent: the reconciler at boot leaves it alone', async () => {
+    const quiet = await seedRun({ status: RunStatusENUM.RUNNING, enqueuedAt: minutesAgo(60), startedAt: minutesAgo(60), heartbeatAt: minutesAgo(10) });
+    const claimed = await seedRun({ status: RunStatusENUM.RUNNING, enqueuedAt: minutesAgo(1), startedAt: new Date() });
+    const cloud = await seedRun({ status: RunStatusENUM.RUNNING, enqueuedAt: minutesAgo(60), startedAt: minutesAgo(60), heartbeatAt: minutesAgo(10), executionTargetAgentId: null });
+    const saved = process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S;
+    process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S = '1800';
+    try {
+      const unused = {} as never;
+      const reconciler = new RunsReconcilerService(flowRunWrite, flowRunRead, unused, { emit: jest.fn() } as unknown as KFEventEmitterV2, unused, unused, unused, unused);
+      await reconciler.reconcileStaleRunningRuns();
+      const { svc } = makeSvc();
+      const sweep = (): Promise<void> => (svc as unknown as { sweepStaleRunningRuns(): Promise<void> }).sweepStaleRunningRuns();
+      await sweep();
+      expect((await reload(quiet)).status).toBe(RunStatusENUM.RUNNING);
+      expect((await reload(claimed)).status).toBe(RunStatusENUM.RUNNING);
+      expect((await reload(cloud)).error).toMatchObject({ type: 'svc_restart' });
+
+      process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S = '300';
+      await sweep();
+      expect((await reload(quiet)).error).toMatchObject({ type: 'agent_stale_heartbeat' });
+      expect((await reload(claimed)).status).toBe(RunStatusENUM.RUNNING);
+    } finally {
+      if (saved === undefined) delete process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S;
+      else process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S = saved;
+      for (const seed of [quiet, claimed, cloud]) await teardown(seed);
+    }
+  });
 
   it('F5: a run in retry backoff is NOT failed as agent_offline, despite an old enqueuedAt', async () => {
     // Exactly what applyTerminal's retry branch produces: enqueuedAt untouched

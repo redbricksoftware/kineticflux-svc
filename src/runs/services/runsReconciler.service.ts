@@ -244,6 +244,9 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
       .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId'])
       .where('run.status = :status', { status: RunStatusENUM.RUNNING })
       .andWhere('(run."heartbeatAt" IS NULL OR run."heartbeatAt" < :threshold)', { threshold })
+      // The run of an on-prem agent does not depend on svc or on a worker. The agent
+      // dispatcher alone decides when it is dead, by WORKER_AGENT_OFFLINE_TIMEOUT_S.
+      .andWhere('run."executionTargetAgentId" IS NULL')
       .getMany();
 
     if (staleRuns.length === 0) {
