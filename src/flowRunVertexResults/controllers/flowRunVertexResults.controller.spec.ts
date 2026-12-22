@@ -97,7 +97,13 @@ describe('FlowRunVertexResultsController', () => {
       expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 7, '2.0.7');
     });
 
-    it.each(['1.', 'a', '1..2', '-1'])('rejects malformed loopIterationPath %p without calling the service', async (path) => {
+    it('accepts a path that names the loop (runner-200-01)', async () => {
+      svc.findPayload.mockResolvedValue({ inputPayload: null, outputPayload: null, payloadPurgedAt: null });
+      await controller.getPayload('org-1', 'run-1', 'v1', 0, 'L0123456789ab.2.0');
+      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 0, 'L0123456789ab.2.0');
+    });
+
+    it.each(['1.', 'a', '1..2', '-1', 'L0123456789ab', 'Lxyz.0'])('rejects malformed loopIterationPath %p without calling the service', async (path) => {
       await expect(controller.getPayload('org-1', 'run-1', 'v1', 1, path)).rejects.toBeInstanceOf(BadRequestException);
       expect(svc.findPayload).not.toHaveBeenCalled();
     });
