@@ -144,6 +144,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       mockTransactionEm = {
         save: jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-credit-1' })),
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as Partial<DataSource['manager']>;
       mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
 
@@ -368,7 +369,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
         if (entity === FlowVersion) return { findOne: jest.fn().mockResolvedValue(entityResults.version ?? null) };
         return { findOne: jest.fn().mockResolvedValue(null) };
       };
-      return { getRepository: jest.fn(repoMock) } as unknown as EntityManager;
+      return { getRepository: jest.fn(repoMock), query: jest.fn().mockResolvedValue([{}]) } as unknown as EntityManager;
     }
 
     beforeEach(async () => {

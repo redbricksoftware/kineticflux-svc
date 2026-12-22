@@ -376,7 +376,7 @@ describe('OrgVaultService', () => {
 
       expect(result).toEqual({ valid: true });
       // Status flipped LOCKED → ACTIVE via the writer.
-      expect(h.repos.orgVaultWrite.update).toHaveBeenCalledWith({ organizationId: ORG_ID }, { status: OrgVaultStatusENUM.ACTIVE });
+      expect(h.vaultLock.unlock).toHaveBeenCalledWith(ORG_ID);
       // The unlock is audited (KEK_VERIFY success, marked with the transition reason).
       h.expectAuditLog({ action: SecretAccessActionENUM.KEK_VERIFY, succeeded: true, errorReason: 'unlocked-locked-to-active' });
     });
@@ -1869,41 +1869,25 @@ describe('OrgVaultService', () => {
     const USER_ID = 'user-lock-123';
 
     beforeEach(() => {
+      h.seedActiveOrg(ORG_ID);
       h.repos.secretAccessLogWrite.save.mockResolvedValue({} as unknown as SecretAccessLog);
     });
 
-    // -----------------------------------------------------------------------
-    // 1. Happy path: evicts K_derived from cache, returns { status: 'LOCKED' }
-    // -----------------------------------------------------------------------
-    it('happy path: calls kDerivedCache.drop(orgId) and returns { status: "LOCKED" }', async () => {
-      // Populate the cache so we can verify it gets dropped.
-      h.kDerivedCache.setCurrent(ORG_ID, {
-        kDerived: Buffer.alloc(32, 0x11),
-        kekVersion: 1,
-        populatedAt: new Date(),
-        populatedBy: 'initialize',
-      });
-      expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeDefined();
-
-      const dropSpy = jest.spyOn(h.kDerivedCache, 'drop');
+    it('locks the vault for every instance and returns { status: "LOCKED" }', async () => {
       const result = await h.service.lock(ORG_ID, USER_ID);
 
-      expect(dropSpy).toHaveBeenCalledTimes(1);
-      expect(dropSpy).toHaveBeenCalledWith(ORG_ID);
+      expect(h.vaultLock.lock).toHaveBeenCalledWith(ORG_ID);
       expect(result).toEqual({ status: 'LOCKED' });
     });
 
-    // -----------------------------------------------------------------------
-    // 2. Idempotent: no-op when cache has nothing; still returns { status: 'LOCKED' }
-    //    and appends audit log without throwing.
-    // -----------------------------------------------------------------------
-    it('idempotent: returns { status: "LOCKED" } when cache was already empty, does not throw', async () => {
-      // No cache entry set for this org.
-      expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeUndefined();
-
-      const result = await h.service.lock(ORG_ID, USER_ID);
-
-      expect(result).toEqual({ status: 'LOCKED' });
+    it('does not answer LOCKED when there is nothing to lock', async () => {
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+      await expect(h.service.lock(ORG_ID, USER_ID)).rejects.toMatchObject({ status: 404 });
+      h.seedUninitializedOrg(ORG_ID);
+      await expect(h.service.lock(ORG_ID, USER_ID)).rejects.toMatchObject({ status: 404 });
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.STRANDED });
+      await expect(h.service.lock(ORG_ID, USER_ID)).rejects.toMatchObject({ status: 409 });
+      expect(h.vaultLock.lock).not.toHaveBeenCalled();
     });
 
     // -----------------------------------------------------------------------
@@ -1949,23 +1933,15 @@ describe('OrgVaultService', () => {
       h.repos.orgVaultWrite.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
     });
 
-    it('ACTIVE vault → drops cache, writes LOCKED via the WRITER repo, publishes vault.locked, audits, returns LOCKED', async () => {
+    it('ACTIVE vault → locks for every instance, publishes vault.locked, audits, returns LOCKED', async () => {
       h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.ACTIVE });
-      const dropSpy = jest.spyOn(h.kDerivedCache, 'drop');
 
       const result = await h.service.adminLock(ORG_ID, ACTOR_ID);
 
       expect(result).toEqual({ status: 'LOCKED' });
       // SVC-BUG-009: the gating read came from the writer, not the replica.
-      // RES-X-4 C2 (spec §5.4): adminLock now ALSO deletes the seal blob in
-      // this same statement — a status flag alone would be reversible by
-      // anyone with Postgres write access; the ciphertext must not be.
       expect(h.repos.orgVaultWrite.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID } });
-      expect(dropSpy).toHaveBeenCalledWith(ORG_ID);
-      // sealedKDerived/sealedKekVersion are `() => 'NULL'` raw-SQL escapes — a
-      // fresh function instance per call, so match by shape (expect.any) not
-      // by reference.
-      expect(h.repos.orgVaultWrite.update).toHaveBeenCalledWith({ organizationId: ORG_ID }, { status: OrgVaultStatusENUM.LOCKED, sealedKDerived: expect.any(Function), sealedKekVersion: expect.any(Function) });
+      expect(h.vaultLock.lock).toHaveBeenCalledWith(ORG_ID);
       expect(h.vaultEventBus.publish).toHaveBeenCalledWith(ORG_ID, 'vault.locked', expect.objectContaining({ actorType: 'PLATFORM_ADMIN', actorId: ACTOR_ID }));
       h.expectAuditLog({ action: SecretAccessActionENUM.KEK_LOCK, organizationId: ORG_ID, succeeded: true });
     });
@@ -1981,7 +1957,7 @@ describe('OrgVaultService', () => {
       expect(caught).toMatchObject({ status: 409 });
       expect((caught as { getResponse?: () => unknown }).getResponse?.()).toMatchObject({ code: 'VAULT_STRANDED' });
       // The stranded signal is preserved — no status write, no cache drop, no event.
-      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+      expect(h.vaultLock.lock).not.toHaveBeenCalled();
       expect(h.vaultEventBus.publish).not.toHaveBeenCalled();
     });
 
@@ -1991,7 +1967,7 @@ describe('OrgVaultService', () => {
       const result = await h.service.adminLock(ORG_ID, ACTOR_ID);
 
       expect(result).toEqual({ status: 'LOCKED' });
-      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+      expect(h.vaultLock.lock).not.toHaveBeenCalled();
       expect(h.vaultEventBus.publish).not.toHaveBeenCalled();
     });
 
@@ -2001,7 +1977,7 @@ describe('OrgVaultService', () => {
       const result = await h.service.adminLock(ORG_ID, ACTOR_ID);
 
       expect(result).toEqual({ status: 'LOCKED' });
-      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+      expect(h.vaultLock.lock).not.toHaveBeenCalled();
     });
 
     it('throws 404 when there is no vault row for the org', async () => {

@@ -9,6 +9,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { runRefusal } from './runAdmission.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -571,10 +572,7 @@ export class RunsEnqueueService {
     // enqueuePartial's pre-transaction guard and enqueueSingleVertex (runsenq-4).
     // Full / single-vertex / schedule / template runs carry a snapshot that already
     // IS the unit of execution, so they validate it whole (unchanged).
-    const guardGraph =
-      input.kind === FlowRunKindENUM.PARTIAL && input.targetVertexId
-        ? sliceToUpstreamCone(input.flowSnapshot as FlowGraph, input.targetVertexId)
-        : (input.flowSnapshot as FlowGraph);
+    const guardGraph = input.kind === FlowRunKindENUM.PARTIAL && input.targetVertexId ? sliceToUpstreamCone(input.flowSnapshot as FlowGraph, input.targetVertexId) : (input.flowSnapshot as FlowGraph);
     if (violatesKfTierOnPremGuard(input.executionTargetAgentId, guardGraph)) {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
@@ -600,6 +598,9 @@ export class RunsEnqueueService {
         message: 'Flow contains artifact destinations incompatible with the target runner.',
       });
     }
+
+    const refusal = await runRefusal(em, input.organizationId, guardGraph);
+    if (refusal) throw new ConflictException(refusal);
 
     // Offload timing (runsenq-3): the S3 PUT (up to a 15s timeout) must run BEFORE
     // the transaction opens so it never extends a FOR-UPDATE lock hold / holds a
@@ -1218,6 +1219,11 @@ export class RunsEnqueueService {
       if (!derived.ok) return { fire: false, reason: 'FLOW_INTERFACE_SCHEMA_ERROR' };
       if (!derived.zod.safeParse({}).success) return { fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' };
     }
+
+    // Reported, not thrown, like every other reason here: kickoffWithinTransaction
+    // would throw it and roll back the claim, so the tick would fire again and again.
+    const refusal = await runRefusal(em, organizationId, version.data);
+    if (refusal) return { fire: false, reason: refusal.code };
 
     // Same unconditional credits gate as enqueue(), but a scheduled tick reports
     // rather than throws: an exhausted balance skips this fire and lets the next

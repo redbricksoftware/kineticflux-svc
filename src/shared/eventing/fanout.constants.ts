@@ -107,6 +107,13 @@ export const QUEUE_HEALTH_FANOUT_CHANNEL = process.env.KF_QUEUE_HEALTH_FANOUT_CH
  */
 export const VAULT_FANOUT_CHANNEL_PREFIX = process.env.KF_VAULT_FANOUT_CHANNEL_PREFIX ?? 'kf:vault:';
 
+/**
+ * Tells every instance to drop the key and plaintext it holds for an
+ * organization whose vault was just locked. Only a hint: the lock itself is
+ * enforced from Postgres (see VaultLockService).
+ */
+export const VAULT_LOCK_FANOUT_CHANNEL = process.env.KF_VAULT_LOCK_FANOUT_CHANNEL ?? 'kf:vault-lock';
+
 /** Channel carrying vault lifecycle events for a single organization. */
 export function vaultFanoutChannel(orgId: string): string {
   return `${VAULT_FANOUT_CHANNEL_PREFIX}${orgId}`;

@@ -244,6 +244,7 @@ describe('RunsEnqueueService', () => {
     mockTransactionEm = {
       save: jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-1' })),
       create: jest.fn((_entity: unknown, data: unknown) => data),
+      query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
     } as unknown as Partial<DataSource['manager']>;
     mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
 
@@ -1222,6 +1223,7 @@ describe('RunsEnqueueService', () => {
       const mockEm = {
         save: saveMock,
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as EntityManager;
 
       // Act
@@ -1259,6 +1261,7 @@ describe('RunsEnqueueService', () => {
       const mockEm = {
         save: saveMock,
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as EntityManager;
 
       await service.kickoffWithinTransaction(mockEm, {
@@ -1282,6 +1285,7 @@ describe('RunsEnqueueService', () => {
       const mockEm = {
         save: saveMock,
         create: jest.fn((_entity: unknown, data: unknown) => data),
+        query: jest.fn().mockResolvedValue([{}]), // runRefusal: nothing forbids the run
       } as unknown as EntityManager;
 
       await service.kickoffWithinTransaction(mockEm, {

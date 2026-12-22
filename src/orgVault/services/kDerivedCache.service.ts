@@ -76,6 +76,11 @@ export class KDerivedCacheService implements OnApplicationShutdown {
     return undefined;
   }
 
+  /** Organizations this process currently holds a key for. */
+  orgIds(): string[] {
+    return [...this.cache.keys()];
+  }
+
   /**
    * Zero all buffers for an org and remove its map entry.
    */

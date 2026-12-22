@@ -254,10 +254,11 @@ describeVault('K_derived sealed persistence — auto-unseal (RES-X-4, real Postg
   // ---------------------------------------------------------------------------
   it('/lock persists — a fresh app instance (cold pod) cannot auto-unseal afterward', async () => {
     const { orgId, fixture } = await initOrg(TOKEN_A + '-t4');
-    const flowRunId = await seedFlowRun(fixture);
     const refId = await createPhase2Secret(orgId, 'locked-after-me');
 
     await orgVaultService.lock(orgId, USER_ID);
+    // Started after the lock: a run already in progress may finish (D14).
+    const flowRunId = await seedFlowRun(fixture);
 
     const row = await ds.getRepository(OrganizationVault).findOneOrFail({ where: { organizationId: orgId } });
     expect(row.sealedKDerived).toBeNull();
