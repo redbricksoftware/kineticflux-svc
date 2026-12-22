@@ -549,6 +549,38 @@ describe('SecretRefService', () => {
       expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
     });
 
+    it('transactionWithNewSecrets() — what the transaction finds that it needs is written to Vault outside of it, once (svc-919-08)', async () => {
+      vaultReads({});
+      let open = false;
+      h.dataSource.transaction.mockImplementation(async (cb: (mgr: typeof h.em) => Promise<unknown>) => {
+        open = true;
+        try {
+          return await cb(h.em);
+        } finally {
+          open = false;
+        }
+      });
+      const writtenInside: boolean[] = [];
+      h.vault.kvWriteVersion.mockImplementation(() => {
+        writtenInside.push(open);
+        return Promise.resolve({ version: 1 });
+      });
+      const values = jest.fn((n: number) => `value-${n}`);
+      let runs = 0;
+      const created = await h.service.transactionWithNewSecrets(ORG_ID, { first: BASE_DTO }, USER_ID, async (_em, secrets) => {
+        runs++;
+        secrets.require({ second: { ...BASE_DTO, name: 'second', value: values(runs) } });
+        const made = [(await secrets.create('first')).value, (await secrets.create('second')).value];
+        expect(h.events.sendMessage).not.toHaveBeenCalled();
+        return made;
+      });
+      expect(runs).toBe(2);
+      // The value of the first run is the one that was stored, so it is also the one that is returned.
+      expect(created).toEqual([BASE_DTO.value, 'value-1']);
+      expect(writtenInside).toEqual([false, false]);
+      expect(h.events.sendMessage.mock.calls.map(([event]: unknown[]) => event)).toEqual(['secretref.created', 'secretref.created']);
+    });
+
     it('gives up with a 409 when it never settles', async () => {
       let version = 0;
       h.repos.orgVaultWrite.findOne.mockImplementation(() => {
