@@ -15,7 +15,9 @@ import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN } from 
 // for VaultClient) AND SecretRefService (in this module) can both inject it
 // without a circular module dependency — see the service's own docstring.
 import { OrgVaultUnsealService } from '../orgVault/services/orgVaultUnseal.service.js';
+import { VaultHandoverService } from '../orgVault/services/vaultHandover.service.js';
 import { VaultLockService } from '../orgVault/services/vaultLock.service.js';
+import { SecretValuePurgeService } from './services/secretValuePurge.service.js';
 
 const VAULT_TOKEN_PROVIDER = 'VAULT_TOKEN_PROVIDER';
 const VAULT_BASE_URL = 'VAULT_BASE_URL';
@@ -90,7 +92,9 @@ const VAULT_FETCH_TIMEOUT_MS = 'VAULT_FETCH_TIMEOUT_MS';
     KFEventEmitterV2,
     OrgVaultUnsealService,
     VaultLockService,
+    VaultHandoverService,
+    SecretValuePurgeService,
   ],
-  exports: [SecretRefService, VaultClient, OrgVaultUnsealService, VaultLockService],
+  exports: [SecretRefService, VaultClient, OrgVaultUnsealService, VaultLockService, VaultHandoverService, SecretValuePurgeService],
 })
 export class SecretRefsModule {}

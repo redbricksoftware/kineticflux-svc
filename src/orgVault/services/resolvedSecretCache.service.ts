@@ -58,12 +58,11 @@ interface CacheEntry {
  *
  * ## Correctness: staleness is not tolerated
  *
- * The key includes `kekVersion`, so a rotation or a PHASE1→PHASE2 migration
- * changes the key rather than shadowing it — stale entries become unreachable
- * for free and expire on their own. What that does NOT cover is a value CHANGE
- * at the same version, so `SecretRefService.update` and `softDelete` invalidate
- * explicitly. A user who rotates a credential must never see the old one come
- * back out of a cache.
+ * The key includes the Vault path, and a path only ever holds one value (see
+ * SecretValuePurgeService). The row is read for every resolve, so as soon as a
+ * secret has a new value its old entry is unreachable, on every instance
+ * (svc-075-03, svc-077-06). `SecretRefService` still invalidates on update and
+ * delete, so that the superseded plaintext does not stay in memory.
  */
 @Injectable()
 export class ResolvedSecretCacheService implements OnApplicationShutdown {
@@ -75,16 +74,14 @@ export class ResolvedSecretCacheService implements OnApplicationShutdown {
     return RESOLVED_SECRET_CACHE_TTL_MS > 0;
   }
 
-  private key(orgId: string, secretRefId: string, kekVersion: number | null): string {
-    // PHASE1 refs have no kekVersion; `p1` keeps them in their own key space so
-    // a PHASE1 value can never be served for a PHASE2 read or vice versa.
-    return `${orgId}:${secretRefId}:${kekVersion ?? 'p1'}`;
+  private key(orgId: string, secretRefId: string, vaultPath: string): string {
+    return `${orgId}:${secretRefId}:${vaultPath}`;
   }
 
   /** Returns the cached plaintext, or undefined on a miss/expiry/disabled. */
-  get(orgId: string, secretRefId: string, kekVersion: number | null): string | undefined {
+  get(orgId: string, secretRefId: string, vaultPath: string): string | undefined {
     if (!this.enabled) return undefined;
-    const k = this.key(orgId, secretRefId, kekVersion);
+    const k = this.key(orgId, secretRefId, vaultPath);
     const entry = this.cache.get(k);
     if (!entry) return undefined;
     if (Date.now() >= entry.expiresAt) {
@@ -95,21 +92,17 @@ export class ResolvedSecretCacheService implements OnApplicationShutdown {
   }
 
   /** Cache a resolved plaintext. No-op when disabled. */
-  set(orgId: string, secretRefId: string, kekVersion: number | null, value: string): void {
+  set(orgId: string, secretRefId: string, vaultPath: string, value: string): void {
     if (!this.enabled) return;
-    const k = this.key(orgId, secretRefId, kekVersion);
+    const k = this.key(orgId, secretRefId, vaultPath);
     this.evict(k); // overwrite the old buffer rather than orphaning it
     this.sweep();
     this.cache.set(k, { value: Buffer.from(value, 'utf8'), expiresAt: Date.now() + RESOLVED_SECRET_CACHE_TTL_MS });
   }
 
   /**
-   * Invalidate every cached version of one secret, across all kekVersions.
-   *
-   * Called on value update and on delete. Deliberately version-agnostic: the
-   * caller knows the ref changed, not which versions of it happen to be cached,
-   * and serving a superseded value is the one outcome this cache must never
-   * produce.
+   * Invalidate every cached value of one secret. Called on value update and on
+   * delete: the caller knows the ref changed, not which values are cached.
    */
   invalidate(orgId: string, secretRefId: string): void {
     const prefix = `${orgId}:${secretRefId}:`;

@@ -1,120 +1,69 @@
 import { Injectable, OnApplicationShutdown } from '@nestjs/common';
 
-export interface KDerivedEntry {
-  kDerived: Buffer;
-  kekVersion: number;
-  populatedAt: Date;
-  populatedBy: 'initialize' | 'verify-token' | 'rotate' | 'rotate-preview' | 'rotate-commit' | 'recover' | 'rotation-resume' | 'auto-unseal';
-}
+/** The version in use, and the one that a key change in progress is moving to or has just left. */
+const VERSIONS_KEPT = 2;
 
-interface OrgCacheSlot {
-  current: KDerivedEntry;
-  previous?: KDerivedEntry;
-}
-
+/**
+ * K_derived per organization and KEK version, in this process only.
+ *
+ * The cache owns its buffers: it stores a copy of what it is given and hands
+ * out copies. So nothing that happens to the cache (a token verified again, a
+ * lock, a key change) can alter a key that somebody is using (svc-074-02,
+ * svc-076-01, svc-077-02), and whoever gets a key zeroes it when done.
+ *
+ * A KEK version names one key forever, so entries never go stale, and storing a
+ * version does not replace another one (svc-077-09).
+ */
 @Injectable()
 export class KDerivedCacheService implements OnApplicationShutdown {
-  private cache = new Map<string, OrgCacheSlot>();
+  private readonly keys = new Map<string, Map<number, Buffer>>();
 
-  /**
-   * Store a new current K_derived for the given org.
-   * If a current entry already exists its buffer is zeroed before replacement.
-   */
-  setCurrent(orgId: string, entry: KDerivedEntry): void {
-    const slot = this.cache.get(orgId);
-    if (slot) {
-      this.zeroEntry(slot.current);
-      slot.current = entry;
-    } else {
-      this.cache.set(orgId, { current: entry });
-    }
+  /** Remember a key. The caller keeps its buffer. */
+  put(orgId: string, kekVersion: number, kDerived: Buffer): void {
+    const versions = this.keys.get(orgId) ?? new Map<number, Buffer>();
+    this.keys.set(orgId, versions);
+    versions.get(kekVersion)?.fill(0);
+    versions.set(kekVersion, Buffer.from(kDerived));
+    for (const old of [...versions.keys()].sort((a, b) => b - a).slice(VERSIONS_KEPT)) this.remove(versions, old);
   }
 
-  /**
-   * Store a previous K_derived for the given org.
-   * Throws if:
-   *   - current is not set (no slot exists yet)
-   *   - the proposed previous has the same kekVersion as current
-   */
-  setPrevious(orgId: string, entry: KDerivedEntry): void {
-    const slot = this.cache.get(orgId);
-    if (!slot) {
-      throw new Error(`KDerivedCacheService.setPrevious: no current entry for org "${orgId}"; call setCurrent first`);
-    }
-    if (entry.kekVersion === slot.current.kekVersion) {
-      throw new Error(`KDerivedCacheService.setPrevious: previous kekVersion (${entry.kekVersion}) must differ from current kekVersion (${slot.current.kekVersion}) for org "${orgId}"`);
-    }
-    slot.previous = entry;
-  }
-
-  /**
-   * Zero and remove the previous entry for the given org.
-   * No-op if there is no previous entry.
-   */
-  dropPrevious(orgId: string): void {
-    const slot = this.cache.get(orgId);
-    if (!slot?.previous) return;
-    this.zeroEntry(slot.previous);
-    slot.previous = undefined;
-  }
-
-  /**
-   * Return the K_derived buffer matching the requested kekVersion.
-   * Checks current first, then previous.
-   * Returns undefined if not found.
-   */
+  /** A copy of the key that the caller owns and zeroes, or undefined. */
   getForKekVersion(orgId: string, kekVersion: number): Buffer | undefined {
-    const slot = this.cache.get(orgId);
-    if (!slot) return undefined;
+    const key = this.keys.get(orgId)?.get(kekVersion);
+    return key && Buffer.from(key);
+  }
 
-    if (slot.current.kekVersion === kekVersion) {
-      return slot.current.kDerived;
-    }
-    if (slot.previous?.kekVersion === kekVersion) {
-      return slot.previous.kDerived;
-    }
-    return undefined;
+  has(orgId: string, kekVersion: number): boolean {
+    return this.keys.get(orgId)?.has(kekVersion) ?? false;
+  }
+
+  /** Forget the versions before `kekVersion`: no secret is encrypted with them any more. */
+  dropBelow(orgId: string, kekVersion: number): void {
+    const versions = this.keys.get(orgId);
+    for (const version of [...(versions?.keys() ?? [])]) if (version < kekVersion) this.remove(versions!, version);
+    if (versions?.size === 0) this.keys.delete(orgId);
   }
 
   /** Organizations this process currently holds a key for. */
   orgIds(): string[] {
-    return [...this.cache.keys()];
+    return [...this.keys.keys()];
   }
 
-  /**
-   * Zero all buffers for an org and remove its map entry.
-   */
   drop(orgId: string): void {
-    const slot = this.cache.get(orgId);
-    if (!slot) return;
-    this.zeroEntry(slot.current);
-    if (slot.previous) {
-      this.zeroEntry(slot.previous);
-    }
-    this.cache.delete(orgId);
+    for (const key of this.keys.get(orgId)?.values() ?? []) key.fill(0);
+    this.keys.delete(orgId);
   }
 
-  /**
-   * Zero all buffers for every org and clear the map.
-   */
   dropAll(): void {
-    for (const slot of this.cache.values()) {
-      this.zeroEntry(slot.current);
-      if (slot.previous) {
-        this.zeroEntry(slot.previous);
-      }
-    }
-    this.cache.clear();
+    for (const orgId of this.orgIds()) this.drop(orgId);
   }
 
   onApplicationShutdown(): void {
     this.dropAll();
   }
 
-  /**
-   * Best-effort zero-fill before releasing a K_derived buffer to GC.
-   */
-  private zeroEntry(entry: KDerivedEntry): void {
-    entry.kDerived.fill(0);
+  private remove(versions: Map<number, Buffer>, version: number): void {
+    versions.get(version)?.fill(0);
+    versions.delete(version);
   }
 }

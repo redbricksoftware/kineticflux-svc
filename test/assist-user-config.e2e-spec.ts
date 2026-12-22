@@ -93,6 +93,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
     vaultMock.write.mockClear();
     vaultMock.read.mockClear();
     vaultMock.delete.mockClear();
+    vaultMock.kvDeleteMetadata.mockClear();
     vaultMock.writePolicy.mockClear();
   });
 
@@ -152,8 +153,9 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
     it('DELETE returns 204 and subsequent GET shows hasApiKey:false', async () => {
       await request(httpServer(app)).delete(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userA.accessToken}`).expect(204);
 
-      // vault.delete should have been called to revoke the key
-      expect(vaultMock.delete).toHaveBeenCalledTimes(1);
+      // The key is destroyed in all its versions; `delete` would only hide the last one.
+      expect(vaultMock.kvDeleteMetadata).toHaveBeenCalledTimes(1);
+      expect(vaultMock.delete).not.toHaveBeenCalled();
 
       // Subsequent GET shows empty state
       const getRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userA.accessToken}`).expect(200);

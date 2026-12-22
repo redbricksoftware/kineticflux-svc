@@ -5,6 +5,7 @@ import { OrganizationVault, OrgVaultStatusENUM, SecretAccessLog } from '@kinetic
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
+import { VaultHandoverService } from './vaultHandover.service.js';
 import { verifyCanary } from '../utils/canary.util.js';
 
 /** SYSTEM actor id stamped on every KEK_AUTO_UNSEAL audit row — never a real user/worker id. */
@@ -37,7 +38,7 @@ export class OrgVaultUnsealService {
    * Cleared in `finally` on BOTH outcomes so a rejected unseal never wedges
    * later callers onto a dead promise.
    */
-  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly inFlight = new Map<string, Promise<Buffer | undefined>>();
 
   constructor(
     @InjectRepository(OrganizationVault)
@@ -46,100 +47,96 @@ export class OrgVaultUnsealService {
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
     private readonly vault: VaultClient,
     private readonly kDerivedCache: KDerivedCacheService,
+    private readonly handovers: VaultHandoverService,
   ) {}
 
   /**
-   * Return K_derived for `orgId` at `requiredKekVersion`, unsealing from the
-   * Transit-sealed blob if the in-process cache is cold. Returns `undefined`
-   * on ANY refusal or failure — callers fall through to today's VAULT_LOCKED /
-   * VAULT_UNREACHABLE unchanged (spec §5.3: "no new failure mode").
+   * K_derived for `orgId` at `requiredKekVersion`, from the cache or from what
+   * is stored. The caller owns the returned copy. `undefined` on ANY refusal or
+   * failure, so that callers fall through to VAULT_LOCKED / VAULT_UNREACHABLE
+   * (spec §5.3: "no new failure mode").
    *
-   * Only ever unseals the `current` slot (the org's live kekVersion) — the
-   * `previous` slot has no durable representation by design (spec §5.6), so a
-   * caller asking for a stale (pre-rotation) version still needs a human
-   * /verify-token even after this returns.
+   * Two versions can be had: the vault's current one, from the sealed blob, and
+   * while a key change is in progress the one it is moving to, which some
+   * secrets are already under (svc-077-08). A version before the current one
+   * has no secrets any more: the caller has an old row and reads it again.
    */
   async ensureUnsealed(orgId: string, requiredKekVersion: number): Promise<Buffer | undefined> {
-    // Fast path — already cached (e.g. a sibling ref in the same batch just
-    // triggered the unseal). No Vault call.
     const cached = this.kDerivedCache.getForKekVersion(orgId, requiredKekVersion);
     if (cached) return cached;
 
-    let inFlight = this.inFlight.get(orgId);
+    const flight = `${orgId}:${requiredKekVersion}`;
+    let inFlight = this.inFlight.get(flight);
     if (!inFlight) {
-      inFlight = this.doUnseal(orgId).finally(() => {
-        this.inFlight.delete(orgId);
+      inFlight = this.doUnseal(orgId, requiredKekVersion).finally(() => {
+        this.inFlight.delete(flight);
       });
-      this.inFlight.set(orgId, inFlight);
+      this.inFlight.set(flight, inFlight);
+      // Everybody who waits has made a copy before the next macrotask.
+      void inFlight.then((key) => key && setImmediate(() => key.fill(0)));
     }
-    await inFlight;
-
-    // Re-check the cache rather than trust doUnseal's return: the unseal only
-    // ever populates `current`, so a caller asking for an OLDER kekVersion
-    // than the org's current one correctly still misses here and falls
-    // through to VAULT_LOCKED (needs a human for that version).
-    return this.kDerivedCache.getForKekVersion(orgId, requiredKekVersion);
+    // Not from the cache: the key may have been dropped from it by now, and that
+    // would look like a locked vault.
+    const key = await inFlight;
+    return key && Buffer.from(key);
   }
 
-  private async doUnseal(orgId: string): Promise<void> {
+  private async doUnseal(orgId: string, requiredKekVersion: number): Promise<Buffer | undefined> {
+    let current: Buffer | undefined;
+    let pending: Buffer | undefined;
     try {
       // Spec §5.3 step 2 — read from the WRITER (read-your-writes), matching
       // every other mutation-adjacent gate in this codebase (SVC-SEC-129).
       const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
-      if (!orgVault) return;
+      // Not ACTIVE covers LOCKED, UNINITIALIZED and STRANDED.
+      if (orgVault?.status !== OrgVaultStatusENUM.ACTIVE) return undefined;
+      if (requiredKekVersion !== orgVault.kekVersion && requiredKekVersion !== orgVault.pendingKekVersion) return undefined;
 
-      // Spec §5.3 step 3 — refuse (fall through to VAULT_LOCKED) on any of:
-      // not ACTIVE (covers LOCKED, UNINITIALIZED, AND STRANDED — a stranded
-      // vault's Transit key is gone, so a decrypt would just 404 anyway);
-      // opted out; no sealed blob yet; the blob is stale relative to the
-      // vault's current kekVersion; or the org is mid-rotation (the dual-
-      // version window is short and human-driven — previous has no durable
-      // seal by design, spec §5.6).
-      if (orgVault.status !== OrgVaultStatusENUM.ACTIVE) return;
-      if (!orgVault.autoUnsealEnabled) return;
-      if (orgVault.sealedKDerived == null || !orgVault.sealTransitKeyName) return;
-      if (orgVault.sealedKekVersion !== orgVault.kekVersion) return;
-      if (orgVault.pendingKekVersion != null) return;
-
-      let plaintext: Buffer;
-      try {
-        // Spec §5.1 — parent AppRole token, not a per-request child token.
-        plaintext = await this.vault.transitDecryptServiceToken(orgVault.sealTransitKeyName, orgVault.sealedKDerived);
-      } catch (err) {
-        // No new failure mode (spec §5.3): Vault down / denied here means the
-        // caller sees the same VAULT_LOCKED / VAULT_UNREACHABLE it always did.
-        this.logger.warn(`ensureUnsealed: transitDecryptServiceToken failed for org ${orgId}: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
-        return;
-      }
-
-      // Spec §5.3 step 5 — verify against the canary BEFORE caching. A
-      // tampered, rolled-back, or cross-org seal blob must fail closed HERE
-      // rather than poison the cache with a wrong key and surface as an
-      // opaque GCM failure somewhere far away. Deliberately does NOT touch
-      // VaultUnlockAttemptTrackerService — this is a machine path, and a
-      // corrupt/foreign blob must never lock out a human (spec §2.2).
-      const canaryCiphertext = orgVault.canaryCiphertext;
-      if (!canaryCiphertext || !verifyCanary(canaryCiphertext, orgVault.canaryExpected, plaintext)) {
-        plaintext.fill(0);
-        this.logger.error(`ensureUnsealed: canary mismatch on auto-unseal for org ${orgId} — sealed K_derived blob failed verification (tampered, rolled back, or cross-org)`);
-        await this.audit(orgId, false, 'auto-unseal-canary-mismatch');
-        return;
-      }
-
-      this.kDerivedCache.setCurrent(orgId, {
-        kDerived: plaintext,
-        kekVersion: orgVault.kekVersion,
-        populatedAt: new Date(),
-        populatedBy: 'auto-unseal',
-      });
-
-      await this.audit(orgId, true);
+      current = this.kDerivedCache.getForKekVersion(orgId, orgVault.kekVersion) ?? (await this.unsealCurrent(orgVault));
+      if (!current || requiredKekVersion === orgVault.kekVersion) return current && Buffer.from(current);
+      pending = await this.handovers.pendingKey(orgVault, current);
+      if (pending) this.kDerivedCache.put(orgId, requiredKekVersion, pending);
+      return pending && Buffer.from(pending);
     } catch (err) {
-      // Defensive catch-all: an unexpected error here (e.g. the audit-log
-      // write path) must still degrade to VAULT_LOCKED, never propagate out of
-      // a single-flight promise other callers are awaiting.
+      // An unexpected error here must still degrade to VAULT_LOCKED, never
+      // propagate out of a single-flight promise other callers are awaiting.
       this.logger.warn(`ensureUnsealed: unseal attempt failed for org ${orgId}: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    } finally {
+      current?.fill(0);
+      pending?.fill(0);
     }
+  }
+
+  private async unsealCurrent(orgVault: OrganizationVault): Promise<Buffer | undefined> {
+    const orgId = orgVault.organizationId;
+    // Opted out, no sealed blob yet, or a blob of another version.
+    if (!orgVault.autoUnsealEnabled || orgVault.sealedKDerived == null || !orgVault.sealTransitKeyName || orgVault.sealedKekVersion !== orgVault.kekVersion) return undefined;
+
+    let plaintext: Buffer;
+    try {
+      // Spec §5.1 — parent AppRole token, not a per-request child token.
+      plaintext = await this.vault.transitDecryptServiceToken(orgVault.sealTransitKeyName, orgVault.sealedKDerived);
+    } catch (err) {
+      this.logger.warn(`ensureUnsealed: transitDecryptServiceToken failed for org ${orgId}: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
+      return undefined;
+    }
+
+    // Spec §5.3 step 5 — verify against the canary BEFORE caching. A
+    // tampered, rolled-back, or cross-org seal blob must fail closed HERE
+    // rather than poison the cache with a wrong key and surface as an
+    // opaque GCM failure somewhere far away. Deliberately does NOT touch
+    // VaultUnlockAttemptTrackerService — this is a machine path, and a
+    // corrupt/foreign blob must never lock out a human (spec §2.2).
+    if (!orgVault.canaryCiphertext || !verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, plaintext)) {
+      plaintext.fill(0);
+      this.logger.error(`ensureUnsealed: canary mismatch on auto-unseal for org ${orgId} — sealed K_derived blob failed verification (tampered, rolled back, or cross-org)`);
+      await this.audit(orgId, false, 'auto-unseal-canary-mismatch');
+      return undefined;
+    }
+    this.kDerivedCache.put(orgId, orgVault.kekVersion, plaintext);
+    await this.audit(orgId, true);
+    return plaintext;
   }
 
   /**
@@ -149,20 +146,16 @@ export class OrgVaultUnsealService {
    * operation, so every failure here is caught + logged, not thrown.
    *
    * Returns fields rather than writing them so a caller that needs the write
-   * to be atomic with something else (finalizeRotation's kekVersion bump —
+   * to be atomic with something else (the end of a key change —
    * C1/§5.4) can merge them into its OWN single UPDATE statement.
    */
   async buildSealFields(
     orgId: string,
     kDerived: Buffer,
     kekVersion: number,
-    orgVault: Pick<OrganizationVault, 'autoUnsealEnabled' | 'sealedKDerived' | 'sealedKekVersion' | 'pendingKekVersion'>,
+    orgVault: Pick<OrganizationVault, 'autoUnsealEnabled' | 'sealedKDerived' | 'sealedKekVersion'>,
   ): Promise<Partial<Pick<OrganizationVault, 'sealedKDerived' | 'sealedKekVersion' | 'sealTransitKeyName'>>> {
     if (!orgVault.autoUnsealEnabled) return {};
-    // Mid-rotation orgs are skipped in both directions (spec §5.5) — the
-    // caller is responsible for passing `pendingKekVersion: null` when this IS
-    // the write that's finalizing the rotation (see finalizeRotation, C3).
-    if (orgVault.pendingKekVersion != null) return {};
     // Already sealed at this exact version — nothing to do.
     if (orgVault.sealedKDerived != null && orgVault.sealedKekVersion === kekVersion) return {};
 
@@ -184,16 +177,17 @@ export class OrgVaultUnsealService {
   /**
    * Self-contained opportunistic seal write: compute + persist in one call.
    * Used by the sites that are NOT already inside a single combined UPDATE
-   * (initialize, verifyToken, recover, addRecoveryShares). finalizeRotation
+   * (initialize, verifyToken, recover, addRecoveryShares). The end of a key change
    * calls `buildSealFields` directly instead, so the seal lands in the SAME
    * statement as the kekVersion bump (C1/§5.4).
    */
-  async sealOpportunistically(orgId: string, kDerived: Buffer, kekVersion: number, orgVault: Pick<OrganizationVault, 'autoUnsealEnabled' | 'sealedKDerived' | 'sealedKekVersion' | 'pendingKekVersion'>): Promise<void> {
+  async sealOpportunistically(orgId: string, kDerived: Buffer, kekVersion: number, orgVault: Pick<OrganizationVault, 'autoUnsealEnabled' | 'sealedKDerived' | 'sealedKekVersion'>): Promise<void> {
     const fields = await this.buildSealFields(orgId, kDerived, kekVersion, orgVault);
     if (Object.keys(fields).length === 0) return;
     try {
       // Only while ACTIVE: a lock that landed meanwhile must not get its seal back.
-      await this.orgVaultWrite.update({ organizationId: orgId, status: OrgVaultStatusENUM.ACTIVE }, fields);
+      // Only at this version: a key change that ended meanwhile has stored a newer one.
+      await this.orgVaultWrite.update({ organizationId: orgId, kekVersion, status: OrgVaultStatusENUM.ACTIVE }, fields);
     } catch (err) {
       this.logger.warn(`sealOpportunistically: failed to persist seal blob for org ${orgId}: ${err instanceof Error ? err.message : String(err)}`);
     }

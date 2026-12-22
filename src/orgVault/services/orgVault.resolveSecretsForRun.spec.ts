@@ -183,7 +183,7 @@ describe('OrgVaultService.resolveSecretsForRun', () => {
     // The per-ref decrypt owns a COPY and zeroes that; zeroing the shared cache
     // buffer instead would corrupt every concurrent resolve in the org.
     const refs = seedPhase1Refs(2);
-    h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0x42), kekVersion: 1, populatedAt: new Date(), populatedBy: 'verify-token' });
+    h.kDerivedCache.put(ORG_ID, 1, Buffer.alloc(32, 0x42));
     h.vaultClient.kvReadVersion.mockResolvedValue({ value: 'plain', version: 1 });
 
     await h.service.resolveSecretsForRun(
@@ -241,24 +241,22 @@ describe('OrgVaultService.resolveSecretsForRun', () => {
       expect(after.secrets[refs[0].secretRefId]).toBe('new-value');
     });
 
-    it('scopes entries by org, ref AND kekVersion', () => {
-      h.resolvedSecretCache.set('org-a', 'ref-1', 3, 'value-a');
+    it('scopes entries by org, ref AND the path of the value', () => {
+      h.resolvedSecretCache.set('org-a', 'ref-1', 'path-3', 'value-a');
 
-      expect(h.resolvedSecretCache.get('org-a', 'ref-1', 3)).toBe('value-a');
-      // A rotation changes kekVersion, so a stale entry becomes unreachable for
-      // free rather than shadowing the rewrapped value.
-      expect(h.resolvedSecretCache.get('org-a', 'ref-1', 4)).toBeUndefined();
-      expect(h.resolvedSecretCache.get('org-b', 'ref-1', 3)).toBeUndefined();
-      expect(h.resolvedSecretCache.get('org-a', 'ref-2', 3)).toBeUndefined();
-      // PHASE1 (null) has its own key space — never interchangeable with a version.
-      expect(h.resolvedSecretCache.get('org-a', 'ref-1', null)).toBeUndefined();
+      expect(h.resolvedSecretCache.get('org-a', 'ref-1', 'path-3')).toBe('value-a');
+      // A new value is stored at a new path, so a stale entry becomes unreachable
+      // for free rather than shadowing it.
+      expect(h.resolvedSecretCache.get('org-a', 'ref-1', 'path-4')).toBeUndefined();
+      expect(h.resolvedSecretCache.get('org-b', 'ref-1', 'path-3')).toBeUndefined();
+      expect(h.resolvedSecretCache.get('org-a', 'ref-2', 'path-3')).toBeUndefined();
     });
 
     it('overwrites the buffer on eviction rather than orphaning plaintext', () => {
       // Values are Buffers precisely so this is possible; a string cache could
       // only drop the reference and leave plaintext in the heap until GC.
-      h.resolvedSecretCache.set('org-a', 'ref-1', 1, 'super-secret');
-      const held = (h.resolvedSecretCache as unknown as { cache: Map<string, { value: Buffer }> }).cache.get('org-a:ref-1:1');
+      h.resolvedSecretCache.set('org-a', 'ref-1', 'path-1', 'super-secret');
+      const held = (h.resolvedSecretCache as unknown as { cache: Map<string, { value: Buffer }> }).cache.get('org-a:ref-1:path-1');
       expect(held?.value.toString('utf8')).toBe('super-secret');
 
       h.resolvedSecretCache.dropAll();
@@ -267,30 +265,30 @@ describe('OrgVaultService.resolveSecretsForRun', () => {
     });
 
     it('drops every entry for an org on dropOrg, leaving other orgs alone', () => {
-      h.resolvedSecretCache.set('org-a', 'ref-1', 1, 'a1');
-      h.resolvedSecretCache.set('org-a', 'ref-2', 1, 'a2');
-      h.resolvedSecretCache.set('org-b', 'ref-1', 1, 'b1');
+      h.resolvedSecretCache.set('org-a', 'ref-1', 'path-1', 'a1');
+      h.resolvedSecretCache.set('org-a', 'ref-2', 'path-1', 'a2');
+      h.resolvedSecretCache.set('org-b', 'ref-1', 'path-1', 'b1');
 
       h.resolvedSecretCache.dropOrg('org-a');
 
-      expect(h.resolvedSecretCache.get('org-a', 'ref-1', 1)).toBeUndefined();
-      expect(h.resolvedSecretCache.get('org-a', 'ref-2', 1)).toBeUndefined();
-      expect(h.resolvedSecretCache.get('org-b', 'ref-1', 1)).toBe('b1');
+      expect(h.resolvedSecretCache.get('org-a', 'ref-1', 'path-1')).toBeUndefined();
+      expect(h.resolvedSecretCache.get('org-a', 'ref-2', 'path-1')).toBeUndefined();
+      expect(h.resolvedSecretCache.get('org-b', 'ref-1', 'path-1')).toBe('b1');
     });
 
     it('clears on application shutdown, alongside the K_derived cache', () => {
-      h.resolvedSecretCache.set('org-a', 'ref-1', 1, 'a1');
+      h.resolvedSecretCache.set('org-a', 'ref-1', 'path-1', 'a1');
 
       h.resolvedSecretCache.onApplicationShutdown();
 
-      expect(h.resolvedSecretCache.get('org-a', 'ref-1', 1)).toBeUndefined();
+      expect(h.resolvedSecretCache.get('org-a', 'ref-1', 'path-1')).toBeUndefined();
     });
 
     it('expires an entry once its TTL has passed', () => {
-      h.resolvedSecretCache.set('org-a', 'ref-1', 1, 'a1');
+      h.resolvedSecretCache.set('org-a', 'ref-1', 'path-1', 'a1');
       const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000);
       try {
-        expect(h.resolvedSecretCache.get('org-a', 'ref-1', 1)).toBeUndefined();
+        expect(h.resolvedSecretCache.get('org-a', 'ref-1', 'path-1')).toBeUndefined();
       } finally {
         nowSpy.mockRestore();
       }

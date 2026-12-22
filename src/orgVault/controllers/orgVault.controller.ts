@@ -11,6 +11,7 @@ import { OrgVaultService } from '../services/orgVault.service.js';
 import { InitOrgVaultDTO } from '../dtos/initOrgVault.dto.js';
 import { RotateOrgVaultDTO } from '../dtos/rotateOrgVault.dto.js';
 import { RotatePreviewDTO } from '../dtos/rotatePreview.dto.js';
+import { CancelRotationDTO } from '../dtos/cancelRotation.dto.js';
 import { RotateCommitDTO } from '../dtos/rotateCommit.dto.js';
 import { ResumeRotateOrgVaultDTO } from '../dtos/resumeRotation.dto.js';
 import { VerifyOrgTokenDTO } from '../dtos/verifyOrgToken.dto.js';
@@ -70,9 +71,8 @@ export class OrgVaultController {
     summary: 'Rotate org vault token (legacy single-call)',
     description:
       'DEPRECATED — prefer POST /rotate/preview + POST /rotate/commit (bug #34 + #36). ' +
-      'This single-call form rotates Transit, persists pending state, runs rewrap, and finalizes in one go. ' +
-      'If rewrap fails the platform-generated newToken is unrecoverable. Kept for back-compat with existing ' +
-      'integration tests. Requires MANAGE_ORG_VAULT.',
+      'Changes the key in one go. If it is interrupted, or its answer is lost, repeat it with the same currentToken: ' +
+      'it completes the same change and returns the same new token, until that has been used once. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Rotation completed. generatedToken present only when no newToken was supplied.' })
@@ -90,7 +90,8 @@ export class OrgVaultController {
       'Generates the new org token, re-splits the recovery shares from K_derived_new (preserving the existing ' +
       'totalShares + threshold + holderHints), and persists pendingKekVersion / pendingCanaryCiphertext on the ' +
       'org-vault row. NO rewrap, NO finalize, and the recovery_shares metadata stays untouched until the matching ' +
-      '/rotate/commit succeeds. Returns the new token AND every new share — both must be saved before commit. ' +
+      '/rotate/commit succeeds. POST /rotate/cancel gives the change up. If some secrets are already encrypted with the ' +
+      'new token of a failed commit, that token is returned again. Returns the new token AND every new share — both must be saved before commit. ' +
       'Closes bug #34 + #36. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
@@ -120,13 +121,29 @@ export class OrgVaultController {
     return this.orgVaultService.rotateCommit(orgId, dto, user.sub);
   }
 
+  @Post('rotate/cancel')
+  @HttpCode(200)
+  @Throttle(VERIFY_TOKEN_THROTTLE)
+  @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
+  @ApiOperation({
+    summary: 'Give up a previewed Rotate',
+    description:
+      'Forgets the new token of a /rotate/preview that was not committed. The current token and recovery shares stay valid. ' +
+      '409 when some secrets are already encrypted with the new token: then the rotation can only be completed. Requires MANAGE_ORG_VAULT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
+  @ApiOkResponse({ description: 'No rotation is in progress any more.' })
+  async cancelRotation(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: CancelRotationDTO, @CurrentUser() user: RequestUser) {
+    return this.orgVaultService.cancelRotation(orgId, dto, user.sub);
+  }
+
   @Post('resume-rotation')
   @HttpCode(200)
   @Throttle(VERIFY_TOKEN_THROTTLE)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Resume an in-progress vault rotation',
-    description: 'Resumes a rotation that was interrupted mid-sweep. Both currentToken and newToken are required so the ' + 'service can verify K_derived matches the pending canary. Requires MANAGE_ORG_VAULT.',
+    description: 'Completes a rotation or recovery that was interrupted. Send currentToken, newToken or both: either proves enough, because ' + 'the change recorded the other. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Rotation resumed.' })
@@ -206,7 +223,9 @@ export class OrgVaultController {
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Recover org vault via Shamir shares',
-    description: 'Reassembles T_org from the provided shares, verifies the canary, re-derives K_derived, and optionally ' + 'sets a new token. Requires MANAGE_ORG_VAULT.',
+    description:
+      'Reassembles the key from the provided shares and changes it to a new token. If it is interrupted, or its answer is lost, repeat it ' +
+      'with the same shares: it completes the same change and returns the same new token, until that has been used once. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Recovery successful. generatedToken present only when no newToken was supplied.' })

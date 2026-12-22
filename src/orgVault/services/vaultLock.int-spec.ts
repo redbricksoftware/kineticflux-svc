@@ -254,11 +254,9 @@ describeVault('vault lock across svc instances (D14)', () => {
     await b.module.get(OrgVaultUnsealService).sealOpportunistically(orgId, key, 1, { ...before, sealedKDerived: undefined });
     expect(await vaults.findOneByOrFail({ organizationId: orgId })).toMatchObject({ status: OrgVaultStatusENUM.LOCKED, sealedKDerived: null });
 
-    // The end of a rotation: the new version is recorded, its seal is not.
-    b.keys.setCurrent(orgId, { kDerived: key, kekVersion: 1, populatedAt: new Date(), populatedBy: 'rotate' });
-    const rotation = b.vault as unknown as { finalizeRotation: (orgId: string, vault: OrganizationVault, version: number) => Promise<Date> };
-    await rotation.finalizeRotation(orgId, { ...before, sealedKDerived: undefined, pendingCanaryCiphertext: before.canaryCiphertext }, 1);
-    expect(await vaults.findOneByOrFail({ organizationId: orgId })).toMatchObject({ status: OrgVaultStatusENUM.LOCKED, sealedKDerived: null, rotatedAt: expect.any(Date) as unknown });
+    // Nor does the end of a rotation: it stops, and is continued by whoever unlocks the vault.
+    await expect(b.vault.rotate(orgId, { currentToken: TOKEN }, userId)).rejects.toMatchObject({ status: 409 });
+    expect(await vaults.findOneByOrFail({ organizationId: orgId })).toMatchObject({ status: OrgVaultStatusENUM.LOCKED, kekVersion: 1, sealedKDerived: null });
   });
 
   it('says so when there is no vault to lock', async () => {

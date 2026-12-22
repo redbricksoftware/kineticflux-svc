@@ -1,24 +1,27 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsString, MaxLength, MinLength } from 'class-validator';
+import { ApiPropertyOptional } from '@nestjs/swagger';
+import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
+/** Send at least one of the two. */
 export class ResumeRotateOrgVaultDTO {
-  @ApiProperty({
-    description: 'Current org token (the one that was active when rotation began).',
+  @ApiPropertyOptional({
+    description: 'Org token that was active when the rotation began. Enough on its own, unless the rotation began before svc recorded the new token.',
     minLength: 32,
     maxLength: 512,
   })
+  @IsOptional()
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  currentToken!: string;
+  currentToken?: string;
 
-  @ApiProperty({
-    description: 'New org token to complete the in-progress rotation.',
+  @ApiPropertyOptional({
+    description: 'New org token of the in-progress rotation. When it is not sent, it is returned as generatedToken.',
     minLength: 32,
     maxLength: 512,
   })
+  @IsOptional()
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  newToken!: string;
+  newToken?: string;
 }

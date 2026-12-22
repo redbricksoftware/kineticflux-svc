@@ -125,9 +125,7 @@ function buildSvc({
   const svc = new AssistUserConfigService(
     repo as unknown as Repository<AssistUserConfig>,
     repoRead as unknown as Repository<AssistUserConfig>,
-    secretRefRepo as unknown as Repository<SecretRef>,
     secretRefRepoRead as unknown as Repository<SecretRef>,
-    vault as unknown as VaultClient,
     secretRefService as unknown as SecretRefService,
     assistConfig as unknown as AssistConfigService,
     dataSource as unknown as DataSource,
@@ -659,62 +657,21 @@ describe('AssistUserConfigService.deleteMyConfig', () => {
     expect(repo.delete).not.toHaveBeenCalled();
   });
 
-  it('revokes vault key and deletes SecretRef BEFORE deleting the config row', async () => {
-    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
-    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
-    const callOrder: string[] = [];
-    const vaultDelete = jest.fn().mockImplementation(() => {
-      callOrder.push('vault.delete');
-      return Promise.resolve();
-    });
-    const secretRefRepo: { delete: jest.Mock; save: jest.Mock } = {
-      delete: jest.fn().mockImplementation(() => {
-        callOrder.push('secretRefRepo.delete');
-        return Promise.resolve({ affected: 1 });
-      }),
-      save: jest.fn(),
-    };
-    const repo: { delete: jest.Mock; save: jest.Mock } = {
-      delete: jest.fn().mockImplementation(() => {
-        callOrder.push('repo.delete');
-        return Promise.resolve({ affected: 1 });
-      }),
-      save: jest.fn(),
-    };
-    // Build manually to inject the order-tracking mocks
-    const repoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(userConfig) };
-    const secretRefRepoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(existingSecretRef) };
-    const vault: Partial<VaultClient> = { read: jest.fn(), write: jest.fn(), delete: vaultDelete };
-    const events: { emit: jest.Mock } = { emit: jest.fn() };
-    const svc = new AssistUserConfigService(
-      repo as unknown as Repository<AssistUserConfig>,
-      repoRead as unknown as Repository<AssistUserConfig>,
-      secretRefRepo as unknown as Repository<SecretRef>,
-      secretRefRepoRead as unknown as Repository<SecretRef>,
-      vault as unknown as VaultClient,
-      null as unknown as SecretRefService,
-      { resolveForOrg: jest.fn() } as unknown as AssistConfigService,
-      { transaction: jest.fn() } as unknown as DataSource,
-      { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.ORG_KEY }) } as unknown as Repository<Organization>,
-      events as unknown as KFEventEmitterV2,
-      null as unknown as AssistModelRegistryService,
-    );
+  it('deletes the key through SecretRefService BEFORE the config row, so its value is destroyed wherever it is by then', async () => {
+    const { svc, repo, secretRefService } = buildSvc({ userConfig: makeConfig({ apiKeySecretRefId: 'ref-1' }) });
 
     await svc.deleteMyConfig(orgId, userId);
 
-    expect(callOrder).toEqual(['vault.delete', 'secretRefRepo.delete', 'repo.delete']);
-    expect(vault.delete).toHaveBeenCalledWith('assist/user/org/user/some-uuid', expect.objectContaining({ organizationId: orgId, actorId: userId }));
-    expect(secretRefRepo.delete).toHaveBeenCalledWith({ secretRefId: 'ref-1', organizationId: orgId });
+    const softDelete = secretRefService.softDelete as jest.Mock;
+    expect(softDelete).toHaveBeenCalledWith(orgId, 'ref-1', userId);
+    expect(softDelete.mock.invocationCallOrder[0]).toBeLessThan(repo.delete.mock.invocationCallOrder[0]);
   });
 
-  it('swallows vault.delete errors and still deletes the config row (delete must not fail due to revoke failure)', async () => {
-    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
-    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
-    const vaultDelete = jest.fn().mockRejectedValue(new Error('Vault unavailable'));
-    const { svc, repo } = buildSvc({ userConfig, secretRef: existingSecretRef, vaultDelete });
+  it('swallows an error of that and still deletes the config row', async () => {
+    const { svc, repo, secretRefService } = buildSvc({ userConfig: makeConfig({ apiKeySecretRefId: 'ref-1' }) });
+    (secretRefService.softDelete as jest.Mock).mockRejectedValue(new Error('Postgres unavailable'));
 
     await expect(svc.deleteMyConfig(orgId, userId)).resolves.toBeUndefined();
-    // Config row is still deleted even though vault revoke failed
     expect(repo.delete).toHaveBeenCalledWith({ organizationId: orgId, userId });
   });
 

@@ -92,7 +92,7 @@ describe('Locking a vault while streams run (e2e, two servers)', () => {
     await reconcile();
     expect(open.a.has(withSecret)).toBe(false);
 
-    await vaults.unlock(locked.org.organizationId);
+    await vaults.unlock(locked.org.organizationId, 1);
     await reconcile();
     expect([[...open.a].sort(), [...open.b].sort()]).toEqual([all, all]);
   });

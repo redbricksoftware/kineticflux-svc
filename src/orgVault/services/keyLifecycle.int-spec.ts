@@ -1,0 +1,407 @@
+import { randomUUID } from 'node:crypto';
+import { DataSource } from 'typeorm';
+import { FlowRun, OrganizationVault, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretRef } from '@kineticflux/shared-dto';
+import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
+import { type SeededFixture, deleteSeededOrg, seedOrgAndFlow } from '../../../test/helpers/seedFixtures.js';
+import { startControl, startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
+import { isVaultE2EEnabled } from '../../../test/helpers/vaultTestcontainer.js';
+
+import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
+
+const describeVault = isVaultE2EEnabled() ? describe : describe.skip;
+const OLD = 'key-lifecycle-old-token-0123456789-abcdefgh';
+const NEW = 'key-lifecycle-new-token-9876543210-hgfedcba';
+
+describeVault('the keys of an organization through rotate, resume, recover and migrate', () => {
+  let a: VaultPod;
+  let b: VaultPod;
+  let c: VaultPod;
+  let d: VaultPod;
+  let ds: DataSource;
+  const fixtures: SeededFixture[] = [];
+
+  beforeAll(async () => {
+    a = await startVaultPod();
+    b = await startVaultPod();
+    c = await startVaultPod();
+    d = await startVaultPod();
+    ds = await startControl();
+  });
+  afterEach(() => {
+    for (const pod of [a, b, c, d]) pod.setHook(undefined);
+  });
+  afterAll(async () => {
+    for (const f of fixtures) {
+      for (const table of ['secret_access_logs', 'org_vault_recovery_shares', 'organization_vaults', 'flow_runs']) await ds.query(`DELETE FROM "${table}" WHERE "organizationId" = $1`, [f.org.organizationId]);
+      await deleteSeededOrg(ds, f.org.organizationId);
+    }
+    await Promise.all([a, b, c, d].map((pod) => pod.close()));
+    await ds.destroy();
+  });
+
+  async function org(n = 4, recovery?: { totalShares: number; threshold: number }, plaintext = false) {
+    const f = await seedOrgAndFlow(ds);
+    fixtures.push(f);
+    const orgId = f.org.organizationId;
+    const init = () => a.vault.initialize(orgId, { orgToken: OLD, recovery }, f.seedUserId);
+    let shares = plaintext ? undefined : (await init()).recoveryShares;
+    const values = new Map<string, string>();
+    for (let i = 0; i < n; i++) {
+      const value = `value-${i}-${randomUUID()}`;
+      const ref = await a.secrets.create(orgId, { name: `s${i}`, kind: SecretKindENUM.API_KEY, value }, f.seedUserId);
+      values.set(ref.secretRefId, value);
+    }
+    if (plaintext) shares = (await init()).recoveryShares;
+    return { f, orgId, userId: f.seedUserId, values, shares };
+  }
+  /** Every value can be read by an instance that knows nothing but what is stored, after the holder of `token` unlocks it. */
+  async function expectAllReadable(o: { orgId: string; userId: string; values: Map<string, string> }, token: string) {
+    b.forget();
+    // Without the seal, so that the token really is what opens it.
+    await ds.query(`UPDATE "organization_vaults" SET "sealedKDerived" = NULL, "sealedKekVersion" = NULL WHERE "organizationId" = $1`, [o.orgId]);
+    expect(await b.vault.verifyToken(o.orgId, { orgToken: token }, o.userId)).toEqual({ valid: true });
+    for (const [id, value] of o.values) await expect(b.secrets.resolve(o.orgId, id)).resolves.toBe(value);
+  }
+
+  async function taskEnd(pod: VaultPod, from: number): Promise<void> {
+    for (let i = 0; i < 1500; i++) {
+      const end = pod.events.slice(from).find((e) => /\.(completed|failed)$/.test(e.type));
+      if (end) {
+        expect(end).toMatchObject({ type: expect.stringMatching(/completed$/) as unknown });
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('the task did not end');
+  }
+  async function runningRun(o: { f: SeededFixture; orgId: string; userId: string }): Promise<string> {
+    const repo = ds.getRepository(FlowRun);
+    const run = await repo.save(
+      repo.create({
+        organizationId: o.orgId,
+        flowId: o.f.flow.flowId,
+        actorUserId: o.userId,
+        status: RunStatusENUM.RUNNING,
+        heartbeatAt: new Date(),
+        triggeredBy: RunTriggerENUM.MANUAL_UI,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 0,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      }),
+    );
+    return run.flowRunId;
+  }
+
+  describe('somebody verifies the token on the same instance while the keys are changed (svc-074-02, svc-076-01, svc-077-02)', () => {
+    /** Run `during` once, right before the instance encrypts the second key for the new version. */
+    const interrupt = (during: () => Promise<unknown>) => {
+      let n = 0;
+      a.setHook(async ({ kind, what }, when) => {
+        if (kind === 'vault' && what === 'transitDecrypt' && when === 'after' && ++n === 2) {
+          a.setHook(undefined);
+          await during();
+        }
+      });
+    };
+
+    it.each(['rotate', 'recover', 'resume'])('%s', async (op) => {
+      const o = await org(4, { totalShares: 3, threshold: 2 });
+      if (op === 'resume') await a.vault.rotatePreview(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      interrupt(() => a.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId));
+      if (op === 'rotate') await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      if (op === 'resume') await a.vault.resumeRotation(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+      if (op === 'recover') await a.vault.recover(o.orgId, { shares: o.shares!.slice(0, 2), newToken: NEW }, o.userId);
+      await expectAllReadable(o, NEW);
+    });
+  });
+
+  it('a recovery that fails part-way is completed by recovering again with the same shares (svc-074-03, svc-076-02, svc-077-01)', async () => {
+    const o = await org(4, { totalShares: 3, threshold: 2 });
+    a.setHook(({ kind, what }, when) => {
+      if (kind === 'sql' && when === 'before' && what.startsWith('UPDATE "organization_vaults"') && what.includes('"rotatedAt"')) throw new Error('Postgres is down');
+    });
+    await expect(a.vault.recover(o.orgId, { shares: o.shares!.slice(0, 2) }, o.userId)).rejects.toThrow('Postgres is down');
+    a.setHook(undefined);
+    const done = await a.vault.recover(o.orgId, { shares: o.shares!.slice(1, 3) }, o.userId);
+    await expectAllReadable(o, done.generatedToken!);
+  });
+
+  it('an audit write that fails after a migrated secret is stored does not lose the secret (svc-076-03, svc-077-03)', async () => {
+    const f = await seedOrgAndFlow(ds);
+    fixtures.push(f);
+    const orgId = f.org.organizationId;
+    const ref = await a.secrets.create(orgId, { name: 'plain', kind: SecretKindENUM.API_KEY, value: 'plain-value' }, f.seedUserId);
+    await a.vault.initialize(orgId, { orgToken: OLD }, f.seedUserId);
+    a.setHook(({ kind, what }, when) => {
+      if (kind === 'sql' && when === 'before' && what.startsWith('INSERT INTO "secret_access_logs"')) throw new Error('disk full');
+    });
+    await a.vault.migrate(orgId, f.seedUserId);
+    for (let i = 0; i < 200 && !a.events.some((e) => e.type === 'migration.completed' || e.type === 'migration.failed'); i++) await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 300));
+    a.setHook(undefined);
+    await expectAllReadable({ orgId, userId: f.seedUserId, values: new Map([[ref.secretRefId, 'plain-value']]) }, OLD);
+    await expect(ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: ref.secretRefId, organizationId: orgId })).resolves.toBeDefined();
+    await expect(ds.getRepository(OrganizationVault).findOneByOrFail({ organizationId: orgId })).resolves.toMatchObject({ kekVersion: 1 });
+  });
+
+  describe('while secrets are read and written on other instances', () => {
+    const N = 8;
+    const run: Record<string, (o: Awaited<ReturnType<typeof org>>) => Promise<string>> = {
+      rotate: async (o) => (await a.vault.rotate(o.orgId, { currentToken: OLD }, o.userId)).generatedToken!,
+      'preview and commit': async (o) => {
+        const { newToken } = await a.vault.rotatePreview(o.orgId, { currentToken: OLD }, o.userId);
+        const from = a.events.length;
+        await a.vault.rotateCommit(o.orgId, { currentToken: OLD, newToken }, o.userId);
+        await taskEnd(a, from);
+        return newToken;
+      },
+      'interrupted rotate and resume': async (o) => {
+        let n = 0;
+        a.setHook(({ kind, what }) => {
+          if (kind === 'vault' && what === 'transitDecrypt' && ++n > N / 2) throw new Error('Vault is down');
+        });
+        await expect(a.vault.rotate(o.orgId, { currentToken: OLD }, o.userId)).rejects.toThrow('Vault is down');
+        a.setHook(undefined);
+        return (await a.vault.resumeRotation(o.orgId, { currentToken: OLD }, o.userId)).generatedToken!;
+      },
+      recover: async (o) => (await a.vault.recover(o.orgId, { shares: o.shares!.slice(0, 2) }, o.userId)).generatedToken!,
+      migrate: async (o) => {
+        const from = a.events.length;
+        await a.vault.migrate(o.orgId, o.userId);
+        await taskEnd(a, from);
+        return OLD;
+      },
+    };
+
+    it.each(Object.keys(run))('%s: every read gives the value it should, every write succeeds and stays', async (name) => {
+      const o = await org(N, { totalShares: 3, threshold: 2 }, name === 'migrate');
+      let stop = false;
+      let reads = 0;
+      let writes = 0;
+      const ids = [...o.values.keys()];
+      /** Every value a secret has had, and how many of them are acknowledged. */
+      const history = new Map(ids.map((id) => [id, { all: [o.values.get(id)!], done: 1 }]));
+      const reader = async (pod: VaultPod, cold: boolean) => {
+        for (let i = 0; !stop; i++) {
+          const id = ids[i % N];
+          if (cold) pod.forget();
+          const h = history.get(id)!;
+          const oldest = h.done - 1;
+          const value = await pod.secrets.resolve(o.orgId, id);
+          const at = h.all.indexOf(value);
+          if (at < oldest) throw new Error(`read ${at === -1 ? 'something else' : 'an old value'} of ${id}`);
+          reads++;
+        }
+      };
+      const writer = async (pod: VaultPod, first: number) => {
+        for (let i = first; !stop; i += 2) {
+          const id = ids[i % N];
+          const h = history.get(id)!;
+          h.all.push(`written-${randomUUID()}`);
+          await pod.secrets.update(o.orgId, id, { value: h.all.at(-1)! }, o.userId);
+          h.done = h.all.length;
+          writes++;
+        }
+      };
+      const others = Promise.all([reader(b, false), reader(c, true), writer(c, 0), writer(d, 1)]);
+      let token: string;
+      try {
+        token = await Promise.race([run[name](o), others.then(() => Promise.reject(new Error('stopped early')))]);
+        // Some more on both sides of the end.
+        for (let i = 0; i < 100 && (i < 4 || writes <= N || reads <= N); i++) await Promise.race([new Promise((r) => setTimeout(r, 50)), others]);
+      } finally {
+        stop = true;
+      }
+      await others;
+      expect(reads).toBeGreaterThan(N);
+      expect(writes).toBeGreaterThan(N);
+      for (const [id, h] of history) o.values.set(id, h.all.at(-1)!);
+      await expectAllReadable(o, token);
+      const refs = await ds.getRepository(SecretRef).findBy({ organizationId: o.orgId });
+      const { kekVersion } = await ds.getRepository(OrganizationVault).findOneByOrFail({ organizationId: o.orgId });
+      expect(new Set(refs.map((r) => r.kekVersion))).toEqual(new Set([kekVersion]));
+    });
+  });
+
+  describe('between the moment a secret is written to Vault and the moment its row is stored', () => {
+    /** `during` runs once, after the value is in Vault and before the transaction. */
+    const interrupt = (during: () => Promise<unknown>) => {
+      c.setHook(async ({ kind, what }, when) => {
+        if (kind !== 'vault' || what !== 'kvWriteVersion' || when !== 'after') return;
+        c.setHook(undefined);
+        await during();
+      });
+    };
+    const write = {
+      create: async (o: Awaited<ReturnType<typeof org>>) => {
+        const ref = await c.secrets.create(o.orgId, { name: 'new', kind: SecretKindENUM.API_KEY, value: 'new' }, o.userId);
+        o.values.set(ref.secretRefId, 'new');
+      },
+      update: async (o: Awaited<ReturnType<typeof org>>) => {
+        const [id] = o.values.keys();
+        await c.secrets.update(o.orgId, id, { value: 'new' }, o.userId);
+        o.values.set(id, 'new');
+      },
+    };
+
+    it.each(['create', 'update'] as const)('%s: a whole rotation', async (op) => {
+      const o = await org(2);
+      interrupt(() => a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId));
+      await write[op](o);
+      await expectAllReadable(o, NEW);
+    });
+
+    it.each(['create', 'update'] as const)('%s: the sweep destroys the value, as if the write had taken too long', async (op) => {
+      const o = await org(2);
+      interrupt(async () => {
+        await ds.query(`UPDATE "secret_value_purges" SET "createdAt" = now() - interval '1 hour' WHERE "organizationId" = $1`, [o.orgId]);
+        await b.sweeper.sweep();
+      });
+      await write[op](o);
+      await expectAllReadable(o, OLD);
+    });
+
+    it.each(['create', 'update'] as const)('%s: a lock, which refuses it', async (op) => {
+      const o = await org(2);
+      interrupt(() => b.lock.lock(o.orgId));
+      await expect(write[op](o)).rejects.toThrow(/VAULT_LOCKED/);
+      await expectAllReadable(o, OLD);
+      expect(await ds.getRepository(SecretRef).countBy({ organizationId: o.orgId })).toBe(2);
+    });
+  });
+
+  it('a rotation that ends while an instance without the keys looks for them is not a locked vault', async () => {
+    const o = await org(3);
+    const run = await runningRun(o);
+    const read: Array<(id: string) => Promise<string>> = [(id) => b.secrets.resolve(o.orgId, id), async (id) => (await b.vault.resolveSecretsForRun(run, [id], {})).secrets[id]];
+    const tokens = [OLD, NEW, `${OLD}-2`];
+    for (const [i, readOne] of read.entries()) {
+      const change = { currentToken: tokens[i], newToken: tokens[i + 1] };
+      a.setHook(({ kind, what }) => {
+        if (kind === 'sql' && what.startsWith('UPDATE "organization_vaults"') && what.includes('"rotatedAt"')) throw new Error('Postgres is down');
+      });
+      await expect(a.vault.rotate(o.orgId, change, o.userId)).rejects.toThrow('Postgres is down');
+      a.setHook(undefined);
+      // Every secret is under the new key by now, and the vault still at the old one.
+      b.forget();
+      let ended = false;
+      b.setHook(async ({ kind, what }, when) => {
+        if (ended || kind !== 'sql' || when !== 'before' || !/^SELECT .* FROM "organization_vault_handovers"/s.test(what)) return;
+        ended = true;
+        await a.vault.resumeRotation(o.orgId, change, o.userId);
+      });
+      const [[id, value]] = [...o.values];
+      await expect(readOne(id)).resolves.toBe(value);
+      expect(ended).toBe(true);
+      b.setHook(undefined);
+    }
+    await expectAllReadable(o, tokens[2]);
+  });
+
+  it('a lock in the middle of a rotation: a run in progress still gets every secret, nothing else does, and the token continues it (D14)', async () => {
+    const o = await org(14);
+    const run = await runningRun(o);
+    let n = 0;
+    a.setHook(async ({ kind, what }) => {
+      // Ten are done at a time, so the first ten have the new key and the others the old one.
+      if (kind === 'vault' && what === 'transitDecrypt' && ++n === 23) await b.lock.lock(o.orgId);
+    });
+    await expect(a.vault.rotate(o.orgId, { currentToken: OLD }, o.userId)).rejects.toThrow('VAULT_LOCKED_DURING_ROTATION');
+    a.setHook(undefined);
+    const versions = (await ds.getRepository(SecretRef).findBy({ organizationId: o.orgId })).map((r) => r.kekVersion);
+    expect(new Set(versions)).toEqual(new Set([1, 2]));
+
+    for (const pod of [a, b]) {
+      pod.forget();
+      const { secrets } = await pod.vault.resolveSecretsForRun(run, [...o.values.keys()], {});
+      expect(new Map(Object.entries(secrets))).toEqual(o.values);
+      await expect(pod.secrets.resolve(o.orgId, [...o.values.keys()][0])).rejects.toThrow(/VAULT_LOCKED/);
+    }
+    await expectAllReadable(o, OLD);
+    const { generatedToken } = await a.vault.rotate(o.orgId, { currentToken: OLD }, o.userId);
+    await expectAllReadable(o, generatedToken!);
+  });
+
+  it('a secret that cannot be decrypted stops the rotation before anything is given up, and names itself (svc-075-02)', async () => {
+    const o = await org(3);
+    const [bad, ...good] = [...o.values.keys()];
+    await ds.query(`UPDATE "secret_refs" SET "wrappedDek" = (SELECT "wrappedDek" FROM "secret_refs" WHERE "secretRefId" = $1) WHERE "secretRefId" = $2`, [good[0], bad]);
+    // Made unreadable for real: the key of the first is now that of another, encrypted with a key nobody has.
+    await ds.query(`UPDATE "secret_refs" SET "wrappedDek" = $1 WHERE "secretRefId" = $2`, [await a.client.transitEncrypt(`org-kek-${o.orgId}`, Buffer.alloc(60, 7)), bad]);
+    await expect(a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).rejects.toMatchObject({ status: 422, response: expect.objectContaining({ message: expect.stringContaining(bad) as unknown }) as unknown });
+    o.values.delete(bad);
+    await expectAllReadable(o, OLD);
+    // A new value repairs it, and the rotation goes on where it stopped.
+    await a.secrets.update(o.orgId, bad, { value: 'repaired' }, o.userId);
+    o.values.set(bad, 'repaired');
+    await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+    await expectAllReadable(o, NEW);
+  });
+
+  describe('what an earlier version of svc left behind', () => {
+    let old: VaultPod;
+    beforeAll(async () => {
+      // Its migration needed rights in Vault that the runbook does not give.
+      old = await startVaultPod({ root: true });
+    });
+    afterAll(() => old.close());
+
+    /** A secret whose migration stopped after `written`, with the plaintext at version 2 (1 was an earlier value). */
+    async function stuck(written: boolean, recorded: boolean) {
+      const o = await org(0);
+      const secretRefId = randomUUID();
+      const vaultPath = `orgs/${o.orgId}/${secretRefId}`;
+      await old.client.kvWriteVersion(vaultPath, 'an older value');
+      await old.client.kvWriteVersion(vaultPath, 'the value');
+      if (recorded) await old.client.kvWriteCustomMetadata(vaultPath, { [PRE_MIGRATION_VERSION_META_KEY]: '2' });
+      if (written) await old.client.kvWriteVersion(vaultPath, Buffer.concat([Buffer.alloc(28, 9), Buffer.from('the value')]).toString('base64'));
+      await ds.query(
+        `INSERT INTO "secret_refs" ("secretRefId", "organizationId", "name", "kind", "vaultPath", "isActive", "migrationState", "wrappedDek", "kekVersion", "updatedDate")
+         VALUES ($1, $2, 'stuck', 'API_KEY', $3, true, 'MIGRATING', NULL, NULL, now() - interval '1 hour')`,
+        [secretRefId, o.orgId, vaultPath],
+      );
+      return { ...o, secretRefId, vaultPath, values: new Map([[secretRefId, 'the value']]) };
+    }
+
+    it.each([
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ])('a half-migrated secret gets its value back (ciphertext written: %s, version recorded: %s; svc-101-05)', async (written, recorded) => {
+      const o = await stuck(written, recorded);
+      await expect(b.secrets.resolve(o.orgId, o.secretRefId)).rejects.toMatchObject({ status: 503 });
+      // Stopped between Vault and the row, it must not roll back once more to something older.
+      old.setHook(({ kind, what }) => {
+        if (kind === 'sql' && what.startsWith('UPDATE "secret_refs"')) throw new Error('Postgres is down');
+      });
+      await old.sweeper.sweep();
+      old.setHook(undefined);
+      await ds.query(`UPDATE "secret_refs" SET "updatedDate" = now() - interval '10 minutes' WHERE "secretRefId" = $1`, [o.secretRefId]);
+      await old.sweeper.sweep();
+      await expect(b.secrets.resolve(o.orgId, o.secretRefId)).resolves.toBe('the value');
+      const from = a.events.length;
+      await a.vault.migrate(o.orgId, o.userId);
+      await taskEnd(a, from);
+      await expectAllReadable(o, OLD);
+    });
+
+    it('the plaintext of a migrated secret is destroyed in every version, and the secret stays readable', async () => {
+      const o = await org(1);
+      const [[secretRefId, value]] = [...o.values];
+      const { vaultPath } = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId, organizationId: o.orgId });
+      const { value: encrypted } = await old.client.kvReadVersion(vaultPath);
+      const plainPath = `orgs/${o.orgId}/${randomUUID()}`;
+      await old.client.kvWriteVersion(plainPath, 'an older value');
+      await old.client.kvWriteVersion(plainPath, value);
+      await old.client.kvWriteVersion(plainPath, encrypted);
+      await ds.query(`UPDATE "secret_refs" SET "vaultPath" = $1, "pendingKvDestroyVersion" = 2, "updatedDate" = now() - interval '10 minutes' WHERE "secretRefId" = $2`, [plainPath, secretRefId]);
+      await old.sweeper.sweep();
+      for (const version of [1, 2]) await expect(old.client.kvReadVersion(plainPath, version)).rejects.toThrow();
+      await expectAllReadable(o, OLD);
+    });
+  });
+});

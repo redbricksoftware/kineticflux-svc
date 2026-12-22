@@ -2,11 +2,11 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
-import { AssistModeENUM, AssistProviderENUM, Organization, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistProviderENUM, Organization, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
-import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
+import { VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
 import { AssistModelRegistryService, assertKeyForProviderChange } from './assist-model-registry.service.js';
@@ -23,9 +23,7 @@ export class AssistUserConfigService {
   constructor(
     @InjectRepository(AssistUserConfig) private readonly repo: Repository<AssistUserConfig>,
     @InjectRepository(AssistUserConfig, 'read') private readonly repoRead: Repository<AssistUserConfig>,
-    @InjectRepository(SecretRef) private readonly secretRefRepo: Repository<SecretRef>,
     @InjectRepository(SecretRef, 'read') private readonly secretRefRepoRead: Repository<SecretRef>,
-    private readonly vault: VaultClient,
     private readonly secretRefService: SecretRefService,
     private readonly assistConfig: AssistConfigService,
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -218,22 +216,14 @@ export class AssistUserConfigService {
     const existing = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
     if (!existing) return;
 
-    // Best-effort revoke children (vault + SecretRef) BEFORE deleting the config
-    // row, so a vault failure doesn't leave an orphan config with no children to clean.
+    // Best-effort, and BEFORE the config row goes, so that a failure does not
+    // leave a config that points to nothing. SecretRefService also destroys the
+    // value in Vault, at the path the secret has by then.
     if (existing.apiKeySecretRefId) {
       try {
-        const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId: orgId } });
-        if (ref) {
-          await this.vault.delete(ref.vaultPath, {
-            organizationId: orgId,
-            actorType: SecretAccessActorTypeENUM.USER,
-            actorId: userId,
-            source: SecretAccessSourceENUM.SVC,
-          });
-          await this.secretRefRepo.delete({ secretRefId: existing.apiKeySecretRefId, organizationId: orgId });
-        }
-      } catch {
-        this.logger.warn(`Failed to revoke user assist key from vault during deleteMyConfig — continuing. orgId=${orgId} userId=${userId} secretRefId=${existing.apiKeySecretRefId}`, AssistUserConfigService.name);
+        await this.secretRefService.softDelete(orgId, existing.apiKeySecretRefId, userId);
+      } catch (err) {
+        this.logger.warn(`Failed to delete the assist key during deleteMyConfig — continuing. orgId=${orgId} userId=${userId} secretRefId=${existing.apiKeySecretRefId}: ${err instanceof Error ? err.message : String(err)}`, AssistUserConfigService.name);
       }
     }
 
