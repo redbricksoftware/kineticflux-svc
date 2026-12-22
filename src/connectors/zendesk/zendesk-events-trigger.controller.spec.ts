@@ -1,13 +1,15 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { HttpException, GoneException, HttpStatus, Logger, UnauthorizedException } from '@nestjs/common';
+import { GoneException, HttpStatus, Logger, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
 import type { Relation } from 'typeorm';
 import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { TriggerMessageIngest } from '../../triggers/services/triggerMessageIngest.service.js';
+import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
@@ -86,22 +88,21 @@ function ticketEventBody(type = 'ticket.created', ticketId = 42): string {
 // Module setup
 // ---------------------------------------------------------------------------
 
-/** Dedup keys that are in Redis, with their value and the time they expire. */
-const claims = new Map<string, { value: string; expiresAt: number }>();
-const liveClaim = (key: string) => ((claims.get(key)?.expiresAt ?? 0) > Date.now() ? claims.get(key) : undefined);
+/** What is in Redis: the run id that is reserved for each delivery. */
+const reserved = new Map<string, string>();
 
 describe('ZendeskEventsTriggerController', () => {
   let controller: ZendeskEventsTriggerController;
   let triggersRead: { findOne: jest.Mock };
   let secrets: { resolve: jest.Mock };
-  let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
+  let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]>; runExists: jest.Mock };
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
     secrets = { resolve: jest.fn() };
-    runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
+    runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]>, runExists: jest.fn().mockResolvedValue(false) };
 
-    claims.clear();
+    reserved.clear();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ZendeskEventsTriggerController],
       providers: [
@@ -122,17 +123,13 @@ describe('ZendeskEventsTriggerController', () => {
         // instantiate it; the guard itself is not under test here so the mock
         // redis always returns a safe "allow" result.
         WebhookRateLimitGuard,
+        TriggerMessageIngest,
         {
           provide: IB_REDIS_CLIENT,
           useValue: {
             eval: jest.fn().mockResolvedValue(1),
-            set: jest.fn((key: string, value: string, _ex: 'EX', ttlSec: number, nx?: 'NX') => {
-              if (nx && liveClaim(key)) return Promise.resolve(null);
-              claims.set(key, { value, expiresAt: Date.now() + ttlSec * 1_000 });
-              return Promise.resolve('OK');
-            }),
-            get: jest.fn((key: string) => Promise.resolve(liveClaim(key)?.value ?? null)),
-            del: jest.fn((key: string) => Promise.resolve(Number(claims.delete(key)))),
+            set: jest.fn((key: string, value: string) => Promise.resolve(reserved.has(key) ? null : reserved.set(key, value) && 'OK')),
+            getex: jest.fn((key: string) => Promise.resolve(reserved.get(key) ?? null)),
           },
         },
       ],
@@ -163,18 +160,27 @@ describe('ZendeskEventsTriggerController', () => {
     });
 
     describe('the same delivery again', () => {
+      let created: Set<string>;
       const deliver = (body: string, timestamp = new Date().toISOString()) => controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(timestamp, body), timestamp);
 
       beforeEach(() => {
         triggersRead.findOne.mockResolvedValue(makeTriggerRow());
         secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+        // RunsEnqueueService: the run id decides, in Postgres, whether the run exists.
+        created = new Set();
+        runs.runExists.mockImplementation((_org: string, id: string) => Promise.resolve(created.has(id)));
+        runs.enqueue.mockImplementation(({ flowRunId }) => {
+          if (created.has(flowRunId!)) return Promise.reject(new RunAlreadyExistsError(flowRunId!));
+          created.add(flowRunId!);
+          return Promise.resolve({});
+        });
       });
 
       it('starts one run for a retry with a new timestamp', async () => {
         const body = ticketEventBody();
         await deliver(body);
         await deliver(body, new Date(Date.now() + 5_000).toISOString());
-        expect(runs.enqueue).toHaveBeenCalledTimes(1);
+        expect(created.size).toBe(1);
       });
 
       it('starts one run for a replay of a body without an id', async () => {
@@ -182,7 +188,7 @@ describe('ZendeskEventsTriggerController', () => {
         const timestamp = new Date().toISOString();
         await deliver(JSON.stringify(withoutId), timestamp);
         await deliver(JSON.stringify(withoutId), timestamp);
-        expect(runs.enqueue).toHaveBeenCalledTimes(1);
+        expect(created.size).toBe(1);
       });
 
       it.each([
@@ -191,38 +197,27 @@ describe('ZendeskEventsTriggerController', () => {
       ])('starts a run for every update of a ticket that a custom body describes, %s (svc-915-01)', async (_name, body) => {
         triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger' } }));
         for (const seconds of [0, 1, 2]) await deliver(JSON.stringify(body), new Date(Date.now() + seconds * 1_000).toISOString());
-        expect(runs.enqueue).toHaveBeenCalledTimes(3);
+        expect(created.size).toBe(3);
       });
 
-      it('asks for a retry while the first delivery has no run yet, and runs it when that server died (svc-915-05)', async () => {
-        jest.useFakeTimers({ now: new Date(NOW_ISO) });
-        try {
-          runs.enqueue.mockReturnValueOnce(new Promise(() => undefined));
-          void deliver(ticketEventBody());
-          await jest.advanceTimersByTimeAsync(1);
-          const refused = (await deliver(ticketEventBody()).catch((e: unknown) => e)) as HttpException;
-          expect(refused.getStatus()).toBe(503);
-          const { retryAfterSeconds } = refused.getResponse() as { retryAfterSeconds: number };
-          // Zendesk repeats a 503 only when it carries a Retry-After below 60 seconds.
-          expect(retryAfterSeconds).toBeLessThan(60);
+      it('starts one run when both arrive at once', async () => {
+        await Promise.all([deliver(ticketEventBody()), deliver(ticketEventBody())]);
+        expect(created.size).toBe(1);
+      });
 
-          await jest.advanceTimersByTimeAsync(retryAfterSeconds * 1_000);
-          await deliver(ticketEventBody());
-          expect(runs.enqueue).toHaveBeenCalledTimes(2);
-
-          await jest.advanceTimersByTimeAsync(5 * 60_000);
-          await deliver(ticketEventBody());
-          expect(runs.enqueue).toHaveBeenCalledTimes(2);
-        } finally {
-          jest.useRealTimers();
-        }
+      it('starts the run when the server died before the first one had it (svc-915-05)', async () => {
+        runs.enqueue.mockReturnValueOnce(new Promise(() => undefined));
+        void deliver(ticketEventBody());
+        await new Promise((resolve) => setImmediate(resolve));
+        await deliver(ticketEventBody());
+        expect(created.size).toBe(1);
       });
 
       it('starts a run for the redelivery when the first one failed', async () => {
         runs.enqueue.mockRejectedValueOnce(new Error('db down'));
         await expect(deliver(ticketEventBody())).rejects.toThrow('db down');
         await deliver(ticketEventBody());
-        expect(runs.enqueue).toHaveBeenCalledTimes(2);
+        expect(created.size).toBe(1);
       });
     });
 
@@ -419,7 +414,7 @@ describe('ZendeskEventsTriggerController', () => {
       const timestamp = new Date().toISOString();
       const body = ticketEventBody(sent);
       for (const config of [{ eventTypes: [saved] }, { eventTypes: [], eventType: saved }]) {
-        claims.clear();
+        reserved.clear();
         runs.enqueue.mockClear();
         triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger', ...config } }));
         await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(timestamp, body), timestamp);

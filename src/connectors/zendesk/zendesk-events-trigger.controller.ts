@@ -1,15 +1,12 @@
-import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, ServiceUnavailableException, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
-import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
-import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { TriggerMessageIngest } from '../../triggers/services/triggerMessageIngest.service.js';
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
@@ -25,19 +22,6 @@ import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/servi
  * replay window.
  */
 const ZENDESK_MAX_AGE_SEC = 60;
-
-/** Deliveries that are being or were accepted; the full key is `<prefix><triggerId>:<event id or signature>`. */
-const ZENDESK_DELIVERY_DEDUP_KEY_PREFIX = 'kf:zendesk:delivery:';
-/** Longer than a delivery can be replayed, and than Zendesk goes on retrying it. */
-const ZENDESK_DELIVERY_DEDUP_TTL_SECONDS = 60 * 60;
-/**
- * How long a claim holds before its run exists, so that a server that dies in between does
- * not lose the event. Zendesk repeats a 503 when its Retry-After is below 60 seconds
- * (developer.zendesk.com/documentation/webhooks/creating-and-monitoring-webhooks).
- */
-const ZENDESK_CLAIM_TTL_SECONDS = 40;
-const ZENDESK_RETRY_AFTER_SECONDS = 45;
-const RUN_EXISTS = 'run-exists';
 
 function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boolean {
   const ts = new Date(timestamp).getTime();
@@ -129,8 +113,7 @@ export class ZendeskEventsTriggerController {
   constructor(
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     private readonly secrets: SecretRefService,
-    private readonly runs: RunsEnqueueService,
-    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly ingest: TriggerMessageIngest,
   ) {}
 
   @ApiOperation({
@@ -151,7 +134,6 @@ export class ZendeskEventsTriggerController {
   @ApiHeader({ name: 'x-zendesk-webhook-signature-timestamp', required: true, description: 'ISO 8601 timestamp of the delivery.' })
   @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped).' })
   @ApiResponse({ status: 401, description: 'Signature invalid or timestamp outside replay window.' })
-  @ApiResponse({ status: 503, description: 'Another request has this delivery, but no run exists yet. Zendesk repeats it after Retry-After.' })
   @Post(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-zendesk-webhook-signature') signature: string, @Headers('x-zendesk-webhook-signature-timestamp') timestamp: string): Promise<void> {
@@ -284,44 +266,9 @@ export class ZendeskEventsTriggerController {
     // One run per event: a retry has the same `id`, a replay also the same signature. Only
     // Zendesk's own events have an event id; in a body written by the customer, `id` can be
     // the ticket's (svc-915-01).
-    // Claimed after the signature check, so that nobody else can block an event.
     const eventId = (payload as Record<string, unknown> | null)?.['id'];
-    const dedupKey = `${ZENDESK_DELIVERY_DEDUP_KEY_PREFIX}${triggerId}:${isZendeskEvent(payload) && typeof eventId === 'string' && eventId ? eventId : signature}`;
-    let accepted: string | null | undefined;
-    try {
-      if ((await this.redis.set(dedupKey, 'claimed', 'EX', ZENDESK_CLAIM_TTL_SECONDS, 'NX')) !== 'OK') accepted = await this.redis.get(dedupKey);
-    } catch (err) {
-      // A second run is better than a lost event.
-      this.logger.warn(`Zendesk trigger ${triggerId}: dedup check failed; enqueuing without dedup: ${(err as Error).message}`);
-    }
-    if (accepted === RUN_EXISTS) return;
-    if (accepted !== undefined) {
-      // Another request has the event, but no run yet. A 2xx would lose the event if that one fails.
-      throw new ServiceUnavailableException({ error: 'delivery_in_progress', retryAfterSeconds: ZENDESK_RETRY_AFTER_SECONDS });
-    }
-
-    try {
-      // The runner's ZendeskEventsTrigger normalizes, so it gets the body as it came.
-      await this.runs.enqueue({
-        organizationId: trigger.organizationId,
-        flowId: trigger.flowId,
-        triggeredBy: RunTriggerENUM.WEBHOOK,
-        triggerId: trigger.triggerId,
-        triggerVertexId: trigger.vertexId,
-        inputs: {
-          [trigger.vertexId]: { data: rawBody },
-        },
-      });
-    } catch (err) {
-      if (!(err instanceof PostCommitEnqueueError)) {
-        // No run was created: a redelivery must be able to create it.
-        await this.redis.del(dedupKey).catch(() => undefined);
-        throw err;
-      }
-      // The run exists and the runs reconciler re-enqueues it. Answering 5xx
-      // would make Zendesk redeliver and create a second one.
-      this.logger.warn(`Zendesk trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);
-    }
-    await this.redis.set(dedupKey, RUN_EXISTS, 'EX', ZENDESK_DELIVERY_DEDUP_TTL_SECONDS).catch((err: Error) => this.logger.warn(`Zendesk trigger ${triggerId}: accepted delivery not recorded; a repeat would run again: ${err.message}`));
+    const messageId = isZendeskEvent(payload) && typeof eventId === 'string' && eventId ? eventId : signature;
+    // The runner's ZendeskEventsTrigger normalizes, so it gets the body as it came.
+    await this.ingest.ingest(trigger, { id: messageId, body: rawBody }, RunTriggerENUM.WEBHOOK, { inputs: { [trigger.vertexId]: { data: rawBody } } });
   }
 }
