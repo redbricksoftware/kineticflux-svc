@@ -69,6 +69,7 @@ class FakeAnthropicWithCreate extends FakeAnthropic {
         this.createCalls.push(args[0] as CreateArgs);
         return Promise.resolve({
           content: [{ type: 'text', text: FakeAnthropicWithCreate.SUMMARY_TEXT }],
+          stop_reason: 'end_turn',
           usage: { input_tokens: 200, output_tokens: 50 },
         });
       }),
