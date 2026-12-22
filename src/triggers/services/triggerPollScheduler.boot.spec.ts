@@ -21,6 +21,7 @@ import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TriggerMessageIngest } from './triggerMessageIngest.service.js';
+import type { TriggerPollGate } from './triggerPollGate.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 
 /** The reconcile's first DB read: a QueryBuilder chain ending in getRawMany. */
@@ -48,6 +49,7 @@ function build(queue: Partial<Queue>): TriggerPollScheduler {
     {} as unknown as KFEventEmitterV2,
     {} as unknown as TriggerMessageIngest,
     {} as unknown as RunsEnqueueService,
+    {} as unknown as TriggerPollGate,
   );
 }
 

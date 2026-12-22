@@ -44,6 +44,7 @@ import { StripeSignatureStrategy } from './strategies/stripe.strategy.js';
 import { ZoomSignatureStrategy } from './strategies/zoom.strategy.js';
 import { FlowDeletedTriggerConsumer } from './eventControllers/flow-deleted.consumer.js';
 import { TriggerPollProcessor } from './processors/triggerPoll.processor.js';
+import { TriggerPollGate } from './services/triggerPollGate.service.js';
 import { SchedulePollerService } from './services/schedulePoller.service.js';
 
 const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef, Organization];
@@ -89,6 +90,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     TriggerMessageIngest,
     TriggerStreamRuntime,
     TriggerPollProcessor,
+    TriggerPollGate,
     TriggerSyncService,
     KFEventEmitterV2,
     WebhookRateLimitGuard,

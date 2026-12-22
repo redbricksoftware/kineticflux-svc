@@ -16,8 +16,9 @@ import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import type { TriggerMessageIngest } from './triggerMessageIngest.service.js';
+import type { TriggerPollGate } from './triggerPollGate.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import type { PollFunction, TriggerPollScheduler as TriggerPollSchedulerType } from './triggerPollScheduler.service.js';
+import type { PollFunction, PollOptions, TriggerPollScheduler as TriggerPollSchedulerType } from './triggerPollScheduler.service.js';
 
 // Under jest ESM + ts-jest, jest.unstable_mockModule for relative-path modules
 // must use absolute paths (file:// URL) because jest resolves relative specifiers
@@ -30,6 +31,7 @@ const { TriggerPollScheduler, TRIGGER_POLL_QUEUE } = await import('./triggerPoll
 const { ConnectorInstanceInternalService: ConnectorInstanceInternalServiceCls } = await import('../../connectors/internal/connectorInstanceInternal.service.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
 const { TriggerMessageIngest: TriggerMessageIngestCls } = await import('./triggerMessageIngest.service.js');
+const { TriggerPollGate: TriggerPollGateCls } = await import('./triggerPollGate.service.js');
 const { RunsEnqueueService: RunsEnqueueServiceCls } = await import('../../runs/services/runsEnqueue.service.js');
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
@@ -80,6 +82,7 @@ describe('TriggerPollScheduler', () => {
   let events: jest.Mocked<Pick<KFEventEmitterV2, 'sendMessage'>>;
   let ingestService: jest.Mocked<Pick<TriggerMessageIngest, 'ingest' | 'countUnsettledDelivery'>>;
   let enqueueService: jest.Mocked<Pick<RunsEnqueueService, 'messageTriggerBlockReason'>>;
+  let gate: jest.Mocked<Pick<TriggerPollGate, 'allowance' | 'pause' | 'grow'>>;
 
   // QueryBuilder mock used for reconcileRepeatableJobs
   const mockQb = {
@@ -116,6 +119,7 @@ describe('TriggerPollScheduler', () => {
     // reacts correctly to ENQUEUED / DUPLICATE / rejection.
     ingestService = { ingest: jest.fn().mockResolvedValue('ENQUEUED'), countUnsettledDelivery: jest.fn().mockResolvedValue(1) };
     enqueueService = { messageTriggerBlockReason: jest.fn().mockResolvedValue(null) };
+    gate = { allowance: jest.fn().mockResolvedValue({ paused: false }), pause: jest.fn().mockResolvedValue(undefined), grow: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -129,6 +133,7 @@ describe('TriggerPollScheduler', () => {
         { provide: KFEventEmitterV2Cls, useValue: events },
         { provide: TriggerMessageIngestCls, useValue: ingestService },
         { provide: RunsEnqueueServiceCls, useValue: enqueueService },
+        { provide: TriggerPollGateCls, useValue: gate },
       ],
     }).compile();
 
@@ -495,6 +500,102 @@ describe('TriggerPollScheduler', () => {
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
       const [, payload] = events.sendMessage.mock.calls[0] as [string, { reason: string }];
       expect(payload.reason).toContain('could not be removed from the queue');
+    });
+
+    describe('when runs become blocked in the middle of a batch', () => {
+      const rejections: unknown[] = [];
+      beforeEach(() => {
+        rejections.length = 0;
+        scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (_c, _cr, { onMessage }) => {
+          for (const id of queue) await onMessage({ id, body: {} }).catch((e: unknown) => rejections.push(e));
+          return { messages: [] };
+        });
+        ingestService.ingest.mockResolvedValueOnce('ENQUEUED').mockRejectedValue(new Error('no answer'));
+        enqueueService.messageTriggerBlockReason.mockResolvedValueOnce(null).mockResolvedValue('BUDGET_CHECK_UNAVAILABLE');
+      });
+
+      it('tells the poll function to give the rest back, and pauses the trigger', async () => {
+        await scheduler.executePoll(TRIGGER_ID, ORG_A);
+        expect(rejections).toHaveLength(2);
+        for (const e of rejections) expect(e).toMatchObject({ stopBatch: true });
+        expect(gate.pause).toHaveBeenCalledTimes(1);
+        expect(gate.pause).toHaveBeenCalledWith(TRIGGER_ID);
+        expect(gate.grow).not.toHaveBeenCalled();
+      });
+    });
+
+    it('does not ask to give back a message that fails on its own, and does not pause', async () => {
+      const rejected: unknown[] = [];
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (_c, _cr, { onMessage }) => {
+        await onMessage({ id: 'm1', body: {} }).catch((e: unknown) => rejected.push(e));
+        return { messages: [] };
+      });
+      ingestService.ingest.mockRejectedValue(new Error('invalid byte sequence'));
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      expect((rejected[0] as { stopBatch?: boolean }).stopBatch).toBeUndefined();
+      expect(gate.pause).not.toHaveBeenCalled();
+      expect(gate.grow).not.toHaveBeenCalled();
+    });
+
+    it('does not poll a paused trigger', async () => {
+      gate.allowance.mockResolvedValue({ paused: true, maxMessages: 1 });
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      expect(received).toBe(0);
+      expect(enqueueService.messageTriggerBlockReason).not.toHaveBeenCalled();
+    });
+
+    it('passes the batch size on, and raises it once a batch went through', async () => {
+      gate.allowance.mockResolvedValue({ paused: false, maxMessages: 2 });
+      let seen: number | undefined;
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (c, cr, o) => {
+        seen = o.maxMessages;
+        return brokerPoll(c, cr, o);
+      });
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      expect(seen).toBe(2);
+      expect(gate.grow).toHaveBeenCalledWith(TRIGGER_ID);
+
+      gate.grow.mockClear();
+      await scheduler.executePoll(TRIGGER_ID, ORG_A); // the queue is empty: that proves nothing
+      expect(gate.grow).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the queue gives up after 2: at the 2nd', 2, 2, 2, true],
+      ['the queue gives up after 2: not at the 1st', 2, 1, 1, false],
+      ['the queue gives up after 1: at the 1st', 1, 1, 1, true],
+      ['earlier deliveries failed for another reason: at the last one', 5, 5, 1, true],
+      ['the queue gives up after 10: at the 3rd', 10, 3, 3, true],
+      ['no dead-letter queue: not at the 2nd', Infinity, 2, 2, false],
+      ['the limit cannot be read: at the 2nd', undefined, 2, 2, true],
+    ])('reports a failing message before it is gone. %s', async (_name, limit, deliveries, counted, reported) => {
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (_c, _cr, { onMessage }) => {
+        await onMessage({ id: 'm1', body: {}, deliveries, deliveryLimit: () => Promise.resolve(limit) }).catch(() => undefined);
+        return { messages: [] };
+      });
+      ingestService.ingest.mockRejectedValue(new Error('invalid byte sequence'));
+      ingestService.countUnsettledDelivery.mockResolvedValue(counted);
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      expect(events.sendMessage).toHaveBeenCalledTimes(reported ? 1 : 0);
+      if (reported) expect(events.sendMessage).toHaveBeenCalledWith('trigger.message_stuck', expect.objectContaining({ deliveries }));
+    });
+
+    it('gives up a poll function that ignores its deadline, and takes nothing more from it', async () => {
+      jest.useFakeTimers();
+      try {
+        let late!: PollOptions['onMessage'];
+        scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', (_c, _cr, { onMessage }) => {
+          late = onMessage;
+          return new Promise(() => undefined);
+        });
+        const poll = scheduler.executePoll(TRIGGER_ID, ORG_A);
+        await jest.advanceTimersByTimeAsync(120_000);
+        await poll;
+        await expect(late({ id: 'm1', body: {} })).rejects.toMatchObject({ stopBatch: true });
+        expect(ingestService.ingest).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('still ingests what an older runner returns after acknowledging by itself', async () => {

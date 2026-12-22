@@ -8,6 +8,7 @@ import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestTriggerRef } from './triggerMessageIngest.service.js';
+import { TriggerPollGate } from './triggerPollGate.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -27,6 +28,10 @@ export interface PollMessage {
   id: string;
   body: unknown;
   metadata?: Record<string, string>;
+  /** How often the source has delivered this message, this time included. */
+  deliveries?: number;
+  /** After how many deliveries the source gives up on it. Infinity: never. Undefined: cannot be read. */
+  deliveryLimit?: () => Promise<number | undefined>;
 }
 
 export interface PollResult {
@@ -50,9 +55,12 @@ export interface PollOptions {
   /**
    * Durable-ingest callback for sources that delete or acknowledge messages (SQS,
    * Pub/Sub). Resolves only when the message has its flow run; the poll function
-   * acknowledges exactly the messages whose call resolved.
+   * acknowledges exactly the messages whose call resolved. A rejection with
+   * `stopBatch: true` tells it to stop and give the rest back at once.
    */
   onMessage: (msg: PollMessage) => Promise<void>;
+  /** Take at most this many messages. */
+  maxMessages?: number;
 }
 
 export type PollFunction = (config: TriggerPollConfig, creds: unknown, opts: PollOptions) => Promise<PollResult>;
@@ -78,11 +86,17 @@ const MAX_POLL_INTERVAL_MS = 300_000;
  */
 const POLL_EXECUTION_TIMEOUT_MS = requirePosIntEnv('POLL_EXECUTION_TIMEOUT_MS', process.env.POLL_EXECUTION_TIMEOUT_MS, 60_000);
 
+/** For a poll function that ignores its signal: how long after the deadline it is given up. */
+const POLL_GIVE_UP_AFTER_MS = 30_000;
+
 /**
  * Deliveries after which a message that is still in its queue is reported to the
- * organization. The first ones are left to a short outage or a crash.
+ * organization. The first ones are left to a short outage or a crash, unless the
+ * queue itself gives up sooner.
  */
 const STUCK_AFTER_DELIVERIES = 3;
+/** The same when the queue has a limit that the connection may not read. */
+const STUCK_AFTER_DELIVERIES_UNKNOWN_LIMIT = 2;
 
 /** Event raised when messages keep coming back; the alerts module turns it into an alert. */
 export const TRIGGER_MESSAGE_STUCK_EVENT = 'trigger.message_stuck';
@@ -132,6 +146,14 @@ function describeError(err: unknown): string {
   return `No run could be created: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
 }
 
+/** Tells the poll function that no message can get a run now: see runner's PollOptions.onMessage. */
+class PollBatchStoppedError extends Error {
+  readonly stopBatch = true;
+  constructor(reason: string) {
+    super(`Not ingested: ${reason}`);
+  }
+}
+
 @Injectable()
 export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(TriggerPollScheduler.name);
@@ -158,6 +180,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     private readonly events: KFEventEmitterV2,
     private readonly ingest: TriggerMessageIngest,
     private readonly enqueueService: RunsEnqueueService,
+    private readonly gate: TriggerPollGate,
   ) {}
 
   /**
@@ -339,6 +362,15 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       return;
     }
 
+    // A batch had to be given back a moment ago. Trying again at once would only
+    // use up delivery attempts.
+    const { paused, maxMessages } = await this.gate.allowance(triggerId);
+    if (paused) {
+      KFMetrics.triggerPollBlocked.add(1, { vendor, reason: 'PAUSED' });
+      this.logger.debug('Poll skipped: the trigger is paused after a batch it had to give back', { triggerId, organizationId });
+      return;
+    }
+
     // 2. Do not take messages that cannot get a run: a disabled or unpublished
     // flow, an inactive organization, no credits, no answer about credits. They
     // wait in the queue, and receiving them would use up their delivery attempts.
@@ -383,19 +415,27 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     let anyEnqueueFailed = false;
     let blocked: string | null = null;
 
-    const noteUnsettled = async (messageId: string, reason: string): Promise<void> => {
-      const deliveries = await this.ingest.countUnsettledDelivery(triggerId, messageId);
-      if (deliveries >= STUCK_AFTER_DELIVERIES) stuck.push({ messageId, deliveries, reason });
+    const noteUnsettled = async (message: PollMessage, reason: string): Promise<void> => {
+      const counted = await this.ingest.countUnsettledDelivery(triggerId, message.id);
+      // The source also counts deliveries that failed for another reason.
+      const deliveries = Math.max(counted, message.deliveries ?? 0);
+      let isStuck = counted >= STUCK_AFTER_DELIVERIES;
+      if (!isStuck && message.deliveryLimit) {
+        const limit = await message.deliveryLimit().catch(() => undefined);
+        // Its last delivery: after this one the message leaves for the dead-letter queue.
+        isStuck = limit === undefined ? counted >= STUCK_AFTER_DELIVERIES_UNKNOWN_LIMIT : deliveries >= limit;
+      }
+      if (isStuck) stuck.push({ messageId: message.id, deliveries, reason });
     };
 
     const onMessage = async (message: PollMessage): Promise<void> => {
-      if (blocked) throw new Error(`Not ingested: ${blocked}`);
+      if (blocked) throw new PollBatchStoppedError(blocked);
       delivered++;
       try {
         const outcome = await this.ingest.ingest(ref, message, RunTriggerENUM.POLLING);
         // Its run exists, so an earlier acknowledgement did not arrive. Once is a
         // crash; again and again means the credentials may not remove messages.
-        if (outcome === 'DUPLICATE') await noteUnsettled(message.id, 'Its run was created, but the message could not be removed from the queue. Check that the connection may delete (SQS) or acknowledge (Pub/Sub) messages.');
+        if (outcome === 'DUPLICATE') await noteUnsettled(message, 'Its run was created, but the message could not be removed from the queue. Check that the connection may delete (SQS) or acknowledge (Pub/Sub) messages.');
       } catch (err) {
         anyEnqueueFailed = true;
         // Not the error object: a database error carries the message content in its
@@ -405,7 +445,11 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
         // message? Only the second kind is worth reporting, and only the first
         // makes it pointless to try the rest of the batch.
         blocked = await this.enqueueService.messageTriggerBlockReason(organizationId, trigger.flowId, trigger.vertexId).catch(() => 'DATABASE_UNAVAILABLE');
-        if (!blocked) await noteUnsettled(message.id, describeError(err));
+        if (blocked) {
+          await this.gate.pause(triggerId);
+          throw new PollBatchStoppedError(blocked);
+        }
+        await noteUnsettled(message, describeError(err));
         throw err;
       }
     };
@@ -416,7 +460,13 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     const signal = AbortSignal.any([this.shutdownController.signal, AbortSignal.timeout(POLL_EXECUTION_TIMEOUT_MS)]);
     let result: Awaited<ReturnType<PollFunction>>;
     try {
-      result = await pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage });
+      const outcome = await withTimeout<PollResult | null>(pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage, maxMessages }), POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS, () => null);
+      if (!outcome) {
+        blocked = 'POLL_GIVEN_UP';
+        this.logger.error('Poll function did not return after its deadline; giving it up', { triggerId, organizationId, pollKey });
+        return;
+      }
+      result = outcome;
     } catch (err) {
       this.logger.error('Poll function threw an error', { err, triggerId, organizationId, pollKey });
       return;
@@ -442,6 +492,8 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
         anyEnqueueFailed = true;
       }
     }
+
+    if (maxMessages !== undefined && delivered > 0 && !anyEnqueueFailed) await this.gate.grow(triggerId);
 
     // 7. Advance cursor if provided — but ONLY if every message enqueued
     // successfully (M22). Advancing past a message we failed to enqueue would

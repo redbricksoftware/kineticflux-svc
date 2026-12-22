@@ -31,6 +31,7 @@ import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { POLL_DEDUP_KEY_PREFIX, TriggerMessageIngest } from './triggerMessageIngest.service.js';
+import { TriggerPollGate } from './triggerPollGate.service.js';
 import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollFunction, type PollMessage } from './triggerPollScheduler.service.js';
 
 const VERTEX = 'queue-trigger';
@@ -101,6 +102,7 @@ describe('queue trigger delivery — integration', () => {
         PayloadOffloadService,
         RunsEnqueueService,
         TriggerMessageIngest,
+        TriggerPollGate,
         TriggerPollScheduler,
         AlertService,
         RunStatusAlertConsumer,
