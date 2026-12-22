@@ -28,8 +28,8 @@
  *    precondition for the bug — then Redis goes down and the REAL
  *    `INestApplication#close()` (not the `closeChaosApp` workaround, which
  *    races a bounded timeout specifically BECAUSE this used to hang) is timed
- *    directly. Before the fix this did not return inside the jest test
- *    timeout at all; see `bullmqShutdownGuard.ts` / `redisShutdownGuard.ts`.
+ *    directly. Before the fix this did not return at all; see
+ *    `shutdownCoordinator.ts`.
  *
  * The outage is a real `docker stop` on a container bound to a FIXED host port,
  * so `REDIS_URL` stays valid across it (see helpers/chaosInfra.ts).
@@ -43,18 +43,14 @@ import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
 import { assertShutdownInstrumented, instrumentShutdownHooks, type ShutdownHookTracker } from './helpers/shutdownHangDiagnostic.js';
 
 /**
- * Ceiling for the REAL `app.close()` timing assertion below. Every
- * Redis/BullMQ-touching shutdown hook this fix added is individually bounded
- * at 5s (`BULLMQ_SHUTDOWN_TIMEOUT_MS` / `REDIS_QUIT_TIMEOUT_MS` /
- * `DRAIN_TIMEOUT_MS`), and Nest runs a phase's hooks within one MODULE
- * concurrently but MODULES themselves sequentially — so the worst-case sum
- * across ~10 owning modules is generous headroom above what a healthy close
- * (each hook resolving in low milliseconds, since a forced disconnect never
- * needs to reach its ceiling) actually takes. 25s is comfortably inside that
- * headroom and nowhere near the "did not return at all" the regression
- * produced.
+ * Ceiling for the REAL `app.close()` with Redis down. Nothing should wait out a
+ * timeout, so this is headroom over a sub-second close — and well under
+ * `SHUTDOWN_BUDGET_MS`, so a close that only returns because the shared deadline
+ * rescued it FAILS here.
  */
-const APP_CLOSE_BUDGET_MS = 25_000;
+const APP_CLOSE_BUDGET_MS = 5_000;
+/** When to stop waiting for a hung close and report which hooks are stuck. */
+const APP_CLOSE_GIVE_UP_MS = 45_000;
 
 /** See scenario 1 — k8s' default liveness `timeoutSeconds` is 1. */
 const LIVENESS_BUDGET_MS = 500;
@@ -258,20 +254,20 @@ describe('chaos: Redis dies under a running svc', () => {
       // it here would make this test pass whether or not the fix is present.
       // closeTimingApp booted while Redis was up (see the outer beforeAll), so
       // its BullMQ Queue/Worker connections reached 'ready' — the precondition
-      // for the bug: `RedisConnection.close()` only takes the unbounded
-      // `quit()` path once a connection has been ready, not while it is still
-      // 'initializing'.
+      // for the bug: only an established client falls into reconnect backoff.
       const target = closeTimingApp;
       if (!target) throw new Error('closeTimingApp was not built in beforeAll');
 
+      // Raced, so a hang still produces the per-hook report below instead of an
+      // anonymous jest timeout.
       const startedAt = Date.now();
-      await target.close();
+      const closed = await Promise.race([target.close().then(() => true), sleep(APP_CLOSE_GIVE_UP_MS).then(() => false)]);
       const elapsedMs = Date.now() - startedAt;
-      // Always logged (not only on failure): a per-hook duration breakdown is
-      // what makes a future regression in this bound diagnosable instead of
-      // just "it got slower again, go find out why".
-      console.log(closeTimingTracker.reportDurations());
+      // Always logged (not only on failure): it is what makes a future
+      // regression in this bound diagnosable.
+      console.log(`app.close() took ${elapsedMs}ms\n${closeTimingTracker.reportDurations()}`);
 
+      expect(closed ? 'closed' : closeTimingTracker.reportPending()).toBe('closed');
       expect(elapsedMs).toBeLessThan(APP_CLOSE_BUDGET_MS);
       // Closed now — the outer afterAll's defensive closeChaosApp call becomes
       // a no-op double-close rather than doing the real work twice.

@@ -8,7 +8,7 @@ import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
 import { DROPPED_USAGE_REASON, DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
-import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
+import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
 export interface UsageRetryJobData {
@@ -49,11 +49,10 @@ export class UsageRetryProcessor extends WorkerHost implements OnApplicationBoot
     this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
   }
 
-  // SHUTDOWN-DRAIN-HANG: registers this worker with the shared shutdown
-  // coordinator — see triggerPoll.processor.ts for the full rationale
-  // (shutdownCoordinator.ts / bullmqShutdownGuard.ts), same pattern here.
+  // SHUTDOWN-DRAIN-HANG: see bullmqShutdownGuard.ts. Not onModuleInit —
+  // `this.worker` does not exist until @nestjs/bullmq's own onModuleInit has run.
   onApplicationBootstrap(): void {
-    this.shutdownCoordinator.register({ label: 'worker:usage-retry', close: () => forceCloseWorker(this.worker, 'usage-retry') });
+    this.shutdownCoordinator.register(workerCloseable(this.worker, 'usage-retry'));
   }
 
   async process(job: Job<UsageRetryJobData>): Promise<void> {

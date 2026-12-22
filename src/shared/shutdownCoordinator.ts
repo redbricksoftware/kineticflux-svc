@@ -1,57 +1,105 @@
 import { Injectable, Logger, type BeforeApplicationShutdown } from '@nestjs/common';
 import { withTimeout } from './withTimeout.js';
 
-/** Something a shutdown hook can close, registered ahead of time. */
+/**
+ * When a closeable is closed, relative to the HTTP server:
+ *  - `consumer` — BEFORE it stops. Workers and stream loops: stop taking on work
+ *    and finish what is in flight, while everything they depend on is still up.
+ *  - `producer` — AFTER it has drained. Queues: a request still being served must
+ *    be able to enqueue.
+ */
+export type ShutdownPhase = 'consumer' | 'producer';
+
 export interface ShutdownCloseable {
   readonly label: string;
+  readonly phase: ShutdownPhase;
+  /** Graceful close. May take as long as the work in flight. */
   close(): Promise<void>;
+  /** Abandon the graceful close: release whatever it is waiting on. Called only once the shared deadline has passed. Must not block. */
+  force(): void;
 }
 
-const GLOBAL_SHUTDOWN_TIMEOUT_MS = 5_000;
+/**
+ * One budget for ALL registered closes, across both phases.
+ *
+ * Sized to let the longest ordinary unit of work finish — an outbound webhook
+ * attempt and a token-svc post are each capped at 10s — and to leave most of a
+ * 30s termination grace period for the HTTP drain and everything else. A Redis
+ * outage does not consume it: closeables force themselves when Redis is not ready.
+ */
+export const SHUTDOWN_BUDGET_MS = 12_000;
+
+/** Floor for the second phase, so a first phase that used the whole budget cannot leave queues no time to close. */
+export const PRODUCER_PHASE_MIN_MS = 1_000;
+
 const TIMED_OUT = Symbol('shutdown-coordinator-timed-out');
 
 /**
- * SHUTDOWN-DRAIN-HANG, defect 2.
+ * SHUTDOWN-DRAIN-HANG: closes every BullMQ queue/worker and stream consumer in
+ * PARALLEL under one shared deadline.
  *
- * Nest runs `beforeApplicationShutdown`/`onApplicationShutdown` MODULE BY
- * MODULE, sequentially — hooks within one module's provider set run
- * concurrently (`Promise.all` internally), but the modules themselves are
- * awaited one at a time (`NestApplicationContext`'s `callBeforeAppShutdownHook`
- * loop). A per-module `beforeApplicationShutdown` bounded at N ms therefore
- * does not cost N ms overall — it costs N ms PER MODULE THAT HAS ONE, summed.
- * Six modules independently register BullMQ queues here (several register the
- * SAME queue name — separate instances — because each module needs its own
- * injectable reference), so six per-module bounds serialized was six times the
- * intended ceiling even after `bullmqShutdownGuard.ts`'s per-item fix.
+ * Nest awaits shutdown hooks MODULE BY MODULE, so a bound inside each module's
+ * own hook is not a bound on the shutdown — it is a term in a sum. Six modules
+ * own queues here, and bounding each separately still took ~56s with Redis down.
  *
- * This coordinator collapses that back to ONE bound: every module's guard
- * REGISTERS its queues/workers here instead of closing them itself, and this
- * single `@Global()` provider's own `beforeApplicationShutdown` — one hook, in
- * one module — closes everything registered so far IN PARALLEL
- * (`Promise.allSettled`) under one shared deadline. Registration itself is
- * synchronous and happens at DI-construction time (well before shutdown), so
- * hook-processing order between the registering modules and this coordinator
- * doesn't matter — only that registration completes before shutdown starts,
- * which app boot already guarantees.
+ * Modules therefore register instead of closing things themselves. See
+ * `bullmqShutdownGuard.ts` for how `@nestjs/bullmq`'s own per-queue shutdown
+ * hooks are routed here.
  */
 @Injectable()
 export class ShutdownCoordinator implements BeforeApplicationShutdown {
   private readonly logger = new Logger('ShutdownCoordinator');
   private readonly closeables: ShutdownCloseable[] = [];
+  private readonly phases = new Map<ShutdownPhase, Promise<void>>();
+  private deadlineAt: number | undefined;
 
   register(closeable: ShutdownCloseable): void {
     this.closeables.push(closeable);
   }
 
-  async beforeApplicationShutdown(): Promise<void> {
-    if (this.closeables.length === 0) return;
-    const outcome = await withTimeout<'settled' | typeof TIMED_OUT>(
-      Promise.allSettled(this.closeables.map((c) => c.close())).then(() => 'settled' as const),
-      GLOBAL_SHUTDOWN_TIMEOUT_MS,
-      () => TIMED_OUT,
-    );
-    if (outcome === TIMED_OUT) {
-      this.logger.warn(`kf_shutdown_coordinator_timed_out: ${this.closeables.length} registered closeable(s) (${this.closeables.map((c) => c.label).join(', ')}) did not ALL finish within ${GLOBAL_SHUTDOWN_TIMEOUT_MS}ms — continuing shutdown regardless`);
+  /** Nest runs this phase before it stops the HTTP server. */
+  beforeApplicationShutdown(): Promise<void> {
+    return this.closePhase('consumer');
+  }
+
+  /** Closes one phase. Every caller shares the same run, so it is safe to call from any number of hooks. */
+  closePhase(phase: ShutdownPhase): Promise<void> {
+    let running = this.phases.get(phase);
+    if (!running) {
+      running = this.runPhase(phase);
+      this.phases.set(phase, running);
+    }
+    return running;
+  }
+
+  private async runPhase(phase: ShutdownPhase): Promise<void> {
+    this.deadlineAt ??= Date.now() + SHUTDOWN_BUDGET_MS;
+    const remainingMs = this.deadlineAt - Date.now();
+    const boundMs = phase === 'producer' ? Math.max(remainingMs, PRODUCER_PHASE_MIN_MS) : remainingMs;
+
+    const pending = new Set(this.closeables.filter((c) => c.phase === phase));
+    if (pending.size === 0) return;
+
+    const closes = [...pending].map(async (c) => {
+      try {
+        await c.close();
+      } catch (err) {
+        this.logger.warn(`kf_shutdown_close_failed: ${c.label}: ${(err as Error).message}`);
+      } finally {
+        pending.delete(c);
+      }
+    });
+
+    const outcome = await withTimeout<unknown>(Promise.all(closes), boundMs, () => TIMED_OUT);
+    if (outcome !== TIMED_OUT) return;
+
+    this.logger.warn(`kf_shutdown_deadline_exceeded: ${phase} phase — forcing ${pending.size} still open after ${boundMs}ms: ${[...pending].map((c) => c.label).join(', ')}`);
+    for (const c of pending) {
+      try {
+        c.force();
+      } catch (err) {
+        this.logger.warn(`kf_shutdown_force_failed: ${c.label}: ${(err as Error).message}`);
+      }
     }
   }
 }

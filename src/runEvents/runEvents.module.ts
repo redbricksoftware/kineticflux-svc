@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { defaultRedisUrl, makeRedisClient, streamRedisUrl } from '../shared/redisClientFactory.js';
 import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
+import { ShutdownCoordinator } from '../shared/shutdownCoordinator.js';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
@@ -17,6 +18,8 @@ import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './services/streamToP
 import { StepTraceFlushService } from './services/stepTraceFlush.service.js';
 import { UsageRetryProcessor } from './processors/usage-retry.processor.js';
 import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.js';
+
+const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD');
 
 @Module({
   imports: [AuthModule, ArtifactsModule, TypeOrmModule.forFeature([FlowRun], 'read'), TypeOrmModule.forFeature([FlowRunVertexResult], 'read'), FlowRunVertexResultsModule, CostModule, TokenSvcModule, BullModule.registerQueue({ name: 'usage-retry' })],
@@ -65,10 +68,17 @@ import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.
           lazyConnect: false,
         }),
     },
-    // SHUTDOWN-DRAIN-HANG: force-disconnects this queue's Redis connection
-    // ahead of @nestjs/bullmq's own unbounded onApplicationShutdown hook — see
-    // bullmqShutdownGuard.ts. usage-retry's WORKER shutdown is handled
-    // separately by UsageRetryProcessor's own beforeApplicationShutdown.
+    // SHUTDOWN-DRAIN-HANG: drains the stream consumer with the BullMQ workers,
+    // while the usage-retry queue it enqueues onto is still open.
+    {
+      provide: RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD,
+      useFactory: (coordinator: ShutdownCoordinator, consumer: RunEventsConsumerService): boolean => {
+        coordinator.register({ label: 'stream:run-events', phase: 'consumer', close: () => consumer.onApplicationShutdown(), force: () => consumer.abandonDrain() });
+        return true;
+      },
+      inject: [ShutdownCoordinator, RunEventsConsumerService],
+    },
+    // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
     bullmqQueueShutdownGuardProvider(['usage-retry']),
   ],
 })

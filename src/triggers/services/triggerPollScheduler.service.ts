@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Repository } from 'typeorm';
@@ -98,7 +98,7 @@ const RECONCILE_TIMEOUT_MS = 10_000;
 const RECONCILE_TIMED_OUT = Symbol('RECONCILE_TIMED_OUT');
 
 @Injectable()
-export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicationShutdown {
+export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(TriggerPollScheduler.name);
   private readonly pollFunctions = new Map<string, PollFunction>();
   /**
@@ -153,9 +153,10 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     }
   }
 
-  onApplicationShutdown(): void {
+  onModuleDestroy(): void {
     // Cancel any in-flight poll so long-poll SDK calls don't block the drain.
-    // BullMQ queues are torn down by the BullMQ module; nothing else explicit needed.
+    // Must precede the worker drain, which ShutdownCoordinator runs in
+    // beforeApplicationShutdown — Nest finishes every onModuleDestroy first.
     this.shutdownController.abort();
   }
 

@@ -1,98 +1,136 @@
-/**
- * `ShutdownCoordinator` — SHUTDOWN-DRAIN-HANG defect 2: Nest processes
- * `beforeApplicationShutdown` module by module, sequentially, so N per-module
- * bounded hooks cost N times their bound, not one. This collapses every
- * registered close into ONE `Promise.allSettled` under a single deadline.
- */
-import { jest as jestEsm } from '@jest/globals';
-import { ShutdownCoordinator } from './shutdownCoordinator.js';
+import { Logger } from '@nestjs/common';
+import { PRODUCER_PHASE_MIN_MS, SHUTDOWN_BUDGET_MS, ShutdownCoordinator, type ShutdownCloseable, type ShutdownPhase } from './shutdownCoordinator.js';
+
+const never = (): Promise<void> => new Promise(() => undefined);
+
+function closeable(label: string, phase: ShutdownPhase, close: () => Promise<void> = () => Promise.resolve()): ShutdownCloseable & { close: jest.Mock; force: jest.Mock } {
+  return { label, phase, close: jest.fn(close), force: jest.fn() };
+}
+
+function track(p: Promise<void>): { settled: boolean } {
+  const state = { settled: false };
+  void p.then(() => {
+    state.settled = true;
+  });
+  return state;
+}
 
 describe('ShutdownCoordinator', () => {
-  afterEach(() => jest.useRealTimers());
+  let coordinator: ShutdownCoordinator;
+  let warn: jest.SpyInstance;
 
-  it('closes every registered closeable', async () => {
-    const coordinator = new ShutdownCoordinator();
-    const closeA = jest.fn().mockResolvedValue(undefined);
-    const closeB = jest.fn().mockResolvedValue(undefined);
-    coordinator.register({ label: 'a', close: closeA });
-    coordinator.register({ label: 'b', close: closeB });
+  beforeEach(() => {
+    jest.useFakeTimers();
+    coordinator = new ShutdownCoordinator();
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    warn.mockRestore();
+    jest.useRealTimers();
+  });
+
+  it('closes consumers before the HTTP server stops, and leaves producers open', async () => {
+    const worker = closeable('w', 'consumer');
+    const queue = closeable('q', 'producer');
+    coordinator.register(worker);
+    coordinator.register(queue);
 
     await coordinator.beforeApplicationShutdown();
+    expect(worker.close).toHaveBeenCalledTimes(1);
+    expect(queue.close).not.toHaveBeenCalled();
 
-    expect(closeA).toHaveBeenCalledTimes(1);
-    expect(closeB).toHaveBeenCalledTimes(1);
+    await coordinator.closePhase('producer');
+    expect(queue.close).toHaveBeenCalledTimes(1);
+    expect(worker.force).not.toHaveBeenCalled();
+    expect(queue.force).not.toHaveBeenCalled();
   });
 
-  it('closes everything IN PARALLEL, not serialized — N slow-but-fast-enough closes finish in one bound, not N bounds', async () => {
-    const coordinator = new ShutdownCoordinator();
-    const DELAY_MS = 50;
-    const COUNT = 5;
-    for (let i = 0; i < COUNT; i++) {
-      coordinator.register({ label: `q${i}`, close: () => new Promise((resolve) => setTimeout(resolve, DELAY_MS)) });
-    }
+  it('closes in parallel', async () => {
+    for (let i = 0; i < 5; i++) coordinator.register(closeable(`w${i}`, 'consumer', () => new Promise((resolve) => setTimeout(resolve, 1_000))));
+    const run = track(coordinator.beforeApplicationShutdown());
 
-    const startedAt = Date.now();
-    await coordinator.beforeApplicationShutdown();
-    const elapsedMs = Date.now() - startedAt;
-
-    // If these ran sequentially it would take ~COUNT*DELAY_MS; parallel takes ~DELAY_MS.
-    expect(elapsedMs).toBeLessThan(DELAY_MS * COUNT);
+    await jest.advanceTimersByTimeAsync(999);
+    expect(run.settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(run.settled).toBe(true);
   });
 
-  it('does not hang when a registered close never settles — resolves at the shared deadline', async () => {
-    jest.useFakeTimers();
-    try {
-      const coordinator = new ShutdownCoordinator();
-      coordinator.register({ label: 'stuck', close: () => new Promise(() => undefined) });
-
-      let settled = false;
-      const p = coordinator.beforeApplicationShutdown().then(() => {
-        settled = true;
-      });
-
-      await jest.advanceTimersByTimeAsync(4_999);
-      expect(settled).toBe(false);
-
-      await jest.advanceTimersByTimeAsync(2);
-      await p;
-      expect(settled).toBe(true);
-    } finally {
-      jest.useRealTimers();
-    }
+  it('runs a phase once, however many hooks ask for it', async () => {
+    const queue = closeable('q', 'producer');
+    coordinator.register(queue);
+    await Promise.all([coordinator.closePhase('producer'), coordinator.closePhase('producer')]);
+    await coordinator.closePhase('producer');
+    expect(queue.close).toHaveBeenCalledTimes(1);
   });
 
-  it('one rejecting close does not stop the others from closing (allSettled, not all)', async () => {
-    const coordinator = new ShutdownCoordinator();
-    const closeGood = jest.fn().mockResolvedValue(undefined);
-    coordinator.register({ label: 'bad', close: () => Promise.reject(new Error('boom')) });
-    coordinator.register({ label: 'good', close: closeGood });
+  it('at the deadline, forces and names only what is still open', async () => {
+    const stuck = closeable('stuck-worker', 'consumer', never);
+    const fine = closeable('fine-worker', 'consumer');
+    coordinator.register(stuck);
+    coordinator.register(fine);
+    const run = track(coordinator.beforeApplicationShutdown());
 
-    await expect(coordinator.beforeApplicationShutdown()).resolves.toBeUndefined();
-    expect(closeGood).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_BUDGET_MS - 1);
+    expect(run.settled).toBe(false);
+    expect(stuck.force).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1);
+    expect(run.settled).toBe(true);
+    expect(stuck.force).toHaveBeenCalledTimes(1);
+    expect(fine.force).not.toHaveBeenCalled();
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain('kf_shutdown_deadline_exceeded');
+    expect(message).toContain('stuck-worker');
+    expect(message).not.toContain('fine-worker');
   });
 
-  it('warns with a greppable marker when the shared deadline is hit', async () => {
-    jest.useFakeTimers();
-    const warn = jestEsm.spyOn(await import('@nestjs/common').then((m) => m.Logger.prototype), 'warn').mockImplementation(() => undefined);
-    try {
-      const coordinator = new ShutdownCoordinator();
-      coordinator.register({ label: 'stuck', close: () => new Promise(() => undefined) });
+  it('shares ONE deadline across both phases rather than giving each its own', async () => {
+    coordinator.register(closeable('w', 'consumer', () => new Promise((resolve) => setTimeout(resolve, SHUTDOWN_BUDGET_MS - 5_000))));
+    coordinator.register(closeable('q', 'producer', never));
+    const consumers = coordinator.beforeApplicationShutdown();
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_BUDGET_MS - 5_000);
+    await consumers;
 
-      const p = coordinator.beforeApplicationShutdown();
-      await jest.advanceTimersByTimeAsync(5_001);
-      await p;
-
-      const messages = warn.mock.calls.map((c) => String(c[0]));
-      expect(messages.some((m) => m.includes('kf_shutdown_coordinator_timed_out'))).toBe(true);
-      expect(messages.some((m) => m.includes('stuck'))).toBe(true);
-    } finally {
-      warn.mockRestore();
-      jest.useRealTimers();
-    }
+    const producers = track(coordinator.closePhase('producer'));
+    await jest.advanceTimersByTimeAsync(4_999);
+    expect(producers.settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(producers.settled).toBe(true);
   });
 
-  it('is a fast no-op when nothing is registered', async () => {
-    const coordinator = new ShutdownCoordinator();
+  it('still gives producers a moment when consumers used the whole budget', async () => {
+    coordinator.register(closeable('w', 'consumer', never));
+    coordinator.register(closeable('q', 'producer', never));
+    const consumers = coordinator.beforeApplicationShutdown();
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_BUDGET_MS);
+    await consumers;
+
+    const producers = track(coordinator.closePhase('producer'));
+    await jest.advanceTimersByTimeAsync(PRODUCER_PHASE_MIN_MS - 1);
+    expect(producers.settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(producers.settled).toBe(true);
+  });
+
+  it('a failing close or force does not affect the others', async () => {
+    const throwsSync = closeable('sync', 'consumer', () => {
+      throw new Error('sync boom');
+    });
+    const rejects = closeable('async', 'consumer', () => Promise.reject(new Error('async boom')));
+    const stuckA = closeable('stuck-a', 'consumer', never);
+    stuckA.force.mockImplementation(() => {
+      throw new Error('force boom');
+    });
+    const stuckB = closeable('stuck-b', 'consumer', never);
+    for (const c of [throwsSync, rejects, stuckA, stuckB]) coordinator.register(c);
+
+    const run = coordinator.beforeApplicationShutdown();
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_BUDGET_MS);
+    await expect(run).resolves.toBeUndefined();
+    expect(stuckB.force).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns immediately when nothing is registered', async () => {
     await expect(coordinator.beforeApplicationShutdown()).resolves.toBeUndefined();
   });
 });

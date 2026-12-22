@@ -17,7 +17,7 @@
  */
 import { jest as jestEsm } from '@jest/globals';
 import type { Redis } from 'ioredis';
-import { RunEventsConsumerService } from './runEventsConsumer.service.js';
+import { DRAIN_TIMEOUT_MS, RunEventsConsumerService } from './runEventsConsumer.service.js';
 
 /** A read that never settles — the down-Redis behaviour, exactly. */
 function makeNeverRespondingRedisMock(): jest.Mocked<Pick<Redis, 'xgroup' | 'xreadgroup' | 'xack' | 'xadd' | 'xrange'>> {
@@ -66,7 +66,7 @@ describe('RunEventsConsumerService.onApplicationShutdown — bounded against a h
 
       // Before the deadline: proves the test is exercising the pending path,
       // not a fast resolve that would make the assertion below vacuous.
-      await jest.advanceTimersByTimeAsync(4_999);
+      await jest.advanceTimersByTimeAsync(DRAIN_TIMEOUT_MS - 1);
       expect(settled).toBe(false);
 
       await jest.advanceTimersByTimeAsync(2);
@@ -88,15 +88,30 @@ describe('RunEventsConsumerService.onApplicationShutdown — bounded against a h
       await consumer.onModuleInit();
 
       const shutdown = consumer.onApplicationShutdown();
-      await jest.advanceTimersByTimeAsync(5_001);
+      await jest.advanceTimersByTimeAsync(DRAIN_TIMEOUT_MS + 1);
       await shutdown;
 
       const messages = warn.mock.calls.map((c) => String(c[0]));
-      expect(messages.some((m) => m.includes('kf_run_events_read_loop_drain_timed_out'))).toBe(true);
+      expect(messages.some((m) => m.includes('kf_run_events_drain_timed_out'))).toBe(true);
     } finally {
       warn.mockRestore();
       jest.useRealTimers();
     }
+  });
+
+  it('during an outage, ends the client so the parked read rejects and the drain is immediate', async () => {
+    let rejectRead: (err: Error) => void = () => undefined;
+    const redis = Object.assign(makeNeverRespondingRedisMock(), { status: 'reconnecting', connect: jest.fn().mockResolvedValue(undefined), disconnect: jest.fn(() => rejectRead(new Error('Connection is closed.'))) });
+    redis.xreadgroup.mockImplementation(() => new Promise((_resolve, reject) => (rejectRead = reject)));
+    const consumer = makeConsumer(redis);
+    await consumer.onModuleInit();
+
+    const startedAt = Date.now();
+    await consumer.onApplicationShutdown();
+
+    expect(redis.disconnect).toHaveBeenCalled();
+    // Also pins that the read loop skips its 1s error backoff once it is stopping.
+    expect(Date.now() - startedAt).toBeLessThan(500);
   });
 
   it('still shuts down promptly when Redis answers normally', async () => {

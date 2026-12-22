@@ -111,10 +111,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
           enableReadyCheck: false,
         }),
     },
-    // SHUTDOWN-DRAIN-HANG: force-disconnects these queues' Redis connections
-    // ahead of @nestjs/bullmq's own unbounded onApplicationShutdown hook — see
-    // bullmqShutdownGuard.ts. TRIGGER_POLL_QUEUE's WORKER shutdown is handled
-    // separately by TriggerPollProcessor's own beforeApplicationShutdown.
+    // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
     bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low', TRIGGER_POLL_QUEUE]),
   ],
   exports: [TriggerCrudService, TriggerPollScheduler, TriggerMessageIngest, TriggerStreamRuntime, TriggerSyncService, WebhookIngressService],

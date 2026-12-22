@@ -64,9 +64,7 @@ function envInt(name: string, fallback: number): number {
     QueueHealthPollerService,
     QueueMetricsService,
     QueueMetricsExporterService,
-    // SHUTDOWN-DRAIN-HANG: these queue instances are separate from the ones
-    // registered in app.module.ts (this module registers them independently)
-    // and need their own guard — see bullmqShutdownGuard.ts.
+    // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
     bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low', 'usage-retry']),
   ],
 })

@@ -26,10 +26,7 @@ import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.
     RunTerminalWebhookEventController,
     KFEventEmitterV2,
     WebhookCircuitBreakerService,
-    // SHUTDOWN-DRAIN-HANG: force-disconnects this queue's Redis connection
-    // ahead of @nestjs/bullmq's own unbounded onApplicationShutdown hook — see
-    // bullmqShutdownGuard.ts. The WORKER shutdown is handled separately by
-    // WebhookDeliveryProcessor's own beforeApplicationShutdown.
+    // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
     bullmqQueueShutdownGuardProvider(['webhooks-delivery']),
   ],
   exports: [WebhookOutboundDispatcherService],

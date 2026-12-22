@@ -1,37 +1,41 @@
 import { Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 
-/**
- * SHUTDOWN-DRAIN-HANG.
- *
- * Was `boundedQuit` — raced `client.quit()` against a timeout. Replaced after
- * a real chaos run showed EVERY such hook pegging its exact configured
- * ceiling instead of resolving quickly (see `bullmqShutdownGuard.ts`'s module
- * doc for the full trace). The mechanism is the SAME class of bug there and
- * here: `quit()`'s ioredis-internal fast path
- * (`ioredis/built/Redis.js` `sendCommand`) only fires when the client's OWN
- * offline queue is EMPTY at the moment `quit()` is called — and in a real app,
- * that is not a safe assumption. A `@Cron` health poller detecting the outage
- * and firing off a best-effort `RedisFanoutBus.publish()` in the background
- * during the SAME window this hook runs in is enough to leave one command
- * queued, and `maxRetriesPerRequest: null` (required on every client here to
- * avoid a DIFFERENT hang on ordinary commands) is exactly what stops that
- * queue ever flushing with an error. `quit()` then queues up BEHIND it and
- * never settles on its own — the timeout was doing all the work, every time.
- *
- * There is no upside to attempting a graceful `QUIT` here anyway: the process
- * is exiting regardless of whether Redis got a polite goodbye. `disconnect()`
- * (`ioredis/built/Redis.js`) is genuinely synchronous — it clears any pending
- * reconnect timer and tears down the stream if one exists, no promise
- * involved, cannot hang by construction. Forcing it directly, unconditionally,
- * removes the failure mode instead of racing it.
- */
 const logger = new Logger('RedisShutdownGuard');
 
-/** Force-disconnects one ioredis client. Synchronous — cannot hang by construction. Never throws. */
+/** Whether `client` can answer a command right now. Anything else is an outage as far as shutdown is concerned. */
+export function isRedisReady(client: Pick<Redis, 'status'>): boolean {
+  return client.status === 'ready';
+}
+
+/**
+ * SHUTDOWN-DRAIN-HANG: drives one ioredis client to its terminal `'end'` state.
+ * Synchronous to call, never throws, and safe on an already-ended client.
+ *
+ * Why not `quit()`: against a dead Redis it queues behind whatever is already
+ * parked in the offline queue, and `maxRetriesPerRequest: null` means that
+ * queue is never flushed with an error — so it never settles.
+ *
+ * Why not a bare `disconnect()`: it only reaches `'end'` when there is a live
+ * socket whose `'close'` event can fire. A client in reconnect backoff has
+ * none, so `disconnect()` cancels the retry timer and leaves the client in
+ * `'reconnecting'` FOREVER. Every parked command, and everyone awaiting `'end'`
+ * (BullMQ's `Worker#close()` does), then hangs with nothing left to wake it —
+ * strictly worse than not disconnecting at all.
+ *
+ * `connect()` followed synchronously by `disconnect()` closes that gap through
+ * public API: the connector sees it was cancelled before opening a socket, and
+ * ioredis runs its own terminal path — reject everything queued, then `'end'`.
+ */
 export function forceDisconnectClient(client: Redis, label: string): void {
   try {
+    const inReconnectBackoff = client.status === 'reconnecting';
     client.disconnect();
+    if (inReconnectBackoff) {
+      // Rejects with "Connection is closed." by design — that IS the flush.
+      client.connect().catch(() => undefined);
+      client.disconnect();
+    }
   } catch (err) {
     logger.warn(`kf_redis_disconnect_error: "${label}" disconnect() threw: ${(err as Error).message}`);
   }

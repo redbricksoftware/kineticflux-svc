@@ -2,7 +2,7 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollJobData } from '../services/triggerPollScheduler.service.js';
-import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
+import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
 /**
@@ -27,15 +27,10 @@ export class TriggerPollProcessor extends WorkerHost implements OnApplicationBoo
     super();
   }
 
-  // SHUTDOWN-DRAIN-HANG: registers this worker with the shared shutdown
-  // coordinator instead of closing it directly — see shutdownCoordinator.ts
-  // for why (per-module bounds serialize; one shared bound doesn't) and
-  // bullmqShutdownGuard.ts for what forceCloseWorker actually does. Runs in
-  // onApplicationBootstrap (not onModuleInit) because `this.worker` is not set
-  // until @nestjs/bullmq's own onModuleInit registration completes, and Nest
-  // runs onApplicationBootstrap strictly after every module's onModuleInit.
+  // SHUTDOWN-DRAIN-HANG: see bullmqShutdownGuard.ts. Not onModuleInit —
+  // `this.worker` does not exist until @nestjs/bullmq's own onModuleInit has run.
   onApplicationBootstrap(): void {
-    this.shutdownCoordinator.register({ label: `worker:${TRIGGER_POLL_QUEUE}`, close: () => forceCloseWorker(this.worker, TRIGGER_POLL_QUEUE) });
+    this.shutdownCoordinator.register(workerCloseable(this.worker, TRIGGER_POLL_QUEUE));
   }
 
   async process(job: Job<PollJobData>): Promise<void> {

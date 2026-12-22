@@ -1,4 +1,4 @@
-import { Global, Inject, Module, OnApplicationShutdown } from '@nestjs/common';
+import { type BeforeApplicationShutdown, Global, Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { SHARED_REDIS_CLIENT, SHARED_REDIS_COMMAND_TIMEOUT_MS } from './shared.constants.js';
 import { RedisLeaderLockService } from './redisLeaderLock.js';
@@ -7,7 +7,7 @@ import { FANOUT_PUBLISH_REDIS_CLIENT, FANOUT_SUBSCRIBE_REDIS_CLIENT, fanoutRedis
 import { RedisFanoutBus } from './eventing/redisFanoutBus.service.js';
 import { SseSlotAccountingService } from './sse/sseSlotAccounting.service.js';
 import { defaultRedisUrl, makeRedisClient } from './redisClientFactory.js';
-import { forceDisconnectClient } from './redisShutdownGuard.js';
+import { forceDisconnectClient, isRedisReady } from './redisShutdownGuard.js';
 import { ShutdownCoordinator } from './shutdownCoordinator.js';
 
 /**
@@ -64,12 +64,16 @@ export function createSharedRedisClient(): Redis {
 /**
  * svc-33-F3: close the shared ioredis client on graceful shutdown.
  *
- * SHUTDOWN-DRAIN-HANG: forced, synchronous disconnect — see
- * `redisShutdownGuard.ts` for why a graceful `quit()` (even bounded) is not
- * safe to rely on here.
+ * SHUTDOWN-DRAIN-HANG: forced disconnect — see `redisShutdownGuard.ts` for why
+ * not `quit()`. During an outage it happens a phase EARLY: later hooks still
+ * issue commands on this client (the pollers release their leader locks), and
+ * each would otherwise wait out `commandTimeout`, one module after another.
  */
-class SharedRedisShutdown implements OnApplicationShutdown {
+class SharedRedisShutdown implements BeforeApplicationShutdown, OnApplicationShutdown {
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
+  beforeApplicationShutdown(): void {
+    if (!isRedisReady(this.redis)) forceDisconnectClient(this.redis, 'SHARED_REDIS_CLIENT');
+  }
   onApplicationShutdown(): void {
     forceDisconnectClient(this.redis, 'SHARED_REDIS_CLIENT');
   }
@@ -100,8 +104,8 @@ class SharedRedisShutdown implements OnApplicationShutdown {
     // already backs the throttler and the leader lock.
     SseSlotAccountingService,
     SharedRedisShutdown,
-    // SHUTDOWN-DRAIN-HANG: single global bound for every BullMQ queue/worker
-    // guard registered from any module — see shutdownCoordinator.ts.
+    // SHUTDOWN-DRAIN-HANG: one shared deadline for every queue, worker and
+    // stream consumer in the app — see shutdownCoordinator.ts.
     ShutdownCoordinator,
   ],
   exports: [SHARED_REDIS_CLIENT, RedisFanoutBus, RedisLeaderLockService, ThrottlerRedisStorage, SseSlotAccountingService, ShutdownCoordinator],

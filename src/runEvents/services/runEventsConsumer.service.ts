@@ -22,6 +22,7 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { forceDisconnectClient, isRedisReady } from '../../shared/redisShutdownGuard.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { xreadgroup, xpendingIdle, xclaim, xack } from './redisStreamHelpers.js';
 
@@ -36,18 +37,11 @@ const READ_BLOCK_MS = 5_000;
 const READ_BATCH_SIZE = 100;
 
 /**
- * SHUTDOWN-DRAIN-HANG. `STREAM_REDIS_CLIENT` carries no `commandTimeout` (it
- * issues the BLOCKing `XREADGROUP` the read loop is built around, and the
- * reaper sweep's XCLAIM/XPENDING/XACK ride the same client) — correct for a
- * healthy connection, but it means a command that got stuck in the offline
- * queue earlier in a Redis outage (this pod's own XREADGROUP/XCLAIM issued
- * while already down) never settles: `maxRetriesPerRequest: null` is exactly
- * what stops ioredis ever flushing that queue with an error. Without a bound,
- * `await this.readLoop` / `await this.sweeping` below never returns and
- * `app.close()` hangs for the whole shutdown.
+ * SHUTDOWN-DRAIN-HANG: how long shutdown waits for the read loop and the reaper
+ * sweep. Longer than `READ_BLOCK_MS`, because on a quiet stream an ordinary drain
+ * waits out the `XREADGROUP BLOCK` already in flight.
  */
-const DRAIN_TIMEOUT_MS = 5_000;
-/** Sentinel distinguishing "drain hit the shutdown deadline" from a real settle. */
+export const DRAIN_TIMEOUT_MS = READ_BLOCK_MS + 1_000;
 const DRAIN_TIMED_OUT = Symbol('run-events-drain-timed-out');
 
 /** How often a reaper sweep is SCHEDULED. Overlapping ticks are dropped (see `startReaperSweep`). */
@@ -308,34 +302,26 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       clearInterval(this.reaperTimer);
       this.reaperTimer = null;
     }
-    if (this.readLoop) {
-      // Bounded (DRAIN_TIMEOUT_MS): see its doc — the loop can be parked in an
-      // offline-queued XREADGROUP that never settles against a dead Redis.
-      const outcome = await withTimeout<void | typeof DRAIN_TIMED_OUT>(
-        this.readLoop.catch(() => undefined),
-        DRAIN_TIMEOUT_MS,
-        () => DRAIN_TIMED_OUT,
-      );
-      if (outcome === DRAIN_TIMED_OUT) {
-        this.logger.warn(`kf_run_events_read_loop_drain_timed_out: read loop did not stop within ${DRAIN_TIMEOUT_MS}ms (Redis unreachable?) — continuing shutdown`);
-      }
-      this.readLoop = null;
+    // This client has no `commandTimeout` (it issues blocking reads), so during
+    // an outage whatever the loop or the sweep has parked on it never settles.
+    // Ending the client rejects it, and both stop at once.
+    if (!isRedisReady(this.redis)) forceDisconnectClient(this.redis, 'STREAM_REDIS_CLIENT');
+
+    // The entry a sweep is on now finishes (it either ACKs or stays pending for a
+    // successor to claim); awaiting keeps that decision from racing process exit.
+    const draining = [this.readLoop, this.sweeping].filter((p) => p !== null);
+    this.readLoop = null;
+    this.sweeping = null;
+    const outcome = await withTimeout<unknown>(Promise.allSettled(draining), DRAIN_TIMEOUT_MS, () => DRAIN_TIMED_OUT);
+    if (outcome === DRAIN_TIMED_OUT) {
+      this.logger.warn(`kf_run_events_drain_timed_out: read loop / reaper sweep did not stop within ${DRAIN_TIMEOUT_MS}ms — continuing shutdown; un-ACKed entries stay pending for another replica`);
+      this.abandonDrain();
     }
-    if (this.sweeping) {
-      // The entry it is on now finishes (it either ACKs or stays pending for a
-      // successor to claim); awaiting keeps that decision from racing process
-      // exit. Bounded for the same reason as readLoop above — the sweep's
-      // XCLAIM/XPENDING/XACK ride the same commandTimeout-less client.
-      const outcome = await withTimeout<void | typeof DRAIN_TIMED_OUT>(
-        this.sweeping.catch(() => undefined),
-        DRAIN_TIMEOUT_MS,
-        () => DRAIN_TIMED_OUT,
-      );
-      if (outcome === DRAIN_TIMED_OUT) {
-        this.logger.warn(`kf_run_events_sweep_drain_timed_out: reaper sweep did not stop within ${DRAIN_TIMEOUT_MS}ms (Redis unreachable?) — continuing shutdown`);
-      }
-      this.sweeping = null;
-    }
+  }
+
+  /** Ends the stream client, so anything still waiting on it rejects instead of holding shutdown open. */
+  abandonDrain(): void {
+    forceDisconnectClient(this.redis, 'STREAM_REDIS_CLIENT');
   }
 
   /** Idempotent — XGROUP CREATE swallows BUSYGROUP. */
@@ -373,6 +359,8 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
           if (!this.running) return;
         }
       } catch (err) {
+        // Shutting down: the read was cut off on purpose — don't log or back off.
+        if (!this.running) return;
         const e = err as Error;
         this.logger.warn(`xreadgroup error: ${e.message}`);
         // NOGROUP = stream or group was deleted (Redis restart without

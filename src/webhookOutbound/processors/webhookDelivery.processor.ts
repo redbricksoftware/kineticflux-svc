@@ -13,7 +13,7 @@ import { WEBHOOK_DELIVERY_LIMITER_MAX, WEBHOOK_DELIVERY_LIMITER_DURATION_MS } fr
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { WebhookCircuitBreakerService } from '../services/webhookCircuitBreaker.service.js';
 import { isHostFailureStatus } from '../services/webhookCircuitBreaker.js';
-import { forceCloseWorker } from '../../shared/bullmqShutdownGuard.js';
+import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
 const TIMEOUT_MS = 10_000;
@@ -111,11 +111,10 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
     super();
   }
 
-  // SHUTDOWN-DRAIN-HANG: registers this worker with the shared shutdown
-  // coordinator — see triggerPoll.processor.ts for the full rationale
-  // (shutdownCoordinator.ts / bullmqShutdownGuard.ts), same pattern here.
+  // SHUTDOWN-DRAIN-HANG: see bullmqShutdownGuard.ts. Not onModuleInit —
+  // `this.worker` does not exist until @nestjs/bullmq's own onModuleInit has run.
   onApplicationBootstrap(): void {
-    this.shutdownCoordinator.register({ label: 'worker:webhooks-delivery', close: () => forceCloseWorker(this.worker, 'webhooks-delivery') });
+    this.shutdownCoordinator.register(workerCloseable(this.worker, 'webhooks-delivery'));
   }
 
   /**

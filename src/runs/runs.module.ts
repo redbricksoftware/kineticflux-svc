@@ -90,11 +90,7 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
           enableReadyCheck: false,
         }),
     },
-    // SHUTDOWN-DRAIN-HANG: this module registers its OWN 'runs-default' /
-    // 'runs-high' / 'runs-low' queue instances (separate from app.module.ts's
-    // and triggers.module.ts's) — force-disconnect them ahead of
-    // @nestjs/bullmq's own unbounded onApplicationShutdown hook. See
-    // bullmqShutdownGuard.ts.
+    // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.
     bullmqQueueShutdownGuardProvider(['runs-default', 'runs-high', 'runs-low']),
   ],
   exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService, RunTerminalWaiter],
