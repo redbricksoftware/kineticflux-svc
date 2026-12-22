@@ -444,6 +444,20 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     expect(BigInt(run!.totalCostMicros)).toBe(5000n); // not 10000n
   });
 
+  it('an event that is in the stream twice counts once, although each entry has a sequence of its own', async () => {
+    const vertexId = 'v-twice-in-stream';
+    const usage = { ...makeUsage(1000n), billingSeq: '4611686018427387999' };
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage });
+    const totalBefore = (await readFlowRun(ds, flowRunId))!.totalCostMicros;
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), usage });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row!.appliedEventSeqs).toEqual(['4611686018427387999']);
+    expect(BigInt(row!.costMicros)).toBe(1000n);
+    expect(row!.recordCount).toBe(1);
+    expect((await readFlowRun(ds, flowRunId))!.totalCostMicros).toBe(totalBefore);
+  });
+
   it('different-seq same vertex (loop iteration 2) ADDs tokens and cost', async () => {
     const vertexId = 'v3';
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) });
