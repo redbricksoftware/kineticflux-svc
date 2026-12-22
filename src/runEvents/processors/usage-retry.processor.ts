@@ -8,6 +8,7 @@ import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
 import { DROPPED_USAGE_REASON, DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
+import { BULL_WORKER_OPTIONS } from '../../shared/bullWorkerOptions.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
@@ -32,7 +33,7 @@ export interface UsageRetryJobData {
  *
  * Spec: meta/docs/superpowers/specs/2026-05-24-metering-and-usage-alerts-design.md §4.5.4
  */
-@Processor('usage-retry')
+@Processor('usage-retry', BULL_WORKER_OPTIONS)
 @Injectable()
 export class UsageRetryProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly logger = new Logger(UsageRetryProcessor.name);

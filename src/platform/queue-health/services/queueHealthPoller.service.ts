@@ -19,10 +19,13 @@ const LOCK_TTL_MS = 20_000;
 // Bound the leader-lock round-trip itself so a Redis blip on the SHARED client
 // (deliberately NOT reconfigured) can't hang the tick (R4).
 const LOCK_RACE_TIMEOUT_MS = 3_000;
+// After this a cycle counts as stuck and the next tick may start one.
+const CYCLE_LIMIT_MS = 15_000;
 
 @Injectable()
 export class QueueHealthPollerService implements OnApplicationShutdown {
   private readonly log = new Logger('QueueHealthPoller');
+  private running = false;
 
   constructor(
     private readonly snapshotSvc: QueueHealthSnapshotService,
@@ -57,7 +60,22 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
     // synchronous abort check is required before the race.
     const won = await withTimeout(this.leaderLock.acquireOrRenew(LOCK_NAME, LOCK_TTL_MS), LOCK_RACE_TIMEOUT_MS, () => false).catch(() => false);
     if (!won) return;
+    // After the renewal, so that a long cycle does not cost us the leadership.
+    if (this.running) return;
+    this.running = true;
+    const cycle = { givenUp: false };
+    try {
+      await withTimeout(this.runCycle(cycle), CYCLE_LIMIT_MS, () => {
+        cycle.givenUp = true;
+        this.log.warn(`queue health cycle still running after ${CYCLE_LIMIT_MS}ms — giving it up`);
+      });
+    } finally {
+      this.running = false;
+    }
+  }
 
+  /** `givenUp` turns true when a newer cycle may run: from then on this one's snapshot is old. */
+  private async runCycle(cycle: { givenUp: boolean }): Promise<void> {
     // build() is internally per-probe timeout-guarded and yields a (possibly
     // degraded) envelope rather than rejecting. Keep a defensive catch; on the
     // (unexpected) throw path we simply skip — the sticky leader retries next
@@ -69,6 +87,7 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
       this.log.error('queue_health_snapshot_failed', err as Error);
       return;
     }
+    if (cycle.givenUp) return;
     const { snapshot, degraded } = result;
 
     // "Cold" is a property of THIS pod's worker baseline, not of the (now
@@ -89,7 +108,9 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
     // SVC-BUG-229: a degraded (empty) workers read must never look like "all
     // workers offline". Skip the delta entirely — do NOT touch the baseline and
     // do NOT emit any worker transitions when the workers probe degraded.
-    if (degraded.workers) return;
+    // Nor may an old snapshot move the baseline back. Once the delta is taken, its
+    // events are sent in any case: no later cycle would see these transitions again.
+    if (degraded.workers || cycle.givenUp) return;
 
     const delta = this.state.applyWorkerDelta(snapshot.workers);
 

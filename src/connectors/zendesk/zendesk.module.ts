@@ -28,7 +28,6 @@ import { ZendeskEventsTriggerController } from './zendesk-events-trigger.control
       useFactory: () =>
         makeRedisClient('ZendeskModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
-          enableReadyCheck: false,
           // Command-only client: see the rule in redisClientFactory.ts.
           commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
         }),
