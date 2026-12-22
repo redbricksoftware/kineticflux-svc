@@ -148,6 +148,7 @@ const { CredentialSsrfGuardService, parseHostPort, parseMongoConnectionHosts } =
 // dynamically, after the mocks, like the other SUT modules.
 const { ConnectorRegistryService } = await import('./connectorRegistry.service.js');
 const { CredentialValidationService } = await import('./credentialValidation.service.js');
+const { snowflakeEntries } = await import('../internal/credentials/vendors/snowflake.credentials.js');
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const S3_CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
@@ -250,6 +251,14 @@ function buildS3Connector(overrides: Partial<Connector> = {}): Connector {
     standardFields: EMPTY_STANDARD_FIELDS,
     ...overrides,
   };
+}
+
+const SNOWFLAKE_CONNECTOR_ID = '5f0f1a6e-1111-4222-8333-444444444444';
+/** Built from the seed row, so a change to its allowed auth types reaches these tests. */
+function buildSnowflakeConnector(): Connector {
+  const seed = KNOWN_CONNECTORS.find((c) => c.vendor === 'snowflake');
+  if (!seed) throw new Error('snowflake is not in the seed catalog');
+  return buildConnector({ ...seed, connectorId: SNOWFLAKE_CONNECTOR_ID });
 }
 
 const POSTGRES_CONNECTOR_ID = 'pgpgpgpg-pppp-pppp-pppp-pppppppppppp';
@@ -507,6 +516,78 @@ describe('ConnectorInstanceService', () => {
     // Reset to no-throw (public host) by default; SSRF tests that expect blocking
     // must also set assertPublicUrlSync.mockImplementationOnce(() => { throw ... }).
     assertPublicUrlSync.mockReset();
+  });
+
+  // ─── Databricks host shape (shared-dto-004-01) ────────────────────────────
+  it('databricks — the bare host the form asks for saves, and passes the egress guard as stored', async () => {
+    const seed = KNOWN_CONNECTORS.find((c) => c.vendor === 'databricks');
+    const { svc, instanceWrite, ssrfGuard } = build([], [buildConnector({ ...seed })]);
+    const credsJson = { host: 'adb-1234567890123456.7.azuredatabricks.net', httpPath: '/sql/1.0/warehouses/abc123', token: `dapi${'a1b2c3d4'.repeat(4)}-2` };
+    await svc.create(ORG_A, { connectorId: CONNECTOR_ID, name: 'Lakehouse', environment: ConnectorEnvironmentENUM.PRODUCTION, credsJson }, ACTOR);
+
+    const { metadata } = callArg<ConnectorInstance>(instanceWrite.save);
+    expect(metadata).toMatchObject({ host: credsJson.host });
+    await ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard('databricks', metadata as Record<string, unknown>);
+    expect(assertPublicUrlAsync).toHaveBeenCalledWith(`https://${credsJson.host}`, expect.anything());
+  });
+
+  // ─── Auth mode picked in the credential form (shared-dto-005-02) ──────────
+  describe('snowflake — authMode decides the stored authType', () => {
+    const AT = ConnectorAuthTypeENUM;
+    const COMMON = { account: 'myorg-myaccount', username: 'svc_user', database: 'DB', warehouse: 'WH', schema: 'PUBLIC' };
+    const PASSWORD_CREDS = { ...COMMON, authMode: 'password', password: 'test-password' };
+    const PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----\n${'A'.repeat(120)}\n-----END PRIVATE KEY-----`;
+
+    /** What the runner receives for the row just saved, by the real materialiser for its authType. */
+    async function materialiseSaved(instanceWrite: MockRepo<ConnectorInstance>, secretRefService: { create: jest.Mock }, connectorRegistry: unknown): Promise<Record<string, unknown>> {
+      const saved = callArg<ConnectorInstance>(instanceWrite.save);
+      const vault = JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value) as Record<string, unknown>;
+      const entry = snowflakeEntries.find((e) => e.authType === saved.authType);
+      if (!entry) throw new Error(`no snowflake materialiser for ${saved.authType}`);
+      const ctx = { connectorInstanceId: INSTANCE_ID, instance: saved, parsed: vault, deps: { connectorRegistry } };
+      const envelope = await entry.materialise(ctx as unknown as Parameters<(typeof snowflakeEntries)[number]['materialise']>[0]);
+      return (envelope as unknown as { creds: Record<string, unknown> }).creds;
+    }
+
+    it('create: password mode works at run time although the form sends the catalog default authType', async () => {
+      const { svc, instanceWrite, secretRefService, connectorRegistry } = build([], [buildSnowflakeConnector()]);
+      await svc.create(ORG_A, { connectorId: SNOWFLAKE_CONNECTOR_ID, name: 'Warehouse', environment: ConnectorEnvironmentENUM.PRODUCTION, authType: AT.SNOWFLAKE_KEYPAIR, credsJson: PASSWORD_CREDS }, ACTOR);
+
+      expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_PASSWORD);
+      expect(await materialiseSaved(instanceWrite, secretRefService, connectorRegistry)).toMatchObject({ username: 'svc_user', password: 'test-password' });
+    });
+
+    it('create: key-pair mode stays key-pair', async () => {
+      const { svc, instanceWrite, secretRefService, connectorRegistry } = build([], [buildSnowflakeConnector()]);
+      await svc.create(ORG_A, { connectorId: SNOWFLAKE_CONNECTOR_ID, name: 'Warehouse', environment: ConnectorEnvironmentENUM.PRODUCTION, authType: AT.SNOWFLAKE_KEYPAIR, credsJson: { ...COMMON, authMode: 'keypair', privateKey: PRIVATE_KEY } }, ACTOR);
+
+      expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_KEYPAIR);
+      expect(await materialiseSaved(instanceWrite, secretRefService, connectorRegistry)).toMatchObject({ privateKey: PRIVATE_KEY });
+    });
+
+    const keypairInstance = () => buildInstance({ connectorId: SNOWFLAKE_CONNECTOR_ID, name: 'Warehouse', authType: AT.SNOWFLAKE_KEYPAIR, metadata: { ...COMMON, authMode: 'keypair' } });
+
+    it.each([
+      ['credsJsonPatch', { credsJsonPatch: { authMode: 'password', password: 'test-password' } }],
+      ['credsJson', { credsJson: PASSWORD_CREDS }],
+      ['credsJson with the catalog default authType', { credsJson: PASSWORD_CREDS, authType: AT.SNOWFLAKE_KEYPAIR }],
+    ])('update: switching to password mode by %s switches the authType', async (_label, dto) => {
+      const { svc, instanceWrite, secretRefService, connectorRegistry } = build([keypairInstance()], [buildSnowflakeConnector()]);
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ privateKey: PRIVATE_KEY }));
+      await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+
+      expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_PASSWORD);
+      expect(await materialiseSaved(instanceWrite, secretRefService, connectorRegistry)).toMatchObject({ password: 'test-password' });
+    });
+
+    it('update: rotating only the password repairs a row saved with the wrong authType', async () => {
+      const broken = buildInstance({ connectorId: SNOWFLAKE_CONNECTOR_ID, name: 'Warehouse', authType: AT.SNOWFLAKE_KEYPAIR, metadata: { ...COMMON, authMode: 'password' } });
+      const { svc, instanceWrite, secretRefService } = build([broken], [buildSnowflakeConnector()]);
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ password: 'old-password' }));
+      await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { password: 'new-password' } }, ACTOR);
+
+      expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_PASSWORD);
+    });
   });
 
   // ─── listForOrg ───────────────────────────────────────────────────────────
@@ -1470,6 +1551,31 @@ describe('ConnectorInstanceService', () => {
           expect(secretRefService.create).not.toHaveBeenCalled();
           const saved = callArg<ConnectorInstance>(instanceWrite.save);
           expect((saved.metadata as Record<string, unknown>).endpoint).toBe('https://minio.example.com');
+        });
+
+        // shared-dto-005-03: S3-compatible stores issue short key ids, and the DTO's
+        // length floor depends on `endpoint`, which a patch of the key alone omits.
+        it('S3 PATCH of a short accessKeyId is judged against the stored custom endpoint', async () => {
+          const instance = buildS3FastPathInstance();
+          instance.metadata = { ...instance.metadata, endpoint: 'https://minio.example.com' } as typeof instance.metadata;
+          const { svc, instanceWrite } = build([instance], [buildS3Connector()]);
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'minioadmin' } }, ACTOR);
+          expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toMatchObject({ accessKeyId: 'minioadmin' });
+        });
+
+        it('S3 PATCH that clears the endpoint judges a new accessKeyId by the AWS floor', async () => {
+          const instance = buildS3FastPathInstance();
+          instance.metadata = { ...instance.metadata, endpoint: 'https://minio.example.com' } as typeof instance.metadata;
+          const { svc } = build([instance], [buildS3Connector()]);
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'minioadmin', endpoint: '' } }, ACTOR), { property: 'accessKeyId' });
+        });
+
+        it('does not blame a patch for a stored field that no longer passes its format', async () => {
+          const instance = buildS3FastPathInstance();
+          instance.metadata = { ...instance.metadata, bucket: 'Legacy_Bucket' };
+          const { svc, instanceWrite } = build([instance], [buildS3Connector()]);
+          await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { region: 'eu-west-1' } }, ACTOR);
+          expect(instanceWrite.save).toHaveBeenCalled();
         });
 
         it('S3 PATCH with bad accessKeyId format is rejected (isS3AccessKeyId constraint)', async () => {

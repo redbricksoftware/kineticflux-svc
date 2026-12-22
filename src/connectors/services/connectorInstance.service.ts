@@ -30,6 +30,17 @@ import { isVaultField } from '../utils/vaultField.util.js';
 import { mergeCredsPatch } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
+/**
+ * Vendors whose credential form has its own `authMode` select, mapped to the
+ * authType each mode is stored under. `authMode` is what the user picked and what
+ * the required fields depend on; the authType sent beside it is only the catalog
+ * default, and it selects the DTO and the runtime materialiser. When they differ,
+ * the row saves but cannot be used, so `authMode` wins.
+ */
+const AUTH_TYPE_BY_AUTH_MODE: Readonly<Record<string, Readonly<Record<string, ConnectorAuthTypeENUM>>>> = {
+  snowflake: { keypair: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, password: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD },
+};
+
 // Wall-clock bound for the best-effort provider-side OAuth token revocation on
 // instance delete. Revocation is fire-and-forget — a hung provider must NOT
 // block the delete (PATTERN-ABORT). 5s is generous for a single POST/DELETE.
@@ -199,7 +210,8 @@ export class ConnectorInstanceService {
     // - Multi-auth connector (allowedAuthTypes.length > 1): caller MUST supply dto.authType,
     //   and it MUST be a member of allowedAuthTypes.
     // - Single-auth connector: dto.authType is optional and ignored; the connector's authType is used.
-    const effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType);
+    // - Vendor with an `authMode` field: the mode in credsJson decides.
+    const effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType, dto.credsJson);
 
     // Validate credentials shape when credsJson is provided
     if (dto.credsJson !== undefined) {
@@ -574,14 +586,18 @@ export class ConnectorInstanceService {
         // still required, validateCredsShape below reports it missing.
         const mergedCredsJson: Record<string, unknown> = mergeCredsPatch(currentCredsJson, dto.credsJsonPatch);
 
+        // The patch may have switched `authMode`, and the authType must follow it.
+        const mergedAuthType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined, mergedCredsJson);
+        if (connector.allowedAuthTypes.length > 1) instance.authType = mergedAuthType;
+
         // Validate the merged shape — patch could produce an invalid combination.
-        await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, mergedCredsJson);
+        await this.credentialValidation.validateCredsShape(connector, mergedAuthType, mergedCredsJson);
 
         // Rotate: split → stash vault payload for the txn → update in-memory
         // metadata. The actual SecretRef create + instance save run in the
         // txn block below so old.isActive=false and new INSERT land atomically
         // (the partial unique index would otherwise reject the new INSERT).
-        const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, mergedCredsJson);
+        const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, mergedAuthType, mergedCredsJson);
         pendingRotation = { vaultJson };
         instance.metadata = { ...metadata };
       }
@@ -596,7 +612,7 @@ export class ConnectorInstanceService {
       // dto.authType on a multi-auth connector, that's the new authType (instance
       // changes auth mode). Otherwise we re-use the existing instance.authType
       // (multi-auth) or fall back to connector.authType (single-auth).
-      const effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType ?? instance.authType ?? undefined);
+      let effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType ?? instance.authType ?? undefined);
 
       // "Leave blank to keep existing" (partial multi-secret update): a caller may
       // send a full credsJson that OMITS unchanged secret fields it cannot see —
@@ -625,6 +641,7 @@ export class ConnectorInstanceService {
         }
         effectiveCredsJson = { ...(instance.metadata ?? {}), ...existingEnvelope, ...dto.credsJson };
       }
+      effectiveAuthType = this.resolveEffectiveAuthType(connector, effectiveAuthType, effectiveCredsJson);
 
       await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, effectiveCredsJson);
 
@@ -1363,12 +1380,15 @@ export class ConnectorInstanceService {
    * Multi-auth connectors (allowedAuthTypes.length > 1, e.g. generic_http) require
    * dto.authType, and it must be a member of allowedAuthTypes. Single-auth
    * connectors ignore dto.authType (or accept it iff it equals the singleton)
-   * and use connector.authType.
+   * and use connector.authType. When `creds` carries an `authMode` listed in
+   * AUTH_TYPE_BY_AUTH_MODE, that mode overrides the requested authType.
    *
    * Throws BadRequest on multi-auth without dto.authType, or on any authType
    * not in allowedAuthTypes.
    */
-  private resolveEffectiveAuthType(connector: Connector, requested: ConnectorAuthTypeENUM | undefined): ConnectorAuthTypeENUM {
+  private resolveEffectiveAuthType(connector: Connector, requestedAuthType: ConnectorAuthTypeENUM | undefined, creds?: Record<string, unknown>): ConnectorAuthTypeENUM {
+    const authMode = creds?.authMode;
+    const requested = (typeof authMode === 'string' ? AUTH_TYPE_BY_AUTH_MODE[connector.vendor]?.[authMode] : undefined) ?? requestedAuthType;
     if (connector.allowedAuthTypes.length > 1) {
       if (requested === undefined) {
         throw new BadRequestException({
