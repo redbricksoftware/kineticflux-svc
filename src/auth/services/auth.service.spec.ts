@@ -245,7 +245,7 @@ describe('AuthService.login', () => {
 
       expect(fakeBcrypt.getRounds).toHaveBeenCalledWith(TEST_PWHASH);
       expect(fakeBcrypt.hash).toHaveBeenCalledWith('right-password', 12);
-      expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1', tokenVersion: 0 }, { hashedPassword: 'hashed:right-password' });
+      expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1', hashedPassword: TEST_PWHASH }, { hashedPassword: 'hashed:right-password' });
     });
 
     it('does NOT rehash when the stored cost already meets the target', async () => {
@@ -607,7 +607,7 @@ describe('AuthService.changePassword', () => {
       newPassword: 'correct-horse-battery-staple-92',
     });
 
-    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1', tokenVersion: 3 }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false });
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false });
     expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalled();
     // D5: the caller just proved the new password — mint them a fresh session
@@ -622,12 +622,12 @@ describe('AuthService.changePassword', () => {
   it('changes nothing if the old password was changed or taken away since it was checked (svc-911-02)', async () => {
     const userSvc = new FakeUserService();
     userSvc.user = u;
-    const userRepo = repoStub<User>([{ ...u, tokenVersion: 4 }]);
-    userRepo.update.mockResolvedValue({ affected: 0 });
+    const userRepo = repoStub<User>([{ ...u, hashedPassword: 'bc(another)', tokenVersion: 4 }]);
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const jwt = { signAsync: jest.fn() } as unknown as JwtService;
     const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
     await expect(sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'correct-horse-battery-staple-92' })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(userRepo.update).not.toHaveBeenCalled();
     expect(sessionRepo.deleteQueryBuilder.execute).not.toHaveBeenCalled();
     expect(sessionRepo.rows).toEqual([]);
   });
@@ -983,6 +983,16 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
+  it('sets no password when another request used the code since it was checked', async () => {
+    const { sut, userSvc, userRepo, sessionRepo } = build();
+    const user = { userId: '01a00000-0000-7000-8000-000000000001', emailOrUserName: 'a@b', name: 'A', tokenVersion: 7, isAccountActive: true, passwordResetCodeHash: 'bc(real-uuid)', passwordResetCodeExpiresAt: new Date(Date.now() + 60_000) } as User;
+    userSvc.user = user;
+    userRepo.rows.push({ ...user, passwordResetCodeHash: null });
+    await expect(sut.confirmPasswordReset({ token: `${user.userId}.real-uuid`, newPassword: 'correct-horse-battery-staple-92' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(userRepo.update).not.toHaveBeenCalled();
+    expect(sessionRepo.deleteQueryBuilder.execute).not.toHaveBeenCalled();
+  });
+
   it('writes the new password, bumps tokenVersion, clears reset cols + mustChangePassword, and deletes all sessions', async () => {
     const { sut, userSvc, userRepo, sessionRepo } = build();
     userSvc.user = {
@@ -995,6 +1005,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
       passwordResetCodeExpiresAt: new Date(Date.now() + 60 * 1000),
       mustChangePassword: true,
     } as User;
+    userRepo.rows.push(userSvc.user);
 
     await sut.confirmPasswordReset({
       token: '01a00000-0000-7000-8000-000000000001.real-uuid',
@@ -1010,8 +1021,9 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     expect(userRepo.update).toHaveBeenCalledTimes(1);
     const where = callArg<Record<string, unknown>>(userRepo.update, 0);
     const payload = callArg<{ hashedPassword: string; tokenVersion: number; passwordResetCodeHash: null; passwordResetCodeExpiresAt: null; mustChangePassword: boolean }>(userRepo.update, 1);
-    // The code is part of the condition: that is what makes the link work once.
-    expect(where).toEqual({ userId: '01a00000-0000-7000-8000-000000000001', passwordResetCodeHash: 'bc(real-uuid)' });
+    expect(where).toEqual({ userId: '01a00000-0000-7000-8000-000000000001' });
+    // The code is compared again with the row locked: that is what makes the link work once.
+    expect(userRepo.findOne).toHaveBeenCalledWith({ where: { userId: '01a00000-0000-7000-8000-000000000001', isAccountActive: true }, lock: { mode: 'pessimistic_write' } });
     expect(payload.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(payload.tokenVersion).toBe(8);
     expect(payload.passwordResetCodeHash).toBeNull();

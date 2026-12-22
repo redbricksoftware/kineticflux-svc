@@ -16,13 +16,15 @@ import { HealthStateService, type EntityState } from './healthState.service.js';
  */
 const CRITICAL_PROBE_ID = 'postgres-primary';
 
+/** Bound on the Postgres check: a probe that hangs is indistinguishable from a failing one, but far slower to act on. */
+export const READINESS_POSTGRES_TIMEOUT_MS = 1_500;
+
 /**
- * Bound on each of the two reads, which run side by side. Below the 3s `commandTimeout`
- * on HEALTH_REDIS so the endpoint answers quickly either way — an orchestrator
- * probe that hangs is indistinguishable from a failing one, but far slower to
- * act on.
+ * Bound on the Redis read. Redis does not decide, so its outage must not make the
+ * answer slower than the 1s after which Kubernetes counts a probe as failed
+ * (`timeoutSeconds`, default 1): that would take all pods out at once (svc-914-01).
  */
-export const READINESS_STATE_TIMEOUT_MS = 1_500;
+export const READINESS_REDIS_TIMEOUT_MS = 300;
 
 /**
  * Outcome of the probe-state read. "Redis did not answer" has to be
@@ -102,7 +104,7 @@ export class ReadinessService implements OnApplicationBootstrap {
     const [read, postgres] = await Promise.all([
       withTimeout<StateRead>(
         this.state.readAllStates().then((states) => ({ reachable: true as const, states })),
-        READINESS_STATE_TIMEOUT_MS,
+        READINESS_REDIS_TIMEOUT_MS,
         () => UNREACHABLE,
       ).catch(() => UNREACHABLE),
       this.checkPostgres(),
@@ -111,7 +113,7 @@ export class ReadinessService implements OnApplicationBootstrap {
     const known: Record<string, EntityState> = read.reachable ? read.states : {};
     if (!read.reachable) {
       degraded.push('redis is unreachable from this pod');
-      this.log.warn(`readiness: event=redis_unreachable timeout_ms=${READINESS_STATE_TIMEOUT_MS} — health state hash could not be read`);
+      this.log.warn(`readiness: event=redis_unreachable timeout_ms=${READINESS_REDIS_TIMEOUT_MS} — health state hash could not be read`);
     }
 
     const dependencies: Record<string, DependencyReadiness> = {
@@ -120,7 +122,7 @@ export class ReadinessService implements OnApplicationBootstrap {
         displayName: 'Redis',
         critical: false,
         lastCheckAt: new Date().toISOString(),
-        lastErrorSummary: read.reachable ? null : `health state read failed or exceeded ${READINESS_STATE_TIMEOUT_MS}ms`,
+        lastErrorSummary: read.reachable ? null : `health state read failed or exceeded ${READINESS_REDIS_TIMEOUT_MS}ms`,
       },
     };
 
@@ -155,7 +157,7 @@ export class ReadinessService implements OnApplicationBootstrap {
     const probe = this.registry.all().find(({ id }) => id === CRITICAL_PROBE_ID);
     if (!probe) return Promise.resolve({ status: 'unknown' });
     this.postgresProbe ??= probe.probe().finally(() => (this.postgresProbe = null));
-    return withTimeout<ProbeResult>(this.postgresProbe, READINESS_STATE_TIMEOUT_MS, () => ({ status: 'down', errorSummary: `no answer within ${READINESS_STATE_TIMEOUT_MS}ms` })).catch((err: unknown) => ({
+    return withTimeout<ProbeResult>(this.postgresProbe, READINESS_POSTGRES_TIMEOUT_MS, () => ({ status: 'down', errorSummary: `no answer within ${READINESS_POSTGRES_TIMEOUT_MS}ms` })).catch((err: unknown) => ({
       status: 'down',
       errorSummary: err instanceof Error ? err.message : String(err),
     }));

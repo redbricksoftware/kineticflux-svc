@@ -1,6 +1,6 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph } from '@kineticflux/shared-dto';
+import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph, type ValidationError } from '@kineticflux/shared-dto';
 import { EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { connectorInputsOf } from './connectorInputs.js';
 import { computeFlowInterface } from './flowInterface.util.js';
@@ -129,12 +129,18 @@ export class FlowVersionService {
   /**
    * Keeps the connector instances of a graph from being deleted until the caller's
    * transaction ends; a delete that is already going on is awaited. Call it before the
-   * graph goes live. Returns the inputs whose instance does not exist (any more).
+   * graph goes live. Answers 422, with the steps concerned, when an instance does not
+   * exist (any more). A draft may be saved without it (D55 is open).
    */
-  async lockConnectorInstances(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<Pick<ConnectorVertex, 'vertexId' | 'inputName'>[]> {
+  async lockConnectorInstances(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<void> {
     const vertices = connectorVertices(graph);
     const existing = await this.lockExisting(em, organizationId, vertices);
-    return vertices.filter((v) => !existing.has(v.connectorInstanceId)).map(({ vertexId, inputName }) => ({ vertexId, inputName }));
+    const missing = vertices.filter((v) => !existing.has(v.connectorInstanceId));
+    if (missing.length === 0) return;
+    throw new UnprocessableEntityException({
+      message: `Flow graph invalid: the connection of ${[...new Set(missing.map((v) => `"${v.vertexName}"`))].join(', ')} no longer exists. Choose another one there.`,
+      errors: missing.map(({ vertexId, inputName }): ValidationError => ({ code: 'MISSING_REQUIRED_INPUT', nodeId: vertexId, inputName })),
+    });
   }
 
   private async lockExisting(em: EntityManager, organizationId: string, vertices: ConnectorVertex[]): Promise<Set<string>> {

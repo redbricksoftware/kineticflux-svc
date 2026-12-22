@@ -235,7 +235,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
   const newVersion = buildVersion({ flowVersionId: 'new-version-id', versionNumber: 2 });
   const flowVersionService = {
     createNewVersion: jest.fn().mockResolvedValue(newVersion),
-    lockConnectorInstances: jest.fn().mockResolvedValue([]),
+    lockConnectorInstances: jest.fn().mockResolvedValue(undefined),
   };
 
   const triggerSync = {

@@ -85,7 +85,8 @@ export class McpOAuthGuard implements CanActivate {
     // builders (Express types params as string).
     const orgId = String(req.params.orgId ?? '');
     const slug = String(req.params.slug ?? '');
-    const prmUrl = `${getPublicBaseUrl()}/.well-known/oauth-protected-resource/organizations/${orgId}/mcp/${slug}`;
+    // Encoded as in the path: a decoded control character is not allowed in a header (svc-914-06).
+    const prmUrl = `${getPublicBaseUrl()}/.well-known/oauth-protected-resource/organizations/${encodeURIComponent(orgId)}/mcp/${encodeURIComponent(slug)}`;
 
     // ── Step 1: bearer present ──────────────────────────────────────────────
     const token = extractBearer(req.headers.authorization);

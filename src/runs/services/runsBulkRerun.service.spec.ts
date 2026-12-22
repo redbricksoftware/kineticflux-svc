@@ -76,9 +76,9 @@ describe('RunsBulkRerunService', () => {
       expect(mockRepo.find).not.toHaveBeenCalled();
     });
 
-    it('fails CLOSED (429) on a Redis error, same as the single-run guard', async () => {
+    it('fails CLOSED (503) on a Redis error, same as the single-run guard', async () => {
       mockRedis.eval.mockRejectedValueOnce(new Error('redis: ECONNREFUSED'));
-      await expect(service.rerunBulk('org-1', ['run-1'], 'user-1')).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
+      await expect(service.rerunBulk('org-1', ['run-1'], 'user-1')).rejects.toMatchObject({ status: HttpStatus.SERVICE_UNAVAILABLE });
       expect(mockRepo.find).not.toHaveBeenCalled();
     });
 
@@ -205,7 +205,13 @@ describe('RunsBulkRerunService', () => {
       });
 
       it('an org whose bucket a rejected bulk call just bounced can still create single runs up to the cap', async () => {
-        await expect(service.rerunBulk('org-1', Array.from({ length: 500 }, (_, i) => `run-${i}`), 'user-1')).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
+        await expect(
+          service.rerunBulk(
+            'org-1',
+            Array.from({ length: 500 }, (_, i) => `run-${i}`),
+            'user-1',
+          ),
+        ).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
 
         // A plain POST .../runs debits weight 1 through the same bucket via
         // OrgRunRateLimitGuard. Every one of the cap's tokens is still available.

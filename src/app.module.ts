@@ -216,6 +216,9 @@ export { ENTITIES } from './entities.js';
       extra: {
         min: 0,
         max: 1,
+        // Stays open while idle: when all connections of Postgres are taken it could not
+        // reopen, and the server would report itself unready while it still works (svc-914-04).
+        idleTimeoutMillis: 0,
         connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
       },
     }),

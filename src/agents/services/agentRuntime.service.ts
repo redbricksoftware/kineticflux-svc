@@ -39,6 +39,7 @@ import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_STREAM_MAXLEN } from '../../runEvents
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { requireRatioEnv } from '../../shared/config/requireRatioEnv.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
+import { withStorableText } from '../../shared/storableText.js';
 import { buildRunAssignedPayload, type RunAssignedPayload } from './runAssigned.payload.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
@@ -209,11 +210,8 @@ export class AgentRuntimeService {
    * avoid a redundant read; otherwise it is loaded lazily, only if the
    * legacy branch is reached.
    */
-  private async resolvePinnedGraphData(
-    flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>,
-    flow?: Pick<Flow, 'publishedVersionId' | 'draftVersionId'> | null,
-  ): Promise<unknown> {
-    if (flowRun.flowSnapshot && typeof flowRun.flowSnapshot === 'object' && Object.keys(flowRun.flowSnapshot as object).length > 0) {
+  private async resolvePinnedGraphData(flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>, flow?: Pick<Flow, 'publishedVersionId' | 'draftVersionId'> | null): Promise<unknown> {
+    if (flowRun.flowSnapshot && typeof flowRun.flowSnapshot === 'object' && Object.keys(flowRun.flowSnapshot).length > 0) {
       return flowRun.flowSnapshot;
     }
 
@@ -653,10 +651,13 @@ export class AgentRuntimeService {
     // UNBOUNDED persist. normalizeMeta bounds arrays too: Object.keys(arr).length
     // is the element count (key cap), objectDepth recurses arrays (depth cap), and
     // JSON.stringify covers the byte cap.
+    //
+    // Cleaned last, once the size is known to be small: the agent takes a 400 as
+    // final, so a NUL in the result would leave the run RUNNING (svc-914-05).
     const rawResult = typeof dto.result === 'object' && dto.result !== null ? (dto.result as Record<string, unknown>) : null;
-    const normalizedResult = rawResult ? normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : ((dto.result as object) ?? null);
+    const normalizedResult = withStorableText(rawResult ? normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : ((dto.result as object) ?? null));
     const rawError = typeof dto.error === 'object' && dto.error !== null ? (dto.error as unknown as Record<string, unknown>) : null;
-    const normalizedError = rawError ? normalizeMeta(rawError, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : (dto.error ?? null);
+    const normalizedError = withStorableText(rawError ? normalizeMeta(rawError, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : (dto.error ?? null));
 
     // SVC-BUG-001: the idempotency check above (line ~267) reads from the READ
     // REPLICA, which can lag the primary. An unconditional UPDATE here would
@@ -887,9 +888,7 @@ export class AgentRuntimeService {
    * If a stricter approach is needed later (e.g., manifest-type-based scanning),
    * that can be added without a breaking API change.
    */
-  private async extractConnectorInstanceIdsForRun(
-    flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>,
-  ): Promise<Set<string>> {
+  private async extractConnectorInstanceIdsForRun(flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>): Promise<Set<string>> {
     const graphData = (await this.resolvePinnedGraphData(flowRun)) as { nodes?: Array<{ data?: Record<string, unknown> }> } | null;
     if (!graphData?.nodes) {
       // No graph at all → empty set → any resolve-credentials call will 403
