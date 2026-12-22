@@ -1,5 +1,5 @@
 import { ApiHideProperty, ApiProperty, PickType } from '@nestjs/swagger';
-import { CreateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
+import { AdminUserDetailDTO, CreateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { IsEmpty } from 'class-validator';
 
 /** Body of POST /admin/users. The person chooses the password, through an emailed link (ruling D35). */
@@ -8,6 +8,12 @@ export class CreateAccountDTO extends PickType(CreateUserDTO, ['emailOrUserName'
   @ApiHideProperty()
   @IsEmpty({ message: 'temporaryPassword is no longer accepted: the person gets an email with a link to set their own password. Leave the field out.' })
   temporaryPassword?: never;
+}
+
+/** Response of GET /admin/users/:userId. */
+export class AccountDetailDTO extends AdminUserDetailDTO {
+  @ApiProperty({ description: 'Whether the person has set a password of their own. Until then POST /admin/users/:userId/set-password-link works. False for a temporary password that staff chose.', example: true, type: Boolean })
+  hasOwnPassword!: boolean;
 }
 
 export class SetPasswordLinkResultDTO {

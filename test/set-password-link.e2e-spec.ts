@@ -108,7 +108,8 @@ describe('The link to set a first password (e2e)', () => {
     const { token } = await invite();
     await request(httpServer(app)).get('/auth/password-reset/confirm').query({ token }).expect(404);
     await request(httpServer(app)).head(`/auth/password-reset/confirm?token=${token}`).expect(404);
-    await confirm(token, 'aaaaaaaaaaaa').expect(400);
+    const weak = await confirm(token, 'aaaaaaaaaaaa').expect(400);
+    expect(weak.body).toMatchObject({ code: 'PASSWORD_TOO_WEAK' });
     await confirm(token).expect(204);
   });
 
@@ -162,6 +163,18 @@ describe('The link to set a first password (e2e)', () => {
       ]).toContainEqual([set.status, again.status]);
       await login(email).expect(set.status === 204 ? 200 : 401);
     }
+  });
+
+  it('the account says whether the person has set a password, and says nothing else about it', async () => {
+    const { userId, token } = await invite();
+    const detail = async (): Promise<Record<string, unknown>> => jsonBody(await request(httpServer(app)).get(`/admin/users/${userId}`).set('Authorization', `Bearer ${staff.accessToken}`).expect(200));
+    expect(await detail()).toMatchObject({ hasOwnPassword: false });
+    await ds.getRepository(User).update({ userId }, { hashedPassword: 'chosen-by-staff', mustChangePassword: true });
+    const staffChosen = await detail();
+    expect(staffChosen).toMatchObject({ hasOwnPassword: false });
+    expect(JSON.stringify(staffChosen)).not.toContain('chosen-by-staff');
+    await confirm(token).expect(204);
+    expect(await detail()).toMatchObject({ hasOwnPassword: true });
   });
 
   it('is not sent to a closed account (svc-907-04)', async () => {

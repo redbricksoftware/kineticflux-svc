@@ -1,12 +1,12 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, ListUsersQueryDTO, ListUsersResponseDTO, RefreshTokenSession, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
+import { AdminUserMembershipDTO, AdminUserSummaryDTO, ListUsersQueryDTO, ListUsersResponseDTO, RefreshTokenSession, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { DataSource, IsNull, Repository } from 'typeorm';
 import { rejectNulls } from '../../shared/rejectNulls.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { newPasswordLinkCode, type PasswordLinkCode, passwordLinkUrl } from '../utils/passwordLink.util.js';
 import { MailService } from '../../mail/mail.service.js';
-import type { CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
+import type { AccountDetailDTO, CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
 import { WEB_BASE_URL_INJECT } from './auth.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { keepAnAdministrator } from '../helpers/keepAnAdministrator.js';
@@ -36,6 +36,11 @@ function pickPlatformRole(memberships: AdminUserMembershipDTO[]): RoleENUM | nul
     if (m.roleENUM === RoleENUM.PLATFORM_ADMIN) out = RoleENUM.PLATFORM_ADMIN;
   }
   return out;
+}
+
+/** Not one that staff chose, as was usual before D35. */
+function hasOwnPassword(u: User): boolean {
+  return Boolean(u.hashedPassword) && !u.mustChangePassword;
 }
 
 function toAdminSummary(u: User, platformRole: RoleENUM | null): AdminUserSummaryDTO {
@@ -162,7 +167,7 @@ export class AdminUserService {
     return out;
   }
 
-  async get(userId: string): Promise<AdminUserDetailDTO> {
+  async get(userId: string): Promise<AccountDetailDTO> {
     const row = await this.userReadRepo.findOne({ where: { userId } });
     if (!row) throw new NotFoundException(`User not found: ${userId}`);
     const memberships = await this.fetchUserMemberships(userId);
@@ -170,6 +175,7 @@ export class AdminUserService {
     return {
       ...toAdminSummary(row, platformRole),
       memberships,
+      hasOwnPassword: hasOwnPassword(row),
     };
   }
 
@@ -232,7 +238,7 @@ export class AdminUserService {
       if (!row.isAccountActive) {
         throw new ConflictException({ code: 'ACCOUNT_CLOSED', message: 'This account is closed, so the link would not work. Reactivate the account first.' });
       }
-      if (row.hashedPassword && !row.mustChangePassword) {
+      if (hasOwnPassword(row)) {
         throw new ConflictException({ code: 'PASSWORD_ALREADY_SET', message: 'This person has set a password. They can choose a new one with "Forgot password" on the sign-in page.' });
       }
       await em.update(User, { userId }, { ...code.stored, hashedPassword: () => 'NULL', mustChangePassword: false, tokenVersion: () => '"tokenVersion" + 1' });

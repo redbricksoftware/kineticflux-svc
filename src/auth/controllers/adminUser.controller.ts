@@ -1,10 +1,10 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { AdminUserDetailDTO, GrantPlatformRoleDTO, ListUsersQueryDTO, ListUsersResponseDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
+import { GrantPlatformRoleDTO, ListUsersQueryDTO, ListUsersResponseDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../guards/permissionsREST.guard.js';
-import { CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
+import { AccountDetailDTO, CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
 import { AdminUserService } from '../services/adminUser.service.js';
 import { CurrentUser } from '../decorators/user.decorator.js';
 import type { RequestUser } from '../decorators/user.decorator.js';
@@ -38,11 +38,11 @@ export class AdminUserController {
     description: 'Returns one user plus all of their role memberships. Requires PLATFORM_ADMIN or SUPER_ADMIN_SUPER_ADMIN.',
   })
   @ApiParam({ name: 'userId', type: String, format: 'uuid', description: 'UUID of the user to fetch.' })
-  @ApiOkResponse({ type: AdminUserDetailDTO, description: 'User detail with memberships.' })
+  @ApiOkResponse({ type: AccountDetailDTO, description: 'User detail with memberships.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
   @ApiNotFoundResponse({ description: 'No user with the given ID.' })
-  get(@Param('userId', ParseUUIDPipe) userId: string): Promise<AdminUserDetailDTO> {
+  get(@Param('userId', ParseUUIDPipe) userId: string): Promise<AccountDetailDTO> {
     return this.service.get(userId);
   }
 

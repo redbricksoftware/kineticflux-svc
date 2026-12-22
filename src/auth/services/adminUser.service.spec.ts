@@ -689,7 +689,7 @@ describe('AdminUserService', () => {
     ] as const;
 
     const SUMMARY_KEYS = ['userId', 'emailOrUserName', 'name', 'isAccountActive', 'preferredLanguage', 'preferredTheme', 'createdAt', 'platformRole'];
-    const DETAIL_KEYS = [...SUMMARY_KEYS, 'memberships'];
+    const DETAIL_KEYS = [...SUMMARY_KEYS, 'memberships', 'hasOwnPassword'];
     const USER_SUMMARY_KEYS = ['userId', 'emailOrUserName', 'name', 'preferredLanguage', 'preferredTheme', 'isAccountActive', 'mustChangePassword'];
 
     // A row with EVERY sensitive column populated, so any leak is visible.
