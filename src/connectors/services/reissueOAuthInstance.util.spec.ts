@@ -27,6 +27,7 @@ describe('reissueOAuthSecretAndUpsertInstance', () => {
 
   function makeDeps() {
     const em = {
+      find: jest.fn().mockResolvedValue([]),
       findOne: jest.fn(),
       save: jest.fn((entity: { connectorInstanceId?: string }) => Promise.resolve({ ...entity, connectorInstanceId: entity.connectorInstanceId ?? 'inst-new' })),
       create: jest.fn((_target: unknown, obj: Record<string, unknown>) => obj),

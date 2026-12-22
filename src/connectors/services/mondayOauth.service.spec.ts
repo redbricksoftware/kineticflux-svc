@@ -72,6 +72,7 @@ function build() {
     manager: {
       transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
         cb({
+          find: () => Promise.resolve([]),
           findOne: (_t: unknown, opts: FindOneOptions<ConnectorInstance>) => instanceWrite.findOne(opts),
           create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
           save: (e: ConnectorInstance) => instanceWrite.save(e),
@@ -108,7 +109,9 @@ function mintState(payload: { organizationId: string; userId: string; nonce?: st
       expiresAt: payload.expiresAt ?? Date.now() + 9 * 60 * 1000,
     }),
   ).toString('base64url');
-  const sig = createHmac('sha256', stateSecret).update(`${payload.prefix ?? 'monday'}.${body}`).digest('hex');
+  const sig = createHmac('sha256', stateSecret)
+    .update(`${payload.prefix ?? 'monday'}.${body}`)
+    .digest('hex');
   return `${body}.${sig}`;
 }
 
@@ -293,10 +296,7 @@ describe('MondayOauthService', () => {
 
     it('tolerates an account with no name', async () => {
       const { svc, instanceCreate } = build();
-      stubFetch(
-        { ok: true, json: () => Promise.resolve({ access_token: 'at-1' }) },
-        { ok: true, json: () => Promise.resolve({ data: { me: { id: 1, account: { id: ACCOUNT_ID } } } }) },
-      );
+      stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-1' }) }, { ok: true, json: () => Promise.resolve({ data: { me: { id: 1, account: { id: ACCOUNT_ID } } } }) });
       await svc.completeCallback('code-1', mintState({ organizationId: ORG, userId: USER }));
       const instance = instanceCreate.mock.calls[0][0] as Partial<ConnectorInstance>;
       expect((instance.metadata as Record<string, unknown>).accountName).toBeNull();

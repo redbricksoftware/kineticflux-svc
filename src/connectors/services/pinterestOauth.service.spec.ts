@@ -18,6 +18,7 @@ const mockInstanceWrite = {
   manager: {
     transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
       cb({
+        find: () => Promise.resolve([]),
         findOne: (_t: unknown, opts: unknown) => mockInstanceWrite.findOne(opts),
         create: (_t: unknown, obj: Record<string, unknown>) => mockInstanceWrite.create(obj),
         save: (e: unknown) => mockInstanceWrite.save(e),
