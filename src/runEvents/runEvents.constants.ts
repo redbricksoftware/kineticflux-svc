@@ -83,3 +83,6 @@ export function isRunEventsConsumerEnabled(): boolean {
   const v = (process.env.RUN_EVENTS_CONSUMER_ENABLED ?? 'true').toLowerCase();
   return v !== 'false' && v !== '0';
 }
+
+/** Approximate cap of the shared stream. The runner uses the same. */
+export const RUN_EVENTS_STREAM_MAXLEN = 100_000;

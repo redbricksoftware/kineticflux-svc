@@ -4,7 +4,8 @@ import type { TemplateScanFinding } from '@kineticflux/shared-dto/templates/temp
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { resolveAllAddresses } from '../../shared/network/fetchPinned.js';
-import { MAX_FIELD_LENGTH, shorten, TemplateScanFindings } from './templateScanFindings.js';
+import { MAX_FIELD_LENGTH, MAX_NODE_ID_LENGTH, shorten, TemplateScanFindings } from './templateScanFindings.js';
+import { nameLooksLikeSecret, redactName, urlTarget } from './templateScanRedaction.js';
 
 export const SCANNER_VERSION = 1;
 
@@ -55,8 +56,16 @@ const PRIVATE_HOSTNAME_RE = /^(localhost|.*\.local|.*\.internal|metadata\.google
 // `stripTemplateExpressions`: otherwise each `{{` in a run rescans the rest.
 const TEMPLATE_EXPR_RE_G = /\{\{[^}]*(\}\})?/g;
 
-function stripTemplateExpressions(value: string): string {
-  return value.replace(TEMPLATE_EXPR_RE_G, (match: string, close: string | undefined) => (close ? ' ' : match));
+/** The text outside the `{{…}}` expressions, and the words within them. */
+function splitTemplateExpressions(value: string): { residual: string; words: string[] } {
+  const words: string[] = [];
+  const residual = value.replace(TEMPLATE_EXPR_RE_G, (match: string, close: string | undefined) => {
+    if (!close) return match;
+    // Without quotes, brackets and pipes: `x | default('abc')` holds `x`, `default` and `abc`.
+    for (const word of match.slice(2, -2).split(/[\s'"`()[\]|,]+/)) if (word) words.push(word);
+    return ' ';
+  });
+  return { residual, words };
 }
 
 /** Parsed + normalized (lowercased, IPv6-bracket-stripped) hostname, or null for an unparseable URL. */
@@ -180,43 +189,48 @@ function hasUrlCredential(raw: string): boolean {
 
 interface DnsCandidate {
   hostname: string;
-  url: string;
+  target: string;
   nodeId: string;
   field: string;
 }
 
-function checkString(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
+/** `isName`: the text is the name of a field, not its value. */
+function checkString(value: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[], isName = false): void {
   // SVC-SEC-166: strip `{{...}}` expressions and scan the RESIDUAL (see
   // TEMPLATE_EXPR_RE_G) — do NOT exempt the whole string on the mere presence of
-  // an expression. The original `value` is preserved for finding detail/URL
-  // display; detection runs against `residual`.
-  const residual = stripTemplateExpressions(value);
-  if (looksLikeSecret(residual)) {
+  // an expression.
+  // svc-910-01: an expression can hold content too, as a variable name or a default.
+  const { residual, words } = splitTemplateExpressions(value);
+  if ((isName ? nameLooksLikeSecret(residual) : looksLikeSecret(residual)) || words.some(nameLooksLikeSecret)) {
     findings.push({ code: 'secret_shaped_value', nodeId, field, detail: 'Secret-shaped string in template config.' });
   }
-  if (residual.includes('://')) {
-    if (hasUrlCredential(residual)) {
-      findings.push({ code: 'credential_in_url', nodeId, field, detail: 'Credential embedded in URL.' });
-    }
-    const hostname = parseHostname(residual);
-    if (hostname !== null) {
-      if (isPrivateTargetLiteral(hostname)) {
-        findings.push({ code: 'private_target', nodeId, field, detail: `Private/metadata network target: ${value}` });
-      } else if (isDnsName(hostname)) {
-        // Deferred to the async DNS-resolution phase below — resolving here
-        // would force every recursive `walk` call to be async for no benefit;
-        // collecting candidates keeps the (hot, synchronous) tree walk cheap.
-        dnsCandidates.push({ hostname, url: value, nodeId, field });
-      }
-    }
-  }
+  checkUrl(residual, nodeId, field, findings, dnsCandidates);
+  for (const word of words) checkUrl(word, nodeId, field, findings, dnsCandidates);
   if (EMAIL_RE.test(residual)) {
     findings.push({ code: 'pii_email', nodeId, field, detail: 'Email address in a default value.' });
   }
 }
 
+/** Checks `text` when it is a URL. A finding names only its target (svc-910-02). */
+function checkUrl(text: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
+  if (!text.includes('://')) return;
+  if (hasUrlCredential(text)) {
+    findings.push({ code: 'credential_in_url', nodeId, field, detail: 'Credential embedded in URL.' });
+  }
+  const hostname = parseHostname(text);
+  if (hostname === null) return;
+  if (isPrivateTargetLiteral(hostname)) {
+    findings.push({ code: 'private_target', nodeId, field, detail: `Private/metadata network target: ${urlTarget(text)}` });
+  } else if (isDnsName(hostname)) {
+    // Deferred to the async DNS-resolution phase below — resolving here
+    // would force every recursive `walk` call to be async for no benefit;
+    // collecting candidates keeps the (hot, synchronous) tree walk cheap.
+    dnsCandidates.push({ hostname, target: urlTarget(text), nodeId, field });
+  }
+}
+
 /**
- * Recursively scan every string leaf reachable from `value`, tracking a dotted
+ * Recursively scan every string leaf and every key reachable from `value`, tracking a dotted
  * `path` for finding attribution.
  *
  * SVC-SEC-167: EVERY publisher-controlled key is walked — the old
@@ -230,7 +244,7 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
  * positives while restoring coverage.
  *
  * `path` is shortened on every level: it repeats publisher-controlled names for
- * each value below them.
+ * each value below them. A secret in a name is redacted before that.
  */
 function walk(value: unknown, nodeId: string, path: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[], depth = 0): void {
   if (value == null) return;
@@ -254,7 +268,10 @@ function walk(value: unknown, nodeId: string, path: string, findings: TemplateSc
   }
   if (typeof value === 'object') {
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      walk(inner, nodeId, shorten(path ? `${path}.${key}` : key, MAX_FIELD_LENGTH), findings, dnsCandidates, depth + 1);
+      const name = redactName(key);
+      const field = shorten(path ? `${path}.${name}` : name, MAX_FIELD_LENGTH);
+      checkString(key, nodeId, field, findings, dnsCandidates, true);
+      walk(inner, nodeId, field, findings, dnsCandidates, depth + 1);
     }
   }
 }
@@ -294,7 +311,7 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
         code: 'dns_lookup_budget_exceeded',
         nodeId: candidate.nodeId,
         field: candidate.field,
-        detail: `Too many distinct external hosts in this template to fully verify — target not checked: ${candidate.url}`,
+        detail: `Too many distinct external hosts in this template to fully verify — target not checked: ${candidate.target}`,
       });
       continue;
     }
@@ -304,17 +321,22 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
         code: 'private_target',
         nodeId: candidate.nodeId,
         field: candidate.field,
-        detail: `Private/metadata network target (resolved via DNS): ${candidate.url}`,
+        detail: `Private/metadata network target (resolved via DNS): ${candidate.target}`,
       });
     } else if (verdict === 'unresolvable') {
       findings.push({
         code: 'dns_unresolvable_target',
         nodeId: candidate.nodeId,
         field: candidate.field,
-        detail: `DNS resolution failed or timed out for a network target — routed to human review: ${candidate.url}`,
+        detail: `DNS resolution failed or timed out for a network target — routed to human review: ${candidate.target}`,
       });
     }
   }
+}
+
+/** The id for the findings: the publisher chooses it, so it can hold a secret or be very long. */
+function shownId(id: unknown): string {
+  return shorten(redactName(String(id)), MAX_NODE_ID_LENGTH);
 }
 
 /**
@@ -323,7 +345,8 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
  * public DNS name that RESOLVES to one — spec-2 §12 hardening, Item 2), and
  * email PII ANYWHERE in the (already-blanked) graph JSON — every node (field
  * values, the node label, and any other publisher-controlled key) and every
- * edge. SVC-SEC-166: `{{...}}` expressions are stripped and the RESIDUAL scanned
+ * edge, and the template's own name and description. The keys themselves are
+ * scanned like values (svc-910-01). SVC-SEC-166: `{{...}}` expressions are stripped and the RESIDUAL scanned
  * (no whole-string exemption). SVC-SEC-167: no key is skipped (the old
  * manifest-prose skip was wrong for the flat node shape). SVC-SEC-169: a subtree
  * beyond the depth cap yields a `scan_depth_exceeded` finding rather than
@@ -334,15 +357,16 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
  * Async because the DNS-resolution layer is: the synchronous tree walk
  * collects candidate hostnames, then `checkDnsCandidates` resolves them.
  */
-export async function runDeterministicScan(nodes: FlowNode[], edges: unknown[] = []): Promise<TemplateScanFinding[]> {
+export async function runDeterministicScan(nodes: FlowNode[], edges: unknown[] = [], metadata: { name: string; description: string | null } | null = null): Promise<TemplateScanFinding[]> {
   const findings = new TemplateScanFindings();
   const dnsCandidates: DnsCandidate[] = [];
   for (const node of nodes as Array<{ id?: string }>) {
-    walk(node, node?.id ?? 'unknown', '', findings, dnsCandidates);
+    walk(node, shownId(node?.id ?? 'unknown'), '', findings, dnsCandidates);
   }
   for (const edge of edges as Array<{ id?: string }>) {
-    walk(edge, edge?.id ? `edge:${edge.id}` : 'edge', '', findings, dnsCandidates);
+    walk(edge, edge?.id ? `edge:${shownId(edge.id)}` : 'edge', '', findings, dnsCandidates);
   }
+  for (const field of ['name', 'description'] as const) checkString(metadata?.[field] ?? '', 'template', field, findings, dnsCandidates, true);
   await checkDnsCandidates(dnsCandidates, findings);
   return findings.toArray();
 }

@@ -3,7 +3,7 @@ import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Conf
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, IsNull, LessThanOrEqual } from 'typeorm';
 import type { Redis } from 'ioredis';
-import type { FlowGraph, RunEvent } from '@kineticflux/shared-dto';
+import type { FlowGraph, RunEvent, RunTerminalDto } from '@kineticflux/shared-dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import {
@@ -17,7 +17,6 @@ import {
   RunSnapshotFlowDto,
   RunSnapshotActorContextDto,
   RunSnapshotLimitsDto,
-  RunTerminalDto,
   SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY,
   SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT,
   clampSchemaValidateTimeoutMs,
@@ -35,7 +34,7 @@ import { onlyClaimable, ORG_SUSPENDED } from '../../runs/services/runAdmission.j
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
-import { RUN_EVENTS_STREAM_KEY } from '../../runEvents/runEvents.constants.js';
+import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_STREAM_MAXLEN } from '../../runEvents/runEvents.constants.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { requireRatioEnv } from '../../shared/config/requireRatioEnv.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
@@ -82,7 +81,6 @@ const MAX_RESULT_BYTES = 64 * 1024; // 64 KB
 
 // MAXLEN cap for XADD — matches the worker's stream config; best-effort stream
 // (no exact trimming, so actual length may be slightly above this value).
-const STREAM_MAXLEN = 100_000;
 
 /**
  * FLUX-UX-1 C2: the fail-open verdict substituted when token-svc cannot be
@@ -321,7 +319,9 @@ export class AgentRuntimeService {
   // ---------------------------------------------------------------------------
 
   async getSnapshot(flowRunId: string, agentCtx: AgentContext): Promise<RunSnapshotDto> {
-    const flowRun = await this.flowRunsRead.findOne({
+    // From the primary: the replica may still show the attempt before this one, and the
+    // agent reports the end of the run under the number that it gets here.
+    const flowRun = await this.flowRuns.findOne({
       where: {
         flowRunId,
         executionTargetAgentId: agentCtx.agentId,
@@ -564,11 +564,21 @@ export class AgentRuntimeService {
     }
 
     // A run the user asked to stop is not started again. (svc-003-04)
-    const shouldRetry = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && flowRun.attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
+    //
+    // A repeat starts from the first step, so it would also repeat every write. Only
+    // the agent knows whether there was one, and whether the failure can pass at all.
+    // An agent that does not say so is too old to know: its run is not repeated.
+    // (svc-003-05)
+    const mayRepeat = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && dto.retryable === true && flowRun.autoRetry;
+    //
+    // The attempt that is reporting. svc's own read is only a guess at it.
+    const attempt = dto.attempt ?? flowRun.attempt;
+    const expectedWorkerId = `agent:${agentCtx.agentId}`;
+    const shouldRetry = mayRepeat && attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
 
     if (shouldRetry) {
       // Exponential backoff with jitter: min(baseDelaySec * 2^(attempt-1), ceiling) * (1 ± jitter)
-      const baseDelay = RETRY_BASE_DELAY_S * Math.pow(2, flowRun.attempt - 1);
+      const baseDelay = RETRY_BASE_DELAY_S * Math.pow(2, attempt - 1);
       const cappedDelay = Math.min(baseDelay, RETRY_CEILING_S);
       const jitter = cappedDelay * RETRY_JITTER_RATIO * (Math.random() * 2 - 1);
       const delaySeconds = Math.max(0, Math.round(cappedDelay + jitter));
@@ -590,13 +600,12 @@ export class AgentRuntimeService {
       // post-first-requeue row, or a newer RUNNING attempt whose number differs)
       // affects 0 rows and returns success WITHOUT re-emitting run.retrying or
       // re-releasing the slot.
-      const expectedWorkerId = `agent:${agentCtx.agentId}`;
       const retryResult = await this.ds.manager
         .createQueryBuilder()
         .update(FlowRun)
         .set({
           status: RunStatusENUM.QUEUED,
-          attempt: flowRun.attempt + 1,
+          attempt: attempt + 1,
           retryAvailableAt,
           workerId: null,
           startedAt: null,
@@ -606,7 +615,7 @@ export class AgentRuntimeService {
           flowRunId,
           orgId: agentCtx.organizationId,
           running: RunStatusENUM.RUNNING,
-          expectedAttempt: flowRun.attempt,
+          expectedAttempt: attempt,
           expectedWorkerId,
         })
         .execute();
@@ -655,6 +664,11 @@ export class AgentRuntimeService {
     // status compare-and-swap — same pattern as claimStart's conditional
     // `status = QUEUED` UPDATE — so the transition is atomic against the
     // PRIMARY's current status, not just the replica snapshot we read above.
+    //
+    // RUNNING on this agent, not merely "not terminal": a report that the agent sends
+    // again finds the run QUEUED for the next attempt, and must not end it. When the next
+    // attempt runs already, only the attempt number tells them apart. An old agent does
+    // not send it, and our own read may lag, so then it is not compared.
     const terminalResult = await this.ds.manager
       .createQueryBuilder()
       .update(FlowRun)
@@ -664,10 +678,12 @@ export class AgentRuntimeService {
         result: normalizedResult,
         error: normalizedError,
       })
-      .where('"flowRunId" = :flowRunId AND "organizationId" = :orgId AND status NOT IN (:...terminal)', {
+      .where(`"flowRunId" = :flowRunId AND "organizationId" = :orgId AND status = :running AND "workerId" = :expectedWorkerId${dto.attempt === undefined ? '' : ' AND attempt = :expectedAttempt'}`, {
         flowRunId,
         orgId: agentCtx.organizationId,
-        terminal: [...TERMINAL_STATUSES],
+        running: RunStatusENUM.RUNNING,
+        expectedWorkerId,
+        expectedAttempt: dto.attempt,
       })
       .execute();
 
@@ -977,7 +993,7 @@ export class AgentRuntimeService {
       };
 
       const payload = JSON.stringify(event);
-      void this.streamRedis.xadd(RUN_EVENTS_STREAM_KEY, 'MAXLEN', '~', String(STREAM_MAXLEN), '*', 'event', payload).catch((err: Error) => {
+      void this.streamRedis.xadd(RUN_EVENTS_STREAM_KEY, 'MAXLEN', '~', String(RUN_EVENTS_STREAM_MAXLEN), '*', 'event', payload).catch((err: Error) => {
         this.logger.warn('agent log XADD failed', { flowRunId, error: err.message });
       });
     }

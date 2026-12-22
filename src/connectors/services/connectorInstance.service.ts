@@ -17,12 +17,12 @@ import {
 } from '@kineticflux/shared-dto';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
-import { DataSource, In, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, QueryFailedError, Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultOperationError } from '../../secretRefs/services/vault.client.js';
+import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
@@ -308,17 +308,7 @@ export class ConnectorInstanceService {
       instance = await this.dataSource.transaction(async (em) => {
         let secretRefId = callerSecretRefId;
         if (pendingVaultJson !== null) {
-          const secretRef = await this.secretRefService.create(
-            organizationId,
-            {
-              name: instanceSecretRefName(dto.name),
-              kind: SecretKindENUM.GENERIC,
-              value: JSON.stringify(pendingVaultJson),
-            },
-            actorUserId,
-            undefined,
-            em,
-          );
+          const secretRef = await this.storeCredentials(organizationId, dto.name, pendingVaultJson, actorUserId, em);
           secretRefId = secretRef.secretRefId;
         }
         return em.save(ConnectorInstance, buildRow(secretRefId));
@@ -796,24 +786,7 @@ export class ConnectorInstanceService {
           // 2. Insert the new SecretRef (vault write + row insert + audit).
           //    The em is threaded through so the row insert and audit log
           //    join this txn.
-          const newSecretRef = await this.secretRefService
-            .create(
-              organizationId,
-              {
-                name: instanceSecretRefName(instance.name),
-                kind: SecretKindENUM.GENERIC,
-                value: JSON.stringify(rotationVaultJson),
-              },
-              actorUserId,
-              undefined,
-              em,
-            )
-            .catch((err: unknown) => {
-              // Vault refused, for example with a 403. An unreachable Vault is a 503 already.
-              if (!(err instanceof InternalServerErrorException)) throw err;
-              this.logger.warn(`update: could not store the new credentials of instance ${connectorInstanceId}: ${err.message}`);
-              throw credentialsNotStored();
-            });
+          const newSecretRef = await this.storeCredentials(organizationId, instance.name, rotationVaultJson, actorUserId, em);
 
           // 3. Repoint the in-memory instance at the new secret and save.
           instance.secretRefId = newSecretRef.secretRefId;
@@ -1561,6 +1534,22 @@ export class ConnectorInstanceService {
       // A missing secret is an answer, not a failed read: retrying would not help.
       const missing = err instanceof NotFoundException || (err instanceof VaultOperationError && err.vaultStatus === 404);
       return { authType: current, unreadable: missing ? undefined : (err as Error) };
+    }
+  }
+
+  /**
+   * Stores the credentials of a new or changed connection, inside the transaction of
+   * `em`. A refusal or an outage of Vault becomes a retryable 503 (svc-910-05): the
+   * transaction rolls back, and a retry writes to a path of its own. A locked vault
+   * (409) and a database error keep their own answer.
+   */
+  private async storeCredentials(organizationId: string, instanceName: string, vaultJson: Record<string, unknown>, actorUserId: string, em: EntityManager): Promise<{ secretRefId: string }> {
+    try {
+      return await this.secretRefService.create(organizationId, { name: instanceSecretRefName(instanceName), kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultJson) }, actorUserId, undefined, em);
+    } catch (err) {
+      if (!(err instanceof InternalServerErrorException || err instanceof VaultUnavailableException)) throw err;
+      this.logger.warn(`could not store the credentials of connection "${instanceName}" in organization ${organizationId}: ${err.message}`);
+      throw credentialsNotStored();
     }
   }
 

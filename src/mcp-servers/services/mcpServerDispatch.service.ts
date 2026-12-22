@@ -153,6 +153,7 @@ export class McpServerDispatchService {
           actorUserId: actor.userId,
           inputs: args ?? {},
           mcpServerId: server.mcpServerId,
+          autoRetry: false, // the caller waits for the result
         });
       } catch (err) {
         const classified = classifyEnqueueError(err);

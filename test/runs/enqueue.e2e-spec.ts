@@ -49,15 +49,14 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
   });
 
   it('enqueues a run and the worker drives it to SUCCEEDED', async () => {
-    const { org, flow } = await seedOrgAndFlow(ds);
+    // The step gets its value from its settings: a request may only give inputs to triggers.
+    const { org, flow } = await seedOrgAndFlow(ds, {
+      flowGraph: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'echo', value: 'hello' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    });
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const res = await request(httpServer(app))
-        .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs`)
-        .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
-        .send({ inputs: { v1: { value: 'hello' } } })
-        .expect(201);
+      const res = await request(httpServer(app)).post(`/organizations/${org.organizationId}/flows/${flow.flowId}/runs`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({}).expect(201);
 
       const flowRunId = jsonBody<RunCreated>(res).flowRunId;
       expect(flowRunId).toMatch(/^[0-9a-f-]{36}$/);

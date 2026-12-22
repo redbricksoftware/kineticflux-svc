@@ -190,7 +190,10 @@ export interface EnqueueRunInput {
   rootFlowRunId?: string | null;
   /**
    * rerun-ux: whether the runner's automatic-retry policy applies to this run.
-   * Defaults to `true` (existing behavior) when omitted. RunsRerunService
+   * Somebody who waits for the result gets the failure at once, not after the
+   * backoff of 30 seconds and more: callers that wait pass `false`, and it is the
+   * default of a test run unless the caller asks for `maxRetries`. Everything else
+   * defaults to `true`. RunsRerunService
    * carries this knob over VERBATIM from the original run (`original.autoRetry`)
    * — a rerun's auto-retry setting matches whatever the run it's rerunning had,
    * it is not forced off (spec 2026-07-18-rerun-ux: knob carry-over).
@@ -538,7 +541,7 @@ export class RunsEnqueueService {
           principalId: input.principalId ?? null,
           mcpServerId: input.mcpServerId ?? null,
           rootFlowRunId: input.rootFlowRunId ?? null,
-          autoRetry: input.autoRetry,
+          autoRetry: input.autoRetry ?? (mode !== 'test' || input.maxRetries !== undefined),
         },
         prepared,
       ),
@@ -847,6 +850,7 @@ export class RunsEnqueueService {
           kind: FlowRunKindENUM.PARTIAL,
           targetVertexId: input.targetVertexId,
           seedOutputs,
+          autoRetry: false, // the person in the editor waits for the result
         },
         prepared,
       ),

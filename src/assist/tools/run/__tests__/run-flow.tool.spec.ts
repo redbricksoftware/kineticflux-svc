@@ -57,6 +57,7 @@ describe('run_flow tool', () => {
       triggeredBy: RunTriggerENUM.ASSIST,
       inputs: undefined,
       mode: 'test',
+      autoRetry: false,
     });
     expect(result).toEqual({ flowRunId: 'run-aaa', status: RunStatusENUM.QUEUED });
   });

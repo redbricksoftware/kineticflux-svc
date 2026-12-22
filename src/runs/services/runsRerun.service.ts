@@ -30,7 +30,8 @@ export class RunsRerunService {
     private readonly payloadOffload: PayloadOffloadService,
   ) {}
 
-  async rerun(organizationId: string, flowRunId: string, body: RerunRunRequestDTO, actorUserId?: string): Promise<FlowRun> {
+  /** `options.autoRetry: false` is for a caller that waits for the result. Otherwise the new run does as the original did. */
+  async rerun(organizationId: string, flowRunId: string, body: RerunRunRequestDTO, actorUserId?: string, options: { autoRetry?: boolean } = {}): Promise<FlowRun> {
     // flowSnapshot is `select:false` (H5 perf) — addSelect it back so
     // versionMode=ORIGINAL can pin to the exact historical snapshot this run
     // executed. Deleted flows are out of scope here: a deleted flow's runs
@@ -54,9 +55,7 @@ export class RunsRerunService {
     // snapshot.
     if (original.kind !== FlowRunKindENUM.FULL) {
       throw new ConflictException(
-        original.kind === FlowRunKindENUM.PARTIAL
-          ? { code: 'PARTIAL_RUN_NOT_RERUNNABLE', message: 'Partial runs cannot be rerun.' }
-          : { code: 'RUN_KIND_NOT_RERUNNABLE', message: `Runs of kind ${original.kind} cannot be rerun.` },
+        original.kind === FlowRunKindENUM.PARTIAL ? { code: 'PARTIAL_RUN_NOT_RERUNNABLE', message: 'Partial runs cannot be rerun.' } : { code: 'RUN_KIND_NOT_RERUNNABLE', message: `Runs of kind ${original.kind} cannot be rerun.` },
       );
     }
 
@@ -120,7 +119,7 @@ export class RunsRerunService {
       rootFlowRunId: original.rootFlowRunId ?? original.flowRunId,
       timeoutSeconds: original.timeoutSeconds ?? undefined,
       priorityTier: original.priorityTier,
-      autoRetry: original.autoRetry,
+      autoRetry: options.autoRetry ?? original.autoRetry,
       maxRetries: original.maxRetries,
       versionSource,
     });
