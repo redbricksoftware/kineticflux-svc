@@ -229,6 +229,17 @@ export class MembershipService {
       await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, role, m.userId, 'update', roleMembershipId);
       patch.roleId = role.roleId;
       roleChanged = role.roleId !== m.roleId;
+    } else if (dto.isActive === true) {
+      // Reactivating a removed membership gives its role back, so it is a grant and
+      // the SVC-SEC-002 guard applies to the role the row holds. Read that role from
+      // the primary, and do not skip the guard when the replica row looks active:
+      // a lagging replica must not decide this.
+      const current = await this.membershipRepo.findOne({
+        where: { roleMembershipId, organizationId },
+        relations: { role: { rolePermissions: { permission: true } } },
+      });
+      if (!current) throw new NotFoundException(`Membership not found: ${roleMembershipId}`);
+      await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, current.role, current.userId, 'update', roleMembershipId);
     }
     let deactivated = false;
     if (dto.isActive !== undefined) {

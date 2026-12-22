@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, PlatformAuditLog, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
@@ -140,6 +140,45 @@ describe('Membership privilege-escalation guard — SVC-SEC-002 (e2e)', () => {
     await request(httpServer(app)).patch(`/organizations/${orgId}/memberships/${membershipId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ roleENUM: RoleENUM.OWNER }).expect(403);
   });
 
+  // Reactivating a removed membership gives its role back, so it is a grant too.
+  /** A removed membership of `userId` in `organizationId`, as DELETE leaves it. */
+  async function makeRemovedMembership(userId: string, roleENUM: RoleENUM, organizationId = orgId): Promise<string> {
+    const { roleId } = await ds.getRepository(Role).findOneByOrFail({ roleENUM });
+    const repo = ds.getRepository(RoleMembership);
+    const { roleMembershipId } = await repo.save(repo.create({ userId, organizationId, roleId, isActive: false, deactivatedAt: new Date() }));
+    createdMembershipIds.push(roleMembershipId);
+    return roleMembershipId;
+  }
+  const reactivate = (organizationId: string, membershipId: string, caller: BootstrappedUser) =>
+    request(httpServer(app)).patch(`/organizations/${organizationId}/memberships/${membershipId}`).set('Authorization', `Bearer ${caller.accessToken}`).send({ isActive: true });
+  const isActive = async (roleMembershipId: string) => (await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId })).isActive;
+
+  it.each([RoleENUM.ADMIN, RoleENUM.OWNER])('BLOCKS a platform admin reactivating their own removed %s membership (403) and audits it', async (role) => {
+    await ds.getRepository(PlatformAuditLog).delete({ targetOrgId: orgId });
+    const membershipId = await makeRemovedMembership(platformAdmin.user.userId, role);
+    await reactivate(orgId, membershipId, platformAdmin).expect(403);
+    expect(await isActive(membershipId)).toBe(false);
+    expect((await waitForBlockedAudit(platformAdmin.user.userId))?.metadata).toMatchObject({ attemptedRoleENUM: role, operation: 'update' });
+  });
+
+  it('BLOCKS a platform admin reactivating the removed ADMIN membership of another account (403)', async () => {
+    const membershipId = await makeRemovedMembership(await makeTargetUser(), RoleENUM.ADMIN);
+    await reactivate(orgId, membershipId, platformAdmin).expect(403);
+    expect(await isActive(membershipId)).toBe(false);
+  });
+
+  it('an org ADMIN cannot reactivate a membership of another org, by either URL', async () => {
+    const other = await seedOrgAndFlow(ds);
+    try {
+      const membershipId = await makeRemovedMembership(orgAdmin.user.userId, RoleENUM.ADMIN, other.org.organizationId);
+      await reactivate(other.org.organizationId, membershipId, orgAdmin).expect(403);
+      await reactivate(orgId, membershipId, orgAdmin).expect(404);
+      expect(await isActive(membershipId)).toBe(false);
+    } finally {
+      await deleteSeededOrg(ds, other.org.organizationId);
+    }
+  });
+
   // ── NO over-block direction ──────────────────────────────────────────────────
 
   it('a GENUINE org ADMIN can still add an ADMIN teammate (201, not over-blocked)', async () => {
@@ -152,5 +191,21 @@ describe('Membership privilege-escalation guard — SVC-SEC-002 (e2e)', () => {
     const target = await makeTargetUser();
     const res = await request(httpServer(app)).post(`/organizations/${orgId}/memberships`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ userId: target, roleENUM: RoleENUM.MEMBER }).expect(201);
     createdMembershipIds.push((res.body as RoleMembership).roleMembershipId);
+  });
+
+  it('a GENUINE org ADMIN can still reactivate a removed ADMIN (200)', async () => {
+    const membershipId = await makeRemovedMembership(await makeTargetUser(), RoleENUM.ADMIN);
+    await reactivate(orgId, membershipId, orgAdmin).expect(200);
+    expect(await isActive(membershipId)).toBe(true);
+  });
+
+  it('a platform admin can still reactivate a removed MEMBER, and deactivate an ADMIN (200)', async () => {
+    const memberId = await makeRemovedMembership(await makeTargetUser(), RoleENUM.MEMBER);
+    await reactivate(orgId, memberId, platformAdmin).expect(200);
+    expect(await isActive(memberId)).toBe(true);
+
+    const adminId = await makeRemovedMembership(await makeTargetUser(), RoleENUM.ADMIN);
+    await reactivate(orgId, adminId, orgAdmin).expect(200);
+    await request(httpServer(app)).patch(`/organizations/${orgId}/memberships/${adminId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ isActive: false }).expect(200);
   });
 });
