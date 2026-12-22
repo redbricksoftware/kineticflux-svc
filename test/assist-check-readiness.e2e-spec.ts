@@ -178,7 +178,7 @@ describe('Assist check_flow_readiness tool (e2e)', () => {
       seededUsers.push(actor);
 
       // The LLM emits check_flow_readiness (no args — inputSchema is {}).
-      anthropic.enqueue([toolUse('toolu_readiness_01', 'check_flow_readiness', {}), textDelta('The flow is not ready: no trigger is configured.'), stop(80, 12)]);
+      anthropic.enqueue([toolUse('toolu_readiness_01', 'check_flow_readiness', {}), stop()], [textDelta('The flow is not ready: no trigger is configured.'), stop(80, 12)]);
 
       const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'is this flow ready to run?' });
 
@@ -239,7 +239,7 @@ describe('Assist check_flow_readiness tool (e2e)', () => {
       const actor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
       seededUsers.push(actor);
 
-      anthropic.enqueue([toolUse('toolu_readiness_02', 'check_flow_readiness', {}), textDelta('The trigger is in place; no trigger issue found.'), stop(80, 12)]);
+      anthropic.enqueue([toolUse('toolu_readiness_02', 'check_flow_readiness', {}), stop()], [textDelta('The trigger is in place; no trigger issue found.'), stop(80, 12)]);
 
       const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'check if the flow is ready' });
 
@@ -293,7 +293,7 @@ describe('Assist check_flow_readiness tool (e2e)', () => {
       const actor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
       seededUsers.push(actor);
 
-      anthropic.enqueue([toolUse('toolu_readiness_03', 'check_flow_readiness', {}), textDelta('The flow is fully configured and ready to run.'), stop(80, 12)]);
+      anthropic.enqueue([toolUse('toolu_readiness_03', 'check_flow_readiness', {}), stop()], [textDelta('The flow is fully configured and ready to run.'), stop(80, 12)]);
 
       const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'is the flow ready to run?' });
 
