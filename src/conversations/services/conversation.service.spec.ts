@@ -33,8 +33,8 @@ describe('ConversationService (unit)', () => {
       providers: [
         ConversationService,
         { provide: getDataSourceToken(), useValue: fakeDs },
-        { provide: getRepositoryToken(ConversationMessage, 'read'), useValue: {} },
-        { provide: getRepositoryToken(Conversation, 'read'), useValue: {} },
+        { provide: getRepositoryToken(ConversationMessage), useValue: {} },
+        { provide: getRepositoryToken(Conversation), useValue: {} },
         { provide: KFEventEmitterV2, useValue: { emit } },
       ],
     }).compile();
@@ -73,8 +73,8 @@ describe('ConversationService (unit)', () => {
       providers: [
         ConversationService,
         { provide: getDataSourceToken(), useValue: fakeDs },
-        { provide: getRepositoryToken(ConversationMessage, 'read'), useValue: {} },
-        { provide: getRepositoryToken(Conversation, 'read'), useValue: {} },
+        { provide: getRepositoryToken(ConversationMessage), useValue: {} },
+        { provide: getRepositoryToken(Conversation), useValue: {} },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
       ],
     }).compile();
@@ -96,8 +96,8 @@ describe('ConversationService (unit)', () => {
       providers: [
         ConversationService,
         { provide: getDataSourceToken(), useValue: fakeDs },
-        { provide: getRepositoryToken(ConversationMessage, 'read'), useValue: {} },
-        { provide: getRepositoryToken(Conversation, 'read'), useValue: fakeConvoRead },
+        { provide: getRepositoryToken(ConversationMessage), useValue: {} },
+        { provide: getRepositoryToken(Conversation), useValue: fakeConvoRead },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
       ],
     }).compile();
@@ -129,8 +129,8 @@ describe('ConversationService (unit)', () => {
       providers: [
         ConversationService,
         { provide: getDataSourceToken(), useValue: fakeDs },
-        { provide: getRepositoryToken(ConversationMessage, 'read'), useValue: fakeMsgsRead },
-        { provide: getRepositoryToken(Conversation, 'read'), useValue: fakeConvoRead },
+        { provide: getRepositoryToken(ConversationMessage), useValue: fakeMsgsRead },
+        { provide: getRepositoryToken(Conversation), useValue: fakeConvoRead },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
       ],
     }).compile();
@@ -141,6 +141,24 @@ describe('ConversationService (unit)', () => {
     // seq=2 filtered out (not > summarizedThroughSeq=2), remaining: seq 5,4,3 → ASC → 3,4,5
     expect(result.messages.map((m) => m.seq)).toEqual([3, 4, 5]);
     expect(result.hasMore).toBe(false);
+  });
+
+  it('loadWindow never returns more than 200 messages, but still answers an older runner that asks for 201', async () => {
+    const find = jest.fn().mockResolvedValue(Array.from({ length: 201 }, (_, i) => ({ seq: 300 - i, role: ConversationRoleENUM.USER, text: 't' })));
+    const mod = await Test.createTestingModule({
+      providers: [
+        ConversationService,
+        { provide: getDataSourceToken(), useValue: {} },
+        { provide: getRepositoryToken(ConversationMessage), useValue: { find } },
+        { provide: getRepositoryToken(Conversation), useValue: { findOne: jest.fn().mockResolvedValue({ conversationId: 'c1', summarizedThroughSeq: 0, summary: null }) } },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+      ],
+    }).compile();
+    const result = await mod.get(ConversationService).loadWindow({ organizationId: 'o1', sessionId: 's', flowId: 'f', n: 201, order: 'ASC' });
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ take: 201 }));
+    expect(result.messages).toHaveLength(200);
+    expect(result.hasMore).toBe(true);
+    expect(result).not.toHaveProperty('afterSeq');
   });
 
   it('saveSummary calls update and emits conversation.summarized', async () => {
@@ -154,8 +172,8 @@ describe('ConversationService (unit)', () => {
       providers: [
         ConversationService,
         { provide: getDataSourceToken(), useValue: fakeDs },
-        { provide: getRepositoryToken(ConversationMessage, 'read'), useValue: {} },
-        { provide: getRepositoryToken(Conversation, 'read'), useValue: {} },
+        { provide: getRepositoryToken(ConversationMessage), useValue: {} },
+        { provide: getRepositoryToken(Conversation), useValue: {} },
         { provide: KFEventEmitterV2, useValue: { emit } },
       ],
     }).compile();
