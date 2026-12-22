@@ -316,6 +316,70 @@ describe('CommunityTemplateReviewService', () => {
     });
   });
 
+  // ─── getDetail ───────────────────────────────────────────────────────────
+
+  describe('svc-107-02: a moderator sees what he approves', () => {
+    const node = (data: Record<string, unknown>) => ({ id: 'n1', type: 'component', data: { componentId: 'x.y', ...data } });
+    const staged = (over: Partial<Template> = {}): Template =>
+      makeTemplate({
+        reviewStatus: TemplateReviewStatusENUM.LIVE,
+        pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW,
+        nodes: [node({ text: 'live' })] as never,
+        pendingNodes: [node({ text: 'staged', key: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS' })] as never,
+        pendingEdges: [{ id: 'e1', source: 'n1', target: 'n1' }] as never,
+        pendingMetadata: { name: 'New name', description: null, icon: null, gradient: null, attribution: TemplateAttributionENUM.ANONYMOUS },
+        ...over,
+      });
+    const detailOf = (t: Template) => {
+      templateWrite.createQueryBuilder.mockReturnValue(makeUpdateQb({ affected: 1 }, { entities: [t], raw: [{ orgName: 'Acme', openReportOrgCount: '0' }] }));
+      return service.getDetail(TPL_ID);
+    };
+
+    it('returns the staged graph next to the live one, without secrets', async () => {
+      const detail = await detailOf(staged());
+      expect(detail.current).toEqual({ nodes: [node({ text: 'live' })], edges: [] });
+      expect(detail.staged).toEqual({ nodes: [node({ text: 'staged' })], edges: [{ id: 'e1', source: 'n1', target: 'n1' }] });
+      expect(detail).toMatchObject({ templateId: TPL_ID, organizationName: 'Acme', pendingMetadata: { name: 'New name' } });
+    });
+
+    it('has no staged graph for a first publish', async () => {
+      const detail = await detailOf(makeTemplate({ nodes: [node({ text: 'first' })] as never }));
+      expect(detail.current.nodes).toEqual([node({ text: 'first' })]);
+      expect(detail.staged).toBeNull();
+    });
+
+    it('answers 404 for an unknown template', async () => {
+      templateWrite.createQueryBuilder.mockReturnValue(makeUpdateQb({}, { entities: [], raw: [] }));
+      await expect(service.getDetail(TPL_ID)).rejects.toThrow(NotFoundException);
+    });
+
+    it('approves the content that was looked at, also after an install raised lockVersion', async () => {
+      const { contentVersion } = await detailOf(staged());
+      const qb = makeUpdateQb({ affected: 1 });
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
+      templateWrite.findOne.mockResolvedValueOnce(staged({ lockVersion: 7, installCount: 3 }));
+      await service.approve(TPL_ID, ADMIN_ID, contentVersion);
+      expect(setArg(qb).nodes).toEqual(staged().pendingNodes);
+      // The write is tied to the row that was compared.
+      expect(whereArg(qb)).toContain('"lockVersion" = :lockVersion');
+      expect((qb.where.mock.calls as unknown[][])[0][1]).toEqual({ templateId: TPL_ID, lockVersion: 7 });
+    });
+
+    it.each<[string, Partial<Template>]>([
+      ['a node', { pendingNodes: [node({ text: 'other' })] as never }],
+      ['an edge', { pendingEdges: [] }],
+      ['the description', { pendingMetadata: { name: 'New name', description: 'other', icon: null, gradient: null, attribution: TemplateAttributionENUM.ANONYMOUS } }],
+    ])('refuses when %s has changed since', async (_what, change) => {
+      const { contentVersion } = await detailOf(staged());
+      const qb = makeUpdateQb({ affected: 1 });
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
+      templateWrite.findOne.mockResolvedValueOnce(staged(change));
+      await expect(service.approve(TPL_ID, ADMIN_ID, contentVersion)).rejects.toMatchObject({ response: { code: 'TEMPLATE_CONTENT_CHANGED' } });
+      expect(qb.set).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
   // ─── approve ─────────────────────────────────────────────────────────────
 
   describe('approve()', () => {

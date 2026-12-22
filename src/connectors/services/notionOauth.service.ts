@@ -121,6 +121,11 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
       });
     }
 
+    const workspaceId = tokens.workspace_id;
+    if (!workspaceId) {
+      throw new BadRequestException({ code: 'NOTION_OAUTH_NO_WORKSPACE_ID', message: 'Notion did not say which workspace was connected. Try connecting again.' });
+    }
+
     const connector = await this.connectorRead.findOne({ where: { vendor: 'notion' } });
     if (!connector) {
       // Should never happen — connector seed bootstraps Notion at startup.
@@ -139,11 +144,12 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `Notion OAuth — ${workspaceName}`,
+        account: { id: workspaceId, storedAs: { workspaceId } },
+        secretName: `Notion OAuth — ${workspaceName} (${workspaceId})`,
         secretValue: JSON.stringify({ accessToken: tokens.access_token }),
         instanceName: `Notion — ${workspaceName}`,
         authType: ConnectorAuthTypeENUM.NOTION_OAUTH2,
-        metadata: { workspaceName: tokens.workspace_name ?? null, workspaceId: tokens.workspace_id ?? null },
+        metadata: { workspaceName: tokens.workspace_name ?? null, workspaceId },
         eventSource: 'notion-oauth',
       },
     );

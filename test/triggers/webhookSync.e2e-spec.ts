@@ -5,7 +5,7 @@ import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { FlowRun, PermissionENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerWithSecretDTO, WebhookDelivery, type FlowGraph } from '@kineticflux/shared-dto';
-import { signHmacSha256 } from '@kineticflux/runner';
+import { ComponentRegistry, registerAllComponents, signHmacSha256 } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import express from 'express';
 import request from 'supertest';
@@ -30,6 +30,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
   let jwt: JwtService;
   let org: SeededFixture;
   let userEdit: BootstrappedUser;
+  let publisher: BootstrappedUser;
   let secretByPath: Map<string, string>;
 
   function makeWebhookGraph(vertexId: string): FlowGraph {
@@ -102,6 +103,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       await deleteSeededOrg(ds, org.org.organizationId);
     }
     if (userEdit) await deleteBootstrappedUser(ds, userEdit);
+    if (publisher) await deleteBootstrappedUser(ds, publisher);
     await app.close();
   });
 
@@ -277,7 +279,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       // Gap 1: without the manifest's webhookSignature flag the vertex was not
       // in CONNECTOR_WEBHOOK_TRIGGER_INDEX, so no Trigger row existed at all.
       const row = await readTrigger(vertexId);
-      const config = row.config as Record<string, unknown>;
+      const config = row.config;
       expect(row.enabled).toBe(true);
       expect(config['componentId']).toBe('slack.slack_chat_trigger');
       expect(config['vendor']).toBe('slack');
@@ -313,7 +315,12 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     function deliverHandshake(triggerId: string, secret: string, challenge: string): request.Test {
       const body = JSON.stringify({ type: 'url_verification', challenge });
       const ts = String(Math.floor(Date.now() / 1000));
-      return request(httpServer(app)).post(`/triggers/slack/events/${triggerId}`).set('Content-Type', 'application/json').set('X-Slack-Request-Timestamp', ts).set('X-Slack-Signature', slackSignature(secret, ts, body)).send(body);
+      return request(httpServer(app))
+        .post(`/triggers/slack/events/${triggerId}`)
+        .set('Content-Type', 'application/json')
+        .set('X-Slack-Request-Timestamp', ts)
+        .set('X-Slack-Signature', slackSignature(secret, ts, body))
+        .send(body);
     }
 
     it('accepts Slack’s own Signing Secret through the vendor intake path, and then verifies with it', async () => {
@@ -334,15 +341,11 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       // The other half of "provisionable end-to-end": under the platform-minted
       // default this PUT was refused with `trigger_secret_is_platform_minted`,
       // leaving no way to install the only secret Slack actually signs with.
-      await request(httpServer(app))
-        .put(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}/signing-secret`)
-        .set('Authorization', `Bearer ${userEdit.accessToken}`)
-        .send({ signingSecret: slackSecret })
-        .expect(204);
+      await request(httpServer(app)).put(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}/signing-secret`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ signingSecret: slackSecret }).expect(204);
 
       const row = await readTrigger(vertexId);
       expect(row.signingSecretRefId).toEqual(expect.any(String));
-      expect(row.config as Record<string, unknown>).toMatchObject({ signingSecretSupplied: true });
+      expect(row.config).toMatchObject({ signingSecretSupplied: true });
 
       // The point of the whole change: a delivery signed with the OPERATOR'S
       // secret now verifies.
@@ -394,7 +397,10 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     it('cannot carry trigger config on the graph — this trigger declares no such canvas input', async () => {
       const vertexId = `chat-${Date.now()}-2`;
 
-      const res = await request(httpServer(app)).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data: makeChatGraph(vertexId, { sessionKeyStrategy: 'CHANNEL' }) });
+      const res = await request(httpServer(app))
+        .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`)
+        .set('Authorization', `Bearer ${userEdit.accessToken}`)
+        .send({ data: makeChatGraph(vertexId, { sessionKeyStrategy: 'CHANNEL' }) });
 
       expect(res.status).toBe(422);
       expect(JSON.stringify(res.body)).toContain('UNKNOWN_INPUT');
@@ -414,7 +420,7 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
         .expect(200);
 
       expect(jsonBody<TriggerWithSecretDTO>(res).config['sessionKeyStrategy']).toBe('USER');
-      const stored = (await readTrigger(vertexId)).config as Record<string, unknown>;
+      const stored = (await readTrigger(vertexId)).config;
       expect(stored['sessionKeyStrategy']).toBe('USER');
       // `componentId` is not a DTO field, so the ValidationPipe never lets a
       // client near it and the ingress keeps routing on it.
@@ -443,14 +449,100 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
       // Unlike the flow-save path, a client naming a specific value is told it
       // is not one — @IsEnum on the DTO. Both the removed member and a typo.
       for (const sessionKeyStrategy of ['CUSTOM', 'thread', 'PER_MOON_PHASE']) {
-        await request(httpServer(app))
-          .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}`)
-          .set('Authorization', `Bearer ${userEdit.accessToken}`)
-          .send({ config: { sessionKeyStrategy } })
-          .expect(400);
+        await request(httpServer(app)).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/${triggerId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ config: { sessionKeyStrategy } }).expect(400);
       }
 
-      expect((await readTrigger(vertexId)).config as Record<string, unknown>).not.toHaveProperty('sessionKeyStrategy');
+      expect((await readTrigger(vertexId)).config).not.toHaveProperty('sessionKeyStrategy');
+    });
+  });
+
+  describe('connector triggers whose vendor owns the secret, or sends a verification token', () => {
+    beforeAll(async () => {
+      publisher = await bootstrapTestUser(ds, org.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH, PermissionENUM.SECRET_MANAGE]);
+    });
+
+    const flowUrl = () => `/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`;
+
+    async function save(vertexId: string, data: Record<string, unknown>): Promise<string> {
+      const graph = { nodes: [{ id: vertexId, type: 'component', position: { x: 0, y: 0 }, data }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+      await request(httpServer(app)).patch(flowUrl()).set('Authorization', `Bearer ${publisher.accessToken}`).send({ data: graph }).expect(200);
+      const row = await ds.getRepository(Trigger).findOneOrFail({ where: { organizationId: org.org.organizationId, flowId: org.flow.flowId, vertexId } });
+      return row.triggerId;
+    }
+
+    async function publish(): Promise<void> {
+      const res = await request(httpServer(app)).post(`${flowUrl()}/publish`).set('Authorization', `Bearer ${publisher.accessToken}`);
+      expect({ ok: res.status < 300, body: res.status < 300 ? null : (res.body as unknown) }).toEqual({ ok: true, body: null });
+    }
+
+    /** What the runner's own trigger makes of the inputs svc stored for the run. */
+    async function triggerOutput(componentId: string, triggerId: string, vertexId: string, eventTypes: string[]): Promise<unknown> {
+      const run = await ds.getRepository(FlowRun).findOneOrFail({ where: { organizationId: org.org.organizationId, triggerId } });
+      const seed = (run.inputs as Record<string, { data: string }>)[vertexId];
+      const registry = new ComponentRegistry();
+      registerAllComponents(registry);
+      const TriggerClass = registry.get(componentId) as unknown as new () => { build(ctx: unknown): Promise<unknown> };
+      return new TriggerClass().build({ inputs: { ...seed, eventTypes } });
+    }
+
+    // svc-114-02. Also D9: what the author does in the draft is not live.
+    it('answers Meta with the token of the published version, however late it was entered', async () => {
+      const vertexId = `wa-${Date.now()}`;
+      const data = { componentId: 'whatsapp.whatsapp_messages_trigger' };
+      const handshake = async (triggerId: string, token: string): Promise<number> =>
+        (await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${triggerId}`).query({ 'hub.mode': 'subscribe', 'hub.verify_token': token, 'hub.challenge': '1158201444' })).status;
+
+      // Saved first without a token, because the save is what creates the URL.
+      const triggerId = await save(vertexId, data);
+      await save(vertexId, { ...data, verifyToken: 'kf-verify-first' });
+      expect(await handshake(triggerId, 'kf-verify-first')).toBe(401);
+      await publish();
+      expect(await handshake(triggerId, 'kf-verify-first')).toBe(200);
+
+      await save(vertexId, { ...data, verifyToken: 'kf-verify-second' });
+      expect(await handshake(triggerId, 'kf-verify-first')).toBe(200);
+      await publish();
+      expect(await handshake(triggerId, 'kf-verify-first')).toBe(401);
+      expect(await handshake(triggerId, 'kf-verify-second')).toBe(200);
+    });
+
+    // svc-043-01, svc-114-03
+    it('verifies Zendesk deliveries with the secret Zendesk generated', async () => {
+      const vertexId = `zd-${Date.now()}`;
+      const zendeskSecret = 'dGhpc19zZWNyZXRfaXNfZm9yX3Rlc3Rpbmdfb25seQ==';
+      const triggerId = await save(vertexId, { componentId: 'zendesk.zendesk_events_trigger' });
+      const body = JSON.stringify({ type: 'zen:event-type:ticket.created', id: 'cbe4028c-7239-495d-b020-f22348516046', detail: { id: '5158' }, subject: 'zen:ticket:5158', time: new Date().toISOString() });
+      const deliver = async (): Promise<number> => {
+        const timestamp = new Date().toISOString();
+        const signature = createHmac('sha256', zendeskSecret).update(`${timestamp}${body}`).digest('base64');
+        const res = await request(httpServer(app)).post(`/triggers/zendesk/events/${triggerId}`).set('Content-Type', 'application/json').set('X-Zendesk-Webhook-Signature', signature).set('X-Zendesk-Webhook-Signature-Timestamp', timestamp).send(body);
+        return res.status;
+      };
+      await publish();
+      expect(await deliver()).toBe(401);
+
+      await request(httpServer(app)).put(`${flowUrl()}/triggers/${triggerId}/signing-secret`).set('Authorization', `Bearer ${publisher.accessToken}`).send({ signingSecret: zendeskSecret }).expect(204);
+
+      expect(await deliver()).toBe(204);
+      // ticketId, eventId and subject stay empty until the runner reads the documented fields (svc-043-02).
+      expect(await triggerOutput('zendesk.zendesk_events_trigger', triggerId, vertexId, ['ticket.created'])).toMatchObject({ eventType: 'ticket.created', raw: JSON.parse(body) as object });
+    });
+
+    // svc-027-01
+    it('gives the GitHub trigger the payload it can read', async () => {
+      const vertexId = `gh-${Date.now()}`;
+      const triggerId = await save(vertexId, { componentId: 'github.github_webhook_trigger' });
+      await publish();
+      const row = await ds.getRepository(Trigger).findOneOrFail({ where: { triggerId, organizationId: org.org.organizationId } });
+      const ref = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId: row.signingSecretRefId!, organizationId: org.org.organizationId } });
+      const secret = secretByPath.get(ref.vaultPath)!;
+      const payload = { action: 'opened', issue: { number: 7, title: 'Broken' }, repository: { full_name: 'acme/my-repo' }, sender: { login: 'octocat' } };
+      const body = JSON.stringify(payload);
+      const signature = `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`;
+
+      await request(httpServer(app)).post(`/triggers/github/events/${triggerId}`).set('Content-Type', 'application/json').set('X-GitHub-Event', 'issues').set('X-GitHub-Delivery', vertexId).set('X-Hub-Signature-256', signature).send(body).expect(204);
+
+      expect(await triggerOutput('github.github_webhook_trigger', triggerId, vertexId, ['issues.opened'])).toMatchObject({ eventType: 'issues.opened', action: 'opened', repository: 'acme/my-repo', sender: 'octocat', raw: payload });
     });
   });
 });

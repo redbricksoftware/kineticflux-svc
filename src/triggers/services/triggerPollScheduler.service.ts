@@ -8,7 +8,7 @@ import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestTriggerRef } from './triggerMessageIngest.service.js';
-import { TriggerPollGate } from './triggerPollGate.service.js';
+import { POLLS_PER_ORG, TriggerPollGate } from './triggerPollGate.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -61,6 +61,8 @@ export interface PollOptions {
   onMessage: (msg: PollMessage) => Promise<void>;
   /** Receive a message only when the one before is done. */
   oneAtATime?: boolean;
+  /** How long an empty source may be waited on, in seconds. */
+  maxWaitSeconds?: number;
 }
 
 export type PollFunction = (config: TriggerPollConfig, creds: unknown, opts: PollOptions) => Promise<PollResult>;
@@ -73,6 +75,21 @@ const DEFAULT_POLL_INTERVAL_MS = 30_000;
 const MIN_POLL_INTERVAL_MS = 10_000;
 /** Maximum allowed poll interval. */
 const MAX_POLL_INTERVAL_MS = 300_000;
+
+function pollIntervalMs(config: Record<string, unknown>): number {
+  const raw = typeof config['pollIntervalMs'] === 'number' ? config['pollIntervalMs'] : DEFAULT_POLL_INTERVAL_MS;
+  return Math.min(MAX_POLL_INTERVAL_MS, Math.max(MIN_POLL_INTERVAL_MS, raw));
+}
+
+/**
+ * How long a poll may wait on an empty source. SQS takes at most 20 s, and the
+ * longer it is, the sooner a message is seen while the poll is open. Not 0: such a
+ * receive asks only some of the SQS servers and can miss a waiting message.
+ */
+const MAX_EMPTY_POLL_WAIT_S = 20;
+const MIN_EMPTY_POLL_WAIT_S = 1;
+/** What a poll holds its place for besides that wait, until the next one has it. */
+const POLL_OVERHEAD_S = 2;
 
 /**
  * Per-poll execution deadline (ms). Bounds a single `executePoll` so a hung
@@ -348,8 +365,10 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
    * 7. Update cursor if nextCursor returned and no message failed.
    *
    * A message without a run always stays in its source, or behind the cursor.
+   *
+   * `waitedMs` is how long this poll had to wait for one of its organization's places.
    */
-  async executePoll(triggerId: string, organizationId: string): Promise<void> {
+  async executePoll(triggerId: string, organizationId: string, waitedMs = 0): Promise<void> {
     // 1. Load trigger — must scope by organizationId per org-filter guard.
     const trigger = await this.triggersRead.findOne({
       where: { triggerId, organizationId, kind: TriggerKindENUM.POLLING, enabled: true },
@@ -413,6 +432,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       where: { triggerId, organizationId },
     });
     const cursor = cursorRow?.cursorValue ?? undefined;
+    const maxWaitSeconds = await this.emptyPollWaitSeconds(organizationId, waitedMs > pollIntervalMs(config));
 
     // Look up poll function.
     const pollKey = `${vendor}.${componentName}`;
@@ -493,7 +513,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
 
     let result: Awaited<ReturnType<PollFunction>>;
     try {
-      const outcome = await withTimeout<PollResult | null>(pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage, oneAtATime }), POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS, () => null);
+      const outcome = await withTimeout<PollResult | null>(pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage, oneAtATime, maxWaitSeconds }), POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS, () => null);
       if (!outcome) {
         blocked = 'POLL_GIVEN_UP';
         this.logger.error('Poll function did not return after its deadline; giving it up', { triggerId, organizationId, pollKey });
@@ -569,12 +589,38 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       .catch((err: unknown) => this.logger.warn('Failed to report stuck messages', { err, triggerId: ref.triggerId }));
   }
 
-  private async addRepeatableJob(triggerId: string, organizationId: string, config: Record<string, unknown>): Promise<void> {
-    const rawInterval = typeof config['pollIntervalMs'] === 'number' ? config['pollIntervalMs'] : DEFAULT_POLL_INTERVAL_MS;
-    const every = Math.min(MAX_POLL_INTERVAL_MS, Math.max(MIN_POLL_INTERVAL_MS, rawInterval));
+  /**
+   * The organization's polls share a few places. An empty poll may hold one only as
+   * long as all of them can be polled at their interval; beyond that, messages in the
+   * other queues wait (svc-906-02). This never makes more than one request per
+   * interval and empty queue, which is what the customer configured.
+   *
+   * `behind`: this one waited longer than its interval all the same, for example
+   * because other sources do not answer and hold their places for a minute.
+   */
+  private async emptyPollWaitSeconds(organizationId: string, behind: boolean): Promise<number> {
+    if (behind) return MIN_EMPTY_POLL_WAIT_S;
+    try {
+      const rows = await this.triggersRead
+        .createQueryBuilder('trigger')
+        .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedDate IS NULL')
+        .where('trigger.organizationId = :organizationId', { organizationId })
+        .andWhere('trigger.kind = :kind', { kind: TriggerKindENUM.POLLING })
+        .andWhere('trigger.enabled = true')
+        .select(['trigger.config'])
+        .getRawMany<{ trigger_config: Record<string, unknown> | null }>();
+      const pollsPerSecond = rows.reduce((sum, row) => sum + 1000 / pollIntervalMs(row.trigger_config ?? {}), 0);
+      const fits = Math.floor(POLLS_PER_ORG / pollsPerSecond - POLL_OVERHEAD_S);
+      return Math.min(MAX_EMPTY_POLL_WAIT_S, Math.max(MIN_EMPTY_POLL_WAIT_S, fits));
+    } catch (err) {
+      this.logger.warn('Could not count the polling triggers of the organization; waiting only briefly', { err, organizationId });
+      return MIN_EMPTY_POLL_WAIT_S;
+    }
+  }
 
+  private async addRepeatableJob(triggerId: string, organizationId: string, config: Record<string, unknown>): Promise<void> {
     await this.pollQueue.add(triggerId, { triggerId, organizationId } satisfies PollJobData, {
-      repeat: { every },
+      repeat: { every: pollIntervalMs(config) },
       jobId: `poll:${triggerId}`,
       removeOnComplete: { age: 3600 },
       removeOnFail: { age: 86400 },

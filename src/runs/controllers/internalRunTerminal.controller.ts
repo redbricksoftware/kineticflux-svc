@@ -107,7 +107,8 @@ export class InternalRunTerminalController {
       flowRunId,
       errorType: body.errorType ?? null,
       errorMessage: body.errorMessage ?? null,
-      ...(workerSentRunFinished(body.errorType) ? { runFinishedSent: true } : {}),
+      // A runner older than 2026-12 does not say it.
+      ...((body.runFinishedSent ?? workerSentRunFinished(body.errorType)) ? { runFinishedSent: true } : {}),
     };
 
     // PATTERN-IDEMPOTENT: emit-once marker prevents double-emission on runner

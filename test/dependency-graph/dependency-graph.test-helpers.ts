@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorStatusENUM, Flow, FlowSecretBinding, FlowVersion, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorInstance, ConnectorInstanceUsage, ConnectorStatusENUM, Flow, FlowSecretBinding, FlowVersion, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import { seedOrgAndFlow, type SeededFixture } from '../helpers/seedFixtures.js';
 
@@ -119,6 +119,9 @@ export async function seedFlowWithConnectorInstanceVertex(ds: DataSource): Promi
     }),
   );
 
+  // FlowVersionService.createNewVersion writes this row for every version it saves.
+  await ds.getRepository(ConnectorInstanceUsage).insert({ organizationId: seeded.org.organizationId, connectorInstanceId: connectorInstance.connectorInstanceId, flowId: flow.flowId, flowVersionId: newDraft.flowVersionId, vertexId, vertexName: vertexId });
+
   // Point the flow's draftVersionId at the new (unpublished) version.
   await flowRepo.update({ flowId: flow.flowId }, { draftVersionId: newDraft.flowVersionId });
 
@@ -132,6 +135,7 @@ export async function seedFlowWithConnectorInstanceVertex(ds: DataSource): Promi
  * safest here).
  */
 export async function deleteConnectorInstance(ds: DataSource, connectorInstance: ConnectorInstance): Promise<void> {
+  await ds.getRepository(ConnectorInstanceUsage).delete({ connectorInstanceId: connectorInstance.connectorInstanceId, organizationId: connectorInstance.organizationId });
   await ds.getRepository(ConnectorInstance).delete({ connectorInstanceId: connectorInstance.connectorInstanceId });
 }
 

@@ -18,11 +18,15 @@ import { CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS, CONNECTOR_REFRESH_LEASE_MAX_BA
 const RELEASE_IF_OWNED_LUA = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
 return 0`;
 
+/** Extend the lease ONLY if we still hold it. */
+const RENEW_IF_OWNED_LUA = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+return 0`;
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Single-flight lease over credential materialisation for one connector
- * instance.
+ * Single-flight lease over credential materialisation for one
+ * SecretRef.
  *
  * WHAT IT FIXES (2026-08-10 plan, §Security-review follow-ups, [MED, class-wide])
  * ------------------------------------------------------------------------------
@@ -74,7 +78,7 @@ export class ConnectorRefreshLeaseService {
   constructor(@Inject(IB_REDIS_CLIENT) private readonly redis: Redis) {}
 
   /**
-   * Run `work` with at most one concurrent execution per connector instance
+   * Run `work` with at most one concurrent execution per SecretRef
    * across the whole cluster.
    *
    * `work` is ALWAYS executed — the lease decides whether it runs alone, not
@@ -82,18 +86,35 @@ export class ConnectorRefreshLeaseService {
    * re-reads its inputs inside `work` (as the credential resolver does) gets the
    * winner's freshly-written state for free.
    */
-  async runExclusive<T>(connectorInstanceId: string, work: () => Promise<T>): Promise<T> {
-    const key = connectorRefreshLeaseKey(connectorInstanceId);
+  async runExclusive<T>(secretRefId: string, work: () => Promise<T>): Promise<T> {
+    const key = connectorRefreshLeaseKey(secretRefId);
     // Fencing token: proves at release time that the lease we are dropping is
     // still the one we took, and not a successor's after an overrun expiry.
     const token = randomUUID();
-    const acquired = await this.acquire(key, token, connectorInstanceId);
+    const acquired = await this.acquire(key, token, secretRefId);
+    const stopRenewing = acquired ? this.keepRenewing(key, token) : undefined;
 
     try {
       return await work();
     } finally {
+      stopRenewing?.();
       if (acquired) await this.release(key, token);
     }
+  }
+
+  /**
+   * Hold the lease for as long as the work takes, so that its TTL can be short and a
+   * crash of this server blocks the next run only briefly. Work that hangs loses it.
+   */
+  private keepRenewing(key: string, token: string): () => void {
+    const until = Date.now() + CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS;
+    const timer = setInterval(() => {
+      if (Date.now() >= until) return clearInterval(timer);
+      // A failed renewal is tried again at the next tick; two fit before the lease expires.
+      this.redis.eval(RENEW_IF_OWNED_LUA, 1, key, token, CONNECTOR_REFRESH_LEASE_TTL_MS).catch((err: unknown) => this.logger.warn(`Connector refresh lease renewal failed: ${(err as Error).message}`));
+    }, CONNECTOR_REFRESH_LEASE_TTL_MS / 3);
+    timer.unref();
+    return () => clearInterval(timer);
   }
 
   /**
@@ -101,7 +122,7 @@ export class ConnectorRefreshLeaseService {
    * Returns false when we are proceeding WITHOUT the lease — either Redis is
    * unavailable or the holder outlasted the budget.
    */
-  private async acquire(key: string, token: string, connectorInstanceId: string): Promise<boolean> {
+  private async acquire(key: string, token: string, secretRefId: string): Promise<boolean> {
     const deadline = Date.now() + CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS;
     let backoff = CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS;
     let contended = false;
@@ -115,7 +136,7 @@ export class ConnectorRefreshLeaseService {
         }
       } catch (err) {
         KFMetrics.connectorRefreshLeaseDegraded.add(1);
-        this.logger.warn(`Connector refresh lease Redis error — resolving credentials WITHOUT the single-flight lease (pre-lease behaviour): ${(err as Error).message}`, { connectorInstanceId });
+        this.logger.warn(`Connector refresh lease Redis error — resolving credentials WITHOUT the single-flight lease (pre-lease behaviour): ${(err as Error).message}`, { secretRefId });
         return false;
       }
 
@@ -125,7 +146,7 @@ export class ConnectorRefreshLeaseService {
         // double-refresh for a certain run-start stall, so proceed lock-free
         // and make the event visible.
         KFMetrics.connectorRefreshLeaseDegraded.add(1);
-        this.logger.warn('Connector refresh lease not acquired within its wait budget — resolving credentials WITHOUT it; a concurrent token refresh is possible', { connectorInstanceId });
+        this.logger.warn('Connector refresh lease not acquired within its wait budget — resolving credentials WITHOUT it; a concurrent token refresh is possible', { secretRefId });
         return false;
       }
 

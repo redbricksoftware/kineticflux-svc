@@ -1,6 +1,7 @@
 import { ArgumentsHost, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import express from 'express';
 import request from 'supertest';
+import { QueryFailedError } from 'typeorm';
 import { KFHttpError } from '@kineticflux/shared-dto/errors/http-error';
 import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/enums/httpErrorCode.enum';
 import { GlobalExceptionFilter } from './exception.filter.js';
@@ -379,6 +380,16 @@ describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
     expect(status).toHaveBeenCalledWith(503);
     expect(setHeader).toHaveBeenCalledWith('Retry-After', '5');
     expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
+  });
+
+  // ?search=%00, or a NUL in a body: Postgres stores and compares no such text.
+  it.each([
+    ['22021', 'invalid byte sequence for encoding "UTF8": 0x00'],
+    ['22P05', 'unsupported Unicode escape sequence'],
+  ])('maps text that Postgres cannot hold (%s) to 400, for it is the input that is wrong (svc-911-03)', (code, message) => {
+    const { status, json } = run(new QueryFailedError('SELECT 1', [], pgError(code, message)));
+    expect(status).toHaveBeenCalledWith(400);
+    expect(json.mock.calls[0][0]).toEqual({ statusCode: 400, error: 'Bad Request', message: 'The request contains a character that is not allowed, such as NUL.' });
   });
 
   it('maps a TypeORM QueryFailedError carrying the SQLSTATE on driverError', () => {

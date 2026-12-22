@@ -1,10 +1,12 @@
-import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
+import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -23,6 +25,11 @@ import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/servi
  * replay window.
  */
 const ZENDESK_MAX_AGE_SEC = 60;
+
+/** Deliveries that were accepted; the full key is `<prefix><triggerId>:<event id>`. */
+const ZENDESK_DELIVERY_DEDUP_KEY_PREFIX = 'kf:zendesk:delivery:';
+/** Longer than a delivery can be replayed, and than Zendesk goes on retrying it. */
+const ZENDESK_DELIVERY_DEDUP_TTL_SECONDS = 60 * 60;
 
 function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boolean {
   const ts = new Date(timestamp).getTime();
@@ -74,42 +81,6 @@ function inferEventType(p: unknown): string {
 }
 
 /**
- * Normalize a raw Zendesk webhook payload into the typed trigger output shape.
- *
- * Mirrors ZendeskEventsTrigger.normalize() from runner. Inlined here because
- * the Zendesk connector dist is not yet built in the installed runner package.
- */
-function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
-  eventType: string;
-  eventId: string;
-  subject: string;
-  ticketId: number | null;
-  occurredAt: string;
-  raw: unknown;
-} {
-  const r = args.raw as Record<string, unknown> | undefined | null;
-  const ticketEvent = r?.['ticket_event'] as Record<string, unknown> | undefined;
-  const ticket = ticketEvent?.['ticket'] as Record<string, unknown> | undefined;
-
-  const ticketId = typeof ticket?.['id'] === 'number' ? ticket['id'] : null;
-  const subject = ticketId !== null ? `ticket:${ticketId}` : '';
-
-  const occurredAt = (typeof ticket?.['created_at'] === 'string' ? ticket['created_at'] : undefined) ?? (typeof ticket?.['updated_at'] === 'string' ? ticket['updated_at'] : undefined) ?? new Date().toISOString();
-
-  const rawEventId = r?.['event_id'];
-  const eventId = typeof rawEventId === 'string' ? rawEventId : '';
-
-  return {
-    eventType: args.eventType,
-    eventId,
-    subject,
-    ticketId,
-    occurredAt,
-    raw: args.raw,
-  };
-}
-
-/**
  * Public Zendesk webhook ingress. UNAUTHENTICATED at the framework layer —
  * the HMAC-SHA256 signature header IS the auth, verified inside this handler
  * before any data is trusted or processed.
@@ -143,6 +114,7 @@ export class ZendeskEventsTriggerController {
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
+    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   @ApiOperation({
@@ -206,16 +178,10 @@ export class ZendeskEventsTriggerController {
     // `awaitsVendorSecret` branch, which this controller bypasses by owning its
     // own verification.
     //
-    // DORMANT TODAY, AND DELIBERATELY SO. Zendesk declares no
-    // `secretProvenance` in `CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES`, so every
-    // row this route sees is platform-minted and the predicate is false for all
-    // of them. It is here because the invariant belongs to the ROUTE, not to
-    // today's classification: the moment a vendor is reclassified VENDOR_MINTED
-    // (as both Slack triggers were), its existing rows keep a platform-minted
-    // `signingSecretRefId` that provably cannot verify, and the only thing
-    // rejecting them would be the arithmetic accident that random bytes do not
-    // reproduce the vendor's HMAC. Pinned by a negative-control test asserting
-    // the live platform-minted path still passes.
+    // Zendesk generates the signing secret, so a trigger that the operator has
+    // not given it yet cannot verify anything. A row from before Zendesk was
+    // declared VENDOR_MINTED holds a platform-minted `signingSecretRefId` that can
+    // never match; it gets the declaration, and so this gate, on the next flow save.
     //
     // Placed AHEAD of the ref check and the Vault read so the state is decided
     // by provenance, not by whether a stale ref happens to resolve.
@@ -298,17 +264,19 @@ export class ZendeskEventsTriggerController {
       return;
     }
 
-    // Normalize the payload into the typed trigger output shape.
-    const normalized = normalizeZendeskPayload({ eventType: payloadEventType, raw: payload });
-
-    // svc-15-F5 at-least-once contract: Zendesk retries on timeout/non-2xx so
-    // duplicate FlowRuns are possible when a delivery is slow or drops the
-    // response.  The Zendesk payload carries a stable event_id (normalized.eventId)
-    // that could be used for per-(trigger,eventId) dedup (same pattern as the
-    // Slack chat branch).  Dedup is deferred to a follow-up migration so flow
-    // authors should treat Zendesk triggers as at-least-once; idempotent
-    // downstream flows are the recommended mitigation today.
+    // One run per event: a retry has the same `id`, a replay also the same signature.
+    // Claimed after the signature check, so that nobody else can block an event.
+    const eventId = (payload as Record<string, unknown> | null)?.['id'];
+    const dedupKey = `${ZENDESK_DELIVERY_DEDUP_KEY_PREFIX}${triggerId}:${typeof eventId === 'string' && eventId ? eventId : signature}`;
     try {
+      if ((await this.redis.set(dedupKey, '1', 'EX', ZENDESK_DELIVERY_DEDUP_TTL_SECONDS, 'NX')) !== 'OK') return;
+    } catch (err) {
+      // A second run is better than a lost event.
+      this.logger.warn(`Zendesk trigger ${triggerId}: dedup check failed; enqueuing without dedup: ${(err as Error).message}`);
+    }
+
+    try {
+      // The runner's ZendeskEventsTrigger normalizes, so it gets the body as it came.
       await this.runs.enqueue({
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
@@ -316,11 +284,15 @@ export class ZendeskEventsTriggerController {
         triggerId: trigger.triggerId,
         triggerVertexId: trigger.vertexId,
         inputs: {
-          [trigger.vertexId]: { data: JSON.stringify(normalized) },
+          [trigger.vertexId]: { data: rawBody },
         },
       });
     } catch (err) {
-      if (!(err instanceof PostCommitEnqueueError)) throw err;
+      if (!(err instanceof PostCommitEnqueueError)) {
+        // No run was created: a redelivery must be able to create it.
+        await this.redis.del(dedupKey).catch(() => undefined);
+        throw err;
+      }
       // The run exists and the runs reconciler re-enqueues it. Answering 5xx
       // would make Zendesk redeliver and create a second one.
       this.logger.warn(`Zendesk trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);

@@ -40,8 +40,8 @@ type FetchStubResponse = { ok: boolean; status?: number; json: () => Promise<unk
 function stubFetch(...responses: FetchStubResponse[]): jest.Mock {
   const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
   for (const r of responses) fn.mockResolvedValueOnce({ status: 200, ...r } as unknown as Response);
-  global.fetch = fn as unknown as typeof fetch;
-  return fn as unknown as jest.Mock;
+  global.fetch = fn;
+  return fn;
 }
 const ORIGINAL_FETCH = global.fetch;
 
@@ -61,6 +61,7 @@ function build() {
     manager: {
       transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
         cb({
+          find: () => Promise.resolve([]),
           findOne: (_t: unknown, opts: FindOneOptions<ConnectorInstance>) => instanceWrite.findOne(opts),
           create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
           save: (e: ConnectorInstance) => instanceWrite.save(e),
@@ -184,9 +185,7 @@ describe('GustoOauthService', () => {
 
     it('rejects a tampered state signature', async () => {
       const { svc } = build();
-      await expect(svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }) + 'tampered')).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }) + 'tampered')).rejects.toThrow(BadRequestException);
     });
 
     it('rejects an expired state', async () => {
@@ -243,9 +242,7 @@ describe('GustoOauthService', () => {
         status: 400,
         json: () => Promise.resolve({ error: 'invalid_grant', error_description: 'internal detail leak' }),
       });
-      await expect(svc.completeCallback('bad-code', mintState({ organizationId: ORG, userId: USER }))).rejects.toThrow(
-        /must be re-authorized/i,
-      );
+      await expect(svc.completeCallback('bad-code', mintState({ organizationId: ORG, userId: USER }))).rejects.toThrow(/must be re-authorized/i);
     });
 
     // Gusto invalidates the submitted refresh token on redemption, so a response
@@ -254,9 +251,7 @@ describe('GustoOauthService', () => {
     it('fails when the token response carries no refresh_token', async () => {
       const { svc } = build();
       stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-only', expires_in: 7200 }) });
-      await expect(svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }))).rejects.toThrow(
-        /refresh_token/i,
-      );
+      await expect(svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }))).rejects.toThrow(/refresh_token/i);
     });
   });
 
@@ -277,10 +272,7 @@ describe('GustoOauthService', () => {
 
     it('fails with GUSTO_OAUTH_NO_COMPANY when token_info carries no resource uuid', async () => {
       const { svc } = build();
-      stubFetch(
-        { ok: true, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt' }) },
-        { ok: true, json: () => Promise.resolve({ resource: {} }) },
-      );
+      stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt' }) }, { ok: true, json: () => Promise.resolve({ resource: {} }) });
       await expect(svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }))).rejects.toMatchObject({
         response: { code: 'GUSTO_OAUTH_NO_COMPANY' },
       });
@@ -288,10 +280,7 @@ describe('GustoOauthService', () => {
 
     it('fails with GUSTO_OAUTH_TOKEN_INFO_FAILED on a non-2xx', async () => {
       const { svc } = build();
-      stubFetch(
-        { ok: true, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt' }) },
-        { ok: false, status: 500, json: () => Promise.resolve({}) },
-      );
+      stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt' }) }, { ok: false, status: 500, json: () => Promise.resolve({}) });
       await expect(svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }))).rejects.toMatchObject({
         response: { code: 'GUSTO_OAUTH_TOKEN_INFO_FAILED' },
       });
@@ -325,6 +314,7 @@ describe('GustoOauthService', () => {
         companyUuid: COMPANY_UUID,
         environment: 'production',
         grantedScope: 'employees:read payrolls:read',
+        oauthAccountId: COMPANY_UUID,
       });
     });
 

@@ -7,6 +7,7 @@ import { ConnectorInstance, Flow, Organization, OrganizationVault, OrgVaultStatu
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestMessage } from './triggerMessageIngest.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { KeyedLimiter } from '../../shared/keyedLimiter.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { VAULT_LOCK_FANOUT_CHANNEL } from '../../shared/eventing/fanout.constants.js';
@@ -42,8 +43,17 @@ const RESTART_BACKOFF_BASE_MS = 5_000;
 const RESTART_BACKOFF_CAP_MS = 300_000;
 /** A session healthy this long resets its crash-backoff counter. */
 const RESTART_HEALTHY_RESET_MS = 600_000;
-/** How long one reconcile waits for a vendor to start or stop a session. */
+/**
+ * Starts and stops that run at the same time, in all and per organization. A dead broker
+ * takes its time to say nothing: one after another, a hundred of them would hold up
+ * every other customer's triggers for 25 minutes.
+ */
+const VENDOR_CALLS_AT_ONCE = 10;
+const VENDOR_CALLS_PER_ORG = 2;
+/** After this a start or stop goes on by itself and gives its place to the next. */
 const VENDOR_CALL_WAIT_MS = 15_000;
+/** After this a start is given up and tried again with backoff: it may never return. */
+const START_GIVE_UP_MS = 60_000;
 
 interface DesiredTrigger {
   triggerId: string;
@@ -56,9 +66,16 @@ interface DesiredTrigger {
 
 interface ManagedSession {
   abort: AbortController;
+  organizationId: string;
+  /** The start, once it has begun. Never rejects. */
+  opening: Promise<void> | null;
   session: StreamSession | null;
   configHash: string;
   startedAtMs: number;
+  /**
+   * Final: from here on it takes no message, and a session that still comes out of its
+   * start is stopped at once. Whoever is in `sessions` then is somebody else.
+   */
   stopping: boolean;
 }
 
@@ -73,6 +90,10 @@ interface ManagedSession {
  * is in-process only); trigger.* event handlers are just the fast path on the
  * replica that handled the CRUD. Crash restarts re-enter through reconcile()
  * after a backoff gate so a since-disabled trigger is never resurrected.
+ *
+ * A reconcile only decides; it does not wait for the vendors before the next one may
+ * decide. A trigger has its entry in `sessions` from the decision on, so it is not
+ * started twice, and a new session waits until the one before it has left.
  */
 @Injectable()
 export class TriggerStreamRuntime implements OnApplicationBootstrap {
@@ -82,6 +103,9 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
   /** triggerId → pending crash-restart backoff timer; reconcile skips these. */
   private readonly pendingRestarts = new Map<string, NodeJS.Timeout>();
   private readonly restartAttempts = new Map<string, number>();
+  /** triggerId → end of its earlier session, for as long as a new one waits for that. */
+  private readonly leaving = new Map<string, Promise<void>>();
+  private readonly vendorCalls = new KeyedLimiter(VENDOR_CALLS_AT_ONCE, VENDOR_CALLS_PER_ORG);
   private reconcileTimer: NodeJS.Timeout | null = null;
   private vaultLocks: FanoutSubscription | null = null;
   private reconciling = false;
@@ -105,12 +129,13 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
     this.logger.log(`Registered stream function: ${key}`);
   }
 
-  async onApplicationBootstrap(): Promise<void> {
+  onApplicationBootstrap(): void {
     // A `consumer`, not an `onApplicationShutdown` hook: a message being ingested
     // enqueues a run, so sessions must stop while the run queues are still open.
     // Nothing to force — a vendor `stop()` that hangs is simply left behind.
     this.shutdownCoordinator.register({ label: 'stream:triggers', phase: 'consumer', close: () => this.stopAll(), force: () => undefined });
-    await this.reconcile().catch((err: unknown) => this.logger.error('Initial stream reconcile failed', { err }));
+    // Not awaited: the replica can serve before every broker has answered.
+    void this.reconcile().catch((err: unknown) => this.logger.error('Initial stream reconcile failed', { err }));
     this.reconcileTimer = setInterval(() => {
       void this.reconcile().catch((err: unknown) => this.logger.error('Stream reconcile sweep failed', { err }));
     }, STREAM_RECONCILE_INTERVAL_MS);
@@ -125,7 +150,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
     this.vaultLocks?.unsubscribe();
     for (const timer of this.pendingRestarts.values()) clearTimeout(timer);
     this.pendingRestarts.clear();
-    await Promise.all([...this.sessions.keys()].map((triggerId) => this.stopSession(triggerId)));
+    await Promise.all([...this.sessions].map(([triggerId, managed]) => this.callStop(triggerId, this.dismiss(triggerId, managed))));
   }
 
   /**
@@ -141,7 +166,10 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
     void this.reconcile().catch((err: unknown) => this.logger.error('Event-driven stream reconcile failed', { err }));
   }
 
-  /** Single convergence function: desired DB state → local session map. */
+  /**
+   * Single convergence function: desired DB state → local session map. Resolves when
+   * every start and stop it caused is done, or goes on by itself.
+   */
   async reconcile(): Promise<void> {
     if (this.shuttingDown) return;
     if (this.reconciling) {
@@ -149,23 +177,11 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       return;
     }
     this.reconciling = true;
+    let work: Array<Promise<void>>;
     try {
       const desired = await this.loadDesired();
-
-      // Stop sessions that are no longer desired or whose config changed.
-      for (const [triggerId, managed] of [...this.sessions]) {
-        const want = desired.get(triggerId);
-        if (!want || want.configHash !== managed.configHash) {
-          await this.boundVendorCall(this.stopSession(triggerId), triggerId, 'stop');
-        }
-      }
-
-      // Start missing sessions — except those in a crash-backoff window.
-      for (const [triggerId, want] of desired) {
-        if (this.shuttingDown) return;
-        if (this.sessions.has(triggerId) || this.pendingRestarts.has(triggerId)) continue;
-        await this.boundVendorCall(this.startSession(want), triggerId, 'start');
-      }
+      if (this.shuttingDown) return;
+      work = this.converge(desired);
     } finally {
       this.reconciling = false;
       if (this.reconcileQueued) {
@@ -173,15 +189,30 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
         void this.reconcile().catch((err: unknown) => this.logger.error('Queued stream reconcile failed', { err }));
       }
     }
+    await Promise.all(work);
   }
 
-  /**
-   * One customer's broker must not hold up everybody's reconcile. The call goes on
-   * by itself: a session that is still starting is in `sessions`, so it is neither
-   * started twice nor forgotten.
-   */
-  private async boundVendorCall(call: Promise<void>, triggerId: string, what: 'start' | 'stop'): Promise<void> {
-    await withTimeout(call, VENDOR_CALL_WAIT_MS, () => this.logger.warn(`Stream session ${what} takes long, not waiting for it`, { triggerId }));
+  /** Synchronous, so that two reconciles never decide about the same trigger at once. */
+  private converge(desired: Map<string, DesiredTrigger>): Array<Promise<void>> {
+    const work: Array<Promise<void>> = [];
+
+    // Stop sessions that are no longer desired or whose config changed.
+    for (const [triggerId, managed] of [...this.sessions]) {
+      const want = desired.get(triggerId);
+      if (!want || want.configHash !== managed.configHash) work.push(this.stopSession(triggerId, managed));
+    }
+
+    // Start missing sessions — except those in a crash-backoff window.
+    for (const [triggerId, want] of desired) {
+      if (this.sessions.has(triggerId) || this.pendingRestarts.has(triggerId)) continue;
+      work.push(this.startSession(want));
+    }
+
+    // Deleted or disabled while it sat in its backoff window: nobody else clears these.
+    for (const triggerId of [...this.restartAttempts.keys()]) {
+      if (!desired.has(triggerId) && !this.pendingRestarts.has(triggerId)) this.restartAttempts.delete(triggerId);
+    }
+    return work;
   }
 
   private async loadDesired(): Promise<Map<string, DesiredTrigger>> {
@@ -236,10 +267,28 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       return;
     }
 
-    const abort = new AbortController();
-    const managed: ManagedSession = { abort, session: null, configHash: t.configHash, startedAtMs: Date.now(), stopping: false };
+    const managed: ManagedSession = { abort: new AbortController(), organizationId: t.organizationId, opening: null, session: null, configHash: t.configHash, startedAtMs: Date.now(), stopping: false };
     this.sessions.set(t.triggerId, managed);
+    await this.leaving.get(t.triggerId);
+    if (managed.stopping) return;
+    // Those that failed before come after those not tried yet.
+    await this.vendorCalls.run(
+      t.organizationId,
+      async () => {
+        if (managed.stopping) return;
+        managed.startedAtMs = Date.now();
+        managed.opening = this.openSession(t, `${vendor}.${componentName}`, fn, managed);
+        const giveUp = setTimeout(() => this.giveUpStart(t.triggerId, managed), START_GIVE_UP_MS);
+        giveUp.unref?.();
+        void managed.opening.then(() => clearTimeout(giveUp));
+        await withTimeout(managed.opening, VENDOR_CALL_WAIT_MS, () => this.logger.warn('Stream session start takes long, not waiting for it', { triggerId: t.triggerId }));
+      },
+      this.restartAttempts.get(t.triggerId) ?? 0,
+    );
+  }
 
+  private async openSession(t: DesiredTrigger, key: string, fn: StreamFunction, managed: ManagedSession): Promise<void> {
+    const { vendor, componentName } = t.config as { vendor: string; componentName: string };
     try {
       let creds: unknown = null;
       const connectorInstanceId = typeof t.config['connectorInstanceId'] === 'string' ? t.config['connectorInstanceId'] : undefined;
@@ -247,6 +296,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
         // G2-equivalent: scope resolution to the trigger's org so a session can
         // never resolve another tenant's connector instance.
         creds = await this.connectorInstanceInternal.resolveCredentialsEnvelope(connectorInstanceId, t.organizationId);
+        if (managed.stopping) return;
       }
 
       // RUN-BUG-061: fold triggerId into the stream-function config so the
@@ -258,10 +308,14 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       // mutating t.config: configHash (used by reconcile()'s change
       // detection above) was already computed from the pristine authored
       // config, and must keep describing only what the user configured, not
-      // this injected identity field.
-      const session = await fn({ vendor, componentName, config: { ...t.config, triggerId: t.triggerId } }, creds, {
-        signal: abort.signal,
+      // these injected identity fields.
+      // organizationId: the triggers of one organization share its part of the memory
+      // that the runner allows for Kafka replies.
+      const session = await fn({ vendor, componentName, config: { ...t.config, triggerId: t.triggerId, organizationId: t.organizationId } }, creds, {
+        signal: managed.abort.signal,
         onMessage: async (msg) => {
+          // Not ingested, so it stays with the vendor for the session that comes after.
+          if (managed.stopping) throw new Error('The stream session was stopped');
           await this.ingest.ingest({ triggerId: t.triggerId, organizationId: t.organizationId, flowId: t.flowId, vertexId: t.vertexId }, msg, RunTriggerENUM.STREAMING);
         },
       });
@@ -272,14 +326,23 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
         return;
       }
       this.watchSession(t.triggerId, managed, session);
-      this.logger.log('Stream session started', { triggerId: t.triggerId, key: `${vendor}.${componentName}` });
+      this.logger.log('Stream session started', { triggerId: t.triggerId, key });
     } catch (err) {
       // Stopped, and perhaps replaced, while it was starting.
-      if (this.sessions.get(t.triggerId) !== managed) return;
+      if (managed.stopping) return;
       this.sessions.delete(t.triggerId);
       this.logger.error('Stream session failed to start', { err, triggerId: t.triggerId });
       this.scheduleRestart(t.triggerId, managed);
     }
+  }
+
+  /** The vendor ignores its connection timeouts, or has none. */
+  private giveUpStart(triggerId: string, managed: ManagedSession): void {
+    if (managed.stopping || managed.session) return;
+    this.logger.error('Stream session did not start in time; giving it up', { triggerId, afterMs: START_GIVE_UP_MS });
+    this.dismiss(triggerId, managed);
+    void this.setLeaving(triggerId, managed, Promise.resolve());
+    this.scheduleRestart(triggerId, managed);
   }
 
   private watchSession(triggerId: string, managed: ManagedSession, session: StreamSession): void {
@@ -312,35 +375,45 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
     this.logger.warn('Scheduling stream session restart', { triggerId, attempt: attempts + 1, delayMs: delay });
     const timer = setTimeout(() => {
       this.pendingRestarts.delete(triggerId);
-      void this.reconcile()
-        .catch((err: unknown) => this.logger.error('Restart-driven stream reconcile failed', { err, triggerId }))
-        .finally(() => {
-          // If the trigger disappeared (deleted/disabled) while it sat in its
-          // backoff window, reconcile() just found it in neither sessions nor
-          // desired — nothing else will ever clear its counter. Only clear it
-          // when no NEW restart was scheduled during this reconcile: a fresh
-          // scheduleRestart() call (crash-loop-on-start) already re-armed
-          // restartAttempts with the escalated value, which must survive.
-          if (!this.sessions.has(triggerId) && !this.pendingRestarts.has(triggerId)) {
-            this.restartAttempts.delete(triggerId);
-          }
-        });
+      void this.reconcile().catch((err: unknown) => this.logger.error('Restart-driven stream reconcile failed', { err, triggerId }));
     }, delay);
     timer.unref?.();
     this.pendingRestarts.set(triggerId, timer);
   }
 
-  private async stopSession(triggerId: string): Promise<void> {
-    const managed = this.sessions.get(triggerId);
-    if (!managed) return;
+  private async stopSession(triggerId: string, managed: ManagedSession): Promise<void> {
+    this.restartAttempts.delete(triggerId);
+    // At once, whatever the queue for the vendor calls looks like.
+    const session = this.dismiss(triggerId, managed);
+    const stopped = session
+      ? this.vendorCalls.run(managed.organizationId, () => withTimeout(this.callStop(triggerId, session), VENDOR_CALL_WAIT_MS, () => this.logger.warn('Stream session stop takes long, not waiting for it', { triggerId })), -1)
+      : Promise.resolve();
+    await this.setLeaving(triggerId, managed, stopped);
+  }
+
+  /** From here on `managed` takes no message, and its trigger is free for another session. */
+  private dismiss(triggerId: string, managed: ManagedSession): StreamSession | null {
     managed.stopping = true;
     this.sessions.delete(triggerId);
-    this.restartAttempts.delete(triggerId);
     managed.abort.abort();
+    return managed.session;
+  }
+
+  private async callStop(triggerId: string, session: StreamSession | null): Promise<void> {
     try {
-      await managed.session?.stop();
+      await session?.stop();
     } catch (err) {
       this.logger.warn('Stream session stop failed', { err, triggerId });
     }
+  }
+
+  /** A start that does not react to its abort is waited for only so long, or it would never be retried. */
+  private setLeaving(triggerId: string, managed: ManagedSession, stopped: Promise<void>): Promise<void> {
+    const opened = withTimeout(managed.opening ?? Promise.resolve(), VENDOR_CALL_WAIT_MS, () => undefined);
+    const left = Promise.all([this.leaving.get(triggerId), opened, stopped]).then(() => {
+      if (this.leaving.get(triggerId) === left) this.leaving.delete(triggerId);
+    });
+    this.leaving.set(triggerId, left);
+    return left;
   }
 }

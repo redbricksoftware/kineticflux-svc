@@ -165,7 +165,8 @@ export class SquareOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `Square OAuth — ${label}`,
+        account: { id: tokens.merchantId, storedAs: { merchantId: tokens.merchantId } },
+        secretName: `Square OAuth — ${label} (${tokens.merchantId})`,
         secretValue: JSON.stringify({
           accessToken: tokens.accessToken,
           refreshToken: tokens.refreshToken,

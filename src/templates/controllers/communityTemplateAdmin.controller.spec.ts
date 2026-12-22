@@ -3,15 +3,7 @@ import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants.js';
 import { ConflictException, NotFoundException, RequestMethod } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
-import {
-  PermissionENUM,
-  TemplateAttributionENUM,
-  TemplateReportReasonENUM,
-  TemplateReportStatusENUM,
-  TemplateReviewStatusENUM,
-  type AdminCommunityTemplateRowDTO,
-  type TemplateReportRowDTO,
-} from '@kineticflux/shared-dto';
+import { PermissionENUM, TemplateAttributionENUM, TemplateReportReasonENUM, TemplateReportStatusENUM, TemplateReviewStatusENUM, type AdminCommunityTemplateRowDTO, type TemplateReportRowDTO } from '@kineticflux/shared-dto';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { REQUIRES_CONSENT_KEY } from '../../consent/decorators/consent.decorators.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -69,6 +61,7 @@ function makeReportRow(overrides: Partial<TemplateReportRowDTO> = {}): TemplateR
 
 interface ReviewServiceMock {
   listQueue: jest.Mock;
+  getDetail: jest.Mock;
   approve: jest.Mock;
   reject: jest.Mock;
   suspend: jest.Mock;
@@ -85,6 +78,7 @@ describe('CommunityTemplateAdminController', () => {
   beforeEach(async () => {
     service = {
       listQueue: jest.fn(),
+      getDetail: jest.fn(),
       approve: jest.fn(),
       reject: jest.fn(),
       suspend: jest.fn(),
@@ -117,6 +111,7 @@ describe('CommunityTemplateAdminController', () => {
   describe('route inventory', () => {
     const EXPECTED: Array<{ method: RequestMethod; path: string }> = [
       { method: RequestMethod.GET, path: '/' },
+      { method: RequestMethod.GET, path: ':templateId' },
       { method: RequestMethod.POST, path: ':templateId/approve' },
       { method: RequestMethod.POST, path: ':templateId/reject' },
       { method: RequestMethod.POST, path: ':templateId/suspend' },
@@ -157,6 +152,14 @@ describe('CommunityTemplateAdminController', () => {
     });
   });
 
+  it('svc-107-02: serves the detail and passes on the version the moderator looked at', async () => {
+    const detail = { ...makeAdminRow(), current: { nodes: [], edges: [] }, staged: null, contentVersion: 'a'.repeat(64) };
+    service.getDetail.mockResolvedValue(detail);
+    expect(await controller.getDetail(TPL_ID)).toBe(detail);
+    await controller.approve(TPL_ID, makeUser(), { contentVersion: detail.contentVersion });
+    expect(service.approve).toHaveBeenCalledWith(TPL_ID, ADMIN_ID, detail.contentVersion);
+  });
+
   describe('approve()', () => {
     it('delegates to service.approve(templateId, user.sub)', async () => {
       const saved = makeAdminRow({ reviewStatus: TemplateReviewStatusENUM.LIVE });
@@ -164,7 +167,7 @@ describe('CommunityTemplateAdminController', () => {
 
       const result = await controller.approve(TPL_ID, makeUser());
 
-      expect(service.approve).toHaveBeenCalledWith(TPL_ID, ADMIN_ID);
+      expect(service.approve).toHaveBeenCalledWith(TPL_ID, ADMIN_ID, undefined);
       expect(result).toEqual(saved);
     });
 

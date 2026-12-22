@@ -57,6 +57,27 @@ describe('UsageRetryReconciler', () => {
     expect(queue.add).toHaveBeenCalledWith('usage-retry', expect.objectContaining({ type: 'llm', flowRunId: 'run-1', vertexId: 'v1', eventSeq: '170000000000000123' }), expect.objectContaining({ delay: 5_000, attempts: 3 }));
   });
 
+  // A later event without usage moves `eventSeq` on, and an event with an id of its own
+  // is billed under that. What was billed is in `appliedEventSeqs` (runner-185-01).
+  it('repeats the key the usage was first sent with, not one made from the order of the events', async () => {
+    const row = {
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      organizationId: 'org-1',
+      costMicros: '5000',
+      eventSeq: '170000000000000123',
+      modelSlug: 'claude-3-5-sonnet',
+      providerSlug: 'anthropic',
+      appliedEventSeqs: ['4611686018427387999'],
+      recordCount: 1,
+    };
+    const queue = makeQueue();
+    await new UsageRetryReconciler(makeRepo([row]) as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue).onApplicationBootstrap();
+    const job = queue.add.mock.calls[0][1];
+    expect(job.eventSeq).toBe('4611686018427387999');
+    expect(job.body.idempotencyKey).toBe(usageIdempotencyKey('run-1', 'v1', '4611686018427387999'));
+  });
+
   it('does nothing when no orphans exist', async () => {
     const repo = makeRepo([]);
     const queue = makeQueue();

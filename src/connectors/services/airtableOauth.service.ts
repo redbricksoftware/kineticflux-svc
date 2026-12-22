@@ -8,6 +8,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
 interface AirtableOAuthTokenResponse {
@@ -40,12 +41,12 @@ const AIRTABLE_OAUTH_SCOPES = 'data.records:read data.records:write schema.bases
  * Auth URL:  https://airtable.com/oauth2/v1/authorize
  * Token URL: https://airtable.com/oauth2/v1/token
  *
- * Token exchange uses POST body encoding (not HTTP Basic auth) with:
- *   client_id, client_secret, code, redirect_uri, grant_type, code_verifier
+ * Token exchange is a form POST with HTTP Basic client authentication, which Airtable
+ * requires for an integration that has a client secret:
+ * https://airtable.com/developers/web/api/oauth-reference
  *
- * Both access_token and refresh_token are stored in Vault as
- * { accessToken, refreshToken }. Airtable rotates the refresh token on each
- * use; callers must store the fresh pair immediately.
+ * Both tokens and the expiry are stored in Vault. The access token lives 60 minutes;
+ * refreshedAccessToken renews it, and Airtable rotates the refresh token each time.
  *
  * State token: HMAC-signed payload (same pattern as ZendeskOauthService).
  * Single-use enforcement via Redis NX claim on the nonce.
@@ -177,16 +178,18 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
-    // (SVC-BUG-244 WS-E follow-up). Both names are CONSTANT per org, so a reconnect
-    // retires the prior ref + upserts the instance in place.
+    // (SVC-BUG-244 WS-E follow-up). The id of the account decides which
+    // instance is updated, never a name.
+    const airtableUserId = await this.fetchUserId(tokens.access_token);
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `Airtable OAuth — ${payload.organizationId.slice(0, 8)}`,
-        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
+        account: { id: airtableUserId },
+        secretName: `Airtable OAuth — ${airtableUserId}`,
+        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Date.now() + oauthExpiresInSec('airtable', tokens.expires_in) * 1000 }),
         instanceName: `Airtable — OAuth2`,
         authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2,
         metadata: { grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) },
@@ -213,19 +216,17 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
   // ─── Airtable API helpers ──────────────────────────────────────────────────
 
   private async exchangeCode(code: string, codeVerifier: string): Promise<AirtableOAuthTokenResponse> {
-    // Airtable uses POST body encoding (not HTTP Basic) for token exchange.
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
-      client_id: this.envOr('AIRTABLE_OAUTH_CLIENT_ID')!,
-      client_secret: this.envOr('AIRTABLE_OAUTH_CLIENT_SECRET')!,
       redirect_uri: this.envOr('AIRTABLE_OAUTH_REDIRECT_URI')!,
       code_verifier: codeVerifier,
     });
 
+    const credentials = Buffer.from(`${this.envOr('AIRTABLE_OAUTH_CLIENT_ID')!}:${this.envOr('AIRTABLE_OAUTH_CLIENT_SECRET')!}`).toString('base64');
     const resp = await fetch('https://airtable.com/oauth2/v1/token', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${credentials}` },
       body: body.toString(),
       signal: AbortSignal.timeout(30_000),
     });
@@ -235,6 +236,17 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
       throw new BadRequestException({ code: 'AIRTABLE_OAUTH_EXCHANGE_FAILED', message: `Airtable returned HTTP ${resp.status}` });
     }
     return (await resp.json()) as AirtableOAuthTokenResponse;
+  }
+
+  /** The Airtable user who signed in. The endpoint needs no scope: https://airtable.com/developers/web/api/get-user-id-scopes */
+  private async fetchUserId(accessToken: string): Promise<string> {
+    const resp = await fetch('https://api.airtable.com/v0/meta/whoami', { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(30_000) });
+    const id = resp.ok ? ((await resp.json()) as { id?: unknown }).id : undefined;
+    if (typeof id !== 'string' || !id) {
+      this.logger.warn(`Airtable /v0/meta/whoami gave no user id (HTTP ${resp.status})`);
+      throw new BadRequestException({ code: 'AIRTABLE_OAUTH_NO_USER_ID', message: 'Airtable did not say which account was connected. Try connecting again.' });
+    }
+    return id;
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

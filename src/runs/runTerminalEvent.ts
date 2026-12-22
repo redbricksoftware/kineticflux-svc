@@ -12,9 +12,9 @@ export interface RunEndedEventPayload extends RunTerminalEventPayload {
 }
 
 /**
- * `errorType`s with which the runner ends a run whose engine never came to its end, so
- * without `run-finished`: from its reaper, its sweeper, and the worker before it starts
- * the engine. A new one in the runner must be added here.
+ * `errorType`s with which a runner older than 2026-12 ended a run without sending
+ * `run-finished`. A newer one says it itself (`PostRunTerminalDTO.runFinishedSent`), so
+ * nothing needs to be added here.
  */
 export const ENDED_WITHOUT_RUN_FINISHED: ReadonlySet<string> = new Set(['worker_lost', 'enqueue_lost', 'AgentExecutionMisroute', 'OrganizationNotFound']);
 

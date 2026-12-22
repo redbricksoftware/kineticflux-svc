@@ -196,6 +196,13 @@ describe('OAuth-callback CSP relaxation (SVC-XUX-001)', () => {
     expect(scriptSrc).not.toContain('unsafe-inline');
   });
 
+  it('svc-026-01: a callback page keeps its window.opener, and only a callback page', async () => {
+    const opener = async (path: string) => (await request(buildApp()).get(path)).headers['cross-origin-opener-policy'];
+    expect(await opener('/connectors/slack/oauth/callback')).toBe('unsafe-none');
+    expect(await opener('/connectors/slack/oauth/start')).toBe('same-origin');
+    expect(await opener('/health')).toBe('same-origin');
+  });
+
   it('makes the same nonce available to the route handler via getCspNonce (matches the header)', async () => {
     const res = await request(buildApp()).get('/connectors/slack/oauth/callback');
     const csp = res.headers['content-security-policy'];

@@ -159,6 +159,7 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
+        account: { id: userId, storedAs: { userId } },
         secretName: `Zoom OAuth — ${userId}`,
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
         instanceName: `Zoom — ${userId}`,

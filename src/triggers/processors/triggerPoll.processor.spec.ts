@@ -16,19 +16,19 @@ describe('TriggerPollProcessor', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     executePoll.mockResolvedValue(undefined);
-    enter.mockResolvedValue({ outcome: 'RUN', release });
+    enter.mockResolvedValue({ outcome: 'RUN', waitedMs: 700, release });
   });
 
   // One long poll on an empty queue takes 20 s: at BullMQ's default of 1 a few
   // idle triggers would hold up every tenant (runner-110-02).
   it('polls ten triggers at a time per pod', () => {
-    expect(Reflect.getMetadata('bullmq:worker_metadata', TriggerPollProcessor)).toEqual({ concurrency: 10 });
+    expect(Reflect.getMetadata('bullmq:worker_metadata', TriggerPollProcessor)).toMatchObject({ concurrency: 10 });
   });
 
   it('polls, then gives its place back', async () => {
     await processor.process(job, 'token');
     expect(enter).toHaveBeenCalledWith('org-1', 't-1', 'job-1');
-    expect(executePoll).toHaveBeenCalledWith('t-1', 'org-1');
+    expect(executePoll).toHaveBeenCalledWith('t-1', 'org-1', 700);
     expect(release).toHaveBeenCalledTimes(1);
   });
 
@@ -46,7 +46,7 @@ describe('TriggerPollProcessor', () => {
   });
 
   it('leaves its worker slot and asks again soon when the organization is at its limit', async () => {
-    enter.mockResolvedValue({ outcome: 'WAIT' });
+    enter.mockResolvedValue({ outcome: 'WAIT', ahead: 50 });
     const before = Date.now();
     await expect(processor.process(job, 'token')).rejects.toBeInstanceOf(DelayedError);
     expect(moveToDelayed).toHaveBeenCalledWith(expect.any(Number), 'token');
@@ -54,6 +54,20 @@ describe('TriggerPollProcessor', () => {
     expect(at - before).toBeGreaterThanOrEqual(1_000);
     expect(at - before).toBeLessThanOrEqual(5_000);
     expect(executePoll).not.toHaveBeenCalled();
+  });
+
+  // A place that came free stays empty until its next user asks (svc-906-02).
+  it.each([
+    [0, 500],
+    [3, 500],
+    [4, 1_000],
+    [90, 2_000],
+  ])('asks again sooner the closer it is to its turn (%s ahead): %s ms', async (ahead, ms) => {
+    enter.mockResolvedValue({ outcome: 'WAIT', ahead });
+    const before = Date.now();
+    await expect(processor.process(job, 'token')).rejects.toBeInstanceOf(DelayedError);
+    const at = (moveToDelayed.mock.calls[0] as [number])[0];
+    expect(Math.abs(at - before - ms)).toBeLessThan(200);
   });
 
   it('does not poll while Redis gives no answer', async () => {

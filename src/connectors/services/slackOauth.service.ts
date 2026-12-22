@@ -1,12 +1,12 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
-import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
-import { DataSource, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
 interface SlackOAuthV2Response {
@@ -42,7 +42,6 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
-    @InjectDataSource() private readonly dataSource: DataSource,
   ) {
     super();
   }
@@ -117,74 +116,23 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
       // companion SecretRef.
     };
 
-    // Detect an existing ConnectorInstance for this (org, workspace) BEFORE
-    // minting any SecretRef, so re-authorizing an already-connected workspace
-    // (the documented recovery path when a token is revoked) updates in place
-    // instead of colliding on a unique constraint (svc-14-F1).
-    //
-    // SVC-BUG-002: the old code minted the new SecretRef under the
-    // deterministic `secretName` FIRST, unconditionally INSERTing an
-    // isActive row — which collides with the partial unique index
-    // UQ_secret_refs_org_name(organizationId, name) WHERE isActive=true
-    // whenever the prior connect's ref (same team name, so same secretName)
-    // is still active. That threw before this existing-instance branch was
-    // ever reached, so the in-place-update path below was dead code for any
-    // workspace whose display name hadn't changed. Mirror
-    // ConnectorInstanceService's rotation pattern: flip the OLD ref
-    // inactive and insert the NEW ref inside the SAME transaction, so the
-    // (org, name) slot is freed before the new INSERT runs.
-    const existing = await this.instanceWrite.findOne({
-      where: {
+    // The same envelope as a pasted bot token: that is what the resolver, the runner
+    // and the revocation on delete read (svc-040-01).
+    const saved = await reissueOAuthSecretAndUpsertInstance(
+      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      {
         organizationId: payload.organizationId,
+        userId: payload.userId,
         connectorId: connector.connectorId,
-        name: instanceName,
-      },
-    });
-
-    let saved: ConnectorInstance;
-    if (existing) {
-      const oldSecretRefId = existing.secretRefId;
-      saved = await this.dataSource.transaction(async (em) => {
-        if (oldSecretRefId) {
-          await this.secretRefService.markInactive(em, payload.organizationId, oldSecretRefId, payload.userId);
-        }
-        const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: exchange.access_token! }, payload.userId, undefined, em);
-
-        existing.secretRefId = secret.secretRefId;
-        existing.enabled = true;
-        existing.metadata = metadata;
-        return em.save(ConnectorInstance, existing);
-      });
-
-      this.events.emit('connector_instance.updated', {
-        organizationId: payload.organizationId,
-        connectorInstanceId: saved.connectorInstanceId,
-        actorUserId: payload.userId,
-        source: 'slack-oauth',
-      });
-    } else {
-      // No prior instance for this workspace — no unique-index collision risk,
-      // so a plain (non-transactional) create matches every other first-connect
-      // path in this service.
-      const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: exchange.access_token }, payload.userId);
-      const instance = this.instanceWrite.create({
-        organizationId: payload.organizationId,
-        connectorId: connector.connectorId,
-        name: instanceName,
-        secretRefId: secret.secretRefId,
-        authType: ConnectorAuthTypeENUM.OAUTH2,
-        enabled: true,
+        account: { id: exchange.team.id, storedAs: { workspaceId: exchange.team.id } },
+        secretName,
+        secretValue: JSON.stringify({ botToken: exchange.access_token }),
+        instanceName,
+        authType: ConnectorAuthTypeENUM.BOT_TOKEN,
         metadata,
-      });
-      saved = await this.instanceWrite.save(instance);
-
-      this.events.emit('connector_instance.created', {
-        organizationId: payload.organizationId,
-        connectorInstanceId: saved.connectorInstanceId,
-        actorUserId: payload.userId,
-        source: 'slack-oauth',
-      });
-    }
+        eventSource: 'slack-oauth',
+      },
+    );
 
     return { connectorInstanceId: saved.connectorInstanceId, workspaceName: exchange.team.name };
   }

@@ -61,40 +61,6 @@ interface GitHubTriggerConfig {
 const GITHUB_TRIGGER_COMPONENT_ID = 'github.github_webhook_trigger';
 
 /**
- * Normalize a raw GitHub webhook payload into the typed trigger output shape.
- *
- * Mirrors GitHubWebhookTrigger.normalize() from runner. Inlined here because
- * the GitHub connector dist may not yet be installed in the runner package.
- *
- * GitHub sends `X-GitHub-Event` as the top-level event type; for events that
- * have sub-actions (pull_request, issues, issue_comment), the combined event
- * type is `<event>.<action>`.
- */
-function normalizeGitHubPayload(args: { eventType: string; raw: unknown }): {
-  eventType: string;
-  action: string | null;
-  repository: string | null;
-  sender: string | null;
-  raw: unknown;
-} {
-  const r = args.raw as Record<string, unknown> | null | undefined;
-
-  const action = typeof r?.['action'] === 'string' ? r['action'] : null;
-  const repo = r?.['repository'] as Record<string, unknown> | undefined;
-  const repository = typeof repo?.['full_name'] === 'string' ? repo['full_name'] : null;
-  const senderObj = r?.['sender'] as Record<string, unknown> | undefined;
-  const sender = typeof senderObj?.['login'] === 'string' ? senderObj['login'] : null;
-
-  return {
-    eventType: args.eventType,
-    action,
-    repository,
-    sender,
-    raw: args.raw,
-  };
-}
-
-/**
  * Build the combined event type from the X-GitHub-Event header and payload action.
  * For events with an action field (pull_request, issues, issue_comment), returns
  * `<event>.<action>` (e.g. `pull_request.opened`). For push and others without
@@ -343,8 +309,10 @@ export class GitHubWebhookTriggerController {
       return;
     }
 
-    // Normalize the payload into the typed trigger output shape.
-    const normalized = normalizeGitHubPayload({ eventType: payloadEventType, raw: payload });
+    // The runner's GitHubWebhookTrigger normalizes. It gets GitHub's payload as
+    // it came, plus the one thing the body lacks: the event type, which is in a
+    // header. GitHub's payloads have no `eventType` of their own.
+    const seed = { ...(payload as Record<string, unknown>), eventType: payloadEventType };
 
     try {
       await this.runs.enqueue({
@@ -354,7 +322,7 @@ export class GitHubWebhookTriggerController {
         triggerId: trigger.triggerId,
         triggerVertexId: trigger.vertexId,
         inputs: {
-          [trigger.vertexId]: { data: JSON.stringify(normalized) },
+          [trigger.vertexId]: { data: JSON.stringify(seed) },
         },
       });
     } catch (err) {

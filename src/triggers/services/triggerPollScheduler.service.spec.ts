@@ -379,6 +379,40 @@ describe('TriggerPollScheduler', () => {
       expect(cursorsWrite.upsert).not.toHaveBeenCalled();
     });
 
+    // svc-906-02: an empty poll holds one of the organization's 4 places. At 20 s each
+    // a message in one of 100 quiet queues waited for minutes.
+    it.each([
+      ['one trigger', Array(1).fill(30_000), 0, 20],
+      ['five triggers: 24 s each would fit', Array(5).fill(30_000), 0, 20],
+      ['eight', Array(8).fill(30_000), 0, 13],
+      ['twenty', Array(20).fill(30_000), 0, 4],
+      ['a hundred: never less than a real long poll', Array(100).fill(30_000), 0, 1],
+      ['twenty that poll rarely', Array(20).fill(300_000), 0, 20],
+      ['twenty with the default interval', Array(20).fill(undefined), 0, 4],
+      ['few, but this one waited longer than its interval, because others hang', Array(5).fill(30_000), 31_000, 1],
+    ])('lets an empty poll wait only as long as every poll of the organization fits into its interval: %s', async (_name, intervals: Array<number | undefined>, waitedMs, expected) => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      mockQb.getRawMany.mockResolvedValue(intervals.map((pollIntervalMs) => ({ trigger_config: { pollIntervalMs } })));
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [] });
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A, waitedMs);
+
+      expect((mockPollFn as jest.Mock<unknown, [unknown, unknown, PollOptions]>).mock.calls[0][2].maxWaitSeconds).toBe(expected);
+      if (waitedMs === 0) expect(mockQb.where).toHaveBeenCalledWith('trigger.organizationId = :organizationId', { organizationId: ORG_A });
+    });
+
+    it('polls with a short wait when the triggers cannot be counted', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      mockQb.getRawMany.mockRejectedValue(new Error('db down'));
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [] });
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect((mockPollFn as jest.Mock<unknown, [unknown, unknown, PollOptions]>).mock.calls[0][2].maxWaitSeconds).toBe(1);
+    });
+
     // Pub/Sub: a message handed over through onMessage stays in its subscription, so
     // the cursor cannot skip it. It notes that the subscription has ordering keys, and
     // the poll in which a message of a key fails is the one that must not forget it.

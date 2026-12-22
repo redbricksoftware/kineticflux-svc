@@ -21,6 +21,32 @@ export interface CreateVersionInput {
   overrideVersionNumber?: number;
 }
 
+interface ConnectorVertex {
+  connectorInstanceId: string;
+  vertexId: string;
+  vertexName: string;
+}
+
+/** The vertices of a graph that use a connector instance. */
+function connectorVertices(graph: FlowGraph): ConnectorVertex[] {
+  const vertices: ConnectorVertex[] = [];
+  const seenVertexIds = new Set<string>();
+
+  for (const node of graph?.nodes ?? []) {
+    const data = (node?.data ?? {}) as Record<string, unknown>;
+    const ci = data.connectorInstanceId;
+    if (typeof ci !== 'string' || !UUID_RE.test(ci)) continue;
+
+    const vertexId = typeof node.id === 'string' && node.id.length > 0 ? node.id : null;
+    if (!vertexId || seenVertexIds.has(vertexId)) continue;
+    seenVertexIds.add(vertexId);
+
+    const labelRaw = typeof data.label === 'string' ? data.label.trim() : '';
+    vertices.push({ connectorInstanceId: ci, vertexId, vertexName: labelRaw.length > 0 ? labelRaw : vertexId });
+  }
+  return vertices;
+}
+
 @Injectable()
 export class FlowVersionService {
   constructor(
@@ -98,34 +124,26 @@ export class FlowVersionService {
 
     if (!graph?.nodes?.length) return;
 
-    type Row = { organizationId: string; connectorInstanceId: string; flowId: string; flowVersionId: string; vertexId: string; vertexName: string };
-    const rows: Row[] = [];
-    const seenVertexIds = new Set<string>();
-
-    for (const node of graph.nodes) {
-      const data = (node?.data ?? {}) as Record<string, unknown>;
-      const ci = data.connectorInstanceId;
-      if (typeof ci !== 'string' || !UUID_RE.test(ci)) continue;
-
-      const vertexId = typeof node.id === 'string' && node.id.length > 0 ? node.id : null;
-      if (!vertexId || seenVertexIds.has(vertexId)) continue;
-      seenVertexIds.add(vertexId);
-
-      const labelRaw = typeof data.label === 'string' ? data.label.trim() : '';
-      const vertexName = labelRaw.length > 0 ? labelRaw : vertexId;
-
-      rows.push({
-        organizationId,
-        connectorInstanceId: ci,
-        flowId,
-        flowVersionId,
-        vertexId,
-        vertexName,
-      });
-    }
-
+    const rows = connectorVertices(graph).map((vertex) => ({ organizationId, flowId, flowVersionId, ...vertex }));
     if (rows.length === 0) return;
     await em.insert(ConnectorInstanceUsage, rows);
+  }
+
+  /**
+   * Keeps the connector instances of a graph from being deleted until the caller's
+   * transaction ends; a delete that is already going on is awaited. Call it before the
+   * graph goes live. Returns the vertices whose instance does not exist (any more).
+   */
+  async lockConnectorInstances(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<ConnectorVertex[]> {
+    const vertices = connectorVertices(graph);
+    if (vertices.length === 0) return [];
+    // KEY SHARE conflicts with the FOR UPDATE of ConnectorInstanceService.delete, but not with edits.
+    const found = await em.query<{ connectorInstanceId: string }[]>(`SELECT "connectorInstanceId" FROM connector_instances WHERE "organizationId" = $1 AND "connectorInstanceId" = ANY($2::uuid[]) ORDER BY "connectorInstanceId" FOR KEY SHARE`, [
+      organizationId,
+      vertices.map((v) => v.connectorInstanceId),
+    ]);
+    const ids = new Set(found.map((row) => row.connectorInstanceId));
+    return vertices.filter((v) => !ids.has(v.connectorInstanceId.toLowerCase()));
   }
 
   /**

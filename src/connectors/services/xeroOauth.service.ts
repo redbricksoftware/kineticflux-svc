@@ -158,6 +158,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
+        account: { id: tenantId, storedAs: { tenantId } },
         secretName: `Xero OAuth — ${tenantId}`,
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
         instanceName: `Xero — ${tenantId}`,

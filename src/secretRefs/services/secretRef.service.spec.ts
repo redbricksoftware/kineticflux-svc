@@ -159,6 +159,7 @@ async function createHarness(): Promise<Harness> {
   // update reports one affected row; findOne defaults to "no prior active ref".
   // Rows that a transaction locks or writes come from and go to the writer repos.
   const em = {
+    query: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockImplementation((entity: unknown, options: { lock?: unknown }) => {
       if (entity === OrganizationVault) return orgVaultWrite.findOne(options as never);
       return options.lock ? secretRefWrite.findOne(options as never) : Promise.resolve(null);
@@ -1916,7 +1917,7 @@ describe('SecretRefService', () => {
       const callerFindOne = jest.fn().mockResolvedValue(null);
       const callerUpdate = jest.fn().mockResolvedValue({ affected: 1 });
       const callerSave = jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' }));
-      const callerEm = { findOne: callerFindOne, update: callerUpdate, save: callerSave } as unknown as EntityManager;
+      const callerEm = { query: jest.fn(), findOne: callerFindOne, update: callerUpdate, save: callerSave } as unknown as EntityManager;
 
       await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, callerEm);
 
@@ -1974,6 +1975,7 @@ describe('SecretRefService', () => {
 
     it('caller-em path (em supplied): does NOT emit secretref.created — the caller owns the post-commit emit', async () => {
       const callerEm = {
+        query: jest.fn(),
         findOne: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({ affected: 1 }),
         save: jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' })),

@@ -1,0 +1,226 @@
+import net, { type AddressInfo } from 'node:net';
+import { Queue, Worker } from 'bullmq';
+import { AbstractConnector, type Redis, type RedisOptions } from 'ioredis';
+import { ForgetfulRedis } from '../../test-support/forgetfulRedis.js';
+import { UnclearOutcomeError } from './guardedRedis.js';
+import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS, WITHOUT_COMMAND_TIMEOUT } from './redisClientFactory.js';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe('a Redis connection that is lost with commands unanswered (runner-185-01)', () => {
+  let server: ForgetfulRedis;
+  let url: string;
+  let client: Redis;
+  beforeEach(async () => {
+    server = new ForgetfulRedis();
+    url = await server.listen();
+    client = makeRedisClient('test', url, { ...WITHOUT_COMMAND_TIMEOUT, maxRetriesPerRequest: null, socketTimeout: 600 });
+    await new Promise((resolve) => client.once('ready', resolve));
+  });
+  afterEach(async () => {
+    client.disconnect();
+    await server.close();
+  });
+  const answersOnlyAfterReconnect = (name: string): void => {
+    let lost = false;
+    server.mute = ([n]) => n?.toLowerCase() === name && !lost && (lost = true);
+  };
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['incr', () => client.incr('n')],
+    ['xadd', () => client.xadd('s', '*', 'a', '1')],
+    ['set', () => client.set('lock', 'me', 'EX', 60, 'NX')],
+    ['eval', () => client.eval("return redis.call('INCR', KEYS[1])", 1, 'n')],
+    ['somethingnew', () => client.call('somethingnew', 'a')],
+  ])('%s is not run a second time; its caller learns that the outcome is unknown', async (name, send) => {
+    answersOnlyAfterReconnect(name);
+    await expect(send()).rejects.toBeInstanceOf(UnclearOutcomeError);
+    expect(server.times(name)).toBe(1);
+    await expect(client.set('k', '1')).resolves.toBe('OK');
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['get', () => client.get('k')],
+    ['getex', () => client.getex('k', 'EX', 60)],
+    ['set', () => client.set('k', '1', 'EX', 60)],
+    ['del', () => client.del('k')],
+    ['publish', () => client.publish('run:1:cancel', '1')],
+  ])('%s is sent again, because twice does the same as once', async (name, send) => {
+    answersOnlyAfterReconnect(name);
+    await send();
+    expect(server.times(name)).toBe(2);
+  });
+
+  it('nothing of a transaction is sent again', async () => {
+    answersOnlyAfterReconnect('exec');
+    await expect(client.multi().set('a', '1').set('b', '1').exec()).rejects.toThrow();
+    expect(server.times('multi')).toBe(1);
+    expect(server.times('set')).toBe(2);
+  });
+
+  it('a command that never left is still sent once the connection is back', async () => {
+    server.dropConnections();
+    await new Promise((resolve) => client.once('close', resolve));
+    await expect(client.incr('n')).resolves.toBe(1);
+    expect(server.times('incr')).toBe(1);
+  });
+
+  /**
+   * With a `commandTimeout`, ioredis's own CLIENT SETINFO of a lost connection times out
+   * while the next one is being waited for. Without a ready check that made the client
+   * "ready" with no connection, and it never made another one.
+   */
+  it('comes back by itself after a server that takes connections and drops them (svc-913-01)', async () => {
+    const flapped = makeRedisClient('test', url, { maxRetriesPerRequest: null, socketTimeout: 600, commandTimeout: 300, enableReadyCheck: false } as RedisOptions);
+    await new Promise((resolve) => flapped.once('ready', resolve));
+    server.flapping = true;
+    server.dropConnections();
+    await sleep(1_500);
+    server.flapping = false;
+    await sleep(2_200);
+    await expect(flapped.incr('n')).resolves.toBe(1);
+    flapped.disconnect();
+  });
+
+  // Such a client re-sent the commands of its last connection into the same queue it took
+  // them from, without an end: the event loop stood still and the heap grew by about
+  // 100 MB a second until the process died.
+  it('does not send for ever when a late handshake timeout meets the next connection', async () => {
+    const silent = net.createServer((socket) => void socket.on('error', () => undefined));
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const { port } = silent.address() as AddressInfo;
+    let connections = 0;
+    /** The first connection is lost at once. The second one is lost after the first one's handshake timed out, and the third one takes long. */
+    class Scripted extends AbstractConnector {
+      constructor() {
+        super(0);
+      }
+      connect(): Promise<net.Socket> {
+        const n = ++connections;
+        const lookup: net.LookupFunction = (_host, options, done) => void setTimeout(() => (options.all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4)), n === 3 ? 1_000 : 0);
+        const socket = net.connect({ port, host: 'redis.test', lookup });
+        this.stream = socket;
+        if (n < 3) socket.once('connect', () => setTimeout(() => socket.destroy(), n === 1 ? 0 : 230));
+        return Promise.resolve(socket);
+      }
+    }
+    const lost = makeRedisClient('test', url, { Connector: Scripted, maxRetriesPerRequest: null, commandTimeout: 300, enableReadyCheck: false, retryStrategy: () => (connections === 1 ? 150 : 10) } as RedisOptions);
+    let sent = 0;
+    const send = lost.sendCommand.bind(lost);
+    lost.sendCommand = (...args) => {
+      // Ends the loop, or the test would never fail but take all memory.
+      if (++sent > 10_000) return undefined;
+      return send(...args);
+    };
+    await sleep(1_800);
+    lost.disconnect();
+    silent.close();
+    expect(connections).toBeGreaterThanOrEqual(3);
+    expect(sent).toBeLessThan(100);
+  });
+
+  it('a command its caller has given up on is not run later, unless twice does no harm', async () => {
+    const impatient = makeRedisClient('test', url, { maxRetriesPerRequest: null, socketTimeout: 600, commandTimeout: 300, enableReadyCheck: false } as RedisOptions);
+    await new Promise((resolve) => impatient.once('ready', resolve));
+    server.flapping = true;
+    server.dropConnections();
+    await new Promise((resolve) => impatient.once('close', resolve));
+    const told = await Promise.allSettled([impatient.incr('n'), impatient.publish('evict', 'k')]);
+    expect(told.map((t) => t.status)).toEqual(['rejected', 'rejected']);
+    server.flapping = false;
+    await sleep(2_500);
+    await impatient.get('k');
+    expect([server.times('incr'), server.times('publish')]).toEqual([0, 1]);
+    impatient.disconnect();
+  });
+
+  // ioredis sends some commands before it calls the connection ready, and forgets them.
+  it('a command that went out on a connection that never became ready is not forgotten', async () => {
+    server.mute = ([n]) => n?.toLowerCase() === 'client';
+    const early = makeRedisClient('test', url, { maxRetriesPerRequest: null, socketTimeout: 600, commandTimeout: undefined, enableReadyCheck: false } as RedisOptions);
+    await new Promise((resolve) => early.once('connect', resolve));
+    const channel = early.subscribe('fanout');
+    const transaction = early.multi({ pipeline: false }).catch((e: Error) => e);
+    await sleep(50);
+    server.mute = () => false;
+    server.dropConnections();
+    await expect(channel).resolves.toBe(1);
+    expect(server.times('subscribe')).toBe(2);
+    await expect(transaction).resolves.toBeInstanceOf(UnclearOutcomeError);
+    early.disconnect();
+  });
+
+  it('a command is given up after a while when there is no Redis, unless the client is made to wait', async () => {
+    server.flapping = true;
+    const [asked, blocking] = [makeRedisClient('test', url), makeRedisClient('test', url, WITHOUT_COMMAND_TIMEOUT)];
+    await expect(asked.get('k')).rejects.toThrow('Command timed out');
+    const read = blocking.get('k');
+    await expect(Promise.race([read, sleep(300).then(() => 'waits')])).resolves.toBe('waits');
+    server.flapping = false;
+    await expect(read).resolves.toBe('OK');
+    [asked, blocking].forEach((c) => c.disconnect());
+  });
+
+  it('BullMQ sees a lost connection in it, and repeats what it can repeat itself', async () => {
+    answersOnlyAfterReconnect('incr');
+    await expect(client.incr('n')).rejects.toThrow('Connection is closed.');
+  });
+
+  // BullMQ duplicates the connection for its blocking reads.
+  it('a duplicate has the same rules', async () => {
+    const copy = client.duplicate();
+    copy.on('error', () => undefined);
+    await new Promise((resolve) => copy.once('ready', resolve));
+    answersOnlyAfterReconnect('incr');
+    await expect(copy.incr('n')).rejects.toBeInstanceOf(UnclearOutcomeError);
+    copy.disconnect();
+  });
+
+  it('our own process being busy is not taken for a dead server', async () => {
+    const before = server.connections;
+    // The answer cannot be read before the block ends, and by then the limit is long over.
+    const answer = client.incr('n');
+    await new Promise((resolve) => process.nextTick(resolve));
+    const until = Date.now() + 2_000;
+    while (Date.now() < until);
+    await expect(answer).resolves.toBe(1);
+    await sleep(300);
+    expect(server.connections).toBe(before);
+    expect(server.times('incr')).toBe(1);
+  });
+
+  it('an entry that carries an id is sent again: whoever reads it counts the id once', async () => {
+    answersOnlyAfterReconnect('xadd');
+    await client.xadd('s', '*', 'event', '{}', 'id', 'x');
+    expect(server.times('xadd')).toBe(2);
+  });
+
+  it('knows the scripts of BullMQ by name: adding a run is repeated, taking a job is not', async () => {
+    const queue = new Queue('q', { connection: client, skipVersionCheck: true });
+    const worker = new Worker('q', () => Promise.resolve(), { connection: client, skipVersionCheck: true, autorun: false });
+    await Promise.all([queue.waitUntilReady(), worker.waitUntilReady()]);
+    const scripts = client as unknown as Record<string, (args: unknown[]) => Promise<unknown>>;
+    const names = Object.keys((client as unknown as { scriptsSet: object }).scriptsSet);
+    const run = (name: string) => scripts[names.find((n) => n.startsWith(`${name}:`)) ?? ''](Array.from({ length: 20 }, () => 'x'));
+    let lost = false;
+    server.mute = ([n]) => /^eval/i.test(n ?? '') && !lost && (lost = true);
+    await run('addStandardJob');
+    lost = false;
+    await expect(run('moveToActive')).rejects.toBeInstanceOf(UnclearOutcomeError);
+    lost = false;
+    await run('extendLocks');
+    expect(server.ran.filter(([n]) => /^eval/i.test(n ?? '')).length).toBe(5);
+    await worker.close(true);
+    await queue.close();
+  });
+
+  it('the clients BullMQ makes from our options are of this kind, with a heartbeat', async () => {
+    const queue = new Queue('q', { connection: { ...bullRedisConnection(), url }, skipVersionCheck: true });
+    const raw = await queue.client;
+    expect((raw as unknown as { silenceLimitMs: number }).silenceLimitMs).toBe(REDIS_SOCKET_TIMEOUT_MS);
+    answersOnlyAfterReconnect('incr');
+    setTimeout(() => server.dropConnections(), 200);
+    await expect((raw as unknown as Redis).incr('n')).rejects.toBeInstanceOf(UnclearOutcomeError);
+    await queue.close();
+  });
+});

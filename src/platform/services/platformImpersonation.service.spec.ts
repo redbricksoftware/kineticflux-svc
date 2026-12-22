@@ -218,6 +218,14 @@ describe('getCurrent', () => {
     expect(await svc.getCurrent(ADMIN)).toBeNull();
   });
 
+  it('asks only for a session that has not run out, as the requests themselves do', async () => {
+    const deps = makeRepos();
+    const qb = { where: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(null) };
+    deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue(qb);
+    await (await build(deps)).getCurrent(ADMIN);
+    expect(qb.andWhere.mock.calls.map(([condition]: string[]) => condition)).toEqual(['s.endedAt IS NULL', 's.expiresAt > NOW()']);
+  });
+
   it('returns hydrated current when active', async () => {
     const deps = makeRepos();
     deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({

@@ -164,6 +164,7 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
+        account: { id: realmId, storedAs: { realmId } },
         secretName: `QuickBooks Online — ${realmId}`,
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
         instanceName: `QuickBooks Online — ${realmId}`,

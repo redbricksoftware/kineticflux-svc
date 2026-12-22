@@ -61,6 +61,7 @@ function makeDeps(): MaterialiserDeps {
     googleToken: { refresh: makeRefreshStub('google') },
     gustoToken: { refresh: makeRefreshStub('gusto') },
     squareToken: { refresh: makeRefreshStub('square') },
+    oauthRefreshToken: { refresh: makeRefreshStub('oauth') },
     // Salesforce is a JIT MINT, not a refresh: its stub returns the short-lived
     // pair the Phase-1 arm adds to the envelope. A mint failure degrades (the
     // two fields are simply absent), so a stub that resolves is what pins the
@@ -241,6 +242,7 @@ const CASES: readonly ShapeCase[] = [
     metadata: {},
     vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
     expectedCredsKeys: ['accessToken'],
+    refreshEnv: { LINEAR_OAUTH_CLIENT_ID: 'id', LINEAR_OAUTH_CLIENT_SECRET: 'secret' },
   },
   {
     name: 'airtable (AIRTABLE_OAUTH2)',
@@ -249,6 +251,7 @@ const CASES: readonly ShapeCase[] = [
     metadata: {},
     vault: { accessToken: 'stored-access', refreshToken: 'stored-refresh' },
     expectedCredsKeys: ['accessToken'],
+    refreshEnv: { AIRTABLE_OAUTH_CLIENT_ID: 'id', AIRTABLE_OAUTH_CLIENT_SECRET: 'secret' },
   },
   {
     // LinkedIn's refreshToken is OPTIONAL (MDP partners only). Seed one anyway —

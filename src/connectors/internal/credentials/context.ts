@@ -1,6 +1,5 @@
 import type { Logger } from '@nestjs/common';
 import type { ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import type { SecretRefService } from '../../../secretRefs/services/secretRef.service.js';
 import type { ConnectorRegistryService } from '../../services/connectorRegistry.service.js';
 import type { MarketoTokenService } from '../../services/marketoToken.service.js';
 import type { PaypalTokenService } from '../../services/paypalToken.service.js';
@@ -25,6 +24,7 @@ import type { ZohoTokenService } from '../../services/zohoToken.service.js';
 import type { YotpoTokenService } from '../../services/yotpoToken.service.js';
 import type { GustoTokenService } from '../../services/gustoToken.service.js';
 import type { SquareTokenService } from '../../services/squareToken.service.js';
+import type { OauthRefreshTokenService } from '../../services/oauthRefreshToken.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from './envelope.js';
 
 /**
@@ -34,7 +34,8 @@ import type { ResolvedConnectorCredentialsEnvelope } from './envelope.js';
  */
 export interface MaterialiserDeps {
   readonly logger: Logger;
-  readonly secretRefService: SecretRefService;
+  /** Stores a renewed credential of the instance that is being resolved; see RotatedSecretStore. */
+  readonly secretRefService: { update(organizationId: string, secretRefId: string, payload: { value: string }, actor: string): Promise<unknown> };
   readonly connectorRegistry: ConnectorRegistryService;
   readonly marketoToken: MarketoTokenService;
   readonly paypalToken: PaypalTokenService;
@@ -59,6 +60,7 @@ export interface MaterialiserDeps {
   readonly yotpoToken: YotpoTokenService;
   readonly gustoToken: GustoTokenService;
   readonly squareToken: SquareTokenService;
+  readonly oauthRefreshToken: OauthRefreshTokenService;
 }
 
 export interface MaterialiseContext {

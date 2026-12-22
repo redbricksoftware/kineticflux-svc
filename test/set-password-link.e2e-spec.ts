@@ -34,7 +34,7 @@ describe('The link to set a first password (e2e)', () => {
     const body = jsonBody<Record<string, unknown>>(res);
     return { userId: body.userId as string, email, token: tokenIn(mails.at(-1)!), body };
   };
-  const tokenIn = (mail: SendMailParams): string => /\/reset\?token=(\S+)/.exec(mail.body)![1];
+  const tokenIn = (mail: SendMailParams): string => /\/reset#token=(\S+)/.exec(mail.body)![1];
   const confirm = (token: string, newPassword = PASSWORD): request.Test => request(httpServer(app)).post('/auth/password-reset/confirm').send({ token, newPassword });
   const login = (email: string, password = PASSWORD): request.Test => request(httpServer(app)).post('/auth/login').send({ emailOrUserName: email, password });
   const row = (userId: string): Promise<User> => ds.getRepository(User).findOneByOrFail({ userId });

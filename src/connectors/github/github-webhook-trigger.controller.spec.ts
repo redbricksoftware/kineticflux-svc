@@ -149,12 +149,9 @@ describe('GitHubWebhookTriggerController', () => {
       expect(call.flowId).toBe(FLOW_ID);
       expect(call.triggeredBy).toBe(RunTriggerENUM.WEBHOOK);
 
-      // Vertex inputs carry normalized payload as JSON string.
+      // The vertex gets GitHub's payload, with the event type from the header.
       const inputs = call.inputs as Record<string, { data: string }>;
-      const parsed = JSON.parse(inputs[VERTEX_ID].data) as { eventType: string; repository: string; sender: string };
-      expect(parsed.eventType).toBe('push');
-      expect(parsed.repository).toBe('acme/my-repo');
-      expect(parsed.sender).toBe('octocat');
+      expect(JSON.parse(inputs[VERTEX_ID].data)).toEqual({ ...(JSON.parse(body) as object), eventType: 'push' });
     });
   });
 
