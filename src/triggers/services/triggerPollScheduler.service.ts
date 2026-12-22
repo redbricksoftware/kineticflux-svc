@@ -89,6 +89,12 @@ const POLL_EXECUTION_TIMEOUT_MS = requirePosIntEnv('POLL_EXECUTION_TIMEOUT_MS', 
 /** For a poll function that ignores its signal: how long after the deadline it is given up. */
 const POLL_GIVE_UP_AFTER_MS = 30_000;
 
+/** Reasons that pass by themselves. Every other one waits for a person. */
+const PASSING_BLOCK_REASONS = new Set(['BUDGET_CHECK_UNAVAILABLE', 'DATABASE_UNAVAILABLE']);
+/** How long one poll keeps received messages through such an outage. Well within their lease (120 s). */
+const OUTAGE_WAIT_MS = 30_000;
+const OUTAGE_RECHECK_MS = 2_000;
+
 /**
  * Deliveries after which a message that is still in its queue is reported to the
  * organization. The first ones are left to a short outage or a crash, unless the
@@ -428,36 +434,57 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
       if (isStuck) stuck.push({ messageId: message.id, deliveries, reason });
     };
 
-    const onMessage = async (message: PollMessage): Promise<void> => {
-      if (blocked) throw new PollBatchStoppedError(blocked);
-      delivered++;
-      try {
-        const outcome = await this.ingest.ingest(ref, message, RunTriggerENUM.POLLING);
-        // Its run exists, so an earlier acknowledgement did not arrive. Once is a
-        // crash; again and again means the credentials may not remove messages.
-        if (outcome === 'DUPLICATE') await noteUnsettled(message, 'Its run was created, but the message could not be removed from the queue. Check that the connection may delete (SQS) or acknowledge (Pub/Sub) messages.');
-      } catch (err) {
-        anyEnqueueFailed = true;
-        // Not the error object: a database error carries the message content in its
-        // parameters, and this repeats on every redelivery.
-        this.logger.error('Failed to enqueue flow run for poll message; it stays in the source', { error: describeError(err), triggerId, organizationId, messageId: message.id });
-        // Did the whole trigger stop being able to start runs, or is it this one
-        // message? Only the second kind is worth reporting, and only the first
-        // makes it pointless to try the rest of the batch.
-        blocked = await this.enqueueService.messageTriggerBlockReason(organizationId, trigger.flowId, trigger.vertexId).catch(() => 'DATABASE_UNAVAILABLE');
-        if (blocked) {
-          await this.gate.pause(triggerId);
-          throw new PollBatchStoppedError(blocked);
-        }
-        await noteUnsettled(message, describeError(err));
-        throw err;
-      }
-    };
-
     // 5. Execute poll. Abort on worker shutdown or once the per-poll deadline
     // elapses, whichever comes first — the vendor poll function forwards the
     // signal to its SDK client so long-polls cancel promptly.
     const signal = AbortSignal.any([this.shutdownController.signal, AbortSignal.timeout(POLL_EXECUTION_TIMEOUT_MS)]);
+    const askBlockReason = (): Promise<string | null> => this.enqueueService.messageTriggerBlockReason(organizationId, trigger.flowId, trigger.vertexId).catch(() => 'DATABASE_UNAVAILABLE');
+
+    // Giving a message back costs it a delivery attempt, holding it costs nothing.
+    let outageWaitLeftMs = OUTAGE_WAIT_MS;
+    const waitOutOutage = async (reason: string | null): Promise<string | null> => {
+      while (reason && PASSING_BLOCK_REASONS.has(reason) && outageWaitLeftMs > 0 && !signal.aborted) {
+        const askedAt = Date.now();
+        await new Promise((resolve) => setTimeout(resolve, OUTAGE_RECHECK_MS));
+        reason = await askBlockReason();
+        outageWaitLeftMs -= Date.now() - askedAt;
+      }
+      return reason;
+    };
+
+    const onMessage = async (message: PollMessage): Promise<void> => {
+      if (blocked) throw new PollBatchStoppedError(blocked);
+      delivered++;
+      for (;;) {
+        try {
+          const outcome = await this.ingest.ingest(ref, message, RunTriggerENUM.POLLING);
+          // Its run exists, so an earlier acknowledgement did not arrive. Once is a
+          // crash; again and again means the credentials may not remove messages.
+          if (outcome === 'DUPLICATE') await noteUnsettled(message, 'Its run was created, but the message could not be removed from the queue. Check that the connection may delete (SQS) or acknowledge (Pub/Sub) messages.');
+          return;
+        } catch (err) {
+          // Not the error object: a database error carries the message content in its
+          // parameters, and this repeats on every redelivery.
+          this.logger.error('Failed to enqueue flow run for poll message; it stays in the source', { error: describeError(err), triggerId, organizationId, messageId: message.id });
+          // Did the whole trigger stop being able to start runs, or is it this one
+          // message? Only the second kind is worth reporting, and only the first
+          // makes it pointless to try the rest of the batch.
+          const reason = await askBlockReason();
+          const remaining = await waitOutOutage(reason);
+          if (reason && !remaining && !signal.aborted) continue;
+          anyEnqueueFailed = true;
+          if (reason) {
+            // Without a remaining reason the poll was aborted just as the outage ended.
+            blocked = remaining ?? 'POLL_ENDED';
+            if (remaining) await this.gate.pause(triggerId);
+            throw new PollBatchStoppedError(blocked);
+          }
+          await noteUnsettled(message, describeError(err));
+          throw err;
+        }
+      }
+    };
+
     let result: Awaited<ReturnType<PollFunction>>;
     try {
       const outcome = await withTimeout<PollResult | null>(pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage, oneAtATime }), POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS, () => null);

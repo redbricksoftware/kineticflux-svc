@@ -460,9 +460,10 @@ describe('TriggerPollScheduler', () => {
     });
 
     it('stops the batch when the database is gone', async () => {
+      jest.useFakeTimers();
       enqueueService.messageTriggerBlockReason.mockResolvedValueOnce(null).mockRejectedValue(new Error('db down'));
       ingestService.ingest.mockRejectedValue(new Error('db down'));
-      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+      await pollThrough();
       expect(queue).toEqual(['m1', 'm2', 'm3']);
       expect(ingestService.ingest).toHaveBeenCalledTimes(1);
     });
@@ -502,6 +503,39 @@ describe('TriggerPollScheduler', () => {
       expect(payload.reason).toContain('could not be removed from the queue');
     });
 
+    /** Runs a poll with fake time, well past every wait in it. */
+    const pollThrough = async (): Promise<void> => {
+      const poll = scheduler.executePoll(TRIGGER_ID, ORG_A);
+      await jest.advanceTimersByTimeAsync(80_000);
+      await poll;
+    };
+    afterEach(() => jest.useRealTimers());
+
+    // The message is leased anyway. Giving it back would cost one of its delivery
+    // attempts, and a few short outages would send it to the dead-letter queue.
+    it.each(['BUDGET_CHECK_UNAVAILABLE', 'DATABASE_UNAVAILABLE'])('holds the message through a short outage and then creates its run: %s', async (outage) => {
+      jest.useFakeTimers();
+      ingestService.ingest.mockRejectedValueOnce(new Error('no answer'));
+      enqueueService.messageTriggerBlockReason.mockResolvedValueOnce(null);
+      for (let i = 0; i < 4; i++) {
+        if (outage === 'DATABASE_UNAVAILABLE') enqueueService.messageTriggerBlockReason.mockRejectedValueOnce(new Error('db down'));
+        else enqueueService.messageTriggerBlockReason.mockResolvedValueOnce(outage);
+      }
+      await pollThrough();
+      expect(queue).toEqual([]);
+      expect(ingestService.ingest.mock.calls.map((c) => c[1].id)).toEqual(['m1', 'm1', 'm2', 'm3']);
+      expect(gate.pause).not.toHaveBeenCalled();
+      expect(ingestService.countUnsettledDelivery).not.toHaveBeenCalled();
+    });
+
+    it('does not hold a message for a state that somebody has to change', async () => {
+      ingestService.ingest.mockRejectedValue(new Error('exhausted'));
+      enqueueService.messageTriggerBlockReason.mockResolvedValueOnce(null).mockResolvedValue('OVER_BUDGET');
+      await scheduler.executePoll(TRIGGER_ID, ORG_A); // real time: a wait would time the test out
+      expect(gate.pause).toHaveBeenCalledTimes(1);
+      expect(ingestService.ingest).toHaveBeenCalledTimes(1);
+    });
+
     describe('when runs become blocked in the middle of a batch', () => {
       const rejections: unknown[] = [];
       beforeEach(() => {
@@ -515,7 +549,8 @@ describe('TriggerPollScheduler', () => {
       });
 
       it('tells the poll function to give the rest back, and pauses the trigger', async () => {
-        await scheduler.executePoll(TRIGGER_ID, ORG_A);
+        jest.useFakeTimers();
+        await pollThrough();
         expect(rejections).toHaveLength(2);
         for (const e of rejections) expect(e).toMatchObject({ stopBatch: true });
         expect(gate.pause).toHaveBeenCalledTimes(1);
