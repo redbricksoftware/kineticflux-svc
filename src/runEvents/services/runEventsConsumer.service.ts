@@ -169,6 +169,12 @@ export function resolveBillingIdentity(wire: { providerSource?: string; tierKey?
 }
 
 /**
+ * The events that end a vertex and carry what it was billed. A cancelled vertex is
+ * one of them (D28): the provider charged for its calls all the same.
+ */
+const METERED_EVENT_TYPES: ReadonlySet<RunEvent['type']> = new Set(['vertex-built', 'vertex-failed', 'vertex-failed-handled', 'vertex-cancelled'] as const);
+
+/**
  * `XREADGROUP`-driven persistence consumer. Reads the shared
  * `kf:run-events` stream, derives upsert inputs from each event, and
  * commits via `FlowRunVertexResultService.upsertFromEvent`. ACK only after
@@ -413,9 +419,8 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
       try {
         const eventSeq = parseEventSeqFromStreamId(id);
-        // Branch on whether the event carries LLM usage data. Supported on
-        // vertex-built, vertex-failed, and vertex-failed-handled (spec §6.4 +
-        // 42-F1). `usage` is a LIST — one record per distinct billable
+        // Branch on whether the event carries LLM usage data. Supported on every
+        // event that ends a vertex (METERED_EVENT_TYPES; spec §6.4 + 42-F1). `usage` is a LIST — one record per distinct billable
         // provider/model call on the vertex (e.g. RAG: an embedding model then a
         // chat model). Each record bills as its own token-svc line item; the
         // persisted per-vertex row stores the aggregate. The handled-error path
@@ -423,7 +428,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         // vertex whose error was caught by an error-edge are not billed to nobody.
         const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO[]; vertexId?: string };
         const usageRecords = usageEvent.usage;
-        const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && Array.isArray(usageRecords) && usageRecords.length > 0 && this.isCostTrackingEnabled();
+        const hasUsage = METERED_EVENT_TYPES.has(event.type) && Array.isArray(usageRecords) && usageRecords.length > 0 && this.isCostTrackingEnabled();
 
         let usageResult: UsageResultInput | undefined;
         if (hasUsage && usageRecords && usageEvent.vertexId) {
@@ -457,7 +462,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         // so metering off any event carrying them was a latent hazard, not a live
         // one — this closes it consistently with the two sibling branches.
         const connectorEvent = event as RunEvent & { connectorApiCalls?: ConnectorApiCallWireDTO[] };
-        if ((event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0 && this.isCostTrackingEnabled()) {
+        if (METERED_EVENT_TYPES.has(event.type) && connectorEvent.connectorApiCalls && connectorEvent.connectorApiCalls.length > 0 && this.isCostTrackingEnabled()) {
           const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
           if (orgId) {
             await this.resolveConnectorUsage(connectorEvent.connectorApiCalls, orgId, event.runId);
@@ -473,7 +478,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         // dropped-usage persistence is diagnostic observability, independent of
         // whether billing forwarding is on. Do not add the gate here.
         const droppedEvent = event as RunEvent & { droppedUsage?: DroppedLlmUsageWireDTO[] };
-        if ((event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && droppedEvent.droppedUsage && droppedEvent.droppedUsage.length > 0) {
+        if (METERED_EVENT_TYPES.has(event.type) && droppedEvent.droppedUsage && droppedEvent.droppedUsage.length > 0) {
           const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
           if (orgId) {
             const droppedCount = droppedEvent.droppedUsage.length;
