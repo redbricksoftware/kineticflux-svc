@@ -159,7 +159,7 @@ export class CommunityTemplateLlmScreen {
       if (result.stopReason !== 'complete') {
         return { outcome: 'FLAGGED', findings: [{ code: 'llm_no_verdict', detail: `LLM response ended early (${result.stopReason}) — routed to human review.` }] };
       }
-      return this.parseVerdict(result.toolCalls[0]);
+      return this.parseVerdict(result.toolCalls);
     } catch (err) {
       // Security review Fix 2 (Minor): this used to swallow every failure
       // silently — a persistent Assist key/endpoint breakage would route every
@@ -243,7 +243,12 @@ export class CommunityTemplateLlmScreen {
    * `llm.outcome === 'CLEAN'` exactly, so FLAGGED here routes to PENDING_REVIEW
    * exactly like the old `llm_unparseable` case did.
    */
-  private parseVerdict(call: LlmToolCall | undefined): LlmScreenResult {
+  private parseVerdict(calls: LlmToolCall[]): LlmScreenResult {
+    // One verdict, or none: picking one of several could pick the wrong one.
+    if (calls.length > 1) {
+      return { outcome: 'FLAGGED', findings: [{ code: 'llm_verdict_ambiguous', detail: `LLM returned ${calls.length} verdicts instead of one — routed to human review.` }] };
+    }
+    const call = calls.at(0);
     if (!call || call.name !== RECORD_VERDICT_TOOL_NAME) {
       return { outcome: 'FLAGGED', findings: [{ code: 'llm_tool_call_missing', detail: `LLM did not call ${RECORD_VERDICT_TOOL_NAME} — routed to human review.` }] };
     }

@@ -141,6 +141,17 @@ describe('CommunityTemplateLlmScreen', () => {
     expect((await svc.screen(graph, meta, 'org-1')).outcome).toBe('FLAGGED');
   });
 
+  it.each([
+    ['CLEAN then FLAGGED', ['CLEAN', 'FLAGGED']],
+    ['FLAGGED then CLEAN', ['FLAGGED', 'CLEAN']],
+    ['CLEAN twice', ['CLEAN', 'CLEAN']],
+  ])('more than one verdict (%s) → FLAGGED llm_verdict_ambiguous (fail-closed)', async (_name, verdicts) => {
+    const toolCalls = verdicts.map((verdict, i) => ({ id: `t${i}`, name: 'record_template_verdict', input: { verdict, findings: [] } }));
+    const complete = jest.fn().mockResolvedValue({ text: '', usage: SCREEN_USAGE, stopReason: 'complete', toolCalls });
+    const res = await screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete).screen(graph, meta, 'org-1');
+    expect(res).toEqual({ outcome: 'FLAGGED', findings: [{ code: 'llm_verdict_ambiguous', detail: expect.any(String) as string }] });
+  });
+
   it('a tool call for the wrong tool name → FLAGGED llm_tool_call_missing (fail-closed)', async () => {
     const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }, 'some_other_tool'));
     const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
