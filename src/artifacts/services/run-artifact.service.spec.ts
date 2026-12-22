@@ -389,11 +389,11 @@ describe('RunArtifactService', () => {
     });
 
     it("negative control: a vertexId that merely CONTAINS 'run' is still accepted (F4)", async () => {
-      const saved = [makeArtifact({ vertexId: 'run-summary' })];
+      const saved = [savedForDto({ vertexId: 'run-summary' })];
       writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce(saved);
       writeRepo.save.mockResolvedValue(saved);
 
-      await expect(service.createBatch(ORG_A, RUN_ID, [makeDto({ vertexId: 'run-summary' })])).resolves.toBe(saved);
+      await expect(service.createBatch(ORG_A, RUN_ID, [makeDto({ vertexId: 'run-summary' })])).resolves.toEqual(saved);
       expect(writeRepo.save).toHaveBeenCalledTimes(1);
     });
 
