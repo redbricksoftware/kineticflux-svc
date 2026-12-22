@@ -129,7 +129,7 @@ function repoStub<T extends object>(rows: T[]): RepoStub<T> {
       rows.push(entity);
       return Promise.resolve(entity);
     }),
-    create: jest.fn((dto: Partial<T>) => ({ ...dto })),
+    create: jest.fn((dto: Partial<T>) => ({ standardFields: { createdDate: new Date() }, ...dto })),
     // Row-aware delete so the M3 "only one of two concurrent refreshes wins"
     // contract is exercised: the first delete of a matching row removes it and
     // reports affected:1; a second concurrent delete of the now-gone row reports
@@ -362,6 +362,7 @@ describe('AuthService.refresh', () => {
       refreshTokenSessionId: 's1',
       jtiSha256: hashJti('theJti'),
       user: { userId: 'u1' },
+      standardFields: { createdDate: new Date() },
     } as RefreshTokenSession;
     const { sut, sessionRepo } = build([session]);
 
@@ -380,6 +381,7 @@ describe('AuthService.refresh', () => {
       refreshTokenSessionId: 's1',
       jtiSha256: hashJti('theJti'),
       user: { userId: 'u1' },
+      standardFields: { createdDate: new Date() },
     } as RefreshTokenSession;
     const { sut } = build([session]);
 
@@ -436,7 +438,7 @@ describe('AuthService: a refresh whose answer comes after the end of the session
     const userSvc = new FakeUserService();
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     let n = 0;
-    sessionRepo.create.mockImplementation((dto: object) => ({ ...dto, refreshTokenSessionId: `s${++n}` }));
+    sessionRepo.create.mockImplementation((dto: object) => ({ ...dto, refreshTokenSessionId: `s${++n}`, standardFields: { createdDate: new Date(Date.UTC(2026, 0, 1, 0, 0, n)) } }));
     const jwt = {
       signAsync: jest.fn((payload: object) => Promise.resolve(JSON.stringify(payload))),
       verifyAsync: jest.fn((token: string) => Promise.resolve().then(() => JSON.parse(token) as object)),
@@ -444,7 +446,7 @@ describe('AuthService: a refresh whose answer comes after the end of the session
     const users = repoStub<User>([person('anna'), person('ben')]);
     const sut = new AuthService(userSvc as unknown as UserService, users, sessionRepo, jwt as unknown as JwtService, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
     const as = (userId: string) => (userSvc.user = person(userId));
-    const read = (token: string) => JSON.parse(token) as { sub: string; jti: string; sid: string };
+    const read = (token: string) => JSON.parse(token) as { sub: string; jti: string; sid: string; auth_time?: number };
     const signIn = (userId: string, cookie?: string) => {
       as(userId);
       return sut.login({ emailOrUserName: userId, password: 'right-password' }, cookie);
@@ -475,6 +477,16 @@ describe('AuthService: a refresh whose answer comes after the end of the session
     await expect(sut.refresh(late)).rejects.toBeInstanceOf(UnauthorizedException);
     as('ben');
     await expect(sut.refresh(ben)).resolves.toBeDefined();
+  });
+
+  // So that the browser can tell a late answer for the person before from the session of the next one (web-906-01).
+  it('says in each access token when the person signed in, by the clock of the database', async () => {
+    const { sut, read, signIn, as } = build();
+    const anna = await signIn('anna');
+    const ben = await signIn('ben');
+    as('anna');
+    const late = await sut.refresh(read(anna.refreshToken));
+    expect([anna, late, ben].map((s) => read(s.response.accessToken).auth_time)).toEqual([1, 1, 2].map((s) => Date.UTC(2026, 0, 1, 0, 0, s) / 1000));
   });
 
   it('a sign-in ends no session if the password is wrong, if it is the same person or if the cookie is not ours', async () => {
