@@ -43,6 +43,12 @@ describe('FlowConnectorInstanceExtractor', () => {
     expect(edges[1].sourceLocation).toMatchObject({ vertexId: 'v2', inputName: 'connectionInstanceId' });
   });
 
+  it('knows the connector inputs that have a name of their own (svc-049-01)', async () => {
+    const v = makeVersion([{ id: 'db', data: { componentId: 'core.database-query', label: 'Orders', provider: 'postgres', postgresConnection: '11111111-1111-1111-1111-111111111111' } }]);
+    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { secretRefRepo: undefined as unknown as Repository<SecretRef> });
+    expect(edges).toMatchObject([{ targetId: '11111111-1111-1111-1111-111111111111', sourceLocation: { vertexId: 'db', inputName: 'postgresConnection', componentName: 'Orders' } }]);
+  });
+
   it('ignores non-uuid connectorInstanceId values', async () => {
     const v = makeVersion([{ id: 'v1', type: 'component', data: { componentId: 'x.y', componentName: 'X', componentVersion: 1, connectorInstanceId: 'not-a-uuid' } }]);
     const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { secretRefRepo: undefined as unknown as Repository<SecretRef> });

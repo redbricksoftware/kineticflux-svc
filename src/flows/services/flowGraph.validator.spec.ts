@@ -263,6 +263,34 @@ describe('FlowGraphValidator — per-node component validation', () => {
     expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'sReq' });
   });
 
+  // svc-058-03 / svc-059-02: the run takes the value of the edge before it asks for the input.
+  it.each([
+    ['blank', { sReq: '' }],
+    ['absent', {}],
+  ])('a required input that is %s passes when a step supplies it', async (_name, data) => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', data)];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
+  it.each([
+    ['another input', { source: 'p', targetHandle: 'sOpt' }],
+    ['a step that is not there', { source: 'gone', targetHandle: 'sReq' }],
+  ])('but not when the edge belongs to %s', async (_name, edge) => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', {})];
+    g.edges = [{ id: 'e', target: 'c', sourceHandle: 'out', ...edge }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'c', inputName: 'sReq' }]);
+  });
+
+  it('a value typed into a wired input still has to have the right type', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 5 })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([expect.objectContaining({ code: 'INVALID_TYPE', inputName: 'sReq' })]);
+  });
+
   it('does not report MISSING_REQUIRED_INPUT when value is the empty string', async () => {
     // empty string '' counts as missing for required inputs
     const g = emptyGraph();
@@ -516,11 +544,11 @@ describe('FlowGraphValidator — per-input-type validation', () => {
     expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'sOpt', expected: 'string' });
   });
 
-  it('DATA with non-object non-null -> INVALID_TYPE', async () => {
+  it.each(['<a/>', 5, false, [1], { k: 1 }])('DATA takes any JSON value: %p (runner-161-02)', async (dt) => {
     const g = emptyGraph();
-    g.nodes = [node('n', 'test.full', withReq({ dt: 'oops' }))];
+    g.nodes = [node('n', 'test.full', withReq({ dt }))];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'dt', expected: 'object' });
+    expect(errs.filter((e) => 'inputName' in e && e.inputName === 'dt')).toEqual([]);
   });
 
   it('DATA null is allowed', async () => {
@@ -1516,18 +1544,19 @@ describe('FlowGraphValidator — template validation', () => {
     expect(pathErrs).toEqual([]);
   });
 
-  it('DATA input in embedded mode with invalid JSON -> TEMPLATE_DATA_JSON_INVALID', async () => {
-    // Embedded mode: template has literal text around the ref, not a single whole-value ref
-    const g = upstreamThenConsumer({ dataInput: '{"key": {{up.result}}, bad json}' });
-    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: 'con', inputName: 'dataInput' }));
+  it.each(['Order {{up.result}} is ready', '<a>{{up.result}}</a>', '{"name": "{{up.result}}"}', '{"n": {{up.result}}}'])('text around an expression in a DATA input is allowed: %s (runner-161-02)', async (dataInput) => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput }), ORG, buildEntityManager([]));
+    expect(errs.filter((e) => 'inputName' in e && e.inputName === 'dataInput')).toEqual([]);
   });
 
-  it('DATA input in whole-value mode (single ref only) -> no TEMPLATE_DATA_JSON_INVALID', async () => {
-    const g = upstreamThenConsumer({ dataInput: '{{up.result}}' });
-    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    const jsonErrs = errs.filter((e) => e.code === 'TEMPLATE_DATA_JSON_INVALID');
-    expect(jsonErrs).toEqual([]);
+  it('an unknown step in text in a DATA input is still reported', async () => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput: 'Order {{nobody.result}}' }), ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_NODE_REF', inputName: 'dataInput' }));
+  });
+
+  it('DATA input in whole-value mode (single ref only) has nothing to report (svc-059-03)', async () => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput: '{{up.result}}' }), ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
   });
 
   it('DATA whole-value ref whose braces enclose a "}" -> no spurious TEMPLATE_DATA_JSON_INVALID', async () => {
@@ -1719,6 +1748,19 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
     const loopErrs = errs.filter((e) => e.code === 'TEMPLATE_LOOP_REF_OUTSIDE_BODY' || e.code === 'TEMPLATE_LOOP_PARENT_OVERFLOW' || e.code === 'TEMPLATE_LOOP_UNKNOWN_FIELD');
     expect(loopErrs).toEqual([]);
+  });
+
+  it('$loop.item in a side branch of the body, such as an error handler -> no error; in a step after the loop -> an error', async () => {
+    const g = singleLoopGraph({ strInput: 'x' });
+    for (const [id, source, sourceHandle] of [
+      ['side', 'bodyVertex', 'result'],
+      ['after', 'loopNode', 'done'],
+    ]) {
+      g.nodes.push({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.body-component', strInput: '{{$loop.item}}' } });
+      g.edges.push({ id, source, target: id, sourceHandle, targetHandle: 'strInput' });
+    }
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([{ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: 'after', inputName: 'strInput' }]);
   });
 
   it('$loop.item outside loop body -> TEMPLATE_LOOP_REF_OUTSIDE_BODY', async () => {

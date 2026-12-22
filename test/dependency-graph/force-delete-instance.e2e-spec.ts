@@ -1,7 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { ConnectorInstance, ConnectorInstanceUsage, Flow, FlowDependencyEdge, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { ConnectorInstance, ConnectorInstanceUsage, Flow, FlowVersion, FlowDependencyEdge, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../../src/app.module.js';
@@ -67,6 +67,13 @@ describe('delete a connector instance that a flow uses (e2e)', () => {
     expect(jsonBody<{ code: string }>(await remove().expect(409)).code).toBe('CONNECTOR_INSTANCE_IN_USE');
     await remove(true).expect(204);
     expect(await exists()).toBe(false);
+  });
+
+  it('a draft whose connection was taken away can still be saved (svc-049-01)', async () => {
+    await remove(true).expect(204);
+    const draft = await ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId });
+    const { data } = await ds.getRepository(FlowVersion).findOneByOrFail({ flowVersionId: draft.draftVersionId!, organizationId: orgId });
+    await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ data }).expect(200);
   });
 
   it('used by the published version: refused, also with force', async () => {

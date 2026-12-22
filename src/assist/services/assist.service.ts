@@ -1635,13 +1635,11 @@ export class AssistService {
       // confirmation carries only booleans, never field values, so there is
       // nothing to redact and no form-prompt descriptor to look up.
       const confirmation: AssistConfirmationSubmission = { __confirmation: true, confirmed: body.formSubmission.values.confirmed === true };
-      const persisted = await this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.TOOL, [
-        {
-          kind: 'form-submission',
-          callId: body.formSubmission.callId,
-          values: confirmation,
-        },
-      ]);
+      const persisted = await this.persistAnswer(conversationId, orgId, {
+        kind: 'form-submission',
+        callId: body.formSubmission.callId,
+        values: confirmation,
+      });
       // Echo the confirmation decision for transcript continuity (same SSE event
       // the web client renders for form submissions). messageId MUST be the
       // persisted TOOL-message id, NOT the conversationId — the web keys the
@@ -1659,13 +1657,11 @@ export class AssistService {
       // isConfirmationSubmission() guard above already narrowed this branch to
       // non-confirmation submissions, so `values` is AssistFormSubmissionValues.
       const redactedValues = this.redactSecretValues(body.formSubmission.values as AssistFormSubmissionValues, secretFieldNames);
-      const persisted = await this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.TOOL, [
-        {
-          kind: 'form-submission',
-          callId: body.formSubmission.callId,
-          values: redactedValues,
-        },
-      ]);
+      const persisted = await this.persistAnswer(conversationId, orgId, {
+        kind: 'form-submission',
+        callId: body.formSubmission.callId,
+        values: redactedValues,
+      });
       // messageId MUST be the persisted TOOL-message id, NOT the conversationId
       // (see the confirmation branch above) — otherwise the web attaches this
       // echo (the FIRST event of a resumed stream) to a phantom message id, and
@@ -2275,7 +2271,31 @@ export class AssistService {
   }
 
   private async persistMessage(conversationId: string, orgId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): Promise<AssistMessage> {
-    const saved = await this.msgRepo.save({
+    return this.announceMessage(await this.msgRepo.save(this.messageRow(conversationId, orgId, role, blocks)));
+  }
+
+  /**
+   * Stores the answer to a form or confirmation, once. Without this a repeated
+   * confirmation (a second tab, a client that sends a turn again) ran the confirmed
+   * tool again: a second production run. The conversation row is the lock, so of two
+   * answers that arrive together one waits and then finds the other. Read on the
+   * writer: the replica may not have the first answer yet.
+   */
+  private async persistAnswer(conversationId: string, orgId: string, answer: Extract<AssistMessageBlock, { kind: 'form-submission' }>): Promise<AssistMessage> {
+    const saved = await this.convRepo.manager.transaction(async (m) => {
+      await m.getRepository(AssistConversation).findOne({ where: { id: conversationId, organizationId: orgId }, select: { id: true }, lock: { mode: 'pessimistic_write' } });
+      const messages = m.getRepository(AssistMessage);
+      const answers = await messages.find({ where: { conversationId, organizationId: orgId, role: AssistMessageRoleENUM.TOOL }, select: { id: true, blocks: true } });
+      if (answers.some((a) => a.blocks.some((b) => b.kind === 'form-submission' && b.callId === answer.callId))) {
+        throw new ConflictException({ code: 'already_answered', message: 'This question has been answered already.' });
+      }
+      return messages.save(this.messageRow(conversationId, orgId, AssistMessageRoleENUM.TOOL, [answer]));
+    });
+    return this.announceMessage(saved);
+  }
+
+  private messageRow(conversationId: string, orgId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): AssistMessage {
+    return {
       id: uuidv7(),
       conversationId,
       organizationId: orgId,
@@ -2287,13 +2307,15 @@ export class AssistService {
       cacheReadTokens: null,
       costUsd: null,
       modelId: null,
-    } as Partial<AssistMessage>);
-    const m = saved;
+    } as Partial<AssistMessage> as AssistMessage;
+  }
+
+  private announceMessage(m: AssistMessage): AssistMessage {
     this.events.emit(ASSIST_EVENTS.MESSAGE_CREATED, {
       messageId: m.id,
-      conversationId,
-      role,
-      organizationId: orgId,
+      conversationId: m.conversationId,
+      role: m.role,
+      organizationId: m.organizationId,
     });
     return m;
   }

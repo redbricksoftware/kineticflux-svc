@@ -2,11 +2,11 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { FlowRun, RunStatusENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
-import { InjectQueue } from '@nestjs/bullmq';
-import { Queue } from 'bullmq';
+import { FlowRun, RunStatusENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
+import { TriggerCrudService } from '../services/triggerCrud.service.js';
+import { TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
 
 /**
  * Payload shape for `flow.deleted` — must mirror `FlowService.deleteFlow`
@@ -21,18 +21,24 @@ export interface FlowDeletedPayload {
   deletedAt: Date;
 }
 
+/** Payload of `flow.restored`, from PlatformFlowRestoreController. */
+export interface FlowRestoredPayload {
+  flowId: string;
+  organizationId: string;
+  restoredByUserId: string;
+}
+
 /**
  * Reacts to flow soft-deletes by tearing down the still-live trigger surface
- * for that flow.
+ * for that flow, and to a restore by putting it back.
  *
  * Two effects per affected trigger:
  *
  *   1. Set `enabled = false` so the durable trigger state reflects the
  *      delete. Today this is belt-and-suspenders — `WebhookIngressService`
  *      already returns 410 by detecting `flow.deletedDate` (N3) — but it
- *      keeps the durable row consistent with reality and makes the future
- *      restore-flow UX explicit (restore will re-enable rather than rely on
- *      the deletedDate unwind).
+ *      keeps the durable row consistent with reality. The reason FLOW_DELETED
+ *      tells `onFlowRestored` which ones to switch on again.
  *
  *   2. Emit a structured audit log line that names the vendor + webhook URL
  *      path so an operator can manually revoke the matching subscription at
@@ -48,20 +54,10 @@ export interface FlowDeletedPayload {
  *
  * Tracker: `meta/todo_and_plans/TODO_TRACKER.md` §6.3.
  *
- * Queue-drain behaviour (Tier-2 follow-up §11.a):
- *
- *   After trigger teardown, every FlowRun for the deleted flow that is still
- *   in `waiting`, `delayed`, or `prioritized` state is removed from all three
- *   run-execution queues. Jobs currently `active` (i.e. already picked up by a
- *   worker) are left untouched — the deferred-cancellation watcher will close
- *   that gap additively.
- *
- *   The strategy is DB-first: query FlowRun rows by (flowId, status=QUEUED)
- *   on the read replica, then call `queue.remove(flowRunId)` across all three
- *   queues. This avoids loading all BullMQ job payloads into memory. By
- *   convention `jobId === flowRunId` (set in RunsEnqueueService.enqueueRun).
- *   Per-job remove() failures are caught and warned — one bad job must not
- *   block the rest.
+ * Runs that still wait are cancelled as a person would cancel them, which also
+ * takes their job off the queue. The row has to change: the QUEUED sweep of
+ * RunsReconcilerService puts back the job of every row that stays QUEUED. A run
+ * that a worker has started goes on, unless it started after we read it here.
  */
 @Injectable()
 export class FlowDeletedTriggerConsumer {
@@ -70,10 +66,10 @@ export class FlowDeletedTriggerConsumer {
   constructor(
     @InjectRepository(Trigger) private readonly triggers: Repository<Trigger>,
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
-    @InjectRepository(FlowRun, 'read') private readonly flowRunsRead: Repository<FlowRun>,
-    @InjectQueue('runs-default') private readonly defaultQueue: Queue,
-    @InjectQueue('runs-high') private readonly highQueue: Queue,
-    @InjectQueue('runs-low') private readonly lowQueue: Queue,
+    // The writer: a run that the replica does not have yet would run.
+    @InjectRepository(FlowRun) private readonly runs: Repository<FlowRun>,
+    private readonly runsCancel: RunsCancelService,
+    private readonly crud: TriggerCrudService,
     private readonly events: KFEventEmitterV2,
     // W14: inject the poll scheduler so POLLING triggers can be unscheduled
     // when their flow is deleted.  Optional so tests and non-scheduler
@@ -96,7 +92,7 @@ export class FlowDeletedTriggerConsumer {
       await this.triggers
         .createQueryBuilder()
         .update(Trigger)
-        .set({ enabled: false })
+        .set({ enabled: false, disabledReason: TriggerDisabledReasonENUM.FLOW_DELETED })
         .where('flowId = :flowId AND organizationId = :orgId AND enabled = true', {
           flowId: payload.flowId,
           orgId: payload.organizationId,
@@ -155,58 +151,46 @@ export class FlowDeletedTriggerConsumer {
       }
     }
 
-    await this.drainQueuedRunsForFlow(payload.flowId, payload.organizationId);
+    await this.cancelWaitingRuns(payload.flowId, payload.organizationId);
   }
 
-  /**
-   * Removes all BullMQ jobs for the deleted flow that are still in a
-   * drain-eligible state (waiting / delayed / prioritized). Active jobs are
-   * intentionally skipped — those are already being executed by a worker.
-   *
-   * Queries the FlowRun read-replica for QUEUED rows, then removes by
-   * flowRunId across all three run-priority queues. Per-job failures are
-   * warned but do not abort the remaining removals.
-   */
-  private async drainQueuedRunsForFlow(flowId: string, organizationId: string): Promise<void> {
-    const queuedRuns = await this.flowRunsRead.find({
-      where: { flowId, organizationId, status: RunStatusENUM.QUEUED },
-      select: {
-        flowRunId: true,
-      },
-    });
-
-    if (queuedRuns.length === 0) {
-      return;
-    }
-
-    this.log.log('flow.deleted queue drain started', {
-      flow_id: flowId,
-      org_id: organizationId,
-      queued_run_count: queuedRuns.length,
-    });
-
-    const queues = [this.defaultQueue, this.highQueue, this.lowQueue];
-
-    for (const { flowRunId } of queuedRuns) {
-      for (const queue of queues) {
-        try {
-          await queue.remove(flowRunId);
-        } catch (err) {
-          this.log.warn('flow.deleted queue drain remove failed', {
-            flow_id: flowId,
-            org_id: organizationId,
-            flow_run_id: flowRunId,
-            queue_name: queue.name,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+  /** Switches on again what the deletion switched off, and nothing that was off before it. */
+  @OnEvent('flow.restored')
+  async onFlowRestored({ flowId, organizationId, restoredByUserId }: FlowRestoredPayload): Promise<void> {
+    // The writer: the replica may not have the deletion yet.
+    const rows = await this.triggers.find({ where: { flowId, organizationId, enabled: false, disabledReason: TriggerDisabledReasonENUM.FLOW_DELETED } });
+    for (const row of rows) {
+      try {
+        await this.crud.resume(row, restoredByUserId);
+      } catch (err) {
+        this.log.error('Could not switch a trigger of a restored flow on again', {
+          trigger_id: row.triggerId,
+          flow_id: flowId,
+          org_id: organizationId,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
+  }
 
-    this.log.log('flow.deleted queue drain complete', {
-      flow_id: flowId,
-      org_id: organizationId,
-      drained_run_count: queuedRuns.length,
-    });
+  private async cancelWaitingRuns(flowId: string, organizationId: string): Promise<void> {
+    const waiting = await this.runs.find({ where: { flowId, organizationId, status: RunStatusENUM.QUEUED }, select: { flowRunId: true } });
+    if (waiting.length === 0) return;
+
+    let cancelled = 0;
+    for (const { flowRunId } of waiting) {
+      try {
+        await this.runsCancel.cancel(organizationId, flowRunId);
+        cancelled++;
+      } catch (err) {
+        this.log.warn('Could not cancel a waiting run of a deleted flow', {
+          flow_id: flowId,
+          org_id: organizationId,
+          flow_run_id: flowRunId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    this.log.log('Cancelled the waiting runs of a deleted flow', { flow_id: flowId, org_id: organizationId, waiting: waiting.length, cancelled });
   }
 }

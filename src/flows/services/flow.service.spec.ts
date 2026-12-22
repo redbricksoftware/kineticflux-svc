@@ -833,6 +833,17 @@ describe('FlowService.publish', () => {
     expect(result.publishedVersionNumber).toBe(2);
   });
 
+  // svc-081-01: saving the draft left the live triggers alone, so publishing has to apply it.
+  it('applies the graph that goes live to the triggers, and tells the secrets of new ones', async () => {
+    const { sut, em, triggerSync } = build(buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID }));
+    const version = buildVersion({ flowVersionId: DRAFT_VERSION_ID });
+    em.findOne.mockImplementation((cls) => Promise.resolve(cls === FlowVersion ? version : buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID })));
+    const secrets = [{ vertexId: 'v1', signingSecret: 'once' }];
+    triggerSync.rebuildForFlow.mockResolvedValue({ secrets, events: [] });
+    expect((await sut.publish(ORG, FLOW_ID, ACTOR)).triggerSecrets).toEqual(secrets);
+    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), ORG, FLOW_ID, version.data, ACTOR);
+  });
+
   it('is idempotent when draft === published', async () => {
     const flow = buildFlow({ publishedVersionId: DRAFT_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
     const { sut, em, events } = build(flow);
