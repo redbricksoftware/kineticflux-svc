@@ -1,51 +1,61 @@
-import { deepScanForbiddenKeys, redactForbiddenValues, MCP_OUTPUT_REDACTION_MARKER } from './outputSecretScan.js';
+import { redactForbiddenValues, MCP_OUTPUT_REDACTION_MARKER } from './outputSecretScan.js';
 
 // Pinned to the ACTUAL sets moved from mcp-tool-dispatcher.service.ts:
 //   FORBIDDEN_OUTPUT_KEYS = ['value', 'secret', 'plaintext', 'password', 'token',
 //     'apiKey', 'credential', 'bearer', 'accessToken']
 //   DESCRIPTOR_KEY_EXEMPTIONS = ['key', 'fieldKey']
-describe('deepScanForbiddenKeys', () => {
+/** The path of the first value that is withheld. */
+const withheld = (value: unknown): string | null => redactForbiddenValues(value).redactions[0]?.path ?? null;
+
+describe('what is withheld', () => {
   it('flags a forbidden key nested in the payload (isSensitiveKey segment match)', () => {
-    expect(deepScanForbiddenKeys({ a: { clientSecret: 'x' } })).toBe('clientSecret');
+    expect(withheld({ a: { clientSecret: 'x' } })).toBe('a.clientSecret');
   });
 
   it('returns null for clean output', () => {
-    expect(deepScanForbiddenKeys({ worker: { name: 'Ada', id: 1 } })).toBeNull();
+    expect(withheld({ worker: { name: 'Ada', id: 1 } })).toBeNull();
   });
 
   it('flags an exact-case member of FORBIDDEN_OUTPUT_KEYS', () => {
-    expect(deepScanForbiddenKeys({ secret: 'shh' })).toBe('secret');
+    expect(withheld({ secret: 'shh' })).toBe('secret');
   });
 
   it('flags "apiKey" (FORBIDDEN_OUTPUT_KEYS member)', () => {
-    expect(deepScanForbiddenKeys({ config: { apiKey: 'shh' } })).toBe('apiKey');
+    expect(withheld({ config: { apiKey: 'shh' } })).toBe('config.apiKey');
   });
 
   it('flags "accessToken" (FORBIDDEN_OUTPUT_KEYS member)', () => {
-    expect(deepScanForbiddenKeys({ accessToken: 'shh' })).toBe('accessToken');
+    expect(withheld({ accessToken: 'shh' })).toBe('accessToken');
   });
 
   it('does NOT flag "key" — carved out by DESCRIPTOR_KEY_EXEMPTIONS', () => {
-    expect(deepScanForbiddenKeys({ field: { key: 'apiKey', label: 'API Key' } })).toBeNull();
+    expect(withheld({ field: { key: 'apiKey', label: 'API Key' } })).toBeNull();
   });
 
   it('does NOT flag "fieldKey" — carved out by DESCRIPTOR_KEY_EXEMPTIONS', () => {
-    expect(deepScanForbiddenKeys({ requiredWhen: { fieldKey: 'authMode' } })).toBeNull();
+    expect(withheld({ requiredWhen: { fieldKey: 'authMode' } })).toBeNull();
   });
 
   it('flags a forbidden key nested inside an array', () => {
-    expect(deepScanForbiddenKeys({ items: [{ ok: true }, { password: 'x' }] })).toBe('password');
+    expect(withheld({ items: [{ ok: true }, { password: 'x' }] })).toBe('items[1].password');
   });
 
   it('flags a secret-shaped LEAF VALUE even under a non-sensitive key name', () => {
     // looksLikeSecret matches the Anthropic key-prefix pattern regardless of key name.
-    expect(deepScanForbiddenKeys({ result: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' })).toBe('<secret-shaped value>');
+    expect(withheld({ result: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' })).toBe('result');
+  });
+
+  it('lets the cursor of a list pass, but no credential in its place', () => {
+    const cursor = Buffer.from(JSON.stringify({ u: '2026-12-22T10:00:00.000Z', id: '3f0c2a4e-6d1b-4c8f-9a57-2e9d1b7c4a10' })).toString('base64');
+    expect(withheld({ nextCursor: cursor })).toBeNull();
+    expect(withheld({ other: cursor })).toBe('other');
+    expect(withheld({ nextCursor: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' })).toBe('nextCursor');
   });
 
   it('is cycle-safe (self-referencing object does not infinite-loop)', () => {
     const cyclic: Record<string, unknown> = { name: 'ok' };
     cyclic.self = cyclic;
-    expect(deepScanForbiddenKeys(cyclic)).toBeNull();
+    expect(withheld(cyclic)).toBe('self');
   });
 });
 

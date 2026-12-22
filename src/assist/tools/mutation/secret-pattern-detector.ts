@@ -338,7 +338,7 @@ const MAX_DEPTH = 64;
  * object so a secret stored on an instance field cannot leak (the class-instance
  * leak fix). Only these well-known built-ins short-circuit.
  */
-function isOpaqueBuiltin(value: object): boolean {
+export function isOpaqueBuiltin(value: object): boolean {
   return value instanceof Date || value instanceof RegExp || (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
 }
 

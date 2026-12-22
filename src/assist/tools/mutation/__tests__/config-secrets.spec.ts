@@ -176,6 +176,7 @@ describe('values without a manifest', () => {
   it('the result of a tool, and an answer in a form, are judged by the names in them', () => {
     const result = { spreadsheetId: ORDINARY.spreadsheetId[0], key: 'reports/2026.csv', nextPageToken: ORDINARY.pageToken[0], fields: [{ fieldName: 'databaseId', value: opaque }] };
     expect(hideSecretsInValue(result)).toEqual(result);
+    expect(hideSecretsInValue({ finishedAt: new Date(0) })).toEqual({ finishedAt: new Date(0) });
     expect(hideSecretsInValue({ note: opaque, access_token: 'short', data: { x: TOKEN_OF_SLACK } })).toEqual({ note: '[REDACTED]', access_token: '[REDACTED]', data: { x: '[REDACTED]' } });
     expect(hideSecretsInValue(result.spreadsheetId, 'spreadsheetId')).toBe(result.spreadsheetId);
     expect(hideSecretsInValue(TOKEN_OF_SLACK, 'spreadsheetId')).toBe('[REDACTED]');

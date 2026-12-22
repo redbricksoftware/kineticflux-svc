@@ -1,6 +1,6 @@
 import { AssistToolNameENUM, InputTypeENUM } from '@kineticflux/shared-dto';
 import type { AssistToolWorkingFlowData } from '../types.js';
-import { hasSecretForm, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind } from './secret-pattern-detector.js';
+import { hasSecretForm, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind } from './secret-pattern-detector.js';
 
 /**
  * Secrets in the configuration of a step, told apart from ordinary values (svc-016-02, svc-023-02).
@@ -100,7 +100,7 @@ function hideKnownSecrets(value: unknown, name: string | undefined, formsOnly = 
     const found = typeof value === 'string' ? isSecretText(value, name, formsOnly) : name !== undefined && isCredentialName(name);
     return { hidden: found ? SECRET_REDACTION_SENTINEL : value, found };
   }
-  if (typeof value !== 'object' || value === null) return { hidden: value, found: false };
+  if (typeof value !== 'object' || value === null || isOpaqueBuiltin(value)) return { hidden: value, found: false };
   if (Array.isArray(value)) {
     const items = value.map((v) => hideKnownSecrets(v, name, formsOnly, depth + 1));
     return { hidden: items.map((i) => i.hidden), found: items.some((i) => i.found) };
