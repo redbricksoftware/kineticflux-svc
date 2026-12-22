@@ -4,6 +4,8 @@ import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, Role
 import { QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { keepAnAdministrator } from '../../auth/helpers/keepAnAdministrator.js';
+import { StringUtil } from '../../utils/string.util.js';
+import type { ListMembershipsQueryDTO } from '../dto/listMemberships.dto.js';
 import { PLATFORM_EXCLUDED_PERMISSIONS } from '../../auth/services/platformExcludedPermissions.js';
 
 /**
@@ -89,6 +91,16 @@ export interface OrgMembershipResponse {
   createdAt: Date | null;
 }
 
+/** The same envelope as `GET /admin/users`. */
+export interface OrgMembershipPage {
+  items: OrgMembershipResponse[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+const DEFAULT_MEMBERSHIP_PAGE_SIZE = 20;
+
 function toMembershipResponse(m: RoleMembership): OrgMembershipResponse {
   return {
     roleMembershipId: m.roleMembershipId,
@@ -132,12 +144,21 @@ export class MembershipService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async list(organizationId: string): Promise<OrgMembershipResponse[]> {
-    const rows = await this.membershipReadRepo.find({
-      where: { organizationId },
-      relations: { user: true, role: true },
-    });
-    return rows.map(toMembershipResponse);
+  /** One page of the members, active ones first, and how many match in all. */
+  async list(organizationId: string, query: ListMembershipsQueryDTO = {}): Promise<OrgMembershipPage> {
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? DEFAULT_MEMBERSHIP_PAGE_SIZE;
+    const qb = this.membershipReadRepo.createQueryBuilder('m').innerJoinAndSelect('m.user', 'u').innerJoinAndSelect('m.role', 'r').where('m.organizationId = :organizationId', { organizationId });
+    if (query.role) qb.andWhere('r.roleENUM = :role', { role: query.role });
+    if (query.search) {
+      const search = `%${StringUtil.escapeLikeWildcards(query.search.toLowerCase())}%`;
+      qb.andWhere("(LOWER(u.name) LIKE :search ESCAPE '\\' OR LOWER(u.emailOrUserName) LIKE :search ESCAPE '\\')", { search });
+    }
+    // The id makes the order total, so that no member is on two pages or on none.
+    qb.orderBy('m.isActive', 'DESC').addOrderBy('u.name', 'ASC').addOrderBy('m.roleMembershipId', 'ASC');
+    qb.skip((page - 1) * pageSize).take(pageSize);
+    const [rows, total] = await qb.getManyAndCount();
+    return { items: rows.map(toMembershipResponse), total, page, pageSize };
   }
 
   /**
