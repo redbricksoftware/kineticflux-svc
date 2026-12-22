@@ -181,7 +181,7 @@ describe('oauthThrottle', () => {
       expect(sixth.status).toBe(429);
 
       // One bucket, not five.
-      expect([...redis.store.keys()]).toEqual([`${OAUTH_THROTTLE_KEY_PREFIX}:register:::ffff:127.0.0.1`]);
+      expect([...redis.store.keys()]).toEqual([`${OAUTH_THROTTLE_KEY_PREFIX}:register:127.0.0.1`]);
     });
 
     it('still passes genuinely non-OAuth paths straight through without consulting Redis', async () => {

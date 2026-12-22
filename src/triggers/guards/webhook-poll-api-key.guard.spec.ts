@@ -43,7 +43,6 @@ describe('WebhookPollApiKeyGuard', () => {
     const ctx = mockCtx({ 'x-api-key': SECRET });
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     // Phase-aware resolve must be called with (organizationId, secretRefId, callerContext) — NOT vault.read.
-    // eslint-disable-next-line @typescript-eslint/unbound-method
     const resolveMock = secretRefService.resolve as jest.Mock;
     expect(resolveMock).toHaveBeenCalledWith(ORG_ID, 'poll-ref-1', 'webhook-poll-guard');
     const req = ctx.switchToHttp().getRequest<GuardRequest>();

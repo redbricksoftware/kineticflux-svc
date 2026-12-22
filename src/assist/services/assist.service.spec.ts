@@ -977,7 +977,6 @@ describe('AssistService — sendUserMessage', () => {
     expect(assistantMsg).toMatchObject({ inputTokens: 100, outputTokens: 5, cacheCreationTokens: 12, cacheReadTokens: 80 });
     expect(sink.events.at(-1)?.type).toBe('done');
     // T3: maybeCompact is called exactly once on the normal success path.
-    // eslint-disable-next-line @typescript-eslint/unbound-method
     const maybeCompact = assistCompactionMock.maybeCompact as jest.Mock;
     expect(maybeCompact).toHaveBeenCalledTimes(1);
   });
@@ -995,7 +994,6 @@ describe('AssistService — sendUserMessage', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'add a node' }, sink);
     expect(sink.events.at(-1)?.type).toBe('done');
     // captureIfChanged is called exactly once after the normal-completion persistWorkingFlow.
-    // eslint-disable-next-line @typescript-eslint/unbound-method
     const captureIfChanged = assistUndoMock.captureIfChanged as jest.Mock;
     expect(captureIfChanged).toHaveBeenCalledTimes(1);
     expect(captureIfChanged).toHaveBeenCalledWith(
@@ -2419,7 +2417,6 @@ describe('AssistService — sendUserMessage', () => {
     await svc.sendUserMessage('org-cap', 'flow-cap', 'user-1', { text: 'hi' }, sink);
 
     // maybeCompact was called exactly once (the mock returns msgs unchanged).
-    // eslint-disable-next-line @typescript-eslint/unbound-method
     const maybeCompactMock = assistCompactionMock.maybeCompact as jest.Mock;
     expect(maybeCompactMock).toHaveBeenCalledTimes(1);
     expect(sink.events.at(-1)?.type).toBe('done');
@@ -5673,7 +5670,6 @@ describe('AssistService — org surface (O4)', () => {
       const sink = fakeSink();
       await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'hi' }, sink);
       expect(flowsService.updateData).not.toHaveBeenCalled();
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       const captureIfChanged = undo.captureIfChanged as jest.Mock;
       expect(captureIfChanged).not.toHaveBeenCalled();
       // No FLOW_MUTATED event either.
@@ -5813,7 +5809,6 @@ describe('AssistService — org surface (O4)', () => {
 
       const sink1 = fakeSink();
       await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'first' }, sink1);
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       const generateAndPersist = orgTitle.generateAndPersist as jest.Mock;
       expect(generateAndPersist).toHaveBeenCalledTimes(1);
       const conv = repos.conversations.find((r) => r.kind === 'ORG' && r.ownerUserId === 'user-1')!;

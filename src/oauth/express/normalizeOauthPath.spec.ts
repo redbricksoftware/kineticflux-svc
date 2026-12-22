@@ -42,14 +42,12 @@ describe('normalizeOauthPath', () => {
    * the router's behaviour it is modelled on.
    */
   describe('matches the pinned Express router behaviour', () => {
-    // `/token/.` is deliberately included: the HTTP client resolves it to
-    // `/token/` before it is sent, so the SERVER never observes the dot segment.
-    // That is exactly why the assertion below normalizes the OBSERVED `req.path`
-    // rather than the requested string — the middleware only ever sees what the
-    // server received, and testing the requested spelling would assert against a
-    // path that never reaches svc.
-    const ROUTED = ['/token', '/token/', '/Token', '/TOKEN/', '/ToKeN', '/token/.'];
-    const NOT_ROUTED = ['//token', '/token//', '/%74oken'];
+    // The assertion below normalizes the OBSERVED `req.path`, not the requested
+    // string: a client may rewrite a path before sending it, and the middleware
+    // only ever sees what the server received.
+    const ROUTED = ['/token', '/token/', '/Token', '/TOKEN/', '/ToKeN'];
+    // supertest sends `/token/.` as written since 7.3; Express 404s it.
+    const NOT_ROUTED = ['//token', '/token//', '/%74oken', '/token/.'];
 
     function makeApp(observed: string[]) {
       const app = express();

@@ -11,8 +11,8 @@
  * throttle, meant the abuse control simply did not run for a request that spelled
  * the route differently.
  *
- * Verified against the pinned Express (5.2.x): `/token`, `/token/`, `/Token`,
- * `/TOKEN/`, `/ToKeN` and `/token/.` all route; `//token`, `/token//` and the
+ * Verified against the pinned Express (5.3.x): `/token`, `/token/`, `/Token`,
+ * `/TOKEN/` and `/ToKeN` all route; `//token`, `/token//`, `/token/.` and the
  * percent-encoded `/%74oken` do NOT (they 404). Normalizing repeated slashes is
  * therefore not required for correctness today, but is done anyway — it can only
  * make MORE requests match an OAuth route entry, i.e. it can only ever throttle

@@ -85,6 +85,12 @@ export default [
     rules: { 'no-console': 'off' },
   },
   {
+    // `expect(repo.find).toHaveBeenCalled…` hands the mock to jest without ever
+    // calling it, so an unbound `this` cannot matter. Stays on for real code.
+    files: ['**/*.spec.ts'],
+    rules: { '@typescript-eslint/unbound-method': 'off' },
+  },
+  {
     // Package-LOCAL guard (not part of the shared preset — the nest preset
     // carries no no-restricted-imports rule at all, per SVC-ARCH-001).
     //
