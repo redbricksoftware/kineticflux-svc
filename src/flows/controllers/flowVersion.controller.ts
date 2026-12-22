@@ -84,7 +84,8 @@ export class FlowVersionController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Publish the working draft as a new flow version',
-    description: 'Promotes the current draft to a new published FlowVersion and updates the flow.publishedVersionId pointer. Emits flow.published. Requires FLOW_PUBLISH.',
+    description:
+      'Promotes the current draft to a new published FlowVersion and updates the flow.publishedVersionId pointer. Emits flow.published. The response lists `warnings`: mistakes that do not stop a flow from being published, such as a step that can never run. Requires FLOW_PUBLISH.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })

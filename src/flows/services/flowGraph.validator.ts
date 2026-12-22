@@ -7,6 +7,7 @@ import {
   type ComponentNodeData,
   DataMapperConfigDTO,
   FlowGraph,
+  type FlowGraphWarning,
   type InputDefinitionDTO,
   InputTypeENUM,
   RESERVED_NODE_DATA_KEYS,
@@ -15,6 +16,7 @@ import {
   ValidationError,
   VERTEX_SAMPLE_OUTPUTS_KEY,
 } from '@kineticflux/shared-dto';
+import { findDeadSteps } from '@kineticflux/shared-dto/flow-graph/deadSteps';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { RESERVED_NOW_REF } from '@kineticflux/shared-dto/template-expressions/date-presets';
@@ -377,6 +379,14 @@ export class FlowGraphValidator {
     }
 
     return errors;
+  }
+
+  /**
+   * What the author should know about a flow that may still be published: steps
+   * that no run can ever execute (D26). The rule is the one the engine runs by.
+   */
+  findWarnings(graph: FlowGraph): FlowGraphWarning[] {
+    return findDeadSteps(graph, (componentId) => this.manifestById.get(componentId));
   }
 
   async validate(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {

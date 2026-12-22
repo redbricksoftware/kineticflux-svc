@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, type FlowGraphWarning, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.js';
 
 // Local structural view of the flows facade this tool needs. ctx.services.flows is
@@ -7,16 +7,21 @@ import type { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.j
 // the 'FlowsService' provider) has both methods.
 interface FlowsPublishLike {
   updateData: (orgId: string, flowId: string, data: AssistToolWorkingFlowData, actorUserId?: string) => Promise<void>;
-  publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+  publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date; warnings?: FlowGraphWarning[] }>;
 }
 
 const inputSchema = z.object({}).strict();
-const outputSchema = z.object({ publishedVersionId: z.string(), versionNumber: z.number().int(), publishedAt: z.string() });
+const outputSchema = z.object({
+  publishedVersionId: z.string(),
+  versionNumber: z.number().int(),
+  publishedAt: z.string(),
+  warnings: z.array(z.object({ code: z.literal('STEP_NEVER_RUNS'), nodeId: z.string(), inputNames: z.array(z.string()) })).optional(),
+});
 
 export const publishFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> = {
   name: AssistToolNameENUM.PUBLISH_FLOW,
   description:
-    'Publish the current flow: make the draft the runnable (published) version that live runs and triggers use. Requires user confirmation. The flow must be complete (all required fields set, secrets bound) — publishing surfaces any completeness errors so you can fix them first. Do NOT publish as part of a test/fix loop.',
+    'Publish the current flow: make the draft the runnable (published) version that live runs and triggers use. Requires user confirmation. The flow must be complete (all required fields set, secrets bound) — publishing surfaces any completeness errors so you can fix them first. `warnings` in the result name steps that can never run; tell the user about them. Do NOT publish as part of a test/fix loop.',
   inputSchema,
   outputSchema,
   surfaces: ['flow'],
@@ -31,6 +36,6 @@ export const publishFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
     // otherwise persists only at end-of-turn).
     await flows.updateData(ctx.organizationId, ctx.flowId!, ctx.workingFlowData!, ctx.actorUserId);
     const r = await flows.publish(ctx.organizationId, ctx.flowId!, ctx.actorUserId);
-    return { publishedVersionId: r.publishedVersionId, versionNumber: r.publishedVersionNumber, publishedAt: r.publishedAt.toISOString() };
+    return { publishedVersionId: r.publishedVersionId, versionNumber: r.publishedVersionNumber, publishedAt: r.publishedAt.toISOString(), ...(r.warnings?.length ? { warnings: r.warnings } : {}) };
   },
 };

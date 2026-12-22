@@ -37,6 +37,12 @@ describe('publish_flow tool', () => {
     // ordering: updateData invoked before publish
     expect(updateData.mock.invocationCallOrder[0]).toBeLessThan(publish.mock.invocationCallOrder[0]);
   });
+  it('passes on warnings about steps that can never run (D26)', async () => {
+    const warnings = [{ code: 'STEP_NEVER_RUNS', nodeId: 'n1', inputNames: ['value'] }];
+    const publish = jest.fn().mockResolvedValue({ publishedVersionId: 'ver-2', publishedVersionNumber: 2, publishedAt: new Date(), warnings });
+    const out = await publishFlowTool.handler({}, buildCtx({ updateData: jest.fn(), publish }));
+    expect(publishFlowTool.outputSchema!.parse(out)).toMatchObject({ warnings });
+  });
   it('propagates NO_DRAFT_TO_PUBLISH from the publish service', async () => {
     const updateData = jest.fn().mockResolvedValue(undefined);
     const publish = jest.fn().mockRejectedValue(new Error('NO_DRAFT_TO_PUBLISH'));
