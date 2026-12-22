@@ -222,6 +222,7 @@ describe('runDeterministicScan', () => {
         text: `{{nodes["${id}"].outputs.response_text}} {{ now | date('yyyy-MM-dd') }} {{KF_VAR_client_certificate_pem_0a1b2c3d}}`,
       });
       expect(await codes([node], [], { name: 'Send a welcome message', description: 'Greets new customers in a channel.' })).toEqual([]);
+      expect(await codes([nodeWith({ max_concurrent_requests_per_organization: 4 })], [], { name: 'customer-onboarding-notification-1797950077923', description: null })).toEqual([]);
     });
 
     it('every ordinary field name of the components stays clean', async () => {

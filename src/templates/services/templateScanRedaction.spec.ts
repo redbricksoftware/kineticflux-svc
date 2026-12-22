@@ -1,7 +1,31 @@
-import { redactName, redactText, urlTarget } from './templateScanRedaction.js';
+import { nameLooksLikeSecret, redactName, redactText, urlTarget } from './templateScanRedaction.js';
 
 const SECRET = 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS';
 const ID = '019f0e1d-7b1c-7c3a-9f2e-3a5b7c9d1e2f';
+
+describe('nameLooksLikeSecret', () => {
+  it.each(['e2e-report-distinct-1797950077923', 'max_concurrent_requests_per_organization', 'Content-Security-Policy-Report-Only', 'customerOnboardingSlackNotificationTemplate', 'CUSTOMER_ONBOARDING_NOTIFICATION_CHANNEL_V2'])(
+    '%s is made of words',
+    (name) => {
+      expect(nameLooksLikeSecret(name)).toBe(false);
+      expect(redactName(`data.${name}[0]`)).toBe(`data.${name}[0]`);
+    },
+  );
+
+  it.each([
+    SECRET,
+    'sk-ant-abcdefghijklmnopqrstuvwxyz',
+    `ghp_${'abcdefghijklmnopqr'.repeat(2)}`,
+    '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b',
+    'wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY',
+    'qTzRvKbNwPxLmJhGfDsYcVtQrWkZnBpM',
+    'mzqpwlxkrnvbtyghfjdksaeuioqzxcvbnmlk',
+    'ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZAB-CDEF',
+    'a8Fk2-Lp9Qz_7Rt3Xw-Vb6Nm1_Cd4Ys8Gh5Jk0',
+  ])('%s is not', (name) => {
+    expect(nameLooksLikeSecret(name)).toBe(true);
+  });
+});
 
 describe('urlTarget', () => {
   it.each([

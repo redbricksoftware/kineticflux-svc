@@ -166,21 +166,26 @@ const VARIABLE_REFERENCE_NAME = /^KF_VAR_[A-Za-z0-9_]+$/;
  * defeat the anchored regexes.
  */
 export function looksLikeSecret(value: string): boolean {
-  if (typeof value !== 'string') return false;
+  return secretKind(value) !== null;
+}
+
+/** Which layer of `looksLikeSecret` matches: a known form is certain, high entropy is a guess. */
+export function secretKind(value: string): 'pattern' | 'entropy' | null {
+  if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   // O4 HIGH-1: a canonical UUID is an org-owned identifier, never a credential —
   // exempt it BEFORE the entropy check so a flowId/flowRunId is never redacted.
-  if (CANONICAL_UUID.test(trimmed)) return false;
+  if (CANONICAL_UUID.test(trimmed)) return null;
   // A KF_VAR_* variable reference is a pointer to a secret, never the secret — exempt
   // it BEFORE the entropy check so a long reference name is not mistaken for a raw
   // secret by deepScanForSecret (which would reject the blessed { variableName } form).
-  if (VARIABLE_REFERENCE_NAME.test(trimmed)) return false;
-  if (PATTERNS.some((rx) => rx.test(trimmed))) return true;
+  if (VARIABLE_REFERENCE_NAME.test(trimmed)) return null;
+  if (PATTERNS.some((rx) => rx.test(trimmed))) return 'pattern';
   // High-entropy fallback: flag long, charset-narrow, high-entropy strings.
   if (trimmed.length >= ENTROPY_MIN_LENGTH && ENTROPY_CHARSET_RX.test(trimmed) && shannonEntropy(trimmed) >= ENTROPY_THRESHOLD) {
-    return true;
+    return 'entropy';
   }
-  return false;
+  return null;
 }
 
 /** Sentinel substituted for any secret-shaped leaf value found by deepScanForSecret. */

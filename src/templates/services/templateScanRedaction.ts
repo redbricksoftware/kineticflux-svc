@@ -1,4 +1,4 @@
-import { looksLikeSecret, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { looksLikeSecret, redactSecretsFromText, secretKind, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 /**
  * Keeps the author's secrets out of the findings of a template scan (svc-910-02).
@@ -15,6 +15,28 @@ const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/
 const ASSIGNMENT_RE = /([\w.-]+=)(?:"[^"]*"|'[^']*'|[^&\s,;)]+)/g;
 const NAME_SEPARATORS_RE = /([\s'"`()[\]{}|,:]+)/;
 
+/** A word, an upper-case word, a number such as a timestamp, or a short code such as `v2`, `s3` or `e2e`. */
+const WORD_RE = /^(?:[A-Z]?[a-z]{1,20}|[A-Z]{1,20}|\d{1,14}|[A-Za-z]\d[A-Za-z]?)$/;
+const MIN_AVERAGE_WORD_LENGTH = 4.5;
+
+/**
+ * True for a long but ordinary name, such as `max_concurrent_requests_per_organization`:
+ * it has as much entropy as a key. The parts of a random text are not words, or short.
+ */
+function isMadeOfWords(name: string): boolean {
+  const parts = name
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .split(/[-_]+/)
+    .filter(Boolean);
+  const words = parts.filter((part) => /^[a-z]{2,}$/i.test(part));
+  return words.length > 1 && words.length * MIN_AVERAGE_WORD_LENGTH <= words.join('').length && parts.every((part) => WORD_RE.test(part));
+}
+
+function stepLooksLikeSecret(step: string): boolean {
+  const kind = secretKind(step);
+  return kind === 'pattern' || (kind === 'entropy' && !isMadeOfWords(step));
+}
+
 /**
  * `looksLikeSecret` for a name. Any path of three longer steps, such as
  * `customer.billing_address.postal_code`, has the form of a JWT, so a path counts
@@ -22,8 +44,8 @@ const NAME_SEPARATORS_RE = /([\s'"`()[\]{}|,:]+)/;
  */
 export function nameLooksLikeSecret(name: string): boolean {
   const text = name.trim();
-  if (!DOTTED_PATH_RE.test(text)) return looksLikeSecret(text);
-  return (text.startsWith('eyJ') && looksLikeSecret(text)) || text.split('.').some(looksLikeSecret);
+  if (!DOTTED_PATH_RE.test(text)) return stepLooksLikeSecret(text);
+  return (text.startsWith('eyJ') && looksLikeSecret(text)) || text.split('.').some(stepLooksLikeSecret);
 }
 
 /** Scheme, host and port: the target. The rest can carry a credential anywhere, also in the path. */
@@ -63,7 +85,7 @@ function redactSteps(path: string): string {
   if (!DOTTED_PATH_RE.test(path) || path.startsWith('eyJ')) return SECRET_REDACTION_SENTINEL;
   return path
     .split('.')
-    .map((step) => (looksLikeSecret(step) ? SECRET_REDACTION_SENTINEL : step))
+    .map((step) => (stepLooksLikeSecret(step) ? SECRET_REDACTION_SENTINEL : step))
     .join('.');
 }
 

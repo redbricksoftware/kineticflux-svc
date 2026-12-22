@@ -366,7 +366,7 @@ export async function runDeterministicScan(nodes: FlowNode[], edges: unknown[] =
   for (const edge of edges as Array<{ id?: string }>) {
     walk(edge, edge?.id ? `edge:${shownId(edge.id)}` : 'edge', '', findings, dnsCandidates);
   }
-  walk(metadata, 'template', '', findings, dnsCandidates);
+  for (const field of ['name', 'description'] as const) checkString(metadata?.[field] ?? '', 'template', field, findings, dnsCandidates, true);
   await checkDnsCandidates(dnsCandidates, findings);
   return findings.toArray();
 }
