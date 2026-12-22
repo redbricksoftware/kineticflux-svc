@@ -4370,7 +4370,7 @@ describe('AssistService — turn usage metering (site A)', () => {
     });
 
     // Anthropic reports the output at the end, OpenAI reports nothing before the end.
-    it('estimates what the vendor had not reported when the user stops a response', async () => {
+    it('charges what the vendor reported when the user stops a response, and notes an estimate of the rest', async () => {
       const seen = { type: 'content_block_delta', delta: { type: 'text_delta', text: 'x'.repeat(400) } };
       const stoppedAfter = async (...events: unknown[]) => {
         const h = build({ source: 'platform' });
@@ -4382,15 +4382,15 @@ describe('AssistService — turn usage metering (site A)', () => {
             throw new Error('Request was aborted.');
           },
         });
-        const used = await run(h, sink);
-        expect(firstCallArg(h.recordAssistUsage)['metadata']).toMatchObject({ usageEstimated: true });
-        return used as { inputTokens: number; outputTokens: number; cacheReadTokens: number };
+        const charged = await run(h, sink);
+        return { charged, estimate: (firstCallArg(h.recordAssistUsage)['metadata'] as Record<string, unknown>)['estimatedNotCharged'] as { inputTokens: number; outputTokens: number } };
       };
 
-      expect(await stoppedAfter(started, seen)).toEqual({ inputTokens: 30, outputTokens: 100, cacheCreationTokens: 0, cacheReadTokens: 0 });
-      const unknownInput = await stoppedAfter(seen);
-      expect(unknownInput).toMatchObject({ inputTokens: 0, outputTokens: 100 });
-      expect(unknownInput.cacheReadTokens).toBeGreaterThan(1000); // the system prompt and the tools
+      const nothing = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
+      expect(await stoppedAfter(started, seen)).toEqual({ charged: { ...nothing, inputTokens: 30, outputTokens: 1 }, estimate: { inputTokens: 0, outputTokens: 99 } });
+      const silent = await stoppedAfter(seen);
+      expect(silent).toMatchObject({ charged: nothing, estimate: { outputTokens: 100 } });
+      expect(silent.estimate.inputTokens).toBeGreaterThan(1000); // the system prompt and the tools
     });
 
     it('meters a disconnect in the first round, although no message is kept', async () => {
@@ -4422,12 +4422,13 @@ describe('AssistService — turn usage metering (site A)', () => {
     });
   });
 
-  it('posts nothing when the client is gone before the provider answered', async () => {
+  it('records a turn whose client is gone before the provider answered, and charges nothing', async () => {
     const { svc, recordAssistUsage } = build({ source: 'org' });
     const sink = fakeSink();
     anthropicMock.messages.stream.mockReturnValueOnce(abortingStream(sink));
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
-    expect(recordAssistUsage).not.toHaveBeenCalled();
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(firstCallArg(recordAssistUsage)['usage']).toEqual({ inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 });
   });
 
   it('a failed usage post never breaks the turn — the reply still completes', async () => {

@@ -3,7 +3,9 @@ import { AssistProviderENUM, AssistToolNameENUM, uuidv7 } from '@kineticflux/sha
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import { stopReasonError } from '../../assist/llm/stop-reason-message.js';
-import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolCall, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
+import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolCall, LlmToolDef, LlmTurnRequest, LlmUsage } from '../../assist/llm/types.js';
+import { emptyUsage } from '../../assist/llm/types.js';
+import { unreportedUsageOf } from '../../assist/llm/usage.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
@@ -267,6 +269,8 @@ export class ComponentAssistService {
     // `messageId` keys — accumulating here rather than posting per attempt is
     // what keeps that key one-per-unit-of-work.
     const usage = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
+    // The response that is under way, for the record of one that breaks off.
+    let underWay: { req: LlmTurnRequest; reported: LlmUsage; began: boolean } | null = null;
 
     // The hold taken above, and the meter (in this method's `finally` below),
     // must both run on EVERY exit from here — proposal emitted, retries
@@ -342,7 +346,9 @@ export class ComponentAssistService {
         // Stream lifecycle (W15): the turn-level AbortController is threaded into the
         // provider so a client disconnect terminates the vendor stream. The adapter
         // accumulates + parses the chunked tool arguments and emits one tool-call.
+        underWay = { req, reported: emptyUsage(), began: false };
         for await (const ev of provider.streamTurn(req, abortCtrl.signal)) {
+          underWay.began = true;
           // ev.name is the raw string tool name reported by the LLM stream (LlmStreamEvent);
           // proposeConfigUpdateTool.name is AssistToolNameENUM. Cast to string for the
           // comparison rather than widening the stream event's type — a hallucinated/unknown
@@ -357,6 +363,7 @@ export class ComponentAssistService {
             // These used to be dropped on the floor with the text deltas, which
             // made the popover the one Assist surface whose LLM spend was
             // completely invisible to token-svc.
+            underWay.reported = ev.usage;
             usage.inputTokens += ev.usage.inputTokens;
             usage.outputTokens += ev.usage.outputTokens;
             usage.cacheCreationTokens += ev.usage.cacheCreationTokens;
@@ -367,6 +374,7 @@ export class ComponentAssistService {
           }
           // text-delta / activity: component-assist only consumes the tool call.
         }
+        underWay = null;
         // svc-10-F2: log structural metadata only; drop raw patch values and
         // rationale text (LLM-controlled; may echo a credential from the prompt).
         this.logger.debug(`turn complete toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`);
@@ -423,7 +431,8 @@ export class ComponentAssistService {
       this.stream.emitError(sink, messageId, 'invalid_proposal', lastError ?? 'Validation failed');
       this.stream.emitDone(sink, messageId);
     } finally {
-      await this.meterPopoverSpend({ orgId, flowId, vertexId, componentId, messageId, resolved, usage, holds });
+      const notCharged = underWay && (underWay.began || abortCtrl.signal.aborted) ? unreportedUsageOf(underWay.req, '', underWay.reported) : null;
+      await this.meterPopoverSpend({ orgId, flowId, vertexId, componentId, messageId, resolved, usage, notCharged, holds });
       // Release the pre-flight hold now that the request has reached a
       // terminal state — mirrors the panel's `runTurn` finally. The usage POST
       // above already consumed it inside token-svc's own transaction when a
@@ -461,12 +470,14 @@ export class ComponentAssistService {
     messageId: string;
     resolved: { provider: AssistProviderENUM; modelId: string; source: 'user' | 'org' | 'platform' };
     usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+    /** An estimate of what a broken-off response used beyond that, see `unreportedUsageOf`. */
+    notCharged: ReturnType<typeof unreportedUsageOf>;
     holds: PopoverSpendHolds;
   }): Promise<void> {
-    const { orgId, flowId, vertexId, componentId, messageId, resolved, usage, holds } = params;
-    // Nothing burned — a provider that reported no usage, or a request that threw
-    // before its first stream. A zero-token event is ledger noise.
-    if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
+    const { orgId, flowId, vertexId, componentId, messageId, resolved, usage, notCharged, holds } = params;
+    // Nothing burned: the request threw before its first stream. A response that broke
+    // off is recorded also when the vendor reported nothing.
+    if (!notCharged && usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
     try {
       await this.usageRecorder.recordAssistUsage({
         organizationId: orgId,
@@ -478,7 +489,7 @@ export class ComponentAssistService {
         usage,
         occurredAt: new Date(),
         creditReservationId: this.liveCreditHoldId(orgId, holds),
-        metadata: { flowId, vertexId, componentId },
+        metadata: { flowId, vertexId, componentId, ...(notCharged ? { estimatedNotCharged: notCharged } : {}) },
       });
     } catch (e) {
       this.logger.warn(`component-assist usage metering threw for message=${messageId}: ${(e as Error).message} — the proposal stands, the spend is unbilled`);

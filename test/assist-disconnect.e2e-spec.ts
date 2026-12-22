@@ -33,6 +33,8 @@ const publishCall = [{ type: 'tool-call', id: 'toolu_publish', name: 'publish_fl
 class SlowModel implements LlmProvider {
   calls = 0;
   stopped = 0;
+  /** Whether the vendor says what a stopped answer used. Anthropic does so for the input, OpenAI not at all. */
+  reports = true;
   /** What the next requests answer at once. */
   readonly scripts: LlmStreamEvent[][] = [];
 
@@ -52,7 +54,7 @@ class SlowModel implements LlmProvider {
       if (signal.aborted) stop();
       else signal.addEventListener('abort', stop, { once: true });
     }).catch((e: Error) => e);
-    yield usage(100, 1);
+    if (this.reports) yield usage(100, 1);
     throw new Error('Request was aborted.');
   }
 
@@ -134,6 +136,7 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       model.calls = 0;
       model.stopped = 0;
       model.scripts.length = 0;
+      model.reports = true;
       billed.length = 0;
     }
   });
@@ -171,7 +174,7 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
   it.each([
     ['the panel of a flow', () => `flows/${flowId}/assist/messages`, { text: 'hello' }],
     ['the assistant of the organization', () => 'assist/messages', { text: 'hello' }],
-  ])('%s: the model is stopped at once, on either server, and the turn is kept and billed', async (_name, path, body) => {
+  ])('%s: the model is stopped at once, on either server, and the turn is kept and what the vendor reported is billed', async (_name, path, body) => {
     for (const { model, billed } of servers) {
       const client = open(path(), body);
       await until('the first word', () => client.text().includes('Working'));
@@ -180,7 +183,7 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       await until('the model is stopped', () => model.stopped === 1);
       await until('the turn is billed', () => billed.some((b) => b.eventName === 'assist_turn'));
       expect(model.calls).toBe(1);
-      expect(billed.find((b) => b.eventName === 'assist_turn')?.usage).toMatchObject({ inputTokens: 100, outputTokens: 2 }); // "Working"
+      expect(billed.find((b) => b.eventName === 'assist_turn')?.usage).toMatchObject({ inputTokens: 100, outputTokens: 1 });
     }
     expect((await answers()).map((m) => m.blocks)).toEqual([[{ kind: 'text', text: 'Working' }], [{ kind: 'text', text: 'Working' }]]);
   });
@@ -194,6 +197,45 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
     await until('the model is stopped', () => model.stopped === 1);
     await until('the request is billed', () => billed.length === 1);
     expect(model.calls).toBe(1);
+    expect(billed[0].usage).toMatchObject({ inputTokens: 100, outputTokens: 1 });
+  });
+
+  describe.each([
+    ['the panel of a flow', () => `flows/${flowId}/assist/messages`, { text: 'hello' }],
+    ['the assistant of the organization', () => 'assist/messages', { text: 'hello' }],
+    ['the assistant of one step', () => `flows/${flowId}/component-assist/stream`, { vertexId: STEP, userPrompt: 'set the url' }],
+  ])('%s', (_name, path, body) => {
+    it('a stopped answer of which the vendor reports nothing charges nothing, and leaves a record with an estimate', async () => {
+      const [{ model, billed }] = servers;
+      model.reports = false;
+      const client = open(path(), body);
+      await until('the model is asked', () => model.calls === 1);
+      client.leave();
+
+      await until('the record', () => billed.some((b) => b.eventName !== 'assist_title'));
+      const record = billed.find((b) => b.eventName !== 'assist_title')!;
+      expect(record.usage).toEqual({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+      const estimate = (record.metadata as { estimatedNotCharged: { inputTokens: number } }).estimatedNotCharged;
+      expect(estimate.inputTokens).toBeGreaterThan(100);
+    });
+
+    it('a stopped answer counts for the limit of answers in a minute, over all servers', async () => {
+      process.env.NODE_ENV = 'development'; // the limit is off in tests
+      try {
+        for (let i = 1; i <= 20; i++) {
+          const client = open(path(), body);
+          await until(`answer ${i} begins`, () => servers[0].model.calls + servers[1].model.calls === i);
+          client.leave();
+          await until(`answer ${i} stops`, () => servers[0].model.stopped + servers[1].model.stopped === i);
+        }
+        const refused = open(path(), body);
+        await until('the refusal', refused.ended);
+        expect(refused.text()).toContain('"statusCode":429');
+        expect(servers[0].model.calls + servers[1].model.calls).toBe(20);
+      } finally {
+        process.env.NODE_ENV = 'test';
+      }
+    });
   });
 
   it('a confirmed action that is already running is finished and recorded, and no further round is paid for', async () => {

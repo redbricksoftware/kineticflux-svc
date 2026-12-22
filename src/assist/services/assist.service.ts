@@ -946,7 +946,7 @@ export class AssistService {
     let totalCacheReadTokens = 0;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
-    let usageEstimated = false;
+    let notCharged: ReturnType<typeof unreportedUsageOf> = null;
 
     const holds: TurnSpendHolds = { creditReservationId: null, creditHold: null };
 
@@ -1189,7 +1189,8 @@ export class AssistService {
         // the next iteration. Lives only in `pendingMessages`: never in `blocks`
         // (persisted) or on the sink (sent to the browser).
         let replay: LlmReplay | undefined;
-        // For a response that the user stops: whether it had begun, and what the vendor said it used.
+        // For a response that breaks off: how far it had come, and what the vendor said it used.
+        let requestSent = false;
         let responseBegan = false;
         let reported = emptyUsage();
 
@@ -1232,6 +1233,7 @@ export class AssistService {
           armIdle();
 
           try {
+            requestSent = true;
             for await (const ev of provider.streamTurn(req, AbortSignal.any([turnSignal, idleCtrl.signal]))) {
               clearIdle();
               responseBegan = true;
@@ -1271,6 +1273,7 @@ export class AssistService {
               : e instanceof Error
                 ? e
                 : new Error(String(e));
+          if (responseBegan || (requestSent && (abortCtrl.signal.aborted || idleCtrl.signal.aborted))) notCharged = unreportedUsageOf(req, currentText, reported);
           if (abortCtrl.signal.aborted) {
             // Client disconnected mid-stream (W15 abort): sink.close fired
             // abortCtrl.abort, so the Anthropic stream rejected here. Without this
@@ -1279,12 +1282,6 @@ export class AssistService {
             // finalize — or delete the row if nothing was produced — so the
             // conversation never carries a blank assistant turn. Swallow the abort:
             // the client is gone and the sink is already closed (emits are no-ops).
-            const unreported = responseBegan ? unreportedUsageOf(req, currentText, reported) : null;
-            if (unreported) {
-              usageEstimated = true;
-              totalOutputTokens += unreported.outputTokens;
-              totalCacheReadTokens += unreported.cacheReadTokens;
-            }
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             if (blocks.length > 0) {
               await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
@@ -1485,7 +1482,7 @@ export class AssistService {
         resolved,
         holds,
         usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
-        usageEstimated,
+        notCharged,
       });
       // ASMISC-2-GAP2 + R4b: free the pre-turn holds now that the turn has
       // reached a terminal state. Naming the hold on the POST above already
@@ -1519,8 +1516,8 @@ export class AssistService {
    *
    * It meters what the vendor reported. A response that broke off counts with
    * what was known by then: Anthropic reports the input at the start, OpenAI
-   * reports nothing until the end. For a response that the user stopped, the
-   * rest is estimated (see `unreportedUsageOf`); otherwise Stop would make it free.
+   * reports nothing until the end. The rest is not charged; an estimate of it goes
+   * into the metadata, also when the vendor reported nothing at all.
    *
    * `assistantMessageId` is the idempotency key, so a replay of the same turn can
    * never double-charge. The row itself may be gone (a turn that disconnected
@@ -1537,13 +1534,13 @@ export class AssistService {
     resolved: RunTurnParams['resolved'];
     holds: TurnSpendHolds;
     usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
-    usageEstimated: boolean;
+    notCharged: ReturnType<typeof unreportedUsageOf>;
   }): Promise<void> {
-    const { orgId, surface, conv, flowId, assistantMessageId, resolved, holds, usage, usageEstimated } = params;
+    const { orgId, surface, conv, flowId, assistantMessageId, resolved, holds, usage, notCharged } = params;
     // A turn that never reached the provider (budget block, an empty resume)
     // burned nothing. Posting a zero-token event would put a meaningless row in
     // the org's ledger for every blocked attempt.
-    if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
+    if (!notCharged && usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
 
     try {
       await this.usageRecorder.recordAssistUsage({
@@ -1556,7 +1553,7 @@ export class AssistService {
         usage,
         occurredAt: new Date(),
         creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
-        metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}), ...(usageEstimated ? { usageEstimated } : {}) },
+        metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}), ...(notCharged ? { estimatedNotCharged: notCharged } : {}) },
       });
     } catch (e) {
       this.logger.warn(`runTurn[${surface}]: usage metering threw for message=${assistantMessageId}: ${(e as Error).message} — the turn stands, the spend is unbilled`);
