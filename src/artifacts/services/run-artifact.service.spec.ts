@@ -9,6 +9,7 @@ import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/c
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService } from './signed-url.service.js';
+import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 import { internalArtifactLockKey, RunArtifactService, SWEEP_CROSS_ORG_COMMENT } from './run-artifact.service.js';
 import { CROSS_ORG_MARKER_RX, ORG_PREDICATE_RX } from '../../assist/guards/missing-org-filter.guard.js';
@@ -166,6 +167,7 @@ describe('RunArtifactService', () => {
         { provide: getRepositoryToken(FlowRun), useValue: flowRunWriteRepo },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: SignedUrlService, useValue: signedUrlService },
+        CredentialSsrfGuardService,
       ],
     }).compile();
 
@@ -223,6 +225,34 @@ describe('RunArtifactService', () => {
       );
 
       expect(result).toBe(saved);
+    });
+
+    describe('S3 endpoint (svc-006-02)', () => {
+      const withEndpoint = (endpoint: unknown) => makeDto({ destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1', endpoint } });
+      const originalEnv = process.env.NODE_ENV;
+      afterEach(() => {
+        process.env.NODE_ENV = originalEnv;
+      });
+
+      it.each(['http://127.0.0.1:9200', 'http://169.254.169.254/latest', 'http://localhost:6379'])('rejects %s in a deployed environment and stores nothing', async (endpoint) => {
+        process.env.NODE_ENV = 'production';
+        writeRepo.find.mockResolvedValue([]);
+        await expect(service.createBatch(ORG_A, RUN_ID, [makeDto({ vertexId: 'ok' }), withEndpoint(endpoint)])).rejects.toMatchObject({ response: { code: 'CONNECTOR_HOST_NOT_ALLOWED' } });
+        expect(writeRepo.save).not.toHaveBeenCalled();
+      });
+
+      it('rejects an endpoint that is not a string', async () => {
+        writeRepo.find.mockResolvedValue([]);
+        await expect(service.createBatch(ORG_A, RUN_ID, [withEndpoint({ hostname: '127.0.0.1' })])).rejects.toBeInstanceOf(BadRequestException);
+        expect(writeRepo.save).not.toHaveBeenCalled();
+      });
+
+      it('stores a public endpoint', async () => {
+        process.env.NODE_ENV = 'production';
+        writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([savedForDto()]);
+        await service.createBatch(ORG_A, RUN_ID, [withEndpoint('https://8.8.8.8')]);
+        expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('emits artifact.created once per row in batch', async () => {

@@ -8,6 +8,7 @@ import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto
 import type { ArtifactSubstitutionDTO } from '@kineticflux/shared-dto/run-artifact/dto/reconcile-artifacts.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
 import { SignedUrlService, type S3CredsCache } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_METADATA_KIND } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
@@ -166,6 +167,7 @@ export class RunArtifactService {
     private readonly flowRunWrite: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
     private readonly signedUrl: SignedUrlService,
+    private readonly ssrfGuard: CredentialSsrfGuardService,
   ) {}
 
   /**
@@ -199,6 +201,8 @@ export class RunArtifactService {
     if (records.some((r) => r.vertexId === RUN_SENTINEL_VERTEX_ID)) {
       throw new BadRequestException(`vertexId '${RUN_SENTINEL_VERTEX_ID}' is reserved for platform-generated run-scoped artifacts and cannot be supplied by a caller`);
     }
+
+    await this.assertS3EndpointsAllowed(records);
 
     const now = new Date();
     const rows: Partial<RunArtifact>[] = records.map((dto) => {
@@ -355,6 +359,21 @@ export class RunArtifactService {
     }
 
     return saved;
+  }
+
+  /**
+   * `destinationRef` is free-form JSON from the runner or a tenant's own agent,
+   * and svc later sends DeleteObject to its `endpoint`. Refuse one that points
+   * at a private, loopback or metadata address. SignedUrlService checks again
+   * before it connects. (svc-006-02)
+   */
+  private async assertS3EndpointsAllowed(records: CreateRunArtifactDTO[]): Promise<void> {
+    const endpoints = new Set<unknown>(records.filter((r) => r.destinationKind === DestinationKindENUM.S3).map((r) => (r.destinationRef as { endpoint?: unknown } | undefined)?.endpoint ?? undefined));
+    for (const endpoint of endpoints) {
+      if (endpoint === undefined) continue;
+      if (typeof endpoint !== 'string') throw new BadRequestException('destinationRef.endpoint must be a string');
+      await this.ssrfGuard.enforceUrlSsrfGuard(endpoint, 'endpoint', 'S3');
+    }
   }
 
   /**

@@ -11,6 +11,8 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 import { readS3KeyPair } from '../../connectors/internal/credentials/vendors/s3.credentials.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
+import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
+import { buildPinnedNodeAgents } from '../../shared/network/pinnedNodeAgents.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 
 /**
@@ -84,6 +86,7 @@ export class SignedUrlService implements OnModuleDestroy {
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly secretRefService: SecretRefService,
+    private readonly ssrfGuard: CredentialSsrfGuardService,
   ) {}
 
   onModuleDestroy(): void {
@@ -143,6 +146,14 @@ export class SignedUrlService implements OnModuleDestroy {
       return ctx;
     }
 
+    // The endpoint comes from the row, and an agent wrote the row. createBatch
+    // checks it too, but rows older than that check exist and DNS can change, so
+    // check again right before svc connects. The pinned agents below cover the
+    // gap between this check and the socket; this check covers the IP literals
+    // they cannot see. mint() needs neither: signing opens no connection.
+    // (svc-006-02, svc-007-01)
+    await this.ssrfGuard.enforceUrlSsrfGuard((artifact.destinationRef as { endpoint?: unknown }).endpoint, 'endpoint', 'S3');
+
     try {
       await ctx.s3.send(new DeleteObjectCommand({ Bucket: ctx.bucket, Key: ctx.bucketKey }));
       return 'deleted';
@@ -196,7 +207,13 @@ export class SignedUrlService implements OnModuleDestroy {
         // two hot-path S3 clients got, so a stalled tenant bucket held a
         // signed-URL request open indefinitely.
         ...AWS_CLIENT_BOUNDS,
-        ...(ref.endpoint ? { endpoint: ref.endpoint, forcePathStyle: true } : {}),
+        ...(ref.endpoint
+          ? {
+              endpoint: ref.endpoint,
+              forcePathStyle: true,
+              requestHandler: { ...AWS_CLIENT_BOUNDS.requestHandler, ...buildPinnedNodeAgents('endpoint') },
+            }
+          : {}),
       });
       this.s3ClientCache.set(cacheKey, s3);
     }
