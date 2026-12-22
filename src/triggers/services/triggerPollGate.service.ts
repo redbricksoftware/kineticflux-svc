@@ -17,10 +17,8 @@ const WAITING_MS = 30_000;
 
 const PAUSE_BASE_MS = 30_000;
 const PAUSE_MAX_MS = 300_000;
-/** After this long without trouble a trigger starts from a clean slate. */
+/** After this long without trouble a trigger takes whole batches again. */
 const TROUBLE_TTL_MS = 3_600_000;
-/** The largest batch a broker hands out by default; from here on no limit is needed. */
-const FULL_BATCH = 10;
 
 export type PollAdmission =
   | { outcome: 'RUN'; release: () => Promise<void> }
@@ -89,18 +87,9 @@ const RELEASE_LUA = `
 const PAUSE_LUA = `
   local n = redis.call('INCR', KEYS[2])
   redis.call('PEXPIRE', KEYS[2], ARGV[3])
-  redis.call('SET', KEYS[3], 1, 'PX', ARGV[3])
   local ms = math.min(tonumber(ARGV[2]), ARGV[1] * 2 ^ math.min(n - 1, 10))
   redis.call('SET', KEYS[1], 1, 'PX', string.format('%d', ms))
   return ms
-`;
-
-const GROW_LUA = `
-  local size = tonumber(redis.call('GET', KEYS[2]) or '0')
-  if size == 0 then return 0 end
-  if size * 2 >= tonumber(ARGV[1]) then return redis.call('DEL', KEYS[1], KEYS[2]) end
-  redis.call('SET', KEYS[2], size * 2, 'KEEPTTL')
-  return size * 2
 `;
 
 /**
@@ -111,7 +100,7 @@ const GROW_LUA = `
  *  - an organization gets a limited number of polls at a time,
  *
  * both over all pods. It also remembers which triggers had to give messages back
- * (`pause`, `allowance`, `grow`).
+ * (`pause`, `allowance`).
  */
 @Injectable()
 export class TriggerPollGate {
@@ -141,32 +130,25 @@ export class TriggerPollGate {
   }
 
   /**
-   * Stop polling this trigger for a while, longer each time, and start with one
-   * message afterwards. Called when a batch was received and then no run could be
-   * started: every further try uses up a delivery attempt of each message in it.
+   * Stop polling this trigger for a while, longer each time, and take one message
+   * at a time for the hour after. Called when messages were received and then no
+   * run could be started: that used up a delivery attempt of each of them.
    */
   async pause(triggerId: string): Promise<void> {
-    const [pause, trouble, batch] = this.troubleKeys(triggerId);
-    await this.redis.eval(PAUSE_LUA, 3, pause, trouble, batch, PAUSE_BASE_MS, PAUSE_MAX_MS, TROUBLE_TTL_MS).catch((err: unknown) => this.logger.warn('Could not pause the trigger', { err, triggerId }));
+    const [pause, trouble] = this.troubleKeys(triggerId);
+    await this.redis.eval(PAUSE_LUA, 2, pause, trouble, PAUSE_BASE_MS, PAUSE_MAX_MS, TROUBLE_TTL_MS).catch((err: unknown) => this.logger.warn('Could not pause the trigger', { err, triggerId }));
   }
 
-  async allowance(triggerId: string): Promise<{ paused: boolean; maxMessages?: number }> {
-    const [pause, , batch] = this.troubleKeys(triggerId);
+  async allowance(triggerId: string): Promise<{ paused: boolean; oneAtATime: boolean }> {
     try {
-      const [paused, size] = await this.redis.mget(pause, batch);
-      return { paused: paused !== null, ...(size ? { maxMessages: Number(size) } : {}) };
+      const [paused, trouble] = await this.redis.mget(...this.troubleKeys(triggerId));
+      return { paused: paused !== null, oneAtATime: trouble !== null };
     } catch {
-      return { paused: false };
+      return { paused: false, oneAtATime: false };
     }
   }
 
-  /** A batch went through: allow twice as many next time, until nothing is held back. */
-  async grow(triggerId: string): Promise<void> {
-    const [, trouble, batch] = this.troubleKeys(triggerId);
-    await this.redis.eval(GROW_LUA, 2, trouble, batch, FULL_BATCH).catch((err: unknown) => this.logger.warn('Could not raise the batch size', { err, triggerId }));
-  }
-
-  private troubleKeys(triggerId: string): [pause: string, trouble: string, batch: string] {
-    return [`${PREFIX}pause:${triggerId}`, `${PREFIX}trouble:${triggerId}`, `${PREFIX}batch:${triggerId}`];
+  private troubleKeys(triggerId: string): [pause: string, trouble: string] {
+    return [`${PREFIX}pause:${triggerId}`, `${PREFIX}trouble:${triggerId}`];
   }
 }

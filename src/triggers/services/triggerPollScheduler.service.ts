@@ -59,8 +59,8 @@ export interface PollOptions {
    * `stopBatch: true` tells it to stop and give the rest back at once.
    */
   onMessage: (msg: PollMessage) => Promise<void>;
-  /** Take at most this many messages. */
-  maxMessages?: number;
+  /** Receive a message only when the one before is done. */
+  oneAtATime?: boolean;
 }
 
 export type PollFunction = (config: TriggerPollConfig, creds: unknown, opts: PollOptions) => Promise<PollResult>;
@@ -371,7 +371,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
 
     // A batch had to be given back a moment ago. Trying again at once would only
     // use up delivery attempts.
-    const { paused, maxMessages } = await this.gate.allowance(triggerId);
+    const { paused, oneAtATime } = await this.gate.allowance(triggerId);
     if (paused) {
       KFMetrics.triggerPollBlocked.add(1, { vendor, reason: 'PAUSED' });
       this.logger.debug('Poll skipped: the trigger is paused after a batch it had to give back', { triggerId, organizationId });
@@ -467,7 +467,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     const signal = AbortSignal.any([this.shutdownController.signal, AbortSignal.timeout(POLL_EXECUTION_TIMEOUT_MS)]);
     let result: Awaited<ReturnType<PollFunction>>;
     try {
-      const outcome = await withTimeout<PollResult | null>(pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage, maxMessages }), POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS, () => null);
+      const outcome = await withTimeout<PollResult | null>(pollFn({ vendor, componentName, config }, creds, { signal, cursor, onMessage, oneAtATime }), POLL_EXECUTION_TIMEOUT_MS + POLL_GIVE_UP_AFTER_MS, () => null);
       if (!outcome) {
         blocked = 'POLL_GIVEN_UP';
         this.logger.error('Poll function did not return after its deadline; giving it up', { triggerId, organizationId, pollKey });
@@ -499,8 +499,6 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
         anyEnqueueFailed = true;
       }
     }
-
-    if (maxMessages !== undefined && delivered > 0 && !anyEnqueueFailed) await this.gate.grow(triggerId);
 
     // 7. Advance cursor if provided — but ONLY if every message enqueued
     // successfully (M22). Advancing past a message we failed to enqueue would

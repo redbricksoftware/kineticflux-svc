@@ -85,22 +85,18 @@ describe('TriggerPollGate — integration', () => {
     await release(second);
   });
 
-  it('pauses a trigger, for longer each time, then lets it start small and grow', async () => {
+  it('pauses a trigger, for longer each time, and has it take one message at a time afterwards', async () => {
     const id = trigger(1);
-    expect(await podA.allowance(id)).toEqual({ paused: false });
+    expect(await podA.allowance(id)).toEqual({ paused: false, oneAtATime: false });
     await podA.pause(id);
-    expect(await podB.allowance(id)).toEqual({ paused: true, maxMessages: 1 });
+    expect(await podB.allowance(id)).toEqual({ paused: true, oneAtATime: true });
     const first = await redis.pttl(`kf:poll-gate:pause:${id}`);
     await podA.pause(id);
     expect(await redis.pttl(`kf:poll-gate:pause:${id}`)).toBeGreaterThan(first * 1.5);
+    for (let i = 0; i < 12; i++) await podA.pause(id);
+    expect(await redis.pttl(`kf:poll-gate:pause:${id}`)).toBeLessThanOrEqual(300_000);
 
     await redis.del(`kf:poll-gate:pause:${id}`);
-    for (const size of [1, 2, 4, 8]) {
-      expect(await podA.allowance(id)).toEqual({ paused: false, maxMessages: size });
-      await podA.grow(id);
-    }
-    expect(await podA.allowance(id)).toEqual({ paused: false });
-    await podA.pause(id);
-    expect(await redis.pttl(`kf:poll-gate:pause:${id}`)).toBeLessThanOrEqual(first + 1_000);
+    expect(await podA.allowance(id)).toEqual({ paused: false, oneAtATime: true });
   });
 });
