@@ -25,6 +25,10 @@ describe('Working without Redis (e2e)', () => {
 
   const call = (method: 'get' | 'post' | 'patch', path: string, from = `198.51.100.${++address}`): request.Test => request(httpServer(app))[method](path).set('X-Forwarded-For', from).set('Authorization', `Bearer ${user.accessToken}`);
 
+  const inBatches = async (paths: string[], work: (path: string) => Promise<void>): Promise<void> => {
+    for (let i = 0; i < paths.length; i += 20) await Promise.all(paths.slice(i, i + 20).map(work));
+  };
+
   beforeAll(async () => {
     process.env.REDIS_URL = await redis.listen();
     const { AppModule } = await import('../src/app.module.js'); // reads REDIS_URL when it is imported
@@ -59,7 +63,9 @@ describe('Working without Redis (e2e)', () => {
     expect(paths.length).toBeGreaterThan(100);
     redis.set('refusing');
     const failed: string[] = [];
-    for (const path of paths) if ((await call('get', path)).status === 500) failed.push(path);
+    await inBatches(paths, async (path) => {
+      if ((await call('get', path)).status === 500) failed.push(path);
+    });
     expect(failed).toEqual([]);
   });
 
@@ -87,9 +93,10 @@ describe('Working without Redis (e2e)', () => {
       const from = `192.0.2.${mode.length}`;
       redis.set(mode);
       const statuses: number[] = [];
-      for (let i = 0; i < 301; i++) statuses.push((await call('get', `${org}/flows`, from)).status);
-      expect(statuses.filter((s) => s === 200)).toHaveLength(300);
-      expect(statuses[300]).toBe(429);
+      await inBatches(Array<string>(301).fill(`${org}/flows`), async (path) => {
+        statuses.push((await call('get', path, from)).status);
+      });
+      expect([200, 429].map((status) => statuses.filter((s) => s === status).length)).toEqual([300, 1]);
     });
 
     it('answers 503 where a stricter limit must be counted by all servers', async () => {
