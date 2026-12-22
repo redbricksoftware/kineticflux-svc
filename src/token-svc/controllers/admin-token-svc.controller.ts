@@ -408,6 +408,11 @@ export class AdminTokenSvcController {
     res.on('close', () => {
       upstream.data.destroy();
     });
+    // The client went away before token-svc answered: that 'close' has passed already (svc-917-01).
+    if (res.destroyed) {
+      upstream.data.destroy();
+      return;
+    }
 
     // Node Readable (axios responseType: 'stream') → express response.
     upstream.data.pipe(res);
