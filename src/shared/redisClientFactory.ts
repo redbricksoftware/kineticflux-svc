@@ -11,6 +11,39 @@ import { Redis, type RedisOptions } from 'ioredis';
 export const REDIS_ERROR_LOG_INTERVAL_MS = 30_000;
 
 /**
+ * How long a command may be outstanding before the connection counts as dead: ioredis
+ * destroys the socket and connects anew (svc-906-01). Without it a connection that is
+ * lost without a FIN or RST stays "ready" and never answers again, and `commandTimeout`
+ * only rejects the commands on it, one after the other.
+ *
+ * The time runs from the last byte received, so it has to be longer than the longest
+ * BLOCKING read of a client: 10 s for BullMQ, 5 s for the stream consumers.
+ *
+ * ioredis's `blockingTimeout` is left off on purpose. It answers a blocking read with
+ * `null` 100 ms after its time is up and keeps the connection. An XREADGROUP reply that
+ * comes later than that would leave its entries pending, with nobody working on them.
+ */
+export const REDIS_SOCKET_TIMEOUT_MS = 20_000;
+/** For the client on which browser streams block for up to 30 s. */
+export const STREAM_REDIS_SOCKET_TIMEOUT_MS = 45_000;
+
+/** See `keepSubscriberAlive`. */
+const SUBSCRIBER_PING_INTERVAL_MS = 10_000;
+
+/**
+ * After its SUBSCRIBE a subscriber sends nothing, so no answer is ever overdue and
+ * `socketTimeout` cannot notice that the connection is dead: messages would just stop.
+ * A PING from time to time (allowed in subscriber mode) gives it something to miss.
+ */
+function keepSubscriberAlive(client: Redis, intervalMs: number): void {
+  const timer = setInterval(() => {
+    if (client.status === 'end') clearInterval(timer);
+    else if (client.status === 'ready' && client.mode === 'subscriber') client.ping().catch(() => undefined);
+  }, intervalMs);
+  timer.unref();
+}
+
+/**
  * Attaches a SAMPLED `'error'` listener: the first error is logged
  * immediately, then at most one per interval, carrying the count suppressed in
  * between so the volume is still visible.
@@ -44,7 +77,7 @@ export function attachSampledErrorListener(client: Redis, label: string, interva
 /**
  * The single way to build an ioredis client in svc (RES-SVC-7).
  *
- * `options` is passed through VERBATIM, because the right options differ by
+ * `options` win over the factory's own, because the right options differ by
  * role and getting that wrong breaks things in opposite directions:
  *
  *  - COMMAND clients must set `commandTimeout`. With `maxRetriesPerRequest:
@@ -55,17 +88,30 @@ export function attachSampledErrorListener(client: Redis, label: string, interva
  *    XREADGROUP BLOCK consumers) must NOT set one, or the timer fires
  *    mid-wait and kills a call that is behaving correctly.
  *
- * What the factory DOES guarantee for every client is the `'error'` listener.
+ * What the factory DOES guarantee for every client is the `'error'` listener, and that
+ * it recovers from a connection that froze: `socketTimeout`, which a client with a
+ * blocking read longer than 10 s must raise, and a heartbeat while it is subscribed.
  */
-export function makeRedisClient(label: string, url: string, options: RedisOptions = {}): Redis {
-  const client = new Redis(url, options);
+export function makeRedisClient(label: string, url: string, options: RedisOptions = {}, subscriberPingIntervalMs = SUBSCRIBER_PING_INTERVAL_MS): Redis {
+  const client = new Redis(url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, ...options });
   attachSampledErrorListener(client, label);
+  keepSubscriberAlive(client, subscriberPingIntervalMs);
   return client;
 }
 
 /** `REDIS_URL` with the long-standing local default, used by most clients. */
 export function defaultRedisUrl(): string {
   return process.env.REDIS_URL ?? 'redis://localhost:6379';
+}
+
+/** The connection of every BullMQ queue and worker. BullMQ hands it to ioredis, `url` included. */
+export function bullRedisConnection(): RedisOptions & { url: string } {
+  return {
+    url: defaultRedisUrl(),
+    // BullMQ requires this when sharing a connection across producers.
+    maxRetriesPerRequest: null,
+    socketTimeout: REDIS_SOCKET_TIMEOUT_MS,
+  };
 }
 
 /** Stream clients prefer a dedicated `STREAM_REDIS_URL` when one is configured. */

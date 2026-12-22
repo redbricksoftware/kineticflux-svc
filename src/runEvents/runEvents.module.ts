@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
-import { defaultRedisUrl, makeRedisClient, streamRedisUrl } from '../shared/redisClientFactory.js';
+import { defaultRedisUrl, makeRedisClient, STREAM_REDIS_SOCKET_TIMEOUT_MS, streamRedisUrl } from '../shared/redisClientFactory.js';
 import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../shared/shutdownCoordinator.js';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
@@ -52,6 +52,7 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
       useFactory: () =>
         makeRedisClient('STREAM_REDIS_CLIENT', streamRedisUrl(), {
           maxRetriesPerRequest: null,
+          socketTimeout: STREAM_REDIS_SOCKET_TIMEOUT_MS,
           lazyConnect: false,
         }),
     },
