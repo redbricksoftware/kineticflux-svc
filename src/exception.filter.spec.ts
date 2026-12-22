@@ -408,6 +408,15 @@ describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
     expect(json.mock.calls[0][0]).toEqual({ statusCode: 400, error: 'Bad Request', message: 'The request contains a character that is not allowed, such as NUL.' });
   });
 
+  // What Postgres 18 says to '"\ud800"'::jsonb, and to a value that is no uuid.
+  it.each([
+    [400, 'invalid input syntax for type json', 'Unicode high surrogate must not follow a high surrogate.'],
+    [500, 'invalid input syntax for type uuid: "x"', undefined],
+  ])('answers %i for 22P02 "%s" (svc-914-06)', (expected, message, detail) => {
+    const { status } = run(new QueryFailedError('SELECT 1', [], Object.assign(pgError('22P02', message), { detail })));
+    expect(status).toHaveBeenCalledWith(expected);
+  });
+
   it('maps a TypeORM QueryFailedError carrying the SQLSTATE on driverError', () => {
     const err = Object.assign(new Error('query failed'), { driverError: { code: '08006' } });
     const { status } = run(err);

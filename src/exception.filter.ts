@@ -18,10 +18,15 @@ function isBodyTooLarge(err: unknown): boolean {
 
 /**
  * Text that Postgres refuses to hold or compare: a NUL (`?search=%00`), as text
- * (22021) or in JSON (22P05). It fails the same way every time, so not a 500.
+ * (22021) or in JSON (22P05), and half of a surrogate pair in JSON (22P02, a code
+ * that has other causes too). `@IsEmail` throws a URIError for the last one.
+ * It fails the same way every time, so not a 500.
  */
 function isTextNotStorable(err: unknown): boolean {
-  return err instanceof QueryFailedError && ['22021', '22P05'].includes(sqlState(err) ?? '');
+  if ((err as Error | undefined)?.name === 'URIError') return true;
+  if (!(err instanceof QueryFailedError)) return false;
+  const { detail } = err.driverError as { detail?: unknown };
+  return ['22021', '22P05'].includes(sqlState(err) ?? '') || (sqlState(err) === '22P02' && typeof detail === 'string' && /surrogate/.test(detail));
 }
 
 @Catch()
