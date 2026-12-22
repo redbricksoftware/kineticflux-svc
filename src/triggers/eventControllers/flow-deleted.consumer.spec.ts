@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, FlowRun, RunStatusENUM, SignatureStrategyENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM } from '@kineticflux/shared-dto';
 import type { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { FlowDeletedTriggerConsumer, type FlowDeletedPayload } from './flow-deleted.consumer.js';
 import type { TriggerCrudService } from '../services/triggerCrud.service.js';
@@ -40,18 +40,17 @@ describe('FlowDeletedTriggerConsumer', () => {
   let consumer: FlowDeletedTriggerConsumer;
   let triggers: TriggerRepoMock;
   let triggersRead: TriggerReadRepoMock;
-  let runs: { find: jest.Mock };
-  let runsCancel: { cancel: jest.Mock };
+  let runsCancel: { announceCancelled: jest.Mock };
   let crud: { resume: jest.Mock };
   let events: { sendMessage: jest.Mock };
   let qb: { update: jest.Mock; set: jest.Mock; where: jest.Mock; execute: jest.Mock };
-  let warnSpy: jest.SpyInstance;
 
   const payload: FlowDeletedPayload = {
     flowId: FLOW_ID,
     organizationId: ORG_ID,
     deletedByUserId: ACTOR_ID,
     deletedAt: new Date('2026-05-21T12:00:00Z'),
+    cancelledRuns: [],
   };
 
   beforeEach(() => {
@@ -68,26 +67,24 @@ describe('FlowDeletedTriggerConsumer', () => {
     triggersRead = {
       find: jest.fn().mockResolvedValue([]),
     };
-    runs = { find: jest.fn().mockResolvedValue([]) };
     crud = { resume: jest.fn().mockResolvedValue(undefined) };
-    runsCancel = { cancel: jest.fn().mockResolvedValue({}) };
+    runsCancel = { announceCancelled: jest.fn().mockResolvedValue(undefined) };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     consumer = new FlowDeletedTriggerConsumer(
       triggers as unknown as Repository<Trigger>,
       triggersRead as unknown as Repository<Trigger>,
-      runs as unknown as Repository<FlowRun>,
       runsCancel as unknown as RunsCancelService,
       crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
     );
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
-    warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   });
 
   afterEach(() => jest.restoreAllMocks());
 
   it('is a no-op when payload is missing flowId or organizationId', async () => {
-    await consumer.onFlowDeleted({ flowId: '', organizationId: ORG_ID, deletedByUserId: ACTOR_ID, deletedAt: new Date() });
+    await consumer.onFlowDeleted({ flowId: '', organizationId: ORG_ID, deletedByUserId: ACTOR_ID, deletedAt: new Date(), cancelledRuns: [] });
     expect(triggersRead.find).not.toHaveBeenCalled();
     expect(triggers.createQueryBuilder).not.toHaveBeenCalled();
     expect(events.sendMessage).not.toHaveBeenCalled();
@@ -197,26 +194,10 @@ describe('FlowDeletedTriggerConsumer', () => {
     ]);
   });
 
-  // ── Runs that still wait (svc-114-01) ───────────────────────────────────
-  // Taking only the job away left the row QUEUED, and the QUEUED sweep of
-  // RunsReconcilerService put the job back: the deleted flow ran after all.
-
-  it('cancels every run that still waits, also one for an agent, as a person would', async () => {
-    runs.find.mockResolvedValueOnce([{ flowRunId: 'run-1' }, { flowRunId: 'run-2' }]);
-    await consumer.onFlowDeleted(payload);
-    expect(runs.find).toHaveBeenCalledWith(expect.objectContaining({ where: { flowId: FLOW_ID, organizationId: ORG_ID, status: RunStatusENUM.QUEUED } }));
-    expect(runsCancel.cancel.mock.calls).toEqual([
-      [ORG_ID, 'run-1'],
-      [ORG_ID, 'run-2'],
-    ]);
-  });
-
-  it('goes on with the other runs when one cannot be cancelled, and says which', async () => {
-    runs.find.mockResolvedValueOnce([{ flowRunId: 'run-1' }, { flowRunId: 'run-2' }]);
-    runsCancel.cancel.mockRejectedValueOnce(new Error('no answer'));
-    await expect(consumer.onFlowDeleted(payload)).resolves.toBeUndefined();
-    expect(runsCancel.cancel).toHaveBeenCalledTimes(2);
-    expect(warnSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ flow_run_id: 'run-1', error: 'no answer' }));
+  it('announces the runs that the deletion cancelled (svc-114-01, svc-924-01)', async () => {
+    const cancelledRuns = [{ flowRunId: 'run-1', organizationId: ORG_ID, flowId: FLOW_ID, flowName: 'Gone' }];
+    await consumer.onFlowDeleted({ ...payload, cancelledRuns });
+    expect(runsCancel.announceCancelled).toHaveBeenCalledWith(cancelledRuns);
   });
 
   // ── W14: POLLING trigger unschedule on flow delete ──────────────────────
@@ -233,7 +214,6 @@ describe('FlowDeletedTriggerConsumer', () => {
     const consumerWithScheduler = new FlowDeletedTriggerConsumer(
       triggers as unknown as Repository<Trigger>,
       triggersRead as unknown as Repository<Trigger>,
-      runs as unknown as Repository<FlowRun>,
       runsCancel as unknown as RunsCancelService,
       crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
@@ -253,7 +233,6 @@ describe('FlowDeletedTriggerConsumer', () => {
     const consumerWithScheduler = new FlowDeletedTriggerConsumer(
       triggers as unknown as Repository<Trigger>,
       triggersRead as unknown as Repository<Trigger>,
-      runs as unknown as Repository<FlowRun>,
       runsCancel as unknown as RunsCancelService,
       crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
@@ -289,7 +268,6 @@ describe('FlowDeletedTriggerConsumer', () => {
     const consumerWithScheduler = new FlowDeletedTriggerConsumer(
       triggers as unknown as Repository<Trigger>,
       triggersRead as unknown as Repository<Trigger>,
-      runs as unknown as Repository<FlowRun>,
       runsCancel as unknown as RunsCancelService,
       crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,

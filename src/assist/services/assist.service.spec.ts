@@ -5328,6 +5328,58 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     expect(repos.messages).toHaveLength(stored);
   });
 
+  it.each([
+    ['credits cannot be checked', 'BUDGET_CHECK_UNAVAILABLE'],
+    ['credits are used up', 'BUDGET_EXCEEDED'],
+    ['the assistant is switched off for a moment', null],
+  ] as const)('a confirmation is not used up while %s: given again, it runs the tool (svc-924-02)', async (_when, code) => {
+    jest.resetModules();
+    // The service is loaded anew, so its exception classes must be too.
+    const exceeded = await import('../../budget/exceptions/budgetExceeded.exception.js');
+    const unavailable = await import('../../budget/exceptions/budgetGateUnavailable.exception.js');
+    const { localSvc, repos } = await buildConfirmSvc();
+    const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(runFlowToolStream('tu-prod', 'prod')).mockReturnValueOnce(finalTextStream('Run started.')) } };
+    spyBuildClient(localSvc, anthropic);
+    handlerSpyU4.mockClear();
+    const answer = (sink = recordingSink()) =>
+      localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-prod', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink).then(() => sink);
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it in prod' }, recordingSink());
+    const stored = repos.messages.length;
+
+    const inner = localSvc as unknown as { budgetGate: BudgetGate; resolveOrThrow: () => Promise<unknown> };
+    if (code) {
+      const refusal = code === 'BUDGET_EXCEEDED' ? new exceeded.BudgetExceededException({ message: 'Out of credits' } as never) : new unavailable.BudgetGateUnavailableException('credit_reserve');
+      const gone = jest.spyOn(inner.budgetGate, 'reserveCreditsForPlatformCost').mockRejectedValueOnce(refusal);
+      const sink = await answer();
+      expect(gone).toHaveBeenCalled();
+      expect(sink.events.filter((e) => e.type === 'error')).toEqual([expect.objectContaining({ code })]);
+      expect(sink.events.some((e) => e.type === 'form-submission')).toBe(false);
+    } else {
+      jest.spyOn(inner, 'resolveOrThrow').mockRejectedValueOnce(new Error('assist_disabled'));
+      await expect(answer()).rejects.toThrow('assist_disabled');
+    }
+    expect(repos.messages).toHaveLength(stored);
+    expect(handlerSpyU4).not.toHaveBeenCalled();
+
+    await answer();
+    expect(handlerSpyU4).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second answer gives back the credits that it had reserved (svc-924-02)', async () => {
+    jest.resetModules();
+    const { localSvc } = await buildConfirmSvc();
+    const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(runFlowToolStream('tu-prod', 'prod')).mockReturnValueOnce(finalTextStream('Run started.')) } };
+    spyBuildClient(localSvc, anthropic);
+    const answer = () => localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-prod', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, recordingSink());
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it in prod' }, recordingSink());
+    await answer();
+    const gate = (localSvc as unknown as { budgetGate: BudgetGate }).budgetGate;
+    jest.spyOn(gate, 'reserveCreditsForPlatformCost').mockResolvedValueOnce({ reservationId: 'hold-2' } as never);
+    const released = jest.spyOn(gate, 'releaseCredits');
+    await expect(answer()).rejects.toMatchObject({ response: { code: 'already_answered' } });
+    expect(released).toHaveBeenLastCalledWith('org-1', 'hold-2');
+  });
+
   it('(2) resume confirmed:true → handler invoked EXACTLY ONCE and its real result is fed to the model', async () => {
     jest.resetModules();
     const { localSvc, repos } = await buildConfirmSvc();

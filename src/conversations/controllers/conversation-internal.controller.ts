@@ -128,6 +128,7 @@ export class ConversationInternalController {
     summary: 'Load conversation window (runner only)',
     description:
       'Returns the recent message window and rolling summary for a (flowId, sessionId) conversation. ' +
+      'With afterSeq it returns the oldest n messages after that seq instead, in ascending order. ' +
       'organizationId is resolved server-side from the FlowRun row (via the mandatory flowRunId) — ' +
       'never trusted from the body. The supplied flowId is validated against that run; a mismatch is rejected.',
   })
@@ -148,6 +149,7 @@ export class ConversationInternalController {
       flowId: body.flowId,
       n: body.n,
       order: body.order,
+      ...(body.afterSeq !== undefined ? { afterSeq: body.afterSeq } : {}),
     });
   }
 

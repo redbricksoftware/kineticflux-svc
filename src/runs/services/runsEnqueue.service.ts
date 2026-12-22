@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, ComponentKindENUM, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, ComponentKindENUM, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RUN_QUEUE_BY_TIER, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
@@ -313,9 +313,9 @@ export class RunsEnqueueService {
     private readonly flowReadRepo: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read')
     private readonly flowVersionReadRepo: Repository<FlowVersion>,
-    @InjectQueue('runs-default') private readonly defaultQueue: Queue,
-    @InjectQueue('runs-high') private readonly highQueue: Queue,
-    @InjectQueue('runs-low') private readonly lowQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
     private readonly artifactValidation: ArtifactValidationService,
     @InjectDataSource() private readonly dataSource: DataSource,

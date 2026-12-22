@@ -1,19 +1,16 @@
-import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
-import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
-import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { TriggerMessageIngest } from '../../triggers/services/triggerMessageIngest.service.js';
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
-import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
+import { awaitsVendorSecret, matchesEventTypeFilter, normalizeEventType, normalizeEventTypes } from '../../triggers/services/connectorWebhookTriggers.js';
 
 /**
  * SECURITY (svc-15-F4): Validate the Zendesk timestamp BEFORE any DB or Vault
@@ -26,15 +23,69 @@ import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/servi
  */
 const ZENDESK_MAX_AGE_SEC = 60;
 
-/** Deliveries that were accepted; the full key is `<prefix><triggerId>:<event id>`. */
-const ZENDESK_DELIVERY_DEDUP_KEY_PREFIX = 'kf:zendesk:delivery:';
-/** Longer than a delivery can be replayed, and than Zendesk goes on retrying it. */
-const ZENDESK_DELIVERY_DEDUP_TTL_SECONDS = 60 * 60;
-
 function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boolean {
   const ts = new Date(timestamp).getTime();
   if (Number.isNaN(ts)) return false;
   return Math.abs(now.getTime() - ts) / 1000 <= ZENDESK_MAX_AGE_SEC;
+}
+
+/**
+ * What a flow saved with version 2 of the trigger or earlier may hold: names that Zendesk
+ * never sends, with the types they stand for. The same as FORMER_EVENT_TYPES of the runner's
+ * trigger. A list and not "starts with ticket.", for with a type that the runner does
+ * not know the run would have empty outputs.
+ * https://developer.zendesk.com/api-reference/webhooks/event-types/ticket-events/
+ */
+const FORMER_EVENT_TYPES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['comment.created', ['ticket.comment_added']],
+  [
+    'ticket.updated',
+    [
+      'ticket.comment_added',
+      'ticket.status_changed',
+      'ticket.agent_assignment_changed',
+      'ticket.attachment_linked_to_comment',
+      'ticket.attachment_redacted_from_comment',
+      'ticket.brand_changed',
+      'ticket.comment_made_private',
+      'ticket.comment_redacted',
+      'ticket.csat_received',
+      'ticket.csat_requested',
+      'ticket.custom_field_changed',
+      'ticket.custom_status_changed',
+      'ticket.description_changed',
+      'ticket.email_ccs_changed',
+      'ticket.external_id_changed',
+      'ticket.followers_changed',
+      'ticket.form_changed',
+      'ticket.group_assignment_changed',
+      'ticket.marked_as_spam',
+      'ticket.merged',
+      'ticket.next_sla_breach_changed',
+      'ticket.ola_policy_changed',
+      'ticket.organization_changed',
+      'ticket.permanently_deleted',
+      'ticket.priority_changed',
+      'ticket.problem_link_changed',
+      'ticket.requester_changed',
+      'ticket.schedule_changed',
+      'ticket.sla_policy_changed',
+      'ticket.soft_deleted',
+      'ticket.subject_changed',
+      'ticket.submitter_changed',
+      'ticket.tags_changed',
+      'ticket.task_due_at_changed',
+      'ticket.type_changed',
+      'ticket.undeleted',
+    ],
+  ],
+]);
+
+function withCurrentEventTypes(config: ZendeskTriggerConfig): ZendeskTriggerConfig {
+  const selected = normalizeEventTypes(config.eventTypes);
+  const single = normalizeEventType(config.eventType);
+  if (selected.length === 0 && single !== null) selected.push(single);
+  return { ...config, eventTypes: [...new Set(selected.flatMap((type) => FORMER_EVENT_TYPES.get(type) ?? type))] };
 }
 
 interface ZendeskTriggerConfig {
@@ -72,12 +123,20 @@ interface ZendeskTriggerConfig {
  */
 const ZENDESK_TRIGGER_COMPONENT_ID = 'zendesk.zendesk_events_trigger';
 
+const ZENDESK_EVENT_TYPE_PREFIX = 'zen:event-type:';
+
+/** True for a body Zendesk makes itself, false for one that a customer wrote for a trigger or automation. */
+function isZendeskEvent(p: unknown): boolean {
+  const type = (p as Record<string, unknown> | undefined | null)?.['type'];
+  return typeof type === 'string' && type.startsWith(ZENDESK_EVENT_TYPE_PREFIX);
+}
+
 function inferEventType(p: unknown): string {
   // Zendesk webhook v2 payload type is like 'zen:event-type:ticket.created'
   // Strip the prefix to get 'ticket.created'.
   const rawType = (p as Record<string, unknown> | undefined | null)?.['type'];
   const t = typeof rawType === 'string' ? rawType : '';
-  return t.startsWith('zen:event-type:') ? t.slice('zen:event-type:'.length) : t;
+  return t.startsWith(ZENDESK_EVENT_TYPE_PREFIX) ? t.slice(ZENDESK_EVENT_TYPE_PREFIX.length) : t;
 }
 
 /**
@@ -113,8 +172,7 @@ export class ZendeskEventsTriggerController {
   constructor(
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     private readonly secrets: SecretRefService,
-    private readonly runs: RunsEnqueueService,
-    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly ingest: TriggerMessageIngest,
   ) {}
 
   @ApiOperation({
@@ -258,44 +316,18 @@ export class ZendeskEventsTriggerController {
     // is array-first. The signature + replay-window checks above still gate
     // every delivery; this decides only which VERIFIED deliveries are
     // interesting.
-    if (!matchesEventTypeFilter(cfg, payloadEventType)) {
+    if (!matchesEventTypeFilter(withCurrentEventTypes(cfg), payloadEventType)) {
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 204 so Zendesk does not retry.
       return;
     }
 
-    // One run per event: a retry has the same `id`, a replay also the same signature.
-    // Claimed after the signature check, so that nobody else can block an event.
+    // One run per event: a retry has the same `id`, a replay also the same signature. Only
+    // Zendesk's own events have an event id; in a body written by the customer, `id` can be
+    // the ticket's (svc-915-01).
     const eventId = (payload as Record<string, unknown> | null)?.['id'];
-    const dedupKey = `${ZENDESK_DELIVERY_DEDUP_KEY_PREFIX}${triggerId}:${typeof eventId === 'string' && eventId ? eventId : signature}`;
-    try {
-      if ((await this.redis.set(dedupKey, '1', 'EX', ZENDESK_DELIVERY_DEDUP_TTL_SECONDS, 'NX')) !== 'OK') return;
-    } catch (err) {
-      // A second run is better than a lost event.
-      this.logger.warn(`Zendesk trigger ${triggerId}: dedup check failed; enqueuing without dedup: ${(err as Error).message}`);
-    }
-
-    try {
-      // The runner's ZendeskEventsTrigger normalizes, so it gets the body as it came.
-      await this.runs.enqueue({
-        organizationId: trigger.organizationId,
-        flowId: trigger.flowId,
-        triggeredBy: RunTriggerENUM.WEBHOOK,
-        triggerId: trigger.triggerId,
-        triggerVertexId: trigger.vertexId,
-        inputs: {
-          [trigger.vertexId]: { data: rawBody },
-        },
-      });
-    } catch (err) {
-      if (!(err instanceof PostCommitEnqueueError)) {
-        // No run was created: a redelivery must be able to create it.
-        await this.redis.del(dedupKey).catch(() => undefined);
-        throw err;
-      }
-      // The run exists and the runs reconciler re-enqueues it. Answering 5xx
-      // would make Zendesk redeliver and create a second one.
-      this.logger.warn(`Zendesk trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);
-    }
+    const messageId = isZendeskEvent(payload) && typeof eventId === 'string' && eventId ? eventId : signature;
+    // The runner's ZendeskEventsTrigger normalizes, so it gets the body as it came.
+    await this.ingest.ingest(trigger, { id: messageId, body: rawBody }, RunTriggerENUM.WEBHOOK, { inputs: { [trigger.vertexId]: { data: rawBody } } });
   }
 }

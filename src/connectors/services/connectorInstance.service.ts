@@ -26,6 +26,7 @@ import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultOperationError, VaultUnavai
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
+import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
@@ -184,6 +185,7 @@ export class ConnectorInstanceService {
     // UQ_secret_refs_org_name collision on the second credsJson save).
     @InjectDataSource()
     private readonly dataSource: DataSource,
+    private readonly rotatedSecrets: RotatedSecretStore,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -1170,7 +1172,8 @@ export class ConnectorInstanceService {
 
     let vaultJson: Record<string, unknown>;
     try {
-      const raw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+      // The newest token may not have reached the vault yet.
+      const raw = await this.rotatedSecrets.newest(instance.secretRefId, await this.secretRefService.resolve(organizationId, instance.secretRefId));
       vaultJson = JSON.parse(raw) as Record<string, unknown>;
     } catch (err) {
       this.logger.warn(`OAuth revocation skipped for ConnectorInstance ${instance.connectorInstanceId}: could not resolve vault secret — ${(err as Error).message}`);

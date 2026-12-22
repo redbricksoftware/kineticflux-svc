@@ -81,10 +81,10 @@ describe('Signing in without Redis (e2e)', () => {
       await login(`${randomUUID()}@e2e.test`, 'wrong', from).expect(429);
     });
 
-    it('changes nothing for the other routes that take a password or a code', async () => {
+    it('answers 503 on the other routes that take a password or a code', async () => {
       redis.set(mode);
       for (const path of ['/auth/password-reset/request', '/auth/password-reset/confirm']) {
-        await request(httpServer(app)).post(path).send({}).expect(500);
+        await request(httpServer(app)).post(path).send({}).expect(503);
       }
     });
   });

@@ -28,7 +28,7 @@ import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
-import { graphForTriggers, TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
+import { graphForTriggers, type TriggerReconcile, TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import { TEMPLATE_INSTALLED } from '../../templates/events/template.events.js';
 import { FlowGraphValidator } from './flowGraph.validator.js';
 import { FlowVersionService } from './flowVersion.service.js';
@@ -36,6 +36,15 @@ import { computeDuplicateName } from './flowNaming.js';
 import { type FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
+import { cancelWaitingRunsOfDeletedFlows } from '../../runs/services/runsOfDeletedFlows.js';
+
+/** A trigger that publishing leaves off, because a person switched it off or no reason is known. */
+export interface TriggerSwitchedOffWarning {
+  code: 'TRIGGER_SWITCHED_OFF';
+  nodeId: string;
+}
+
+export type PublishWarning = FlowGraphWarning | TriggerSwitchedOffWarning;
 
 export interface PublishResult {
   flowId: string;
@@ -43,7 +52,7 @@ export interface PublishResult {
   publishedVersionNumber: number;
   publishedAt: Date;
   /** Mistakes in the published graph that did not stop it from being published. */
-  warnings: FlowGraphWarning[];
+  warnings: PublishWarning[];
   /** Of triggers that did not exist before, for a graph that was stored without them. */
   triggerSecrets: TriggerSecretReveal[];
 }
@@ -308,6 +317,8 @@ export class FlowService {
     if (fields.validate) {
       await this.validateGraphStructure(graphData, fields.organizationId, em);
     }
+    // Like publish(): a created flow goes live at once, so it needs its connections (D19, svc-929-01).
+    if (fields.publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
 
     const created: Flow = await em.save(Flow, {
       organizationId: fields.organizationId,
@@ -351,6 +362,8 @@ export class FlowService {
     // (create/update), where a dangling ref is a real user error to reject.
     const bindingEvents = await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate);
     const triggers = await this.triggerSync.rebuildForFlow(em, fields.organizationId, created.flowId, graphData, actorUserId);
+    // Whoever installs a template can set its schedule only afterwards; publishing that change checks it.
+    if (fields.publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
 
     return { created, triggerSecrets: triggers.secrets, events: [...bindingEvents, ...triggers.events] };
   }
@@ -721,16 +734,18 @@ export class FlowService {
         const version = await em.findOne(FlowVersion, {
           where: { flowVersionId: flow.publishedVersionId, organizationId },
         });
+        // A flow published before triggers followed the published version may lack their rows (svc-924-06).
+        const triggers = version ? await this.publishTriggers(em, organizationId, flowId, version.data, actorUserId) : undefined;
         return {
           result: {
             flowId: flow.flowId,
             publishedVersionId: flow.publishedVersionId,
             publishedVersionNumber: version?.versionNumber ?? 0,
             publishedAt: version?.publishedAt ?? new Date(),
-            warnings: version ? this.validator.findWarnings(version.data) : [],
-            triggerSecrets: [],
+            warnings: triggers?.warnings ?? [],
+            triggerSecrets: triggers?.secrets ?? [],
           },
-          events: [] as PendingEmit[],
+          events: triggers?.events ?? [],
         };
       }
 
@@ -745,13 +760,7 @@ export class FlowService {
       }
       await this.validateGraphFull(draftVersion.data, organizationId, em);
       // A forced delete may take a connection away from a draft, but not from a live flow (D19).
-      const withoutConnection = await this.flowVersionService.lockConnectorInstances(em, organizationId, draftVersion.data);
-      if (withoutConnection.length > 0) {
-        throw new UnprocessableEntityException({
-          message: 'Flow graph invalid',
-          errors: withoutConnection.map(({ vertexId, inputName }): ValidationError => ({ code: 'MISSING_REQUIRED_INPUT', nodeId: vertexId, inputName })),
-        });
-      }
+      await this.flowVersionService.lockConnectorInstances(em, organizationId, draftVersion.data);
 
       await em.update(Flow, { flowId, organizationId }, { publishedVersionId: flow.draftVersionId });
       const now = new Date();
@@ -765,7 +774,7 @@ export class FlowService {
       const pruneEvents = await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]);
 
       // Only now do the triggers of the version before give way: saving the draft left them alone.
-      const triggerReconcile = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, draftVersion.data, actorUserId);
+      const triggers = await this.publishTriggers(em, organizationId, flowId, draftVersion.data, actorUserId);
 
       // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
       const version = await em.findOne(FlowVersion, {
@@ -776,7 +785,7 @@ export class FlowService {
       // commit so no consumer sees an event for a publish that then rolled back.
       const pending: PendingEmit[] = [
         ...pruneEvents,
-        ...triggerReconcile.events,
+        ...triggers.events,
         {
           via: 'send',
           name: 'flow.published',
@@ -796,8 +805,8 @@ export class FlowService {
           publishedVersionId: flow.draftVersionId,
           publishedVersionNumber: version?.versionNumber ?? 0,
           publishedAt: now,
-          warnings: this.validator.findWarnings(draftVersion.data),
-          triggerSecrets: triggerReconcile.secrets,
+          warnings: triggers.warnings,
+          triggerSecrets: triggers.secrets,
         },
         events: pending,
       };
@@ -805,6 +814,24 @@ export class FlowService {
 
     await this.flushEvents(events);
     return result;
+  }
+
+  /**
+   * Applies the graph that goes live, by publish or revert, to the triggers. A schedule that cannot run is
+   * refused: its trigger would stay on the schedule before, unnoticed (svc-924-05).
+   */
+  private async publishTriggers(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
+    const { secrets, events, invalidSchedules, switchedOff } = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, graph, actorUserId);
+    this.refuseInvalidSchedules(invalidSchedules);
+    return { secrets, events, warnings: [...this.validator.findWarnings(graph), ...switchedOff.map((nodeId) => ({ code: 'TRIGGER_SWITCHED_OFF' as const, nodeId }))] };
+  }
+
+  private refuseInvalidSchedules(invalidSchedules: TriggerReconcile['invalidSchedules']): void {
+    if (invalidSchedules.length === 0) return;
+    throw new UnprocessableEntityException({
+      message: 'Flow graph invalid',
+      errors: invalidSchedules.map(({ vertexId, message }) => ({ code: 'INVALID_SCHEDULE', nodeId: vertexId, message })),
+    });
   }
 
   async revert(organizationId: string, flowId: string, flowVersionId: string, actorUserId: string): Promise<RevertResult> {
@@ -822,7 +849,7 @@ export class FlowService {
 
       const fromVersionId = flow.publishedVersionId;
 
-      // Like publish(), but a connection that is already gone does not stop the user from getting the old graph back.
+      // Like publish(): a revert goes live at once, so it needs its connections (D19).
       await this.flowVersionService.lockConnectorInstances(em, organizationId, version.data);
 
       // Repoint BOTH pointers at the reverted version IN THE SAME TRANSACTION.
@@ -853,14 +880,13 @@ export class FlowService {
       // NOT version-scoped, so they reflect the version that was live until now.
       // Mirror publish()'s call so a trigger vertex the revert REMOVES gets disabled
       // and any vertex the revert reintroduces is switched on again or gets its row.
-      const triggerReconcile = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, version.data, actorUserId);
-      const triggerSecrets = triggerReconcile.secrets;
+      const triggers = await this.publishTriggers(em, organizationId, flowId, version.data, actorUserId);
 
       // F2 (roulette): binding diffs + trigger reconcile events + the domain
       // event, all emitted after commit.
       const pending: PendingEmit[] = [
         ...bindingEvents,
-        ...triggerReconcile.events,
+        ...triggers.events,
         {
           via: 'send',
           name: 'flow.reverted',
@@ -881,7 +907,7 @@ export class FlowService {
           publishedVersionId: flowVersionId,
           publishedVersionNumber: version.versionNumber,
           publishedAt: now,
-          triggerSecrets,
+          triggerSecrets: triggers.secrets,
         },
         events: pending,
       };
@@ -924,23 +950,26 @@ export class FlowService {
   }
 
   async deleteFlow(organizationId: string, flowId: string, actorUserId: string): Promise<void> {
-    const result = await this.dataSource
-      .getRepository(Flow)
-      .createQueryBuilder()
-      .update(Flow)
-      .set({ standardFields: { deletedDate: () => 'NOW()' }, deletedByUserId: actorUserId })
-      .where('flowId = :flowId AND organizationId = :orgId AND "deletedDate" IS NULL', { flowId, orgId: organizationId })
-      .execute();
+    const cancelledRuns = await this.dataSource.transaction(async (em) => {
+      const result = await em
+        .createQueryBuilder()
+        .update(Flow)
+        .set({ standardFields: { deletedDate: () => 'NOW()' }, deletedByUserId: actorUserId })
+        .where('flowId = :flowId AND organizationId = :orgId AND "deletedDate" IS NULL', { flowId, orgId: organizationId })
+        .execute();
 
-    if (result.affected === 0) {
-      throw new NotFoundException(`Flow ${flowId} not found`);
-    }
+      if (result.affected === 0) {
+        throw new NotFoundException(`Flow ${flowId} not found`);
+      }
+      return cancelWaitingRunsOfDeletedFlows(em, { organizationId, flowId });
+    });
 
     await this.events.sendMessage('flow.deleted', {
       flowId,
       organizationId,
       deletedByUserId: actorUserId,
       deletedAt: new Date(),
+      cancelledRuns,
     });
   }
 

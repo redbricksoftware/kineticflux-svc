@@ -168,10 +168,10 @@ describe('a route that is counted by each server while Redis is down (D42)', () 
     expect(await t.attempt()).toBe(false);
   });
 
-  it('still fails for every other route', async () => {
+  it('refuses with 503 on every other route', async () => {
     const t = setup();
     t.setDown(true);
-    await expect(t.storage.increment('0123abcd', TTL, LIMIT, TTL, 'default')).rejects.toThrow('Command timed out');
+    await expect(t.storage.increment('0123abcd', TTL, LIMIT, TTL, 'default')).rejects.toMatchObject({ status: 503, retryAfterSeconds: 5, response: { code: 'REDIS_UNAVAILABLE' }, cause: new Error('Command timed out') });
   });
 
   it('asks a Redis that is down once in a while only, and returns to it', async () => {

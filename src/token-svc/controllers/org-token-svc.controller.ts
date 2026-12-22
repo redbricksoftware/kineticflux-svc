@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Logger, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Logger, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -209,6 +209,11 @@ export class OrgTokenSvcController {
     res.on('close', () => {
       upstream.data.destroy();
     });
+    // The client went away before token-svc answered: that 'close' has passed already (svc-917-01).
+    if (res.destroyed) {
+      upstream.data.destroy();
+      return;
+    }
 
     upstream.data.pipe(res);
   }

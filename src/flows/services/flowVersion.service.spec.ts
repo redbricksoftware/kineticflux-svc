@@ -268,7 +268,10 @@ describe('FlowVersionService.syncConnectorInstanceUsages', () => {
     const em = makeEm({ query: jest.fn().mockResolvedValue([]) });
     const { sut } = buildSut();
     const graph = { nodes: [buildNode('db', { componentId: 'core.database-query', provider: 'postgres', postgresConnection: INSTANCE_A })], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
-    expect(await sut.lockConnectorInstances(asEm(em), ORG, graph)).toEqual([{ vertexId: 'db', inputName: 'postgresConnection' }]);
+    await expect(sut.lockConnectorInstances(asEm(em), ORG, graph)).rejects.toMatchObject({
+      status: 422,
+      response: { message: expect.stringContaining('"db"') as string, errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'db', inputName: 'postgresConnection' }] },
+    });
   });
 });
 
@@ -282,6 +285,7 @@ describe('FlowVersionService.createNewVersion — junction wiring', () => {
     };
     const em = makeEm({
       save: jest.fn().mockResolvedValue(saved),
+      query: jest.fn().mockResolvedValue([{ connectorInstanceId: '99999999-9999-9999-9999-999999999999' }]),
     });
     const { sut } = buildSut();
 

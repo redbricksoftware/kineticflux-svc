@@ -4,6 +4,7 @@ import { hkdfSync } from 'node:crypto';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../../orgVault/utils/aesGcm.util.js';
 import { IB_REDIS_CLIENT } from '../../../runEvents/services/runEvents.service.js';
 import { SecretRefService } from '../../../secretRefs/services/secretRef.service.js';
+import type { StillLeased } from './refreshLease.service.js';
 
 const KEY_PREFIX = process.env['KF_ROTATED_SECRET_KEY_PREFIX'] ?? 'kf:connector:rotated-secret:';
 /** Long enough for a connection that is used once a week. */
@@ -19,7 +20,7 @@ const RETRY_DELAYS_MS = [250, 1_000];
  *
  * The copy in Redis is encrypted with a key made from the value it replaces: only who can
  * read the vault can read it, and it is void as soon as the vault has another value.
- * Call both methods with the refresh lease held.
+ * Call `save` and `latest` with the refresh lease held.
  */
 @Injectable()
 export class RotatedSecretStore {
@@ -30,10 +31,20 @@ export class RotatedSecretStore {
     private readonly secretRefService: SecretRefService,
   ) {}
 
-  /** `stored` is the value the vault has now. Throws only when the new value could not be kept anywhere. */
-  async save(organizationId: string, secretRefId: string, stored: string, value: string, actor: string): Promise<void> {
-    const kept = await this.keep(secretRefId, stored, value);
+  /**
+   * `stored` is the value the vault has now. Throws only when the new value could not be kept anywhere.
+   *
+   * After the lease has passed to another server, the vault may have a newer value than this
+   * one. Then this one is only kept, for the case that the other server did not renew: it is
+   * void if it did.
+   */
+  async save(organizationId: string, secretRefId: string, stored: string, value: string, actor: string, stillLeased: StillLeased): Promise<void> {
+    const kept = await this.keep(secretRefId, stored, value, await stillLeased());
     for (let attempt = 0; ; attempt += 1) {
+      if (!(await stillLeased())) {
+        this.logger.warn(`Renewed token of SecretRef ${secretRefId} not written to the vault: another server has taken over`);
+        return;
+      }
       try {
         await this.secretRefService.update(organizationId, secretRefId, { value }, actor);
         break;
@@ -54,22 +65,9 @@ export class RotatedSecretStore {
    * The value to use for a secret: `stored`, or a newer one that has not reached the vault
    * yet. That one is stored now if possible; `stored` in the answer is what the vault has then.
    */
-  async latest(organizationId: string, secretRefId: string, stored: string): Promise<{ value: string; stored: string }> {
-    let kept: string | null;
-    try {
-      kept = await this.redis.get(KEY_PREFIX + secretRefId);
-    } catch {
-      kept = null;
-    }
-    if (!kept) return { value: stored, stored };
-
-    let value: string;
-    try {
-      value = aesGcmDecrypt(unpackAesGcm(kept), keyFrom(secretRefId, stored)).toString('utf8');
-    } catch {
-      // The vault has another value than the one this replaced: it was stored after all, or changed since.
-      return { value: stored, stored };
-    }
+  async latest(organizationId: string, secretRefId: string, stored: string, stillLeased: StillLeased): Promise<{ value: string; stored: string }> {
+    const value = await this.newest(secretRefId, stored);
+    if (value === stored || !(await stillLeased())) return { value, stored };
     try {
       await this.secretRefService.update(organizationId, secretRefId, { value }, 'system-oauth-refresh');
       await this.drop(secretRefId);
@@ -80,9 +78,28 @@ export class RotatedSecretStore {
     return { value, stored };
   }
 
-  private async keep(secretRefId: string, stored: string, value: string): Promise<boolean> {
+  /** Like `latest`, but only reads. */
+  async newest(secretRefId: string, stored: string): Promise<string> {
+    let kept: string | null;
     try {
-      await this.redis.set(KEY_PREFIX + secretRefId, packAesGcm(aesGcmEncrypt(Buffer.from(value, 'utf8'), keyFrom(secretRefId, stored))), 'EX', KEEP_SEC);
+      kept = await this.redis.get(KEY_PREFIX + secretRefId);
+    } catch {
+      return stored;
+    }
+    if (!kept) return stored;
+    try {
+      return aesGcmDecrypt(unpackAesGcm(kept), keyFrom(secretRefId, stored)).toString('utf8');
+    } catch {
+      // The vault has another value than the one this replaced: it was stored after all, or changed since.
+      return stored;
+    }
+  }
+
+  private async keep(secretRefId: string, stored: string, value: string, replace: boolean): Promise<boolean> {
+    const sealed = packAesGcm(aesGcmEncrypt(Buffer.from(value, 'utf8'), keyFrom(secretRefId, stored)));
+    try {
+      if (replace) await this.redis.set(KEY_PREFIX + secretRefId, sealed, 'EX', KEEP_SEC);
+      else await this.redis.set(KEY_PREFIX + secretRefId, sealed, 'EX', KEEP_SEC, 'NX');
       return true;
     } catch (err) {
       this.logger.warn(`Renewed token of SecretRef ${secretRefId} could not be kept in Redis: ${(err as Error).message}`);

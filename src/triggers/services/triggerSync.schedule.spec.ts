@@ -239,6 +239,25 @@ describe('TriggerSyncService — schedule trigger', () => {
     expect((existingRow!.config as unknown as Partial<ScheduleTriggerConfig>).cron).toBe('0 9 * * *');
   });
 
+  it.each([
+    ['an impossible time', { frequency: 'daily', atTime: '99:99', timezone: 'UTC' }],
+    ['an unknown zone', { frequency: 'daily', atTime: '09:00', timezone: 'Mars/Olympus' }],
+    ['a broken cron expression', { mode: 'cron', cron: '99 99 * * *', timezone: 'UTC' }],
+  ])('names a schedule with %s, so that publishing can refuse it (svc-924-05)', async (_name, data) => {
+    existingRows.push(makeScheduleRow('sched1', CONFIG_9AM, OLD_FIRE_AT));
+    crud.compileAndSeedSchedule.mockImplementation((raw, floor) => TriggerCrudService.prototype.compileAndSeedSchedule.call(null, raw, floor));
+    const { invalidSchedules } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, makeScheduleGraph([{ id: 'sched1', data }]), ACTOR_ID);
+    expect(invalidSchedules).toEqual([{ vertexId: 'sched1', message: expect.any(String) as string }]);
+    expect(savedRows).toEqual([]);
+  });
+
+  it('does not take a failure of the database for a bad schedule', async () => {
+    existingRows.push(makeScheduleRow('sched1', CONFIG_9AM, OLD_FIRE_AT));
+    emMock.save.mockRejectedValueOnce(new Error('connection lost'));
+    const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC' } }]);
+    await expect(sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID)).rejects.toThrow('connection lost');
+  });
+
   // ── Flat→nested normalization guard ──────────────────────────────────────
 
   it('normalizes flat node.data to nested spec before calling compileAndSeedSchedule', async () => {

@@ -260,6 +260,43 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
     expect(await ds.getRepository(AssistMessage).count({ where: { organizationId: orgId, role: AssistMessageRoleENUM.TOOL } })).toBe(1);
   });
 
+  // The conversation row is held here, so all answers are under way before one can be
+  // stored: without the lock in persistAnswer each has then found no other answer.
+  it('of answers that overlap for certain, one is taken (svc-924-03)', async () => {
+    const { orgId, flowId, token, actor } = await seedScenario(ds, jwt);
+    seededOrgs.push(orgId);
+    seededUsers.push(actor);
+    const send = (body: object) => request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send(body);
+    const callId = 'toolu_fixloop_overlap_01';
+    anthropic.enqueue([toolUse(callId, 'propose_flow_fix', { rationale: 'r', changes: [{ kind: 'set_field', vertexId: VERTEX_ID, fieldName: FIELD_NAME, value: NEW_URL }] }), stop(100, 5)]);
+    await send({ text: 'fix the url' });
+    for (let i = 0; i < 3; i++) anthropic.enqueue([textDelta('Done.'), stop(50, 10)]);
+
+    const holder = ds.createQueryRunner();
+    let answers: request.Response[];
+    try {
+      await holder.startTransaction();
+      const [{ pid }] = (await holder.query('SELECT pg_backend_pid() AS pid')) as Array<{ pid: number }>;
+      await holder.query('SELECT id FROM assist_conversations WHERE "organizationId" = $1 FOR UPDATE', [orgId]);
+      const sent = Promise.all([1, 2, 3].map(() => send({ formSubmission: { callId, values: { __confirmation: true, confirmed: true } } }).then((r) => r)));
+      const waiting = async () =>
+        (await ds.query<Array<{ n: number }>>(`WITH RECURSIVE w AS (SELECT $1::int AS pid UNION SELECT a.pid FROM pg_stat_activity a JOIN w ON w.pid = ANY(pg_blocking_pids(a.pid))) SELECT count(*)::int - 1 AS n FROM w`, [pid]))[0].n;
+      const until = Date.now() + 15_000;
+      while ((await waiting()) < 3) {
+        if (Date.now() > until) throw new Error('the three answers never waited for the conversation row');
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      await holder.commitTransaction();
+      answers = await sent;
+    } finally {
+      if (holder.isTransactionActive) await holder.rollbackTransaction();
+      await holder.release();
+    }
+
+    expect(answers.filter((a) => a.text.includes('"code":"already_answered"'))).toHaveLength(2);
+    expect(await ds.getRepository(AssistMessage).count({ where: { organizationId: orgId, role: AssistMessageRoleENUM.TOOL } })).toBe(1);
+  }, 60_000);
+
   // ─── Decline path ──────────────────────────────────────────────────────────
 
   describe('decline → no-op', () => {

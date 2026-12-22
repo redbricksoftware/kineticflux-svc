@@ -6,6 +6,7 @@ import { FlowRun, FlowRunVertexResult, LOOP_ITERATION_PATH_MAX_LENGTH, LOOP_ITER
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { withStorableText } from '../../shared/storableText.js';
 import { FlowRunVertexResultResponseDTO } from '../dto/flowRunVertexResultResponse.dto.js';
 
 /**
@@ -1274,8 +1275,8 @@ export class FlowRunVertexResultService {
     // below (TypeORM maps jsonb columns recursively and rejects the bare
     // Record<string, unknown> field type otherwise).
     const payloadFields: Partial<Pick<FlowRunVertexResult, 'inputPayload' | 'outputPayload'>> = {
-      ...(dto.inputPayload != null ? { inputPayload: dto.inputPayload } : {}),
-      ...(dto.outputPayload != null ? { outputPayload: dto.outputPayload } : {}),
+      ...(dto.inputPayload != null ? { inputPayload: withStorableText(dto.inputPayload) } : {}),
+      ...(dto.outputPayload != null ? { outputPayload: withStorableText(dto.outputPayload) } : {}),
     };
     const payloadUpdate = payloadFields as QueryDeepPartialEntity<FlowRunVertexResult>;
 

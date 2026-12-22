@@ -122,6 +122,8 @@ describe('ConversationInternalController — @cross-org sweep fix (real DB, dev 
       try {
         await controller.window({ sessionId: 's1', flowId: seed.flowId, flowRunId: seed.flowRunId, n: 10, order: 'DESC' });
         expect(conversations.loadWindow).toHaveBeenCalledWith(expect.objectContaining({ organizationId: seed.orgId, flowId: seed.flowId, sessionId: 's1' }));
+        await controller.window({ sessionId: 's1', flowId: seed.flowId, flowRunId: seed.flowRunId, n: 10, order: 'ASC', afterSeq: 0 });
+        expect(conversations.loadWindow).toHaveBeenLastCalledWith(expect.objectContaining({ afterSeq: 0 }));
       } finally {
         await teardown(seed);
       }

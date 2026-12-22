@@ -1,11 +1,11 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { AdminCommunityTemplateRowDTO, PermissionENUM, RejectCommunityTemplateDTO, TemplateReportRowDTO } from '@kineticflux/shared-dto';
+import { AdminCommunityTemplateRowDTO, PermissionENUM, TemplateReportRowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
-import { AdminCommunityTemplateDetailDTO, ApproveCommunityTemplateDTO } from '../dto/communityTemplateReview.dto.js';
+import { AdminCommunityTemplateDetailDTO, ApproveCommunityTemplateDTO, RejectReviewedCommunityTemplateDTO } from '../dto/communityTemplateReview.dto.js';
 import { CommunityTemplateReviewService } from '../services/communityTemplateReview.service.js';
 
 /**
@@ -41,7 +41,7 @@ export class CommunityTemplateAdminController {
   @Get(':templateId')
   @ApiOperation({
     summary: 'One community template with its live and its staged graph',
-    description: 'What a moderator needs to see before approving: the current graph next to the staged one, and the contentVersion to send with the approval. Secret fields are blanked, as in the catalog.',
+    description: 'What a moderator needs to see before approving: the current graph next to the staged one, and the contentVersion to send with the approval or rejection. Secret fields are blanked, as in the catalog.',
   })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
   @ApiOkResponse({ type: AdminCommunityTemplateDetailDTO })
@@ -69,10 +69,11 @@ export class CommunityTemplateAdminController {
     description: 'Initial mode: PENDING_REVIEW -> REJECTED. Pending-update mode: discards the staged update; the row stays LIVE with its existing graph.',
   })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
-  @ApiBody({ type: RejectCommunityTemplateDTO })
+  @ApiBody({ type: RejectReviewedCommunityTemplateDTO })
   @ApiOkResponse({ type: AdminCommunityTemplateRowDTO })
-  async reject(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: RejectCommunityTemplateDTO, @CurrentUser() user: RequestUser): Promise<AdminCommunityTemplateRowDTO> {
-    return this.review.reject(templateId, user.sub, body.reason);
+  @ApiConflictResponse({ description: 'TEMPLATE_CONTENT_CHANGED, as for approve. Or the template is not in a state that can be rejected.' })
+  async reject(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: RejectReviewedCommunityTemplateDTO, @CurrentUser() user: RequestUser): Promise<AdminCommunityTemplateRowDTO> {
+    return this.review.reject(templateId, user.sub, body.reason, body.contentVersion);
   }
 
   @Post(':templateId/suspend')

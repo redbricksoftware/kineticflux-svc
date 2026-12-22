@@ -794,7 +794,15 @@ describe('Community Templates (e2e)', () => {
 
     it("reject with reason -> publisher's mine shows REJECTED + reviewNote", async () => {
       const reason = 'queue-lifecycle rejection reason';
-      const res = await request(httpServer(app)).post(`/admin/templates/review/${rejectId}/reject`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).send({ reason }).expect(201);
+      // The icon and gradient are shown in the catalog, so the moderator sees them too.
+      const icon = 'rocket';
+      await ds.getRepository(Template).update({ templateId: rejectId }, { icon, gradient: '2' });
+      const detail = await request(httpServer(app)).get(`/admin/templates/review/${rejectId}`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).expect(200);
+      const { contentVersion, ...shown } = jsonBody<AdminCommunityTemplateDetailDTO>(detail);
+      expect(shown).toMatchObject({ icon, gradient: '2' });
+      const reject = (version: string) => request(httpServer(app)).post(`/admin/templates/review/${rejectId}/reject`).set('Authorization', `Bearer ${reviewAdmin.accessToken}`).send({ reason, contentVersion: version });
+      expect(jsonBody<{ code: string }>(await reject('0'.repeat(64)).expect(409)).code).toBe('TEMPLATE_CONTENT_CHANGED');
+      const res = await reject(contentVersion).expect(201);
       expect(jsonBody<Template>(res).reviewStatus).toBe(TemplateReviewStatusENUM.REJECTED);
 
       const mineRes = await request(httpServer(app)).get(communityUrl(orgA.org.organizationId, '/mine')).set('Authorization', `Bearer ${publisherA.accessToken}`).expect(200);

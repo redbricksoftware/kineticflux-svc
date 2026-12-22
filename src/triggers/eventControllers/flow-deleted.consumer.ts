@@ -2,8 +2,9 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { FlowRun, RunStatusENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { Trigger, TriggerDisabledReasonENUM, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
+import type { CancelledRun } from '../../runs/services/runsOfDeletedFlows.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TriggerCrudService } from '../services/triggerCrud.service.js';
 import { TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
@@ -19,6 +20,8 @@ export interface FlowDeletedPayload {
   organizationId: string;
   deletedByUserId: string;
   deletedAt: Date;
+  /** Those that waited, cancelled in the transaction of the deletion. */
+  cancelledRuns: CancelledRun[];
 }
 
 /** Payload of `flow.restored`, from PlatformFlowRestoreController. */
@@ -54,10 +57,9 @@ export interface FlowRestoredPayload {
  *
  * Tracker: `meta/todo_and_plans/TODO_TRACKER.md` §6.3.
  *
- * Runs that still wait are cancelled as a person would cancel them, which also
- * takes their job off the queue. The row has to change: the QUEUED sweep of
- * RunsReconcilerService puts back the job of every row that stays QUEUED. A run
- * that a worker has started goes on, unless it started after we read it here.
+ * Runs that still waited were cancelled by the deletion itself; here their jobs
+ * leave the queue and their end is announced. A run that a worker has started goes
+ * on to the end of its attempt.
  */
 @Injectable()
 export class FlowDeletedTriggerConsumer {
@@ -66,8 +68,6 @@ export class FlowDeletedTriggerConsumer {
   constructor(
     @InjectRepository(Trigger) private readonly triggers: Repository<Trigger>,
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
-    // The writer: a run that the replica does not have yet would run.
-    @InjectRepository(FlowRun) private readonly runs: Repository<FlowRun>,
     private readonly runsCancel: RunsCancelService,
     private readonly crud: TriggerCrudService,
     private readonly events: KFEventEmitterV2,
@@ -151,7 +151,7 @@ export class FlowDeletedTriggerConsumer {
       }
     }
 
-    await this.cancelWaitingRuns(payload.flowId, payload.organizationId);
+    await this.runsCancel.announceCancelled(payload.cancelledRuns);
   }
 
   /** Switches on again what the deletion switched off, and nothing that was off before it. */
@@ -171,26 +171,5 @@ export class FlowDeletedTriggerConsumer {
         });
       }
     }
-  }
-
-  private async cancelWaitingRuns(flowId: string, organizationId: string): Promise<void> {
-    const waiting = await this.runs.find({ where: { flowId, organizationId, status: RunStatusENUM.QUEUED }, select: { flowRunId: true } });
-    if (waiting.length === 0) return;
-
-    let cancelled = 0;
-    for (const { flowRunId } of waiting) {
-      try {
-        await this.runsCancel.cancel(organizationId, flowRunId);
-        cancelled++;
-      } catch (err) {
-        this.log.warn('Could not cancel a waiting run of a deleted flow', {
-          flow_id: flowId,
-          org_id: organizationId,
-          flow_run_id: flowRunId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-    this.log.log('Cancelled the waiting runs of a deleted flow', { flow_id: flowId, org_id: organizationId, waiting: waiting.length, cancelled });
   }
 }

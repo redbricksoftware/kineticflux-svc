@@ -346,6 +346,8 @@ interface RunTurnParams {
   abortCtrl: AbortController;
   turnPerms: UserPermissionEntryDTO[];
   autonomyOverrides: AssistAutonomyOverrides;
+  /** From openTurn; taken already when the turn answers a form or confirmation. */
+  holds: TurnSpendHolds;
   orgId: string;
   actorUserId: string;
   /** FLOW only — the conversation's flow id. Undefined for ORG. */
@@ -742,12 +744,12 @@ export class AssistService {
     // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
     const turnPerms = await this.userService.computeUserPermissions(actorUserId);
 
-    // Persist the user-side block(s) (shared with the flow path).
-    const persistedUserMessage = await this.persistInboundUserMessage(conv.id, orgId, body, sink);
-
-    // The turn before this one may have written its answer just now, so the history comes from the writer.
-    const dbMessages = await this.loadMessagesForTurn(conv, orgId);
-    const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
+    const history = await this.loadMessagesForTurn(conv, orgId);
+    const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
+    const opened = await this.openTurn('org', conv.id, orgId, body, resolved.modelId, sink);
+    if (!opened) return;
+    const { persistedUserMessage, assistantMsg, holds } = opened;
+    const allMsgs = [...history, persistedUserMessage];
 
     // Concurrent with the turn (NOT sequential): emitDone closes the sink at the
     // end of runTurn, so a title emitted after the turn would never reach the
@@ -755,7 +757,6 @@ export class AssistService {
     const titlePromise =
       isNewConversation && body.text ? this.orgTitle.generateAndPersist({ llm: provider, provider: resolved.provider, modelId: resolved.modelId, source: resolved.source, orgId, conversationId: conv.id, userText: body.text, sink }) : null;
 
-    const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
     const blocks: AssistMessageBlock[] = [];
 
     await this.runTurn({
@@ -770,7 +771,8 @@ export class AssistService {
       sink,
       abortCtrl,
       turnPerms,
-      autonomyOverrides: await this.loadAutonomyOverrides(orgId),
+      autonomyOverrides,
+      holds,
       orgId,
       actorUserId,
       endLease: lease.end,
@@ -853,9 +855,6 @@ export class AssistService {
     // controller @RequirePermissions guard, so we gate them here before dispatch.
     const turnPerms = await this.userService.computeUserPermissions(actorUserId);
 
-    // Persist the user-side block(s) and emit the form-submission echo when resuming.
-    const persistedUserMessage = await this.persistInboundUserMessage(conv.id, orgId, body, sink);
-
     // Build LLM context: system prompt + the full message history.
     const tplCtx = await this.flowTemplateContext.buildContext(orgId, flowId, this.flowsService, this.templatesService);
     const tpls = await this.templatesService.listForOrg(orgId);
@@ -866,17 +865,19 @@ export class AssistService {
     // in the template (mirrors flowTemplateContext / <template_context>).
     const availableTemplates = tpls.map((t) => `- ${xmlEscape(t.id)}: ${xmlEscape(t.name)}${t.aiSummary ? ` — ${xmlEscape(t.aiSummary)}` : ''}`).join('\n') || '(none)';
 
-    // The turn before this one may have written its answer just now, so the history comes from the writer.
-    const dbMessages = await this.loadMessagesForTurn(conv, orgId);
-    const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
+    const history = await this.loadMessagesForTurn(conv, orgId);
 
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
     this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyPresent=${Boolean(resolved.apiKey)} source=${resolved.source}`);
     const provider = await this.buildProvider(resolved);
 
-    // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
-    const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
+    const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
+
+    const opened = await this.openTurn('flow', conv.id, orgId, body, resolved.modelId, sink);
+    if (!opened) return;
+    const { persistedUserMessage, assistantMsg, holds } = opened;
+    const allMsgs = [...history, persistedUserMessage];
     const blocks: AssistMessageBlock[] = [];
 
     // Hand the resolved turn to the surface-agnostic core. The FLOW path threads
@@ -896,7 +897,8 @@ export class AssistService {
       sink,
       abortCtrl,
       turnPerms,
-      autonomyOverrides: await this.loadAutonomyOverrides(orgId),
+      autonomyOverrides,
+      holds,
       orgId,
       actorUserId,
       flowId,
@@ -989,6 +991,7 @@ export class AssistService {
       abortCtrl,
       turnPerms,
       autonomyOverrides,
+      holds,
       orgId,
       actorUserId,
       flowId,
@@ -1015,8 +1018,6 @@ export class AssistService {
     let totalOutputTokens = 0;
     let notCharged: ReturnType<typeof unreportedUsageOf> = null;
 
-    const holds: TurnSpendHolds = { credits: [], heldCents: 0 };
-
     // ASMISC-2-GAP2 + R4b: release the hold on EVERY terminal path below —
     // success, form-prompt suspend, abort, error, and the budget-block early
     // return. A hold's only job is pre-authorisation: once the turn settles, the
@@ -1032,69 +1033,21 @@ export class AssistService {
     // The reserve itself is INSIDE this try so that a throw out of compaction /
     // system-prompt build cannot strand the hold.
     try {
-      // ASMISC-2 + ASMISC-9: reserve the turn's credits ONCE, before the dispatch
-      // loop, instead of re-checking per iteration (up to 16×). The atomic reserve
-      // closes the check-then-use race (concurrent turns can't all pass a stale
-      // check and overspend); doing it once per turn also bounds a degraded
-      // token-svc to a single 2s wait per turn rather than 16×2s.
-      //
-      // bryced ruling 2026-08-06: EVERY turn takes the hold, regardless of
-      // funding source — supersedes the 2026-08-02 posture that gave a BYO turn
-      // a read-only check and no hold. BYO's provider bill is still paid
-      // straight to the vendor by the org's own key and token-svc still waives
-      // CREDITS for the recorded event (source BYO prices a real charge of
-      // zero), so this hold always nets to zero on settle for a BYO turn — but
-      // taking it closes the SAME check-then-act race for BYO that R4b already
-      // closed for platform-funded turns: without a hold, N concurrent BYO
-      // turns all read the same pre-burst credit snapshot and all proceed, so a
-      // credit-exhausted org could still drive unbounded BYO-funded assistant
-      // activity through the read-only check alone. `reserveCreditsForPlatformCost`
-      // is safe to reuse here despite its PLATFORM-flavoured name: the peg
-      // conversion it performs sizes the HOLD amount only, never the eventual
-      // charge, and the charge for a BYO event is computed by token-svc's BYO
-      // arm (always zero) independent of the reservation.
-      try {
-        // ADMISSION → 'deny' on all three calls below (SVC-SEC-054 ruling #18).
-        // This block runs BEFORE compaction, before the system prompt is built
-        // and before the first provider stream, so no tokens have been burned:
-        // the turn has not started costing money yet. The ruling's accepted
-        // cost is explicit here — a token-svc outage is an Assist outage.
-        await this.holdCreditsFor(orgId, resolved.modelId, holds, null, 'deny');
-        if (holds.credits.length === 0) {
-          // No hold, for a reason that is OUR fault (unpriceable model, missing
-          // or unreadable peg, a replayed key) — never the org's. Fall back to
-          // the read-only gate so the credits CHECK does not silently disappear
-          // along with the hold. A genuine over-allotment still throws.
-          //
-          // Reachable only when token-svc ANSWERED without granting a hold —
-          // a degraded reserve above already threw under 'deny'.
-          await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
-        }
-      } catch (e) {
-        // Both arms below take the SAME graceful in-stream exit (emit the error,
-        // persist an error block + finalize so the placeholder assistant message
-        // isn't left empty/orphaned — F7) but under DIFFERENT codes and copy.
-        //
-        // SVC-SEC-054 ruling #18: conflating them would tell a user whose org
-        // has plenty of credits that their balance is exhausted, every time
-        // token-svc hiccups — a false credit-balance support ticket generated by
-        // our own downtime. One says "buy credits / wait for the period to
-        // roll", the other says "try again in a moment"; they are not
-        // interchangeable.
-        const denial = this.budgetDenialFor(e);
+      if (!body.formSubmission) {
+        // A refusal is a graceful in-stream exit (emit the error, persist an error
+        // block + finalize so the placeholder assistant message isn't left
+        // empty/orphaned — F7). The two kinds have DIFFERENT codes and copy, see
+        // budgetDenialFor.
+        const denial = await this.reserveTurnCredits(orgId, resolved.modelId, holds);
         if (denial) {
           this.stream.emitError(sink, assistantMsg.id, denial.code, denial.message);
           blocks.push({ kind: 'error', code: denial.code, message: denial.message });
           // Token counters are all still at their zero seed here (the turn
           // never reached the provider, and compaction has not run), so there
-          // is nothing to meter — the enclosing finally releases the hold if one
-          // was already taken, which is why this return runs through it rather
-          // than returning directly. A refused reserve above never granted a
-          // hold, so the release is a no-op regardless of funding source.
+          // is nothing to meter.
           await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
           return;
         }
-        throw e;
       }
 
       // T3: auto-compaction — roll older turns into a rolling summary when the
@@ -1576,12 +1529,102 @@ export class AssistService {
       // never throw out of this finally and mask the turn's real outcome (or, on
       // the error path, replace the original error). A failed release is at worst
       // a brief over-reservation that token-svc's TTL reaps — never user-visible.
-      try {
-        for (const hold of holds.credits) hold.stop();
-        await Promise.all(holds.credits.map((hold) => this.budgetGate.releaseCredits(orgId, hold.reservationId)));
-      } catch (releaseErr) {
-        this.logger.warn(`runTurn[${surface}]: hold release failed orgId=${orgId} err=${String(releaseErr)} — the reservation will expire via TTL`);
+      await this.releaseTurnCredits(surface, orgId, holds);
+    }
+  }
+
+  private async releaseTurnCredits(surface: AssistSurface, orgId: string, holds: TurnSpendHolds): Promise<void> {
+    try {
+      for (const hold of holds.credits) hold.stop();
+      await Promise.all(holds.credits.map((hold) => this.budgetGate.releaseCredits(orgId, hold.reservationId)));
+    } catch (releaseErr) {
+      this.logger.warn(`runTurn[${surface}]: hold release failed orgId=${orgId} err=${String(releaseErr)} — the reservation will expire via TTL`);
+    }
+  }
+
+  /**
+   * ASMISC-2 + ASMISC-9: reserve the turn's credits ONCE, before the dispatch
+   * loop, instead of re-checking per iteration (up to 16×). The atomic reserve
+   * closes the check-then-use race (concurrent turns can't all pass a stale
+   * check and overspend); doing it once per turn also bounds a degraded
+   * token-svc to a single 2s wait per turn rather than 16×2s.
+   *
+   * bryced ruling 2026-08-06: EVERY turn takes the hold, regardless of
+   * funding source — supersedes the 2026-08-02 posture that gave a BYO turn
+   * a read-only check and no hold. BYO's provider bill is still paid
+   * straight to the vendor by the org's own key and token-svc still waives
+   * CREDITS for the recorded event (source BYO prices a real charge of
+   * zero), so this hold always nets to zero on settle for a BYO turn — but
+   * taking it closes the SAME check-then-act race for BYO that R4b already
+   * closed for platform-funded turns: without a hold, N concurrent BYO
+   * turns all read the same pre-burst credit snapshot and all proceed, so a
+   * credit-exhausted org could still drive unbounded BYO-funded assistant
+   * activity through the read-only check alone. `reserveCreditsForPlatformCost`
+   * is safe to reuse here despite its PLATFORM-flavoured name: the peg
+   * conversion it performs sizes the HOLD amount only, never the eventual
+   * charge, and the charge for a BYO event is computed by token-svc's BYO
+   * arm (always zero) independent of the reservation.
+   *
+   * Answers what to tell the user when it was refused, and fills `holds` otherwise.
+   */
+  private async reserveTurnCredits(orgId: string, modelId: string, holds: TurnSpendHolds): Promise<{ code: string; message: string } | null> {
+    try {
+      // ADMISSION → 'deny' on all three calls below (SVC-SEC-054 ruling #18).
+      // This block runs BEFORE compaction, before the system prompt is built
+      // and before the first provider stream, so no tokens have been burned:
+      // the turn has not started costing money yet. The ruling's accepted
+      // cost is explicit here — a token-svc outage is an Assist outage.
+      await this.holdCreditsFor(orgId, modelId, holds, null, 'deny');
+      if (holds.credits.length === 0) {
+        // No hold, for a reason that is OUR fault (unpriceable model, missing
+        // or unreadable peg, a replayed key) — never the org's. Fall back to
+        // the read-only gate so the credits CHECK does not silently disappear
+        // along with the hold. A genuine over-allotment still throws.
+        //
+        // Reachable only when token-svc ANSWERED without granting a hold —
+        // a degraded reserve above already threw under 'deny'.
+        await this.budgetGate.assertCreditsAvailable(orgId, 'deny');
       }
+      return null;
+    } catch (e) {
+      const denial = this.budgetDenialFor(e);
+      if (denial) return denial;
+      throw e;
+    }
+  }
+
+  /**
+   * The last step before runTurn: stores the user's message or answer, and the
+   * assistant message that the turn fills. Everything that may fail for a moment
+   * comes before it. An answer counts once (persistAnswer), so its credits are
+   * reserved first: when they are refused the user is told, nothing is stored, and
+   * the same answer can be given again (svc-924-02). Null when that happened. A
+   * refused text turn stays in the conversation, with the reason as its reply.
+   */
+  private async openTurn(
+    surface: AssistSurface,
+    conversationId: string,
+    orgId: string,
+    body: StartAssistMessageDTO,
+    modelId: string,
+    sink: SseSink,
+  ): Promise<{ persistedUserMessage: AssistMessage; assistantMsg: AssistMessage; holds: TurnSpendHolds } | null> {
+    const holds: TurnSpendHolds = { credits: [], heldCents: 0 };
+    try {
+      if (body.formSubmission) {
+        const denial = await this.reserveTurnCredits(orgId, modelId, holds);
+        if (denial) {
+          this.stream.emitError(sink, '', denial.code, denial.message);
+          sink.close();
+          return null;
+        }
+      }
+      const persistedUserMessage = await this.persistInboundUserMessage(conversationId, orgId, body, sink);
+      const assistantMsg = await this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.ASSISTANT, []);
+      return { persistedUserMessage, assistantMsg, holds };
+    } catch (e) {
+      await this.releaseTurnCredits(surface, orgId, holds);
+      throw e;
     }
   }
 

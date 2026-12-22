@@ -1,5 +1,6 @@
 import { HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
+import { RedisUnavailableException } from '../../shared/errors/infraUnavailable.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { reserveOrgTokenBucket } from '../../shared/rateLimit/orgTokenBucket.js';
 
@@ -49,7 +50,7 @@ const WINDOW_SECONDS = 60;
  * Fail-CLOSED on a Redis error, same rationale as the original guard: this is
  * an abuse-prevention floor, and losing it while Redis is already degraded
  * would let a flood worsen exactly when the system is least able to absorb
- * it.
+ * it. The answer is 503, not 429: nobody exceeded a limit (svc-916-01).
  */
 export async function debitOrgRunRateLimit(redis: Redis, organizationId: string, weight: number, logger: Logger): Promise<void> {
   if (weight <= 0) return;
@@ -59,8 +60,8 @@ export async function debitOrgRunRateLimit(redis: Redis, organizationId: string,
   try {
     reservation = await reserveOrgTokenBucket(redis, key, weight, WINDOW_SECONDS, ORG_RUN_RATE_LIMIT_PER_MIN);
   } catch (err) {
-    logger.warn(`org run rate limit redis error (orgId=${organizationId}, weight=${weight}) — failing closed (429): ${(err as Error).message}`);
-    throw new HttpException({ error: 'too_many_requests', code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' }, HttpStatus.TOO_MANY_REQUESTS);
+    logger.warn(`org run rate limit redis error (orgId=${organizationId}, weight=${weight}) — failing closed (503): ${(err as Error).message}`);
+    throw new RedisUnavailableException(err);
   }
 
   if (!reservation.allowed) {

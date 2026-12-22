@@ -45,6 +45,17 @@ describe('PlatformSearchService', () => {
     expect(out.items).toHaveLength(1);
   });
 
+  // The paths of web's route table (web/src/app/routes.tsx). There is no /platform/organizations.
+  it('links to pages that web has (web-052-03)', async () => {
+    const linksIn = (call: number) => [...(queryFn.mock.calls[call] as [string])[0].matchAll(/^ *'(\/[^ ]*'.*?)(?:,| AS url,)$/gm)].map((m) => m[1]);
+    await svc.search('00000000-0000-0000-0000-000000000001');
+    expect(linksIn(0)).toEqual([`/platform/flows/' || "organizationId" || '/' || "flowId"`, `/platform/runs/' || "flowRunId"`, `/admin/organizations/' || "organizationId"`, `/admin/users/' || "userId"`]);
+    await svc.search('acme');
+    expect(new Set(linksIn(1))).toEqual(new Set([`/admin/organizations/' || "organizationId"`, `/admin/users/' || "userId"`, `/platform/flows/' || "organizationId" || '/' || "flowId"`]));
+    queryFn.mockResolvedValueOnce([{ organizationId: 'o1', name: 'Acme', externalOrgId: 'ACME-001' }]);
+    expect((await svc.search('ACME-001')).items[0].url).toBe('/admin/organizations/o1');
+  });
+
   // SVC-TEST-006 / XC-dos-limits-F6: the limit-normalization guard (NaN/non-finite
   // -> DEFAULT_LIMIT, floor, clamp to [1, MAX_LIMIT]) is a DoS control on the
   // freeText() SQL LIMIT bind. 'acme' is lowercase so it skips UUID/email/

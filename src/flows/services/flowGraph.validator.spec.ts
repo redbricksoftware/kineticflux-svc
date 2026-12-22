@@ -1235,6 +1235,24 @@ describe('FlowGraphValidator — dynamic-handle carve-out (flow-as-MCP-tool)', (
     expect(errs).toContainEqual(expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' }));
   });
 
+  // svc-924-04: the caller of the flow would choose the connection, and a static output is refused here too.
+  it.each([
+    ['blank', {}],
+    ['filled', { conn: '11111111-1111-4111-8111-111111111111' }],
+  ])('rejects an edge from a dynamic FlowInputTrigger output into a connection input that is %s', (_name, data) => {
+    const consumer = {
+      ...FLOW_RETURN_MANIFEST,
+      componentId: 'test.connected',
+      inputs: [{ type: InputTypeENUM.CONNECTOR_INSTANCE, name: 'conn', displayName: 'Connection', vendor: 'slack', required: true }],
+    } as unknown as ComponentManifestDTO;
+    const v = new FlowGraphValidator([FLOW_INPUT_TRIGGER_MANIFEST, consumer]);
+    const g = emptyGraph();
+    const step = node('c', 'test.connected');
+    g.nodes = [triggerNode('trig', 'callerArg'), { ...step, data: { ...step.data, ...data } }];
+    g.edges = [{ id: 'e', source: 'trig', target: 'c', sourceHandle: 'callerArg', targetHandle: 'conn' }];
+    expect(v.validateStructure(g)).toEqual([{ code: 'HANDLE_TYPE_MISMATCH', edgeId: 'e', sourceHandleType: 'json', targetAccepts: [] }]);
+  });
+
   it('regression: dynamic FlowInputTrigger output into a normal (non-secret, non-noHandle) input remains valid', async () => {
     const consumer: ComponentManifestDTO = {
       componentId: 'test.normalConsumer',
@@ -1558,6 +1576,28 @@ describe('FlowGraphValidator — template validation', () => {
   it('DATA input in whole-value mode (single ref only) has nothing to report (svc-059-03)', async () => {
     const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput: '{{up.result}}' }), ORG, buildEntityManager([]));
     expect(errs).toEqual([]);
+  });
+
+  // The rule itself is readJsonTemplate of shared-dto, the same as the engine's.
+  it.each([
+    ['a missing comma', '{"a": {{up.result}} "b": 1}'],
+    ['a bracket that is never closed', '[{{up.result}}, 1'],
+    ['one bad line of NDJSON', '{"a": {{up.result}}}\n{"b" 1}'],
+  ])('refuses JSON around a variable with %s at publish, and lets a draft have it', async (_name, dataInput) => {
+    const g = upstreamThenConsumer({ dataInput });
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([{ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: 'con', inputName: 'dataInput', message: expect.any(String) as string }]);
+    expect(v.validateStructure(g)).toEqual([]);
+  });
+
+  it.each(['[INFO] {{up.result}}', '[{{up.result}}](https://example.com)', '[section]\nkey={{up.result}}', '{"a": {{up.result}}, "b": "x {{up.result}}"}', '{"a": {{up.result}}}\n{"b": 1}', ' {{up.result}} '])(
+    'takes %s around a variable',
+    async (dataInput) => {
+      expect(await v.validateCompleteness(upstreamThenConsumer({ dataInput }), ORG, buildEntityManager([]))).toEqual([]);
+    },
+  );
+
+  it('text that is wrong as JSON is fine in a text input', async () => {
+    expect(await v.validateCompleteness(upstreamThenConsumer({ strInput: '{"a": {{up.result}} "b": 1}' }), ORG, buildEntityManager([]))).toEqual([]);
   });
 
   it('DATA whole-value ref whose braces enclose a "}" -> no spurious TEMPLATE_DATA_JSON_INVALID', async () => {

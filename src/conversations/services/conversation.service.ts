@@ -1,10 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, MoreThan, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { Conversation } from '@kineticflux/shared-dto/conversations/conversation.entity';
 import { ConversationMessage } from '@kineticflux/shared-dto/conversations/conversationMessage.entity';
 import { ChannelKindENUM, ConversationRoleENUM, PrincipalTypeENUM } from '@kineticflux/shared-dto/enums/conversation.enum';
+import { CONVERSATION_WINDOW_MAX } from '@kineticflux/shared-dto/conversations/internal-conversation.dto';
 import type { ConversationWindowResponseDTO, ConversationAppendResponseDTO } from '@kineticflux/shared-dto/conversations/internal-conversation.dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -31,10 +32,10 @@ export interface AppendInput {
 export class ConversationService {
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
-    @InjectRepository(ConversationMessage, 'read')
-    private readonly msgsRead: Repository<ConversationMessage>,
-    @InjectRepository(Conversation, 'read')
-    private readonly convoRead: Repository<Conversation>,
+    @InjectRepository(ConversationMessage)
+    private readonly messages: Repository<ConversationMessage>,
+    @InjectRepository(Conversation)
+    private readonly conversations: Repository<Conversation>,
     private readonly events: KFEventEmitterV2,
   ) {}
 
@@ -106,9 +107,21 @@ export class ConversationService {
     return result;
   }
 
-  async loadWindow(input: { organizationId: string; sessionId: string; flowId: string; n: number; order: 'ASC' | 'DESC' }): Promise<ConversationWindowResponseDTO> {
-    // All reads use the read replica.
-    const convo = await this.convoRead.findOne({
+  /**
+   * Without `afterSeq`: the latest n messages above the summary watermark, in `order`.
+   * With it: the oldest n messages with a higher seq, ascending, whether summarized or
+   * not. That is how the runner walks through everything it has not summarized yet.
+   *
+   * Reads the primary. The caller has often just appended, and a window from a replica
+   * that lags behind lacks that turn; the summary would then be saved without it.
+   */
+  async loadWindow(input: { organizationId: string; sessionId: string; flowId: string; n: number; order: 'ASC' | 'DESC'; afterSeq?: number }): Promise<ConversationWindowResponseDTO> {
+    const { afterSeq } = input;
+    const forward = afterSeq !== undefined;
+    const honoured = forward ? { afterSeq } : {};
+    const n = Math.min(input.n, CONVERSATION_WINDOW_MAX);
+
+    const convo = await this.conversations.findOne({
       where: {
         organizationId: input.organizationId,
         flowId: input.flowId,
@@ -122,20 +135,29 @@ export class ConversationService {
         summarizedThroughSeq: 0,
         messages: [],
         hasMore: false,
+        ...honoured,
       };
     }
 
     // Fetch n+1 to determine whether there are more rows beyond the window.
-    const rows = await this.msgsRead.find({
-      where: { organizationId: input.organizationId, conversationId: convo.conversationId },
-      order: { seq: 'DESC' },
-      take: input.n + 1,
+    const rows = await this.messages.find({
+      where: {
+        organizationId: input.organizationId,
+        conversationId: convo.conversationId,
+        ...(forward ? { seq: MoreThan(afterSeq) } : {}),
+      },
+      order: { seq: forward ? 'ASC' : 'DESC' },
+      take: n + 1,
     });
 
-    const hasMore = rows.length > input.n;
-    // Strip the sentinel row and drop anything at or below the summary watermark.
-    const windowRows = rows.slice(0, input.n).filter((r) => r.seq > convo.summarizedThroughSeq);
-    const ordered = input.order === 'ASC' ? windowRows.slice().reverse() : windowRows;
+    const hasMore = rows.length > n;
+    const page = rows.slice(0, n);
+    let ordered = page;
+    if (!forward) {
+      // Drop anything at or below the summary watermark.
+      ordered = page.filter((r) => r.seq > convo.summarizedThroughSeq);
+      if (input.order === 'ASC') ordered.reverse();
+    }
 
     return {
       conversationId: convo.conversationId,
@@ -150,6 +172,7 @@ export class ConversationService {
         contentBlocks: r.contentBlocks,
       })),
       hasMore,
+      ...honoured,
     };
   }
 

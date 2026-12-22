@@ -11,7 +11,9 @@ import { Injectable, Logger } from '@nestjs/common';
  *
  * Token endpoint (HTTP Basic auth, clientId:clientSecret):
  *   POST https://api-platform.cvent.com/ea/oauth2/token
- *   Body: grant_type=client_credentials&scope=read_event_basic read_attendee_basic
+ *   Body: grant_type=client_credentials&client_id=<clientId>
+ *   Without a scope the token has all scopes of the application (Cvent's OpenAPI file,
+ *   github.com/cvent/rest-sdks). Asking for one that does not exist gives a token without it.
  *
  * Tokens are short-lived. They are minted JIT — never persisted in Vault.
  * Vault stores only `{ clientSecret }`; instance.metadata stores `{ clientId }`.
@@ -45,7 +47,7 @@ export class CventTokenService {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
         },
-        body: 'grant_type=client_credentials&scope=read_event_basic read_attendee_basic',
+        body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId }).toString(),
         signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {

@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { ReadinessService, READINESS_STATE_TIMEOUT_MS } from './readiness.service.js';
+import { ReadinessService, READINESS_POSTGRES_TIMEOUT_MS } from './readiness.service.js';
 import type { HealthStateService, EntityState } from './healthState.service.js';
 import type { HealthProbe } from '../probes/healthProbe.interface.js';
 import type { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
@@ -101,11 +101,11 @@ describe('ReadinessService', () => {
       svc.onApplicationBootstrap();
 
       const pending = Promise.all([svc.check(), svc.check()]);
-      await jest.advanceTimersByTimeAsync(READINESS_STATE_TIMEOUT_MS + 50);
+      await jest.advanceTimersByTimeAsync(READINESS_POSTGRES_TIMEOUT_MS + 50);
       const [report] = await pending;
 
       expect(report.status).toBe('not_ready');
-      expect(report.reasons).toEqual([`Postgres (primary) is down: no answer within ${READINESS_STATE_TIMEOUT_MS}ms`]);
+      expect(report.reasons).toEqual([`Postgres (primary) is down: no answer within ${READINESS_POSTGRES_TIMEOUT_MS}ms`]);
       expect(report.degraded).toEqual([REDIS_DOWN]);
       // The endpoint is public and the probe has one connection: callers share a query.
       expect(postgres).toHaveBeenCalledTimes(1);
