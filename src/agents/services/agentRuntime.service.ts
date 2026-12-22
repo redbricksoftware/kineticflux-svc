@@ -17,7 +17,6 @@ import {
   RunSnapshotFlowDto,
   RunSnapshotActorContextDto,
   RunSnapshotLimitsDto,
-  RunTerminalDto,
   SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY,
   SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT,
   clampSchemaValidateTimeoutMs,
@@ -26,6 +25,7 @@ import type { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import type { AgentRunTerminalDto } from '../dto/agentRunTerminal.dto.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
 import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
@@ -35,7 +35,7 @@ import { onlyClaimable, ORG_SUSPENDED } from '../../runs/services/runAdmission.j
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
-import { RUN_EVENTS_STREAM_KEY } from '../../runEvents/runEvents.constants.js';
+import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_STREAM_MAXLEN } from '../../runEvents/runEvents.constants.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { requireRatioEnv } from '../../shared/config/requireRatioEnv.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
@@ -82,7 +82,6 @@ const MAX_RESULT_BYTES = 64 * 1024; // 64 KB
 
 // MAXLEN cap for XADD — matches the worker's stream config; best-effort stream
 // (no exact trimming, so actual length may be slightly above this value).
-const STREAM_MAXLEN = 100_000;
 
 /**
  * FLUX-UX-1 C2: the fail-open verdict substituted when token-svc cannot be
@@ -530,7 +529,7 @@ export class AgentRuntimeService {
   // applyTerminal
   // ---------------------------------------------------------------------------
 
-  async applyTerminal(flowRunId: string, agentCtx: AgentContext, dto: RunTerminalDto): Promise<void> {
+  async applyTerminal(flowRunId: string, agentCtx: AgentContext, dto: AgentRunTerminalDto): Promise<void> {
     const flowRun = await this.flowRunsRead.findOne({
       where: {
         flowRunId,
@@ -564,7 +563,13 @@ export class AgentRuntimeService {
     }
 
     // A run the user asked to stop is not started again. (svc-003-04)
-    const shouldRetry = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && flowRun.attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
+    //
+    // A repeat starts from the first step, so it would also repeat every write. Only
+    // the agent knows whether there was one, and whether the failure can pass at all.
+    // An agent that does not say so is too old to know: its run is not repeated.
+    // (svc-003-05)
+    const mayRepeat = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && dto.retryable === true && flowRun.autoRetry;
+    const shouldRetry = mayRepeat && flowRun.attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
 
     if (shouldRetry) {
       // Exponential backoff with jitter: min(baseDelaySec * 2^(attempt-1), ceiling) * (1 ± jitter)
@@ -977,7 +982,7 @@ export class AgentRuntimeService {
       };
 
       const payload = JSON.stringify(event);
-      void this.streamRedis.xadd(RUN_EVENTS_STREAM_KEY, 'MAXLEN', '~', String(STREAM_MAXLEN), '*', 'event', payload).catch((err: Error) => {
+      void this.streamRedis.xadd(RUN_EVENTS_STREAM_KEY, 'MAXLEN', '~', String(RUN_EVENTS_STREAM_MAXLEN), '*', 'event', payload).catch((err: Error) => {
         this.logger.warn('agent log XADD failed', { flowRunId, error: err.message });
       });
     }

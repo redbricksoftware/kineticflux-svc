@@ -6,9 +6,10 @@ import { GoneException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, RunTerminalDto } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AgentStatusENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
+import type { AgentRunTerminalDto } from '../dto/agentRunTerminal.dto.js';
 import { AgentRuntimeService } from './agentRuntime.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -142,7 +143,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
     return { svc, emit };
   }
 
-  const failed: RunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' } };
+  const failed: AgentRunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' }, retryable: true };
 
   // -------------------------------------------------------------------------
   // F1 — retry re-queue CAS

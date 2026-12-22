@@ -7,6 +7,7 @@ import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum'
 import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
+import type { AgentRunTerminalDto } from '../dto/agentRunTerminal.dto.js';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT, AGENT_ASSIGNED_RUNS_LIMIT } from './agentRuntime.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { runCancelRequestKey } from '../../shared/runCancelRequest.js';
@@ -56,6 +57,7 @@ const makeFlowRun = (overrides: Partial<FlowRun> = {}): FlowRun =>
     status: RunStatusENUM.QUEUED,
     attempt: 1,
     maxRetries: 3,
+    autoRetry: true,
     timeoutSeconds: 300,
     inputs: { key: 'val' },
     result: null,
@@ -595,8 +597,8 @@ describe('AgentRuntimeService', () => {
 
   describe('applyTerminal', () => {
     const successDto: RunTerminalDto = { status: RunStatusENUM.SUCCEEDED, result: { out: 1 } };
-    const failedDto: RunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' } };
-    const timedOutDto: RunTerminalDto = { status: RunStatusENUM.TIMED_OUT };
+    const failedDto: AgentRunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' }, retryable: true };
+    const timedOutDto: AgentRunTerminalDto = { status: RunStatusENUM.TIMED_OUT, retryable: true };
 
     it('writes terminal SUCCEEDED status and finishedAt via a compare-and-swap UPDATE', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
@@ -673,6 +675,20 @@ describe('AgentRuntimeService', () => {
       expect(events.emit).not.toHaveBeenCalledWith('run.completed', expect.anything());
       expect(events.emit).not.toHaveBeenCalledWith('run.failed', expect.anything());
       expect(events.emit).toHaveBeenCalledWith('run.retrying', expect.objectContaining({ flowRunId: 'run-1', organizationId: 'org-1' }));
+    });
+
+    it.each([
+      ['the agent says that a repeat could write twice', { retryable: false }, {}],
+      ['the agent is too old to say', { retryable: undefined }, {}],
+      ['somebody waits for the result', { retryable: true }, { autoRetry: false }],
+    ])('does not retry when %s', async (_name, dto, row) => {
+      for (const reported of [failedDto, timedOutDto]) {
+        qbMock.set.mockClear();
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3, ...row }));
+        await svc.applyTerminal('run-1', agentCtx, { ...reported, ...dto });
+        expect((qbMock.set.mock.calls as unknown[][])[0][0]).toMatchObject({ status: reported.status });
+      }
+      expect(events.emit).not.toHaveBeenCalledWith('run.retrying', expect.anything());
     });
 
     it('F1: the retry CAS pins the EXACT prior state — status=RUNNING + observed attempt + this agent workerId (not merely status NOT IN terminal)', async () => {

@@ -5,7 +5,7 @@
 //   1. offline-agent sweep — a QUEUED FlowRun whose executionTargetAgentId points at
 //      an agent that is NOT connected gets marked FAILED by AgentDispatcherService.sweep().
 //
-//   2. auto-retry — when an agent reports FAILED and the run has remaining retries
+//   2. auto-retry — when an agent reports FAILED and retryable, and the run has remaining retries
 //      (attempt < maxRetries), AgentRuntimeService.applyTerminal() re-queues the run
 //      with attempt+1 rather than writing a terminal status.
 //
@@ -191,11 +191,11 @@ describe('auto-retry', () => {
     expect(row!.status).toBe(RunStatusENUM.RUNNING);
   });
 
-  it('POST /agent/runs/:flowRunId/terminal { status: FAILED } → 204', async () => {
+  it('POST /agent/runs/:flowRunId/terminal { status: FAILED, retryable: true } → 204', async () => {
     await request(httpServer(app))
       .post(`/agent/runs/${retryRunId}/terminal`)
       .set('Authorization', `Bearer ${sessionToken}`)
-      .send({ status: 'FAILED', error: { type: 'component_error', message: 'component failed' } })
+      .send({ status: 'FAILED', error: { type: 'component_error', message: 'component failed' }, retryable: true })
       .expect(204);
   });
 
@@ -221,5 +221,17 @@ describe('auto-retry', () => {
     expect(row!.workerId).toBeNull();
     expect(row!.startedAt).toBeNull();
     expect(row!.heartbeatAt).toBeNull();
+  });
+
+  it('an agent that does not say whether a repeat is safe gets no repeat', async () => {
+    const runs = ds.getRepository(FlowRun);
+    const flowRunId = await seedQueuedFlowRun({ attempt: 1, maxRetries: 2, autoRetry: true });
+    await runs.update({ flowRunId, organizationId: orgId }, { status: RunStatusENUM.RUNNING, workerId: `agent:${agentId}`, startedAt: new Date(), heartbeatAt: new Date() });
+    await request(httpServer(app))
+      .post(`/agent/runs/${flowRunId}/terminal`)
+      .set('Authorization', `Bearer ${sessionToken}`)
+      .send({ status: 'FAILED', error: { type: 'component_error', message: 'component failed' } })
+      .expect(204);
+    expect(await runs.findOneByOrFail({ flowRunId, organizationId: orgId })).toMatchObject({ status: RunStatusENUM.FAILED, attempt: 1 });
   });
 });
