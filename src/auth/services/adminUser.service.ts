@@ -6,6 +6,7 @@ import { DataSource, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
 import { StringUtil } from '../../utils/string.util.js';
+import { keepAnAdministrator } from '../helpers/keepAnAdministrator.js';
 import { auditActorFields, type AuditActor } from '../helpers/auditActor.js';
 
 /** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
@@ -225,13 +226,19 @@ export class AdminUserService {
     const patch: { name?: string; isAccountActive?: boolean } = {};
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.isAccountActive !== undefined) patch.isAccountActive = dto.isAccountActive;
-    await this.userRepo.update({ userId }, patch);
     // Deactivating an account must invalidate its outstanding access tokens —
     // findActiveById already filters inactive users, but bumping tokenVersion
     // makes the cutover explicit and forces a refresh round-trip for every
     // device immediately (H1).
     if (dto.isAccountActive === false) {
-      await this.userRepo.increment({ userId }, 'tokenVersion', 1);
+      await this.dataSource.transaction((em) =>
+        keepAnAdministrator(em, userId, null, async () => {
+          await em.update(User, { userId }, patch);
+          await em.increment(User, { userId }, 'tokenVersion', 1);
+        }),
+      );
+    } else {
+      await this.userRepo.update({ userId }, patch);
     }
     // SVC-BUG-006: reload from the WRITER repo, not the read replica — under
     // replica lag a read-your-write here would return pre-update state, so

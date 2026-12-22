@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { AdminUserDetailDTO, CreateUserDTO, GrantPlatformRoleDTO, ListUsersQueryDTO, ListUsersResponseDTO, PermissionENUM, RoleMembership, UpdateUserDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { RequirePermissions } from '../decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../guards/accessToken.guard.js';
@@ -71,6 +71,7 @@ export class AdminUserController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
   @ApiNotFoundResponse({ description: 'No user with the given ID.' })
+  @ApiConflictResponse({ description: 'LAST_ADMINISTRATOR: the user is the last active owner or admin of the organizations in organizationIds.' })
   update(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: UpdateUserDTO, @CurrentUser() user: RequestUser): Promise<UserSummaryDTO> {
     return this.service.update(userId, dto, auditActorOf(user));
   }

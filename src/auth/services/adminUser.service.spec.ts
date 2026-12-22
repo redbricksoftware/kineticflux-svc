@@ -206,6 +206,10 @@ describe('AdminUserService', () => {
       findOne: jest.fn((_entity: unknown, opts: WhereOpts) => Promise.resolve(memberships.find((r) => Object.entries(opts.where).every(([k, v]) => matches((r as unknown as Record<string, unknown>)[k], v))) ?? null)),
       create: jest.fn((_entity: unknown, dto: Partial<RoleMembership>) => ({ ...dto })),
       save: jest.fn(),
+      // Closing an account: no organization is at stake here (test/last-administrator.e2e-spec.ts covers that).
+      query: jest.fn(() => Promise.resolve([])),
+      update: (_entity: unknown, ...args: unknown[]): unknown => (userRepo.update as jest.Mock)(...args),
+      increment: (_entity: unknown, ...args: unknown[]): unknown => (userRepo.increment as jest.Mock)(...args),
     };
     // Write through membershipRepo.save so callers asserting on it
     // (organizationId=null shape) keep working. When `txnInsertError` is set,

@@ -89,7 +89,8 @@ export class FirstOwnerService {
   }
 
   private async eligible(em: EntityManager, email: string, actor: AuditActor): Promise<User> {
-    const user = await em.createQueryBuilder(User, 'u').where('LOWER(u.emailOrUserName) = LOWER(:email)', { email }).getOne();
+    // Locked, so that the account cannot be closed at the same moment.
+    const user = await em.createQueryBuilder(User, 'u').setLock('for_no_key_update').where('LOWER(u.emailOrUserName) = LOWER(:email)', { email }).getOne();
     if (!user?.isAccountActive) {
       throw new UnprocessableEntityException({ code: 'FIRST_OWNER_NO_ACCOUNT', message: 'No active account has this email address. Create the account first, then name its holder as the owner.' });
     }
