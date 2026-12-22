@@ -1,11 +1,37 @@
-import type { EntityManager } from 'typeorm';
-import type { FlowGraph } from '@kineticflux/shared-dto';
+import { ConflictException } from '@nestjs/common';
+import { type EntityManager, type FindOptionsWhere, MoreThan } from 'typeorm';
+import type { FlowGraph, FlowRun, Organization } from '@kineticflux/shared-dto';
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 export interface RunRefusal {
-  code: 'VAULT_LOCKED';
+  code: 'ORG_SUSPENDED' | 'VAULT_LOCKED';
   message: string;
+}
+
+/**
+ * ORG_SUSPENDED (svc-073-03, ruling D11): a suspended organization (`isActive`
+ * false) starts no runs. People can still sign in, look around and pay, and runs
+ * that already started go on to their end.
+ */
+export const ORG_SUSPENDED: RunRefusal = {
+  code: 'ORG_SUSPENDED',
+  message: 'This organization is suspended, so it cannot start runs. Its flows and data are kept. Contact support or an administrator to have it reactivated.',
+};
+
+/**
+ * The early answer, for a caller that already has the organization: it comes
+ * before checks that would name another reason, or ask token-svc. `runRefusal`
+ * is what holds, because it reads the primary.
+ */
+export function assertNotSuspended(org: Pick<Organization, 'isActive'>): void {
+  if (org.isActive === false) throw new ConflictException(ORG_SUSPENDED);
+}
+
+/** The refusal that a failed enqueue carries, if it is one of the above. */
+export function refusalOf(err: unknown): RunRefusal | null {
+  const body = err instanceof ConflictException ? (err.getResponse() as Partial<RunRefusal>) : null;
+  return (body?.code === 'ORG_SUSPENDED' || body?.code === 'VAULT_LOCKED') && body.message ? { code: body.code, message: body.message } : null;
 }
 
 /**
@@ -22,14 +48,28 @@ export interface RunRefusal {
  */
 export async function runRefusal(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<RunRefusal | null> {
   const ids = [...new Set(JSON.stringify((graph.nodes ?? []).map((n) => n.data ?? null)).match(UUID_RE) ?? [])];
-  const [state] = await em.query<Array<{ needsLockedVault: boolean }>>(
-    `SELECT EXISTS (SELECT 1 FROM "organization_vaults" WHERE "organizationId" = $1 AND "status" = 'LOCKED')
+  const [state] = await em.query<Array<{ suspended: boolean; needsLockedVault: boolean }>>(
+    `SELECT EXISTS (SELECT 1 FROM "organizations" WHERE "organizationId" = $1 AND NOT "isActive") AS "suspended",
+            EXISTS (SELECT 1 FROM "organization_vaults" WHERE "organizationId" = $1 AND "status" = 'LOCKED')
         AND (EXISTS (SELECT 1 FROM "secret_refs" WHERE "organizationId" = $1 AND "secretRefId" = ANY($2::uuid[]))
           OR EXISTS (SELECT 1 FROM "connector_instances" WHERE "organizationId" = $1 AND "connectorInstanceId" = ANY($2::uuid[]) AND "secretRefId" IS NOT NULL)) AS "needsLockedVault"`,
     [organizationId, ids],
   );
+  if (state.suspended) return ORG_SUSPENDED;
   if (state.needsLockedVault) {
     return { code: 'VAULT_LOCKED', message: 'This flow uses secrets, and the organization vault is locked. Unlock the vault with the organization token or the recovery shares, then run it again.' };
   }
   return null;
+}
+
+/**
+ * Narrows a search for QUEUED runs to the ones an agent may start: any run of an
+ * active organization, and for a suspended one only a retry, because that run
+ * has already begun and may finish.
+ */
+export function onlyClaimable(where: FindOptionsWhere<FlowRun>): FindOptionsWhere<FlowRun>[] {
+  return [
+    { ...where, attempt: MoreThan(1) },
+    { ...where, organization: { isActive: true } },
+  ];
 }

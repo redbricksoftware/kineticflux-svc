@@ -10,6 +10,7 @@ import {
   FlowRun,
   Flow,
   FlowVersion,
+  Organization,
   RunStatusENUM,
   RunSnapshotDto,
   RunSnapshotFlowRunDto,
@@ -27,6 +28,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
+import { onlyClaimable, ORG_SUSPENDED } from '../../runs/services/runAdmission.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
@@ -293,8 +295,9 @@ export class AgentRuntimeService {
       where: [
         { ...assignment, retryAvailableAt: IsNull() },
         { ...assignment, retryAvailableAt: LessThanOrEqual(now) },
-      ],
-      select: { flowRunId: true },
+      ].flatMap(onlyClaimable),
+      // enqueuedAt too: TypeORM cannot sort a joined search by a column it did not select.
+      select: { flowRunId: true, enqueuedAt: true },
       // Oldest-first so a backlog past the cap drains fairly instead of starving
       // whatever has waited longest (same ordering as sweepPendingRuns).
       order: { enqueuedAt: 'ASC' },
@@ -422,9 +425,12 @@ export class AgentRuntimeService {
         agentId: agentCtx.agentId,
         orgId: agentCtx.organizationId,
       })
+      // As onlyClaimable, but on the primary and in the same statement as the claim.
+      .andWhere('(attempt > 1 OR EXISTS (SELECT 1 FROM "organizations" org WHERE org."organizationId" = :orgId AND org."isActive"))')
       .execute();
 
     if (result.affected === 0) {
+      if (await this.ds.manager.existsBy(Organization, { organizationId: agentCtx.organizationId, isActive: false })) throw new ConflictException(ORG_SUSPENDED);
       throw new ConflictException(`FlowRun ${flowRunId} could not be claimed — not QUEUED or already taken`);
     }
   }

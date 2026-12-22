@@ -9,7 +9,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { runRefusal } from './runAdmission.js';
+import { assertNotSuspended, ORG_SUSPENDED, runRefusal } from './runAdmission.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -313,6 +313,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -714,6 +715,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -882,6 +884,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -1171,6 +1174,7 @@ export class RunsEnqueueService {
   ): Promise<{ fire: true; input: KickoffTransactionInput } | { fire: false; reason: string }> {
     const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
     if (!org) return { fire: false, reason: 'ORG_NOT_FOUND' };
+    if (org.isActive === false) return { fire: false, reason: ORG_SUSPENDED.code };
 
     const flow = await em.getRepository(Flow).findOne({ where: { flowId, organizationId } });
     if (!flow) return { fire: false, reason: 'FLOW_NOT_FOUND' };
