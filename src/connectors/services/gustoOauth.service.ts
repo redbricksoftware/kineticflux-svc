@@ -11,7 +11,7 @@ import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 import { GustoTokenService, gustoApiBase, type GustoEnvironment } from './gustoToken.service.js';
 
 /** Pinned Gusto API version for svc's own discovery call. Matches the runner's constant. */
-const GUSTO_API_VERSION = '2024-04-01';
+const GUSTO_API_VERSION = '2026-12-01';
 
 interface GustoTokenInfoResponse {
   resource?: { type?: string; uuid?: string };
