@@ -7,7 +7,6 @@ import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum'
 import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
-import type { AgentRunTerminalDto } from '../dto/agentRunTerminal.dto.js';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT, AGENT_ASSIGNED_RUNS_LIMIT } from './agentRuntime.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { runCancelRequestKey } from '../../shared/runCancelRequest.js';
@@ -287,7 +286,7 @@ describe('AgentRuntimeService', () => {
 
   describe('getSnapshot', () => {
     it('returns a RunSnapshotDto when run belongs to agent org', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
       dsManager.findOne.mockResolvedValue(makeFlowVersion());
 
@@ -299,14 +298,14 @@ describe('AgentRuntimeService', () => {
       expect(result.resolvedSecrets).toEqual({});
     });
 
-    it('queries read replica with agentId + orgId scope', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+    it('reads the run from the primary, because the replica may still show an earlier attempt, with agentId + orgId scope', async () => {
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
       dsManager.findOne.mockResolvedValue(makeFlowVersion());
 
       await svc.getSnapshot('run-1', agentCtx);
 
-      expect(flowRunsRead.findOne).toHaveBeenCalledWith(
+      expect(flowRunsWrite.findOne).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {
             flowRunId: 'run-1',
@@ -318,21 +317,21 @@ describe('AgentRuntimeService', () => {
     });
 
     it('throws NotFoundException when run not found', async () => {
-      flowRunsRead.findOne.mockResolvedValue(null);
+      flowRunsWrite.findOne.mockResolvedValue(null);
 
       await expect(svc.getSnapshot('run-1', agentCtx)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('throws NotFoundException when run belongs to different agent', async () => {
-      // Read replica returns null because agentId filter excludes the row
-      flowRunsRead.findOne.mockResolvedValue(null);
+      // null because the agentId filter excludes the row
+      flowRunsWrite.findOne.mockResolvedValue(null);
 
       const otherCtx: AgentContext = { ...agentCtx, agentId: 'agent-other' };
       await expect(svc.getSnapshot('run-1', otherCtx)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('handles missing version id gracefully (no version row)', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: null, draftVersionId: null }));
 
       const result = await svc.getSnapshot('run-1', agentCtx);
@@ -347,7 +346,7 @@ describe('AgentRuntimeService', () => {
       // FlowNode contract (position/data) — irrelevant to the resolution-priority
       // behavior under test.
       const pinnedSnapshot = { nodes: [{ id: 'pinned-node' }], edges: [] } as unknown as FlowRun['flowSnapshot'];
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: pinnedSnapshot, flowVersionId: 'ignored-version' }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: pinnedSnapshot, flowVersionId: 'ignored-version' }));
       // A different flow live version — if this were consulted the wrong
       // graph would leak into the agent's dispatch.
       flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: 'live-version-not-pinned' }));
@@ -359,7 +358,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('SVC-BUG-003: falls back to the FK-pinned flowVersionId when flowSnapshot is empty', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: {} as never, flowVersionId: 'pinned-version' }));
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: {} as never, flowVersionId: 'pinned-version' }));
       flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: 'live-version-not-pinned' }));
       dsManager.findOne.mockResolvedValue({ flowVersionId: 'pinned-version', data: { nodes: [{ id: 'pinned' }] } });
 
@@ -383,23 +382,23 @@ describe('AgentRuntimeService', () => {
       beforeEach(() => flowsRead.findOne.mockResolvedValue(makeFlow()));
 
       it('hands the agent only the target and what leads to it, with the outputs to reuse', async () => {
-        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.PARTIAL, targetVertexId: 'target', seedOutputs: { a: { out: 1 } }, parentFlowRunId: 'run-0' }));
+        flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.PARTIAL, targetVertexId: 'target', seedOutputs: { a: { out: 1 } }, parentFlowRunId: 'run-0' }));
 
         const result = await svc.getSnapshot('run-1', agentCtx);
 
         expect(result.flow.data).toEqual({ nodes: [{ id: 'a' }, { id: 'target' }], edges: [{ id: 'e1', source: 'a', target: 'target' }] });
         expect(result.flowRun).toMatchObject({ seedOutputs: { a: { out: 1 } }, parentFlowRunId: 'run-0' });
         // seedOutputs is select:false, so an unlisted column reads as undefined.
-        expect(flowRunsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ targetVertexId: true, seedOutputs: true, parentFlowRunId: true }) as unknown }));
+        expect(flowRunsWrite.findOne).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ targetVertexId: true, seedOutputs: true, parentFlowRunId: true }) as unknown }));
       });
 
       it('refuses a target that is not in the graph instead of sending an empty run', async () => {
-        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.PARTIAL, targetVertexId: 'missing' }));
+        flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.PARTIAL, targetVertexId: 'missing' }));
         await expect(svc.getSnapshot('run-1', agentCtx)).rejects.toBeInstanceOf(UnprocessableEntityException);
       });
 
       it('leaves a full run whole and sends no seed keys', async () => {
-        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.FULL, targetVertexId: null, seedOutputs: null }));
+        flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.FULL, targetVertexId: null, seedOutputs: null }));
         const result = await svc.getSnapshot('run-1', agentCtx);
         expect(result.flow.data).toEqual(graph);
         expect(result.flowRun).not.toHaveProperty('seedOutputs');
@@ -407,7 +406,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('populates limits.schemaValidateTimeoutMs from the platform setting', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
       dsManager.findOne.mockResolvedValue(makeFlowVersion());
       platformSettings.getInt.mockResolvedValue(250);
@@ -419,7 +418,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('clamps an out-of-range stored value at read time', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
       dsManager.findOne.mockResolvedValue(makeFlowVersion());
 
@@ -435,7 +434,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('warns and omits limits (without throwing) when the settings read fails', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
       dsManager.findOne.mockResolvedValue(makeFlowVersion());
       platformSettings.getInt.mockRejectedValue(new Error('replica down'));
@@ -455,7 +454,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('leaves every other snapshot field unchanged', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
       dsManager.findOne.mockResolvedValue(makeFlowVersion());
       platformSettings.getInt.mockResolvedValue(250);
@@ -597,8 +596,8 @@ describe('AgentRuntimeService', () => {
 
   describe('applyTerminal', () => {
     const successDto: RunTerminalDto = { status: RunStatusENUM.SUCCEEDED, result: { out: 1 } };
-    const failedDto: AgentRunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' }, retryable: true };
-    const timedOutDto: AgentRunTerminalDto = { status: RunStatusENUM.TIMED_OUT, retryable: true };
+    const failedDto: RunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' }, retryable: true };
+    const timedOutDto: RunTerminalDto = { status: RunStatusENUM.TIMED_OUT, retryable: true };
 
     it('writes terminal SUCCEEDED status and finishedAt via a compare-and-swap UPDATE', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
@@ -904,7 +903,7 @@ describe('AgentRuntimeService', () => {
       });
 
       it.each([RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT])('does not queue a retry after %s', async (status) => {
-        await svc.applyTerminal('run-1', agentCtx, { status, retryable: true } as AgentRunTerminalDto);
+        await svc.applyTerminal('run-1', agentCtx, { status, retryable: true } as RunTerminalDto);
         expect(terminalSetPatch()).toMatchObject({ status });
         expect(events.emit).not.toHaveBeenCalledWith('run.retrying', expect.anything());
       });

@@ -3,7 +3,7 @@ import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Conf
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, IsNull, LessThanOrEqual } from 'typeorm';
 import type { Redis } from 'ioredis';
-import type { FlowGraph, RunEvent } from '@kineticflux/shared-dto';
+import type { FlowGraph, RunEvent, RunTerminalDto } from '@kineticflux/shared-dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import {
@@ -25,7 +25,6 @@ import type { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
-import type { AgentRunTerminalDto } from '../dto/agentRunTerminal.dto.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
 import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
@@ -320,7 +319,9 @@ export class AgentRuntimeService {
   // ---------------------------------------------------------------------------
 
   async getSnapshot(flowRunId: string, agentCtx: AgentContext): Promise<RunSnapshotDto> {
-    const flowRun = await this.flowRunsRead.findOne({
+    // From the primary: the replica may still show the attempt before this one, and the
+    // agent reports the end of the run under the number that it gets here.
+    const flowRun = await this.flowRuns.findOne({
       where: {
         flowRunId,
         executionTargetAgentId: agentCtx.agentId,
@@ -529,7 +530,7 @@ export class AgentRuntimeService {
   // applyTerminal
   // ---------------------------------------------------------------------------
 
-  async applyTerminal(flowRunId: string, agentCtx: AgentContext, dto: AgentRunTerminalDto): Promise<void> {
+  async applyTerminal(flowRunId: string, agentCtx: AgentContext, dto: RunTerminalDto): Promise<void> {
     const flowRun = await this.flowRunsRead.findOne({
       where: {
         flowRunId,

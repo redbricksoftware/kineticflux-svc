@@ -6,10 +6,9 @@ import { GoneException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, type RunTerminalDto } from '@kineticflux/shared-dto';
 import { AgentStatusENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
-import type { AgentRunTerminalDto } from '../dto/agentRunTerminal.dto.js';
 import { AgentRuntimeService } from './agentRuntime.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -143,7 +142,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
     return { svc, emit };
   }
 
-  const failed: AgentRunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' }, retryable: true };
+  const failed: RunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' }, retryable: true };
 
   // -------------------------------------------------------------------------
   // F1 — retry re-queue CAS
@@ -205,7 +204,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
 
   // The agent sends a report again when the answer to it was lost.
   describe('a report that arrives twice', () => {
-    const reports: AgentRunTerminalDto[] = [failed, { ...failed, retryable: false }, { status: RunStatusENUM.TIMED_OUT, retryable: true }, { status: RunStatusENUM.SUCCEEDED, result: {} }];
+    const reports: RunTerminalDto[] = [failed, { ...failed, retryable: false }, { status: RunStatusENUM.TIMED_OUT, retryable: true }, { status: RunStatusENUM.SUCCEEDED, result: {} }];
 
     it.each(reports)('does not end the run that waits for its last attempt: %j', async (report) => {
       const seed = await seedRun({ status: RunStatusENUM.QUEUED, attempt: 2, maxRetries: 2, workerId: null });

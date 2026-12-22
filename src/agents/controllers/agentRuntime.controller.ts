@@ -3,8 +3,7 @@ import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, Res, 
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
-import { AgentClaimStartDto } from '@kineticflux/shared-dto';
-import { AgentRunTerminalDto } from '../dto/agentRunTerminal.dto.js';
+import { AgentClaimStartDto, RunTerminalDto } from '@kineticflux/shared-dto';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import type { Response } from 'express';
@@ -193,7 +192,7 @@ export class AgentRuntimeController {
   @Post(':flowRunId/terminal')
   @HttpCode(204)
   @ApiOperation({ summary: 'Report terminal status for a run' })
-  terminal(@Param('flowRunId', ParseUUIDPipe) id: string, @Body() dto: AgentRunTerminalDto, @Req() req: RequestWithAgent) {
+  terminal(@Param('flowRunId', ParseUUIDPipe) id: string, @Body() dto: RunTerminalDto, @Req() req: RequestWithAgent) {
     return this.runtime.applyTerminal(id, req.agent, dto);
   }
 
