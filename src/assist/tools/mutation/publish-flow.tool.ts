@@ -1,14 +1,12 @@
-import type { EntityManager } from 'typeorm';
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { PublishWarning } from '../../../flows/services/flow.service.js';
-import type { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.js';
+import type { AssistToolDefinition } from '../types.js';
 
 // Local structural view of the flows facade this tool needs. ctx.services.flows is
 // typed `unknown` in AssistToolServices; the real instance (FlowService, wired via
-// the 'FlowsService' provider) has both methods.
+// the 'FlowsService' provider) has the method.
 interface FlowsPublishLike {
-  updateData: (orgId: string, flowId: string, data: AssistToolWorkingFlowData, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>) => Promise<void>;
   publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date; warnings?: PublishWarning[] }>;
 }
 
@@ -36,7 +34,7 @@ export const publishFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
     // Flush in-memory edits to the draft first so publish promotes the latest graph
     // even when set_field_value/add_trigger ran earlier in this same turn (assist
     // otherwise persists only at end-of-turn).
-    await flows.updateData(ctx.organizationId, ctx.flowId!, ctx.workingFlowData!, ctx.actorUserId, ctx.guardSave);
+    await ctx.saveWorkingFlow!({ always: true });
     const r = await flows.publish(ctx.organizationId, ctx.flowId!, ctx.actorUserId);
     return { publishedVersionId: r.publishedVersionId, versionNumber: r.publishedVersionNumber, publishedAt: r.publishedAt.toISOString(), ...(r.warnings?.length ? { warnings: r.warnings } : {}) };
   },

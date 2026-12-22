@@ -8,27 +8,10 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
-import { ASSIST_STREAM_STALLED_CODE, AssistService } from '../services/assist.service.js';
-import { TURN_IN_PROGRESS_CODE, TURN_IN_PROGRESS_MESSAGE } from '../services/assist-turn-lock.service.js';
+import { AssistService } from '../services/assist.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
 import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
-
-// Codes that are already part of the public Assist protocol and are safe to
-// forward to the browser verbatim. Everything else is mapped to 'dispatch_error'
-// so raw internal exception codes never leak to the client.
-const CLIENT_SAFE_CODES = new Set([
-  'assist_disabled',
-  'assist_platform_not_configured',
-  'assist_org_not_configured',
-  'autonomy_cap_reached',
-  'budget_exceeded',
-  'rate_limited',
-  'tool_permission_denied',
-  'already_answered',
-  TURN_IN_PROGRESS_CODE,
-  'dispatch_error',
-  ASSIST_STREAM_STALLED_CODE,
-]);
+import { clientErrorOf } from './client-error.js';
 
 @ApiTags('Assist')
 @ApiBearerAuth()
@@ -144,14 +127,7 @@ export class OrgAssistController {
       } else {
         this.logger.error(`[${turnId}] messages: dispatch_error code=${rawCode} msg=${err.message}`, err.stack);
       }
-      const clientCode = CLIENT_SAFE_CODES.has(rawCode) ? rawCode : 'dispatch_error';
-      const clientMessage = rawCode === TURN_IN_PROGRESS_CODE ? TURN_IN_PROGRESS_MESSAGE : 'An error occurred. Please try again.';
-      sink.emit({
-        type: 'error',
-        messageId: '',
-        code: clientCode,
-        message: clientMessage,
-      });
+      sink.emit({ type: 'error', messageId: '', ...clientErrorOf(e) });
       sink.close();
     }
   }

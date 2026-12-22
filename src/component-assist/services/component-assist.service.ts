@@ -214,7 +214,7 @@ export class ComponentAssistService {
     // Prompt-injection mitigation (AS1 MEDIUM): wrap the user-controlled config
     // in XML delimiters so the model can distinguish canvas field values from
     // surrounding instruction text, per Anthropic's prompt hardening guidance.
-    const targetCfg = target.data?.config ?? {};
+    const targetCfg = redactProposedPatch(target.data?.config ?? {}, manifest.inputs);
     // XML-escape the JSON-serialised config so a crafted field value containing
     // `</vertex_config>` cannot break out of the delimiter (AS1 MEDIUM).
     const systemPrompt = buildComponentSystemPrompt({

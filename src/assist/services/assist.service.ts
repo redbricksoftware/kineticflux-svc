@@ -37,7 +37,7 @@ import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
-import { hideSecretsInToolArgs, hideSecretsInValue } from '../tools/mutation/config-secrets.js';
+import { hideSecretsInGraph, hideSecretsInToolArgs, hideSecretsInValue } from '../tools/mutation/config-secrets.js';
 import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
@@ -311,9 +311,7 @@ interface DispatchContext {
   /** Aborted when the client is gone (Stop, or the page was left). */
   stopped: AbortSignal;
   /** See RunTurnParams.onSaveForTool. */
-  saveWorkingFlow?: () => Promise<void>;
-  /** See TurnLease. */
-  guardSave?: TurnLease['guard'];
+  saveWorkingFlow?: AssistToolContext['saveWorkingFlow'];
 }
 
 // Outcome of dispatching a single tool call.
@@ -361,10 +359,8 @@ interface RunTurnParams {
   /** FLOW only — persist the working graph before a form-prompt/confirmation suspend. */
   onSuspendPersist?: () => Promise<void>;
   /** FLOW only — save the working graph before a tool that runs the draft. */
-  onSaveForTool?: () => Promise<void>;
+  onSaveForTool?: AssistToolContext['saveWorkingFlow'];
   endLease: TurnLease['end'];
-  /** FLOW only — see TurnLease. */
-  guardSave?: TurnLease['guard'];
   /** FLOW only — end-of-turn tail (unwired-flow lint + persist + undo snapshot). */
   onEndOfTurn?: (blocks: AssistMessageBlock[]) => Promise<void>;
 }
@@ -905,7 +901,7 @@ export class AssistService {
       workingFlowData,
       buildSystemPromptFor: (priorSummary) =>
         buildSystemPrompt({
-          canvasSummary: this.canvasSummary.summarize(workingFlowData),
+          canvasSummary: this.canvasSummary.summarize(hideSecretsInGraph(workingFlowData, this.componentsService)),
           flowTemplateContext: tplCtx,
           availableTemplates,
           priorConversationSummary: priorSummary,
@@ -926,14 +922,13 @@ export class AssistService {
         // turn re-reads any mid-turn mutations (FU-8: no baseline → unconditional).
         await save(blocks);
       },
-      onSaveForTool: async () => {
+      onSaveForTool: async (options) => {
         try {
-          await save(blocks, lastPersistedHash);
+          await save(blocks, options?.always ? undefined : lastPersistedHash);
         } catch (e) {
           throw new Error(describeFlowPersistError(e), { cause: e });
         }
       },
-      guardSave: lease.guard,
       endLease: lease.end,
       onEndOfTurn: async (finalBlocks) => {
         // End-of-turn lint: if this turn called add_node AND the resulting flow
@@ -1000,7 +995,6 @@ export class AssistService {
       onConfirmResumePersist,
       onSuspendPersist,
       onSaveForTool,
-      guardSave,
       endLease,
       onEndOfTurn,
     } = params;
@@ -1140,7 +1134,6 @@ export class AssistService {
             autonomyOverrides,
             stopped: abortCtrl.signal,
             saveWorkingFlow: onSaveForTool,
-            guardSave,
           };
           const outcome = await this.dispatchOneTool(suspended, dctx);
           // outcome.kind is always 'result' here: confirmationStatus is
@@ -1415,7 +1408,6 @@ export class AssistService {
           autonomyOverrides,
           stopped: abortCtrl.signal,
           saveWorkingFlow: onSaveForTool,
-          guardSave,
         };
         const toolResults: Array<{ tool_use_id: string; content: string; isError?: boolean }> = [];
         for (const tu of toolUsesThisLoop) {
@@ -1956,7 +1948,7 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, stopped, saveWorkingFlow, guardSave } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, stopped, saveWorkingFlow } = dctx;
     // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
     if (stopped.aborted) {
       const err = toToolFailure('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
@@ -2005,7 +1997,7 @@ export class AssistService {
       // quotes the org-resolved cap, not the platform default. Reused by the
       // self-driven-run backstop below.
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow, guardSave);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow);
 
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
@@ -2666,8 +2658,7 @@ export class AssistService {
     sink: SseSink,
     autonomyCaps: AssistAutonomyCaps,
     signal: AbortSignal,
-    saveWorkingFlow: (() => Promise<void>) | undefined,
-    guardSave: TurnLease['guard'] | undefined,
+    saveWorkingFlow: AssistToolContext['saveWorkingFlow'],
   ): AssistToolContext {
     return {
       organizationId: orgId,
@@ -2679,7 +2670,6 @@ export class AssistService {
       autonomyCaps,
       signal,
       saveWorkingFlow,
-      guardSave,
       emit: (e: AssistStreamEvent) => sink.emit(e),
       services: {
         components: this.componentsService,

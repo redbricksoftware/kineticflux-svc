@@ -1,5 +1,4 @@
 // svc/src/assist/tools/types.ts
-import type { EntityManager } from 'typeorm';
 import { ZodObject, ZodType } from 'zod';
 import { AssistStreamEvent, AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM } from '@kineticflux/shared-dto';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -44,10 +43,11 @@ export interface AssistToolContext {
    * Absent on the org surface, which is not flow-scoped.
    */
   workingFlowData?: AssistToolWorkingFlowData;
-  /** Saves `workingFlowData` to the draft if it has changed. For a tool that needs the saved draft. FLOW surface only. */
-  saveWorkingFlow?(): Promise<void>;
-  /** For a tool that writes the draft itself: passed to `updateData`, so that only the running turn saves. FLOW surface only. */
-  guardSave?: (em: EntityManager) => Promise<void>;
+  /**
+   * Saves `workingFlowData` to the draft if it has changed, or in any case with `always`, and sends new
+   * trigger secrets to the person. For a tool that needs the saved draft. FLOW surface only.
+   */
+  saveWorkingFlow?(options?: { always: boolean }): Promise<void>;
   emit(event: AssistStreamEvent): void;
   /** Aborted when the user has stopped the turn. For a tool that only waits: one that writes always finishes. */
   signal?: AbortSignal;

@@ -187,6 +187,11 @@ function hideKnownSecrets(value: unknown, label: Label | undefined, formsOnly = 
   return { hidden: Object.fromEntries(entries.map(([k, h]) => [k, h.hidden])), found: entries.some(([, h]) => h.found) };
 }
 
+/** Whether a declared input that is named like a credential holds one that is written out, and not an expression or a reference. */
+export function holdsWrittenCredential(name: string, value: unknown): boolean {
+  return isCredentialName(name) && (typeof value === 'number' || (typeof value === 'string' && isLiteral(value)));
+}
+
 const REFERENCE = /^(?:KF_VAR_[A-Za-z0-9_]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 
 /** The value of one field with every secret replaced by the sentinel, and whether there was one. */
@@ -197,7 +202,8 @@ export function hideSecretsInField(input: ConfigInput | undefined, value: unknow
     return typeof value === 'string' && value !== '' && !REFERENCE.test(value) ? { hidden: SECRET_REDACTION_SENTINEL, found: true } : broad(value);
   }
   if (!isCredentialName(input.name)) return hideKnownSecrets(value, { name: input.name, declared: true });
-  // An ordinary input that holds a credential all the same, such as the `apiKey` of the webhook trigger. No name excuses its value.
+  // An ordinary input that holds a credential all the same: the `apiKey` of the webhook trigger, the `verifyToken` of WhatsApp. Any text in it is the secret.
+  if (holdsWrittenCredential(input.name, value)) return { hidden: SECRET_REDACTION_SENTINEL, found: true };
   const known = hideKnownSecrets(value, undefined);
   return known.found ? known : broad(value);
 }
@@ -238,6 +244,19 @@ export function runInputsProblem(mode: 'test' | 'prod', inputs: Record<string, u
 /** Whether a value stands for one that was hidden. Written into a flow it would replace the real one. */
 export function holdsSentinel(value: unknown): boolean {
   return JSON.stringify(value ?? null).includes(JSON.stringify(SECRET_REDACTION_SENTINEL));
+}
+
+/** A copy of the graph for the model, with each value judged by the input that it is in. */
+export function hideSecretsInGraph(flow: AssistToolWorkingFlowData, components: unknown): AssistToolWorkingFlowData {
+  if (flow.nodes.length === 0) return flow;
+  const manifests = new Map((components as { listManifests: () => ReadonlyArray<{ componentId: string; inputs?: ConfigInput[] }> }).listManifests().map((m) => [m.componentId, m]));
+  const nodes = flow.nodes.map((node) => {
+    const data = (node.data ?? {}) as Record<string, unknown>;
+    const inputs = manifests.get(data.componentId as string)?.inputs ?? [];
+    const hidden = inputs.filter((i) => i.name in data).map((i) => [i.name, hideSecretsInField(i, data[i.name]).hidden]);
+    return { ...node, data: { ...data, ...(Object.fromEntries(hidden) as object) } };
+  });
+  return { ...flow, nodes };
 }
 
 /**

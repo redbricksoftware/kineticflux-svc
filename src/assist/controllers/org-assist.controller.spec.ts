@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import type { Response } from 'express';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { OrgAssistController } from './org-assist.controller.js';
 import { AssistService } from '../services/assist.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -220,6 +222,25 @@ describe('OrgAssistController — messages client-disconnect', () => {
     expect(writtenPayload).not.toContain('sk-ant-api01');
     expect(writtenPayload).toContain('An error occurred');
     expect(fakeRes.endCalled).toBe(1);
+  });
+
+  it.each([
+    [new ForbiddenException({ code: 'assist_disabled', message: 'internal' }), 'assist_disabled', 'switched off'],
+    [new ServiceUnavailableException({ code: 'assist_org_not_configured', message: 'internal' }), 'assist_org_not_configured', 'not set up for this organization'],
+    [new ServiceUnavailableException({ code: 'assist_platform_not_configured', message: 'internal' }), 'assist_platform_not_configured', 'not available'],
+    [new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: 'CREDITS', message: 'Credit balance exhausted' } as never), 'BUDGET_EXCEEDED', 'Credit balance exhausted'],
+    [new BudgetGateUnavailableException('credit_check'), 'BUDGET_CHECK_UNAVAILABLE', 'temporarily unavailable'],
+  ])('says what is wrong: %s (svc-929-05)', async (error, code, text) => {
+    assistService.sendOrgUserMessage.mockRejectedValue(error);
+    const fakeRes = makeFakeRes();
+
+    await controller.messages('org-abc', { text: 'hi' }, { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser, fakeRes as unknown as Response);
+
+    const written = fakeRes.written.join('');
+    expect(written).toContain(`"code":"${code}"`);
+    expect(written).toContain(text);
+    expect(written).not.toContain('An error occurred');
+    expect(written).not.toContain('internal');
   });
 
   it('emits a known-safe code (dispatch_error) when the exception has no specific code', async () => {

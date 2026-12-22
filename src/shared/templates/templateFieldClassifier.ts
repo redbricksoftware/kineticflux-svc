@@ -9,6 +9,7 @@ import {
   type FlowNode,
   type TemplateFieldKind,
 } from '@kineticflux/shared-dto';
+import { holdsWrittenCredential } from '../../assist/tools/mutation/config-secrets.js';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 // ── FLAT node-data secret classification (SVC-SEC-146) ───────────────────────
@@ -41,7 +42,8 @@ export { RESERVED_NODE_DATA_KEYS };
  *
  *  - SECRET_LOCKED — manifest input type ∈ {SECRET, SECRET_FILE,
  *    CONNECTOR_INSTANCE}. Always blanked, server-authoritative.
- *  - SECRET_SUSPECTED — not locked, but the value looks like a raw credential —
+ *  - SECRET_SUSPECTED — not locked, but the input is named like a credential
+ *    (runner-202-01), or the value looks like a raw credential —
  *    either the string itself, or something NESTED inside an object/array value
  *    (SVC-SEC-172). Blanked by default; defense-in-depth for a secret pasted
  *    into a plain-text field or dropped into a headers/table config.
@@ -57,6 +59,8 @@ export { RESERVED_NODE_DATA_KEYS };
 export function classifyTemplateField(manifest: ComponentManifestDTO | undefined, fieldName: string, value: unknown): TemplateFieldKind {
   const input = manifest?.inputs.find((i) => i.name === fieldName);
   if (input && LOCKED_INPUT_TYPES.has(input.type)) return 'SECRET_LOCKED';
+  // Text inputs that hold a credential all the same, such as the `verifyToken` of a trigger. `pageToken` and `projectKey` are none.
+  if (input && holdsWrittenCredential(fieldName, value)) return 'SECRET_SUSPECTED';
   // The sample key is scanned as sample data, never as a config value — a plain
   // secret scan would delete the whole key and take the legitimate hand-authored
   // samples with it.

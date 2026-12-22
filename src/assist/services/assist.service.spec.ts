@@ -510,7 +510,7 @@ describe('AssistService — greet/load/reset', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP, // unused
-      {} as unknown as ComponentsServiceP, // unused
+      { listManifests: () => [] }, // unused
       {} as unknown as ComponentAIMetadataServiceP, // unused
       {} as unknown as ConnectorInstanceServiceP, // unused
       defaultOkUserResolver,
@@ -585,7 +585,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeFlowsService(),
         fakeTemplatesService(),
         {} as unknown as SecretRefsServiceP,
-        {} as unknown as ComponentsServiceP,
+        { listManifests: () => [] },
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
         defaultOkUserResolver,
@@ -653,7 +653,7 @@ describe('AssistService — greet/load/reset', () => {
         rejectingFlows,
         fakeTemplatesService(),
         {} as unknown as SecretRefsServiceP,
-        {} as unknown as ComponentsServiceP,
+        { listManifests: () => [] },
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
         {} as unknown as AssistUserConfigService,
@@ -693,7 +693,7 @@ describe('AssistService — greet/load/reset', () => {
         rejectingFlows,
         fakeTemplatesService(),
         {} as unknown as SecretRefsServiceP,
-        {} as unknown as ComponentsServiceP,
+        { listManifests: () => [] },
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
         {} as unknown as AssistUserConfigService,
@@ -741,7 +741,7 @@ describe('AssistService — greet/load/reset', () => {
         rejectingFlows,
         fakeTemplatesService(),
         {} as unknown as SecretRefsServiceP,
-        {} as unknown as ComponentsServiceP,
+        { listManifests: () => [] },
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
         {} as unknown as AssistUserConfigService,
@@ -781,7 +781,7 @@ describe('AssistService — greet/load/reset', () => {
         rejectingFlows,
         fakeTemplatesService(),
         {} as unknown as SecretRefsServiceP,
-        {} as unknown as ComponentsServiceP,
+        { listManifests: () => [] },
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
         {} as unknown as AssistUserConfigService,
@@ -952,7 +952,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -1219,6 +1219,51 @@ describe('AssistService — sendUserMessage', () => {
       expect(savedDuringTheTool).toContainEqual(['org-1', 'flow-1', withNode, 'user-1', noTakeover]);
     });
 
+    it('publish_flow sends new trigger secrets to the person, not to the model (svc-929-04)', async () => {
+      const node = { id: 'wh1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'adp.adp_trigger' } };
+      const order: string[] = [];
+      Object.assign(svc as unknown as { flowsService: object; userService: UserService }, {
+        flowsService: {
+          getById: () => Promise.resolve({ id: 'flow-1', data: { nodes: [node], edges: [] } }),
+          updateData: (...args: unknown[]) => {
+            order.push('save');
+            expect(args[4]).toBe(noTakeover);
+            return Promise.resolve([{ vertexId: 'wh1', signingSecret: 'plain-sig' }]);
+          },
+          publish: () => {
+            order.push('publish');
+            return Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() });
+          },
+        },
+        userService: fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_PUBLISH] }]),
+      });
+      anthropicMock.messages.stream.mockReturnValueOnce(call('tu-pub', AssistToolNameENUM.PUBLISH_FLOW, {})).mockReturnValueOnce(done());
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'publish' }, fakeSink());
+      order.length = 0; // the save when the turn paused for the confirmation
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-pub', values: { __confirmation: true, confirmed: true } as never } }, sink);
+
+      expect(order).toEqual(['save', 'publish']);
+      expect(sink.events.filter((e) => e.type === 'trigger-secret')).toEqual([expect.objectContaining({ vertexId: 'wh1', componentId: 'adp.adp_trigger', signingSecret: 'plain-sig' })]);
+      expect(JSON.stringify(sink.events.filter((e) => e.type !== 'trigger-secret'))).not.toContain('plain-sig');
+      expect(JSON.stringify(repos.messages)).toContain('trigger-secret-delivered');
+      expect(JSON.stringify(repos.messages)).not.toContain('plain-sig');
+      expect(JSON.stringify(anthropicMock.messages.stream.mock.calls)).not.toContain('plain-sig');
+    });
+
+    it('the model reads the canvas without the credentials in it (runner-202-01)', async () => {
+      const node = { id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger', apiKey: 'mytoken1', projectKey: 'PROJ' } };
+      Object.assign(svc as unknown as { flowsService: object; componentsService: object }, {
+        flowsService: { getById: () => Promise.resolve({ id: 'flow-1', data: { nodes: [node], edges: [] } }), updateData: () => Promise.resolve([]) },
+        componentsService: { listManifests: () => [{ componentId: 'generic.webhook_trigger', name: 'x', inputs: ['apiKey', 'projectKey'].map((name) => ({ name, type: InputTypeENUM.STRING })), outputs: [] }] },
+      });
+      anthropicMock.messages.stream.mockReturnValueOnce(done());
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hello' }, fakeSink());
+      const asked = JSON.stringify(anthropicMock.messages.stream.mock.calls);
+      expect(asked).toContain('PROJ');
+      expect(asked).not.toContain('mytoken1');
+    });
+
     it('its arguments are shown and kept as they are, without the secrets, by the input that they are for', async () => {
       const node = { id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'google.gsheets_get_values' } };
       Object.assign(svc as unknown as { flowsService: object; componentsService: object }, {
@@ -1418,7 +1463,7 @@ describe('AssistService — sendUserMessage', () => {
       flowsService,
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -1505,7 +1550,7 @@ describe('AssistService — sendUserMessage', () => {
       flowsService,
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -2139,7 +2184,7 @@ describe('AssistService — sendUserMessage', () => {
       flowsService,
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -2219,7 +2264,7 @@ describe('AssistService — sendUserMessage', () => {
       flowsService,
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -2776,7 +2821,7 @@ describe('AssistService — sendUserMessage', () => {
         fakeFlowsService(),
         fakeTemplatesService(),
         {} as unknown as SecretRefsServiceP,
-        {} as unknown as ComponentsServiceP,
+        { listManifests: () => [] },
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
         defaultOkUserResolver,
@@ -3614,7 +3659,7 @@ describe('AssistService — config resolver gates', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -3774,7 +3819,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       opts?.resolver ?? platformResolver(),
@@ -4223,7 +4268,7 @@ describe('AssistService — turn usage metering (site A)', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-5-6', apiKey: 'sk-test', baseUrl: null, source: opts.source ?? 'platform' }),
@@ -4827,7 +4872,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -4943,7 +4988,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         fakeFlowsService(),
         fakeTemplatesService(),
         {} as unknown as SecretRefsServiceP,
-        {} as unknown as ComponentsServiceP,
+        { listManifests: () => [] },
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
         defaultOkUserResolver,
@@ -5091,7 +5136,7 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -5186,7 +5231,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -5341,8 +5386,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(runFlowToolStream('tu-prod', 'prod')).mockReturnValueOnce(finalTextStream('Run started.')) } };
     spyBuildClient(localSvc, anthropic);
     handlerSpyU4.mockClear();
-    const answer = (sink = recordingSink()) =>
-      localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-prod', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink).then(() => sink);
+    const answer = (sink = recordingSink()) => localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-prod', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink).then(() => sink);
     await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it in prod' }, recordingSink());
     const stored = repos.messages.length;
 
@@ -5374,7 +5418,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it in prod' }, recordingSink());
     await answer();
     const gate = (localSvc as unknown as { budgetGate: BudgetGate }).budgetGate;
-    jest.spyOn(gate, 'reserveCreditsForPlatformCost').mockResolvedValueOnce({ reservationId: 'hold-2' } as never);
+    jest.spyOn(gate, 'reserveCreditsForPlatformCost').mockResolvedValueOnce({ reservationId: 'hold-2' });
     const released = jest.spyOn(gate, 'releaseCredits');
     await expect(answer()).rejects.toMatchObject({ response: { code: 'already_answered' } });
     expect(released).toHaveBeenLastCalledWith('org-1', 'hold-2');
@@ -5619,7 +5663,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -6131,7 +6175,7 @@ describe('AssistService — org surface (O4)', () => {
       flowsService,
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -6435,7 +6479,7 @@ describe('AssistService — org conversation list/get/delete (Task 3)', () => {
       fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,

@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import { DataMapperConfigDTO, FlowNode, type InputDefinitionDTO, InputTypeENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
-import { hideSecretsInField, holdsSentinel } from './config-secrets.js';
+import { hideSecretsInField, holdsSentinel, holdsWrittenCredential } from './config-secrets.js';
 import { deepScanForSecret, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
 import { effectiveDropdownAllowed } from '../../../flows/services/inputAvailability.js';
 import type { AssistToolWorkingFlowData } from '../types.js';
@@ -222,6 +222,9 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
   // SVC-SEC-152: the whole value, because the secret can stand inside an object or a list, e.g. in a
   // header map. Before the type check, whose message repeats the value.
   const isSecretInput = inputDef.type === InputTypeENUM.SECRET || inputDef.type === InputTypeENUM.SECRET_FILE;
+  if (!isSecretInput && holdsWrittenCredential(inputDef.name, args.value)) {
+    throw new Error(`"${args.fieldName}" holds a credential. Ask the user to type it into this field of the step: it must not pass through this conversation.`);
+  }
   if (isSecretInput ? deepScanForSecret(args.value) : hideSecretsInField(inputDef, args.value).found) {
     throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
   }
