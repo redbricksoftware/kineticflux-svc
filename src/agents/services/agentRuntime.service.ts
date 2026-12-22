@@ -667,7 +667,7 @@ export class AgentRuntimeService {
    * Agent-authed equivalent of POST /internal/runs/:id/artifacts.
    *
    * Security: run-ownership is verified (executionTargetAgentId = agentId +
-   * organizationId = agent.organizationId) via resolveRunOrg before any write.
+   * organizationId = agent.organizationId) before any write.
    * orgId is resolved from the FlowRun row — it is NEVER trusted from the body.
    *
    * Idempotent for the same reason as the internal route: RunArtifact rows have
@@ -681,8 +681,30 @@ export class AgentRuntimeService {
     }
     // Ownership check: resolves the real orgId from the DB; throws 404 if the
     // run doesn't exist or isn't assigned to this agent's org + agentId.
-    const orgId = await this.resolveRunOrg(flowRunId, agent);
-    return this.artifactService.createBatch(orgId, flowRunId, records);
+    const flowRun = await this.flowRunsRead.findOne({
+      where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId },
+      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
+    });
+    if (!flowRun) {
+      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    }
+
+    // svc signs URLs for and deletes these objects with the named connector's
+    // credentials, so an agent may name only a connector its run references —
+    // the same gate resolveCredentials applies. (svc-006-03)
+    const connectorIds = new Set<string>();
+    for (const record of records) {
+      for (const holder of [record.destination, record.destinationRef] as Array<{ connectorInstanceId?: unknown } | undefined>) {
+        const id = holder?.connectorInstanceId;
+        // A non-string id matches nothing in the graph, so it is refused below.
+        if (id !== undefined && id !== null) connectorIds.add(typeof id === 'string' ? id : '(malformed)');
+      }
+    }
+    if (connectorIds.size > 0) {
+      await this.assertConnectorInstancesReferencedByRun(flowRun, connectorIds);
+    }
+
+    return this.artifactService.createBatch(flowRun.organizationId, flowRunId, records);
   }
 
   // ---------------------------------------------------------------------------
@@ -726,7 +748,7 @@ export class AgentRuntimeService {
     }
 
     // Run-reference gate: connectorInstanceId must appear in the run's pinned graph.
-    await this.assertConnectorInstanceReferencedByRun(flowRun, connectorInstanceId);
+    await this.assertConnectorInstancesReferencedByRun(flowRun, [connectorInstanceId]);
 
     // WARN-level so the credential-access trail survives aggregator INFO filters.
     // Values are never logged — keys only.
@@ -741,8 +763,8 @@ export class AgentRuntimeService {
   }
 
   /**
-   * Verify that `connectorInstanceId` appears in the run's PINNED graph, and
-   * throw 403 if it does not.
+   * Verify that every id in `connectorInstanceIds` appears in the run's PINNED
+   * graph, and throw 403 if one does not.
    *
    * Accepts the already-fetched `flowRun` fields (flowId/organizationId/
    * flowVersionId/flowSnapshot) so the caller doesn't pay an extra FlowRun
@@ -756,15 +778,14 @@ export class AgentRuntimeService {
    * current draft would false-403 mid-run, and a connector added to the live
    * version but absent from the run's actual graph would false-pass.
    */
-  private async assertConnectorInstanceReferencedByRun(
-    flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>,
-    connectorInstanceId: string,
-  ): Promise<void> {
+  private async assertConnectorInstancesReferencedByRun(flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>, connectorInstanceIds: Iterable<string>): Promise<void> {
     const referenced = await this.extractConnectorInstanceIdsForRun(flowRun);
-    if (!referenced.has(connectorInstanceId)) {
-      // Use 403 (not 404) to avoid confirming that the connector instance exists
-      // at all; an attacker probing for valid IDs gets nothing useful.
-      throw new ForbiddenException(`ConnectorInstance ${connectorInstanceId} is not referenced by the run's flow graph`);
+    for (const connectorInstanceId of connectorInstanceIds) {
+      if (!referenced.has(connectorInstanceId)) {
+        // Use 403 (not 404) to avoid confirming that the connector instance exists
+        // at all; an attacker probing for valid IDs gets nothing useful.
+        throw new ForbiddenException(`ConnectorInstance ${connectorInstanceId} is not referenced by the run's flow graph`);
+      }
     }
   }
 

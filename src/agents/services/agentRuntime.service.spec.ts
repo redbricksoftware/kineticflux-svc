@@ -937,6 +937,25 @@ describe('AgentRuntimeService', () => {
       expect(artifactService.createBatch).not.toHaveBeenCalled();
     });
 
+    // svc-006-03: the row binds an object to a connector whose credentials svc
+    // later uses to sign and to delete. An agent may name only a connector its
+    // run references, the same rule resolve-credentials applies.
+    it.each<[string, (id: string) => object]>([
+      ['destination', (id) => ({ destination: { kind: 'S3', connectorInstanceId: id, bucketKey: 'k' }, destinationRef: {} })],
+      ['destinationRef', (id) => ({ destination: { kind: 'LOCAL_FS', path: '/x' }, destinationRef: { connectorInstanceId: id } })],
+    ])('refuses a connector the run does not reference, named in %s', async (_where, build) => {
+      const referenced = '11111111-1111-1111-1111-111111111111';
+      const other = '22222222-2222-2222-2222-222222222222';
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(referenced) as unknown as FlowRun['flowSnapshot'] }));
+      artifactService.createBatch.mockResolvedValue([fakeArtifact]);
+      const records = (id: string) => [{ flowRunId: 'run-1', vertexId: 'v1', destinationKind: 'S3', ...build(id) }] as unknown as Parameters<typeof svc.batchCreateArtifacts>[2];
+
+      await expect(svc.batchCreateArtifacts('run-1', agentCtx, records(other))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(artifactService.createBatch).not.toHaveBeenCalled();
+
+      await expect(svc.batchCreateArtifacts('run-1', agentCtx, records(referenced))).resolves.toEqual([fakeArtifact]);
+    });
+
     it('does NOT use organizationId from records — only from the run row', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
       artifactService.createBatch.mockResolvedValue([fakeArtifact]);
