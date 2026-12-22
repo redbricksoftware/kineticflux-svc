@@ -263,6 +263,34 @@ describe('FlowGraphValidator — per-node component validation', () => {
     expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'sReq' });
   });
 
+  // svc-058-03 / svc-059-02: the run takes the value of the edge before it asks for the input.
+  it.each([
+    ['blank', { sReq: '' }],
+    ['absent', {}],
+  ])('a required input that is %s passes when a step supplies it', async (_name, data) => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', data)];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
+  it.each([
+    ['another input', { source: 'p', targetHandle: 'sOpt' }],
+    ['a step that is not there', { source: 'gone', targetHandle: 'sReq' }],
+  ])('but not when the edge belongs to %s', async (_name, edge) => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', {})];
+    g.edges = [{ id: 'e', target: 'c', sourceHandle: 'out', ...edge }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'c', inputName: 'sReq' }]);
+  });
+
+  it('a value typed into a wired input still has to have the right type', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 5 })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([expect.objectContaining({ code: 'INVALID_TYPE', inputName: 'sReq' })]);
+  });
+
   it('does not report MISSING_REQUIRED_INPUT when value is the empty string', async () => {
     // empty string '' counts as missing for required inputs
     const g = emptyGraph();
@@ -1526,11 +1554,9 @@ describe('FlowGraphValidator — template validation', () => {
     expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_NODE_REF', inputName: 'dataInput' }));
   });
 
-  it('DATA input in whole-value mode (single ref only) -> no TEMPLATE_DATA_JSON_INVALID', async () => {
-    const g = upstreamThenConsumer({ dataInput: '{{up.result}}' });
-    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    const jsonErrs = errs.filter((e) => e.code === 'TEMPLATE_DATA_JSON_INVALID');
-    expect(jsonErrs).toEqual([]);
+  it('DATA input in whole-value mode (single ref only) has nothing to report (svc-059-03)', async () => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput: '{{up.result}}' }), ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
   });
 
   it('DATA whole-value ref whose braces enclose a "}" -> no spurious TEMPLATE_DATA_JSON_INVALID', async () => {

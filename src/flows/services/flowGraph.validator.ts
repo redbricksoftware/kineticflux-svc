@@ -145,13 +145,16 @@ export class FlowGraphValidator {
    */
   async validateCompleteness(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
     const errors: ValidationError[] = [];
+    const steps = new Set(graph.nodes.filter((n) => n.type === COMPONENT_NODE_TYPE).map((n) => n.id));
 
     for (const node of graph.nodes) {
       if (node.type !== COMPONENT_NODE_TYPE) continue;
       const componentId = (node.data as ComponentNodeData)?.componentId;
       const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
       if (!manifest) continue;
-      errors.push(...validateInputCompleteness(node, manifest));
+      // Whether the edges themselves are valid is for validateStructure.
+      const wired = new Set(graph.edges.filter((e) => e.target === node.id && steps.has(e.source)).map((e) => e.targetHandle));
+      errors.push(...validateInputCompleteness(node, manifest, wired));
     }
 
     errors.push(...this.validateTemplates(graph));
@@ -543,7 +546,8 @@ function validateInputKeys(node: FlowGraph['nodes'][number], manifest: Component
   return errors;
 }
 
-function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
+/** `wired`: the inputs that an edge supplies. The run takes the value of the edge, so the field may be empty. */
+function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO, wired: ReadonlySet<string | null | undefined>): ValidationError[] {
   const errors: ValidationError[] = [];
   const data = (node.data ?? {}) as Record<string, unknown>;
 
@@ -564,7 +568,7 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
       // validates them at execution). Saving a flow without filling in secrets
       // must be allowed so users can configure them after the flow is created.
       const isSecretInput = input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE;
-      if (isRequired && !isSecretInput) {
+      if (isRequired && !isSecretInput && !wired.has(input.name)) {
         errors.push({
           code: 'MISSING_REQUIRED_INPUT',
           nodeId: node.id,
