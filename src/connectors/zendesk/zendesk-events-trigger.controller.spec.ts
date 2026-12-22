@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { GoneException, HttpStatus, Logger, UnauthorizedException } from '@nestjs/common';
+import { HttpException, GoneException, HttpStatus, Logger, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
@@ -86,8 +86,9 @@ function ticketEventBody(type = 'ticket.created', ticketId = 42): string {
 // Module setup
 // ---------------------------------------------------------------------------
 
-/** Dedup keys that are in Redis. */
-const claims = new Set<string>();
+/** Dedup keys that are in Redis, with their value and the time they expire. */
+const claims = new Map<string, { value: string; expiresAt: number }>();
+const liveClaim = (key: string) => ((claims.get(key)?.expiresAt ?? 0) > Date.now() ? claims.get(key) : undefined);
 
 describe('ZendeskEventsTriggerController', () => {
   let controller: ZendeskEventsTriggerController;
@@ -125,7 +126,12 @@ describe('ZendeskEventsTriggerController', () => {
           provide: IB_REDIS_CLIENT,
           useValue: {
             eval: jest.fn().mockResolvedValue(1),
-            set: jest.fn((key: string) => (claims.has(key) ? Promise.resolve(null) : Promise.resolve(claims.add(key) && 'OK'))),
+            set: jest.fn((key: string, value: string, _ex: 'EX', ttlSec: number, nx?: 'NX') => {
+              if (nx && liveClaim(key)) return Promise.resolve(null);
+              claims.set(key, { value, expiresAt: Date.now() + ttlSec * 1_000 });
+              return Promise.resolve('OK');
+            }),
+            get: jest.fn((key: string) => Promise.resolve(liveClaim(key)?.value ?? null)),
             del: jest.fn((key: string) => Promise.resolve(Number(claims.delete(key)))),
           },
         },
@@ -177,6 +183,39 @@ describe('ZendeskEventsTriggerController', () => {
         await deliver(JSON.stringify(withoutId), timestamp);
         await deliver(JSON.stringify(withoutId), timestamp);
         expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['with an id that is not the id of an event', { id: '4711', type: 'ticket' }],
+        ['with a type that is not text', { id: '4711', type: 7 }],
+      ])('starts a run for every update of a ticket that a custom body describes, %s (svc-915-01)', async (_name, body) => {
+        triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger' } }));
+        for (const seconds of [0, 1, 2]) await deliver(JSON.stringify(body), new Date(Date.now() + seconds * 1_000).toISOString());
+        expect(runs.enqueue).toHaveBeenCalledTimes(3);
+      });
+
+      it('asks for a retry while the first delivery has no run yet, and runs it when that server died (svc-915-05)', async () => {
+        jest.useFakeTimers({ now: new Date(NOW_ISO) });
+        try {
+          runs.enqueue.mockReturnValueOnce(new Promise(() => undefined));
+          void deliver(ticketEventBody());
+          await jest.advanceTimersByTimeAsync(1);
+          const refused = (await deliver(ticketEventBody()).catch((e: unknown) => e)) as HttpException;
+          expect(refused.getStatus()).toBe(503);
+          const { retryAfterSeconds } = refused.getResponse() as { retryAfterSeconds: number };
+          // Zendesk repeats a 503 only when it carries a Retry-After below 60 seconds.
+          expect(retryAfterSeconds).toBeLessThan(60);
+
+          await jest.advanceTimersByTimeAsync(retryAfterSeconds * 1_000);
+          await deliver(ticketEventBody());
+          expect(runs.enqueue).toHaveBeenCalledTimes(2);
+
+          await jest.advanceTimersByTimeAsync(5 * 60_000);
+          await deliver(ticketEventBody());
+          expect(runs.enqueue).toHaveBeenCalledTimes(2);
+        } finally {
+          jest.useRealTimers();
+        }
       });
 
       it('starts a run for the redelivery when the first one failed', async () => {
