@@ -26,6 +26,13 @@ declare global {
   var __KF_VAULT_HANDLE: VaultHandle | undefined;
 }
 
+/** Also for a direct `jest --config`, which skips the DB_NAME of the npm scripts. */
+function testDatabase(): string {
+  const name = process.env.DB_NAME ?? 'kineticflux_svc_test';
+  if (!name.endsWith('_test')) throw new Error(`Refusing to use "${name}": tests need a database whose name ends in _test.`);
+  return name;
+}
+
 function adminClient(): pg.Client {
   return new pg.Client({
     host: process.env.DB_HOST ?? 'localhost',
@@ -48,7 +55,7 @@ function adminClient(): pg.Client {
  * cover jest-e2e.json's `maxWorkers: 4`; the serial residual pass uses `_w1`.
  */
 async function createWorkerDatabases(): Promise<void> {
-  const base = process.env.DB_NAME ?? 'kineticflux_svc_test';
+  const base = testDatabase();
   const admin = adminClient();
   await admin.connect();
   try {
@@ -68,8 +75,7 @@ async function createWorkerDatabases(): Promise<void> {
 
 /** The integration tier keeps one database. It is created and migrated here, never emptied. */
 async function migrateIntegrationDatabase(): Promise<void> {
-  const name = process.env.DB_NAME ?? 'kineticflux_svc_test';
-  if (!name.endsWith('_test')) throw new Error(`Refusing to migrate "${name}": the integration tier needs a database whose name ends in _test.`);
+  const name = testDatabase();
   const admin = adminClient();
   await admin.connect();
   try {

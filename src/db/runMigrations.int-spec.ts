@@ -1,5 +1,6 @@
 import { type DataSourceOptions, DataSource, type MigrationInterface, type QueryRunner } from 'typeorm';
 import { AppDataSource } from '../data-source.js';
+import { migrateDatabase } from '../../test/helpers/migrateDatabase.js';
 import { connectMigrated } from './assertMigrated.js';
 import { revertLastMigration, runMigrations } from './runMigrations.js';
 
@@ -109,6 +110,62 @@ it('does not take the rest of a failed index build for a finished one', async ()
   await expect(runMigrations(db)).resolves.toBe(1);
 });
 
+it('is not stopped by an index that someone is building now, or by one of another schema', async () => {
+  const [db, watch] = [await connect([table, migration(2, (q) => q.query('SELECT 1'))]), await connect()];
+  await runMigrations(await connect([table]));
+  await watch.query('CREATE SCHEMA other; CREATE TABLE other.t AS SELECT 0 AS n UNION ALL SELECT 0');
+  await expect(watch.query('CREATE UNIQUE INDEX CONCURRENTLY uq ON other.t (n)')).rejects.toThrow();
+  const writer = watch.createQueryRunner();
+  await writer.startTransaction();
+  await writer.query('UPDATE t SET n = 5');
+  const build = (await connect()).query('SET lock_timeout = 0').then(() => open.at(-1)!.query('CREATE INDEX CONCURRENTLY ix ON t (n)'));
+  await wait(500);
+  expect(await watch.query(`SELECT 1 AS invalid FROM pg_index WHERE NOT indisvalid AND indrelid = 't'::regclass`)).toHaveLength(1);
+  await expect(runMigrations(db)).resolves.toBe(1);
+  await writer.commitTransaction();
+  await writer.release();
+  await build.catch(() => undefined);
+});
+
+it('does not repeat a migration that runs without a transaction', async () => {
+  const half = migration(
+    2,
+    async (q) => {
+      await q.query('UPDATE t SET n = n + 1');
+      await q.query('/* not CONCURRENTLY */ ALTER TABLE t ADD COLUMN x int');
+    },
+    false,
+  );
+  const [db, watch] = [await connect([table, half]), await connect()];
+  await runMigrations(await connect([table]));
+  const reader = watch.createQueryRunner();
+  await reader.startTransaction();
+  await reader.query('SELECT * FROM t');
+  await expect(runMigrations(db, 100)).rejects.toThrow(/lock timeout/);
+  await reader.commitTransaction();
+  await reader.release();
+  expect(await counted(watch)).toEqual({ n: 1, recorded: 1 });
+});
+
+it('sets the limit again after an index build', async () => {
+  const seen: unknown[] = [];
+  const index = migration(
+    2,
+    async (q) => {
+      await q.query('CREATE INDEX CONCURRENTLY ix ON t (n)');
+      seen.push(await q.query('SHOW lock_timeout'));
+    },
+    false,
+  );
+  await runMigrations(await connect([table, index]));
+  expect(seen).toEqual([[{ lock_timeout: '5s' }]]);
+});
+
+it('ends the command with an error code when it fails', async () => {
+  await expect(migrateDatabase({ DB_NAME: `${DATABASE}_missing` })).rejects.toThrow();
+  await expect(migrateDatabase({ DB_NAME: DATABASE })).resolves.toBeUndefined();
+}, 120_000);
+
 it('keeps what finished before a failure, and can undo the last one', async () => {
   let broken = true;
   const db = await connect([table, migration(2, (q) => (broken ? q.query('SELECT 1/0') : q.query('UPDATE t SET n = n + 1')))]);
@@ -116,13 +173,14 @@ it('keeps what finished before a failure, and can undo the last one', async () =
   expect(await counted(db)).toEqual({ n: 0, recorded: 1 });
   broken = false;
   await expect(runMigrations(db)).resolves.toBe(1);
-  await revertLastMigration(db);
+  await expect(revertLastMigration(await connect())).rejects.toThrow(/was found in the source code/);
+  await expect(revertLastMigration(db)).resolves.toBe(true);
   expect(await counted(db)).toEqual({ n: 0, recorded: 1 });
 });
 
 it('lets svc connect only when the migrations of this build have run', async () => {
   const options = { ...AppDataSource.options, database: DATABASE, extra: { application_name: 'refused' } } as DataSourceOptions;
-  await expect(connectMigrated(options)).rejects.toThrow(/migration\(s\) have not run/);
+  await expect(connectMigrated(options)).rejects.toThrow(/lacks \d+ migration/);
   const watch = await connect();
   await wait(200);
   expect(await watch.query(`SELECT pid FROM pg_stat_activity WHERE application_name = 'refused'`)).toEqual([]);

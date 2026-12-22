@@ -1,4 +1,5 @@
 import { jest } from '@jest/globals';
+import { ConsoleLogger } from '@nestjs/common';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../app.module.js';
@@ -17,11 +18,11 @@ describe('assertMigrated', () => {
   });
 
   it('names the first migration that is missing, and the command', async () => {
-    await expect(assertMigrated(database(['First1']), names)).rejects.toThrow(/^1 database migration.*Second2.*migration:run:prod/);
+    await expect(assertMigrated(database(['First1']), names)).rejects.toThrow(/lacks 1 migration.*Second2.*migration:run:prod/);
   });
 
   it('refuses an empty database', async () => {
-    await expect(assertMigrated(database(null), names)).rejects.toThrow(/^2 database migration.*First1/);
+    await expect(assertMigrated(database(null), names)).rejects.toThrow(/lacks 2 migration.*First1/);
   });
 
   it('knows the migrations of this build by the names that TypeORM records', () => {
@@ -54,9 +55,12 @@ describe('the connections of AppModule', () => {
     });
     jest.spyOn(DataSource.prototype, 'query').mockResolvedValue([{ found: null }]);
     const destroy = jest.spyOn(DataSource.prototype, 'destroy').mockResolvedValue();
+    const said = jest.spyOn(ConsoleLogger.prototype, 'error').mockImplementation(() => undefined);
     const connect = providers.find((p) => p.provide === token)!.useFactory!;
-    await expect(connect({ type: 'postgres', retryAttempts: 1, retryDelay: 1 })).rejects.toThrow(/have not run/);
+    await expect(connect({ type: 'postgres', retryAttempts: 1, retryDelay: 1 })).rejects.toThrow(/lacks \d+ migration/);
     expect(destroy).toHaveBeenCalled();
+    // Once per process, so only for the first of these two.
+    if (token === getDataSourceToken()) expect(said).toHaveBeenCalledWith(expect.stringContaining('migration:run:prod'));
   });
 
   it('never run migrations themselves', () => {

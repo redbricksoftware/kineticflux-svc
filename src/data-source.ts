@@ -30,6 +30,12 @@ export const AppDataSource = new DataSource({
   // TypeORM's default 'all' mode rejects any migration that overrides this.
   migrationsTransactionMode: 'each',
   synchronize: false,
-  extra: { options: '-c lock_timeout=5s', keepAlive: true },
+  extra: {
+    // The keepalives notice a connection that was lost without a word, on both sides:
+    // the server would otherwise hold its lock, and the next run wait, for hours.
+    options: '-c lock_timeout=5s -c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3',
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+  },
   logging: false,
 });

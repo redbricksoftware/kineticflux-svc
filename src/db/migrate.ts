@@ -12,8 +12,7 @@ const log = new Logger('Migrations');
 try {
   await AppDataSource.initialize();
   if (process.argv[2] === 'revert') {
-    await revertLastMigration(AppDataSource);
-    log.log('The last migration is undone.');
+    log.log((await revertLastMigration(AppDataSource)) ? 'The last migration is undone.' : 'There is no migration to undo.');
   } else {
     const count = await runMigrations(AppDataSource);
     log.log(count === 0 ? 'The database is up to date.' : `${count} migration(s) have run.`);

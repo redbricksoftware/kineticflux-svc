@@ -29,6 +29,9 @@ export async function runMigrations(dataSource: DataSource, lockPauseMs = LOCK_P
         return pending;
       } catch (err) {
         if ((err as { code?: string }).code !== '55P03' || attempt >= LOCK_ATTEMPTS) throw err;
+        // Without a transaction, what it had already done would be done again.
+        const [failed] = await executor.getPendingMigrations();
+        if (failed?.instance?.transaction === false) throw err;
         log.warn(`A table is in use (${(err as Error).message}). Trying again in ${lockPauseMs / 1000} s.`);
         await sleep(lockPauseMs);
       }
@@ -36,9 +39,13 @@ export async function runMigrations(dataSource: DataSource, lockPauseMs = LOCK_P
   });
 }
 
-/** Undoes the last migration. For development. */
-export async function revertLastMigration(dataSource: DataSource): Promise<void> {
-  await withLock(dataSource, (executor) => executor.undoLastMigration());
+/** Undoes the last migration, and says whether there was one. For development. */
+export async function revertLastMigration(dataSource: DataSource): Promise<boolean> {
+  return withLock(dataSource, async (executor) => {
+    if ((await executor.getExecutedMigrations()).length === 0) return false;
+    await executor.undoLastMigration();
+    return true;
+  });
 }
 
 async function withLock<T>(dataSource: DataSource, work: (executor: MigrationExecutor, queryRunner: QueryRunner) => Promise<T>): Promise<T> {
@@ -70,6 +77,9 @@ async function waitForTurn(queryRunner: QueryRunner): Promise<void> {
   }
 }
 
+const INDEX_WORK = /^\s*(CREATE|DROP|REINDEX)\b.*\bCONCURRENTLY\b/is;
+const COMMENTS = /\/\*.*?\*\/|--[^\n]*/gs;
+
 /**
  * CREATE INDEX CONCURRENTLY and its like get no `lock_timeout`: they hold up nobody
  * while they wait, and one that is cut short leaves an invalid index behind.
@@ -77,7 +87,7 @@ async function waitForTurn(queryRunner: QueryRunner): Promise<void> {
 function letIndexBuildsWait(queryRunner: QueryRunner): void {
   const query = queryRunner.query.bind(queryRunner) as (...args: unknown[]) => Promise<unknown>;
   const patient = async (...args: unknown[]): Promise<unknown> => {
-    if (queryRunner.isTransactionActive || !/\bCONCURRENTLY\b/i.test(String(args[0]))) return query(...args);
+    if (queryRunner.isTransactionActive || !INDEX_WORK.test(String(args[0]).replace(COMMENTS, ''))) return query(...args);
     await query('SET lock_timeout = 0');
     try {
       return await query(...args);
@@ -92,12 +102,18 @@ function letIndexBuildsWait(queryRunner: QueryRunner): void {
  * Finds what an index build that failed has left behind. Before anything runs: the
  * migration that builds it has IF NOT EXISTS, would take it for a finished one and
  * be recorded.
+ *
+ * Not one that someone is building or dropping right now. That holds this lock on the
+ * table, and pg_stat_progress_create_index hides the work of other users.
  */
 async function assertIndexesValid(queryRunner: QueryRunner): Promise<void> {
   const rows = (await queryRunner.query(`
     SELECT c.relname AS name FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
     WHERE NOT i.indisvalid AND c.relkind = 'i' AND c.relnamespace = current_schema()::regnamespace
-      AND NOT EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = i.indexrelid)`)) as Array<{ name: string }>;
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_locks l
+        WHERE l.relation = i.indrelid AND l.mode = 'ShareUpdateExclusiveLock' AND l.granted AND l.pid <> pg_backend_pid()
+          AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))`)) as Array<{ name: string }>;
   if (rows.length > 0) {
     throw new Error(
       `Nothing has run, because the build of these indexes failed earlier: ${rows.map((r) => r.name).join(', ')}. Fix the cause (a unique index needs unique rows) and remove each one with DROP INDEX CONCURRENTLY. If its migration is recorded as done, or it is not from a migration, build it again yourself.`,

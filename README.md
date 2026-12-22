@@ -52,7 +52,7 @@ step a direct connection, because it holds a session lock.
 
 - **While the previous version runs:** fine, as long as the migration itself keeps
   it working. Each statement waits at most 5 seconds for a busy table, and the
-  migration is tried 6 times. Only CREATE INDEX CONCURRENTLY waits longer, which
+  migration is tried 6 times, unless it runs without a transaction. Only CREATE INDEX CONCURRENTLY waits longer, which
   holds up nobody. Requests that need the table wait during each try, and for as long as the
   migration itself then holds it.
 - **Twice at once:** the second run waits, then finds nothing to do.

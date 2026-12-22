@@ -14,7 +14,7 @@ export const MIGRATION_NAMES: readonly string[] = MIGRATIONS.map((M) => (new M()
  * Only reads. A database that is AHEAD of this build is fine: that is the
  * previous version during a deployment, or after a rollback.
  */
-export async function assertMigrated(dataSource: Pick<DataSource, 'query'>, names = MIGRATION_NAMES): Promise<void> {
+export async function assertMigrated(dataSource: Pick<DataSource, 'query'>, names = MIGRATION_NAMES, where = 'The database'): Promise<void> {
   const [table] = await dataSource.query<Array<{ found: string | null }>>(`SELECT to_regclass('migrations') AS found`);
   const rows = table?.found ? await dataSource.query<Array<{ name: string }>>('SELECT name FROM migrations') : [];
   const done = new Set(rows.map((row) => row.name));
@@ -22,7 +22,7 @@ export async function assertMigrated(dataSource: Pick<DataSource, 'query'>, name
   if (pending.length > 0) {
     const unseen = pending.length === names.length ? ' (or the database user cannot see them: check its rights on the schema and its search_path)' : '';
     throw new Error(
-      `${pending.length} database migration(s) have not run${unseen}, the first is ${pending[0]}. Run \`npm run migration:run:prod\` (from a build) or \`npm run migration:run\` (from source), then start svc again. See "Database migrations" in the README.`,
+      `${where} lacks ${pending.length} migration(s)${unseen}, the first is ${pending[0]}. Run \`npm run migration:run:prod\` (from a build) or \`npm run migration:run\` (from source), then start svc again. See "Database migrations" in the README.`,
     );
   }
 }
@@ -37,7 +37,9 @@ let told = false;
 export async function connectMigrated(options?: DataSourceOptions): Promise<DataSource> {
   const dataSource = await new DataSource(options!).initialize();
   try {
-    await assertMigrated(dataSource);
+    const { name, database } = dataSource.options as { name?: string; database?: string };
+    const behind = name === 'read' ? ' (the read replica; when the primary is up to date, it only has to catch up)' : '';
+    await assertMigrated(dataSource, MIGRATION_NAMES, `Database "${database}"${behind}`);
   } catch (err) {
     await dataSource.destroy();
     // At once: main.ts holds back every log line until the start has succeeded or
