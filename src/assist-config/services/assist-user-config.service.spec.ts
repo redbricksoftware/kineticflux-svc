@@ -97,13 +97,14 @@ function buildSvc({
     resolve: secretRefResolve,
     create: secretRefCreate,
     update: secretRefUpdate,
+    softDelete: jest.fn().mockResolvedValue({ hardDeleted: true }),
   };
   const assistConfig: Partial<AssistConfigService> = {
     resolveForOrg: assistConfigResolveForOrg,
   };
   const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: unknown) => Promise.resolve(entity));
   const dataSource = {
-    transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
+    transaction: jest.fn().mockImplementation((fn: (em: { findOne: jest.Mock; save: jest.Mock }) => Promise<unknown>) => fn({ findOne: jest.fn().mockResolvedValue(userConfig), save: emSave })),
   };
   const organizationRepoRead: { findOne: jest.Mock } = {
     findOne: jest.fn().mockResolvedValue(orgAssistMode !== null ? ({ assistMode: orgAssistMode, assistDisallowUserByoKey: orgDisallowUserByoKey } as Partial<Organization>) : null),
@@ -426,7 +427,7 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
 
     // W0.12: vault.write is NO LONGER called directly — secretRefService.create() handles it Phase-aware.
     expect(vault.write).not.toHaveBeenCalled();
-    expect(secretRefCreate).toHaveBeenCalledWith(orgId, expect.objectContaining({ value: 'sk-ant-1', name: '__assist_user_key__' }), userId);
+    expect(secretRefCreate).toHaveBeenCalledWith(orgId, expect.objectContaining({ value: 'sk-ant-1', name: expect.stringMatching(/^__assist_user_key__/) as string }), userId);
     expect(dataSource.transaction).toHaveBeenCalled();
 
     // W0.12: SecretRef is created OUTSIDE the tx by secretRefService.create() — no em.save for it.

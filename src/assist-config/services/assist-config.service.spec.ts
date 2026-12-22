@@ -319,7 +319,9 @@ describe('AssistConfigService.updatePlatformConfig', () => {
     const platformRepo = {
       findOne: jest.fn().mockResolvedValue(existing),
       save: jest.fn().mockImplementation((e: AssistPlatformConfig) => Promise.resolve(e)),
-      manager: { transaction: (fn: (m: { save: jest.Mock }) => Promise<unknown>) => fn({ save: jest.fn().mockImplementation((_e: unknown, v: unknown) => Promise.resolve(v)) }) },
+    };
+    const dataSource = {
+      transaction: (fn: (em: unknown) => Promise<unknown>) => fn({ findOne: () => Promise.resolve(existing), save: (_e: unknown, v: AssistPlatformConfig) => platformRepo.save(v) as Promise<unknown> }),
     };
     const platformRepoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(existing) };
     const events: { emit: jest.Mock } = { emit: jest.fn() };
@@ -355,7 +357,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<Organization>,
-        null as unknown as DataSource,
+        dataSource as unknown as DataSource,
         null as unknown as SecretRefService,
         modelRegistry as unknown as AssistModelRegistryService,
       ),
@@ -633,7 +635,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
     // saving a new SecretRef). This covers the AS1 atomicity requirement.
     const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: { secretRefId?: string }) => Promise.resolve({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref' }));
     const dataSource = {
-      transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
+      transaction: jest.fn().mockImplementation((fn: (em: { findOne: jest.Mock; save: jest.Mock }) => Promise<unknown>) => fn({ findOne: jest.fn().mockResolvedValue(existingOrgConfig), save: emSave })),
     };
     // W0.12: SecretRefService mocks for Phase-aware create + update paths.
     // create() simulates inserting the row outside the transaction (as the real impl does).
@@ -1116,7 +1118,7 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
     const vault: { write: jest.Mock } = { write: jest.fn().mockResolvedValue(undefined) };
     const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: { secretRefId?: string }) => Promise.resolve({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref' }));
     const dataSource = {
-      transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
+      transaction: jest.fn().mockImplementation((fn: (em: { findOne: jest.Mock; save: jest.Mock }) => Promise<unknown>) => fn({ findOne: jest.fn().mockResolvedValue(existingOrgConfig), save: emSave })),
     };
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
@@ -1413,7 +1415,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
-      null as unknown as DataSource,
+      { transaction: (fn: (em: unknown) => Promise<unknown>) => fn({ findOne: () => Promise.resolve(null), save: (_e: unknown, v: unknown) => platformRepo.save(v) as Promise<unknown> }) } as unknown as DataSource,
       null as unknown as SecretRefService,
       modelRegistry as unknown as AssistModelRegistryService,
     );
