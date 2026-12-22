@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { FlowRun, FlowSecretBinding, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, type EntityTarget, type ObjectLiteral } from 'typeorm';
 import { buildPgConnection } from '../../src/shared/config/dbConnection.js';
@@ -13,7 +15,7 @@ import { MigrationSweeperService } from '../../src/orgVault/services/migrationSw
 import { KekRetirementService } from '../../src/orgVault/services/kekRetirement.service.js';
 import { VaultHandoverService } from '../../src/orgVault/services/vaultHandover.service.js';
 import { VaultLockService } from '../../src/orgVault/services/vaultLock.service.js';
-import { SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY } from '../../src/orgVault/services/vaultPolicyProvisioner.service.js';
+import { SVC_ORG_VAULT_DECRYPT_POLICY } from '../../src/orgVault/services/vaultPolicyProvisioner.service.js';
 import { VaultUnlockAttemptTrackerService } from '../../src/orgVault/services/vaultUnlockAttemptTracker.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { SecretValuePurgeService } from '../../src/secretRefs/services/secretValuePurge.service.js';
@@ -60,39 +62,30 @@ export function startControl(): Promise<DataSource> {
 }
 
 /**
- * The rights svc has in a deployment (runbook vault-deployment.md, 9.4 and 9.5),
- * and nothing else, so that a test fails when svc needs more than operators grant.
+ * The rights svc has in a deployment: the files that operators install (runbook
+ * vault-deployment.md, 2 and 9.4), and nothing else, so that a test fails when
+ * svc needs more than that.
  */
-const SVC_POLICY = [
-  ['secret/data/orgs/*', 'create', 'update', 'read', 'delete'],
-  ['secret/metadata/orgs/*', 'read', 'delete'],
-  ['transit/keys/org-kek-*', 'create', 'read', 'update'],
-  ['transit/encrypt/org-kek-*', 'update'],
-  ['transit/decrypt/org-kek-*', 'update'],
-  ['transit/rewrap/org-kek-*', 'update'],
-  ['transit/keys/org-unseal-*', 'create', 'read', 'update'],
-  ['transit/encrypt/org-unseal-*', 'update'],
-  ['transit/decrypt/org-unseal-*', 'update'],
-  ['identity/entity', 'create', 'update'],
-  ['identity/entity/name/kf-org-*', 'read'],
-  ['auth/token/create', 'update'],
-]
-  .map(([path, ...capabilities]) => `path "${path}" { capabilities = ${JSON.stringify(capabilities)} }`)
-  .join('\n');
+const policyFile = (name: string) => readFile(join(process.cwd(), 'vault', `${name}.hcl`), 'utf8');
 
-let svcToken: Promise<string> | undefined;
-async function createSvcToken(): Promise<string> {
-  const send = async (method: string, path: string, body: unknown): Promise<Response> => {
-    const res = await fetch(`${process.env.VAULT_ADDR}/v1/${path}`, { method, headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! }, body: JSON.stringify(body) });
+/** A token from the login of an AppRole with these policies, as svc gets it in a deployment. */
+export async function appRoleToken(policies: string[]): Promise<string> {
+  const send = async (method: string, path: string, body: unknown, root = true): Promise<Response> => {
+    const res = await fetch(`${process.env.VAULT_ADDR}/v1/${path}`, { method, headers: root ? { 'X-Vault-Token': process.env.VAULT_TOKEN! } : {}, body: JSON.stringify(body) });
     if (!res.ok) throw new Error(`${method} ${path}: ${res.status}`);
     return res;
   };
-  await send('PUT', 'sys/policies/acl/vault-pod-svc', { policy: SVC_POLICY });
-  await send('PUT', `sys/policies/acl/${SVC_ORG_VAULT_DECRYPT_POLICY}`, { policy: SVC_ORG_VAULT_DECRYPT_POLICY_BODY });
-  const res = await send('POST', 'auth/token/create', { policies: ['vault-pod-svc', SVC_ORG_VAULT_DECRYPT_POLICY], ttl: '4h' });
-  return ((await res.json()) as { auth: { client_token: string } }).auth.client_token;
+  for (const name of ['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]) await send('PUT', `sys/policies/acl/${name}`, { policy: await policyFile(name) });
+  // Its own mount: the test may have one at the usual place.
+  const mount = `approle-${randomUUID()}`;
+  await send('POST', `sys/auth/${mount}`, { type: 'approle' });
+  await send('POST', `auth/${mount}/role/svc-role`, { token_policies: policies, token_ttl: '4h' });
+  const { role_id } = ((await (await fetch(`${process.env.VAULT_ADDR}/v1/auth/${mount}/role/svc-role/role-id`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } })).json()) as { data: { role_id: string } }).data;
+  const { secret_id } = ((await (await send('POST', `auth/${mount}/role/svc-role/secret-id`, {})).json()) as { data: { secret_id: string } }).data;
+  return ((await (await send('POST', `auth/${mount}/login`, { role_id, secret_id }, false)).json()) as { auth: { client_token: string } }).auth.client_token;
 }
 
+let svcToken: Promise<string> | undefined;
 export interface VaultPodOptions {
   /** Use the root token. For what an earlier version of svc did, which needed more rights. */
   root?: boolean;
@@ -112,7 +105,7 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
   };
 
   const connect = async (role: 'primary' | 'read', max: number): Promise<DataSource> => {
-    const ds = new DataSource({ type: 'postgres', ...buildPgConnection(role), entities: [...ENTITIES], synchronize: false, logging: false, extra: { max, application_name: applicationName } });
+    const ds = new DataSource({ type: 'postgres', ...buildPgConnection(role), entities: [...ENTITIES], synchronize: false, logging: false, extra: { max, application_name: applicationName, connectionTimeoutMillis: 10_000 } });
     await ds.initialize();
     installMissingOrgFilterGuard(ds);
     const create = ds.createQueryRunner.bind(ds);
@@ -129,7 +122,7 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
   const read = await connect('read', 5);
 
   const recordAccess = () => Promise.resolve();
-  const client = new VaultClient({ baseUrl: process.env.VAULT_ADDR!, tokenProvider: new StaticTokenProvider(root ? process.env.VAULT_TOKEN! : await (svcToken ??= createSvcToken())), recordAccess });
+  const client = new VaultClient({ baseUrl: process.env.VAULT_ADDR!, tokenProvider: new StaticTokenProvider(root ? process.env.VAULT_TOKEN! : await (svcToken ??= appRoleToken(['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]))), recordAccess });
   const http = client as unknown as { vaultFetch: (url: string, init: RequestInit, op: string) => Promise<Response> };
   const send = http.vaultFetch.bind(client);
   http.vaultFetch = (url, init, op) => around({ kind: 'vault', what: op }, () => send(url, init, op));

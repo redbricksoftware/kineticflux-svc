@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
@@ -41,6 +43,12 @@ describe('VaultPolicyProvisionerService', () => {
     for (const line of capabilityLines) {
       expect(line).toBe('capabilities = ["update"]');
     }
+  });
+
+  it('writes what the policy files for operators say, which is the only content they let svc write (svc-919-07)', () => {
+    const file = (name: string) => readFileSync(join(process.cwd(), 'vault', name), 'utf8');
+    expect(file('svc-org-vault-decrypt.hcl')).toBe(SVC_ORG_VAULT_DECRYPT_POLICY_BODY);
+    expect(file('svc-policy.hcl')).toContain(`"policy" = [${JSON.stringify(SVC_ORG_VAULT_DECRYPT_POLICY_BODY)}]`);
   });
 
   // RES-SVC-6: the two failure causes are NOT the same. An unreachable Vault is
