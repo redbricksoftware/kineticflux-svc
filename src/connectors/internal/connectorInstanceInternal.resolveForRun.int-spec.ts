@@ -67,6 +67,7 @@ import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
+import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 
 const dbCfg = {
@@ -116,6 +117,7 @@ const UNREACHED_COLLABORATOR_TOKENS = [
   SquareTokenService,
   OauthRefreshTokenService,
   ConnectorRefreshLeaseService,
+  RotatedSecretStore,
 ];
 
 const ssrfGuardStub: Pick<CredentialSsrfGuardService, 'enforceSchemaRegisteredUrlSsrfGuard'> = {
