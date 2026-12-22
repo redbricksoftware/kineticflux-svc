@@ -23,7 +23,9 @@ export type WebhookKind = 'alert' | 'billing';
  *
  * Loads the per-org `TokenWebhookConfig` row from the read replica, picks the
  * correct HMAC secret based on the `WebhookKind` metadata, and performs a
- * constant-time HMAC-SHA256 comparison against the `X-Token-Signature` header.
+ * constant-time HMAC-SHA256 comparison against the `X-KF-Signature` header.
+ * The request carries no time or event id, so a repeated request passes: the
+ * handlers must be safe to repeat.
  *
  * NO JWT auth is involved. Authentication is purely the HMAC signature.
  * The raw body must be available as `req.rawBody: Buffer` — main.ts captures
@@ -58,7 +60,7 @@ export class TokenWebhookSignatureGuard implements CanActivate {
       throw new BadRequestException('orgId must be a UUID');
     }
 
-    const signatureHeader = req.headers['x-token-signature'];
+    const signatureHeader = req.headers['x-kf-signature'];
     const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : (signatureHeader ?? '');
 
     if (!req.rawBody) {

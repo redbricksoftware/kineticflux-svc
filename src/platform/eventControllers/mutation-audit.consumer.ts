@@ -779,7 +779,7 @@ export class MutationAuditConsumer {
       targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'token_budget',
       targetResourceId: null,
-      metadata: { periodType: p['periodType'] ?? null, thresholdKind: p['thresholdKind'] ?? null, currentCents: p['currentCents'] ?? null, capCents: p['capCents'] ?? null },
+      metadata: { periodKey: p['periodKey'] ?? null, thresholdKind: p['thresholdKind'] ?? null, spentCredits: p['spentCredits'] ?? null, allotmentCredits: p['allotmentCredits'] ?? null },
     });
   }
 

@@ -59,7 +59,7 @@ function makeSecretRefSvc(): jest.Mocked<Pick<SecretRefService, 'resolve'>> {
 function makeContext(orgId: string, signature: string, _kind: WebhookKind): ExecutionContext {
   const req = {
     params: { orgId },
-    headers: { 'x-token-signature': signature },
+    headers: { 'x-kf-signature': signature },
     rawBody: Buffer.from(BODY, 'utf8'),
   };
   return {
@@ -141,7 +141,7 @@ describe('TokenWebhookSignatureGuard', () => {
     readRepo.findOne.mockResolvedValue(makeVaultConfig());
     const req = {
       params: { orgId: ORG_UUID },
-      headers: { 'x-token-signature': sign(ALERT_SECRET, BODY) },
+      headers: { 'x-kf-signature': sign(ALERT_SECRET, BODY) },
       // rawBody intentionally omitted
     };
     const ctx = {
@@ -158,7 +158,7 @@ describe('TokenWebhookSignatureGuard', () => {
     reflector.get.mockReturnValue('alert');
     const req = {
       params: { orgId: 'not-a-uuid' },
-      headers: { 'x-token-signature': sign(ALERT_SECRET, BODY) },
+      headers: { 'x-kf-signature': sign(ALERT_SECRET, BODY) },
       rawBody: Buffer.from(BODY, 'utf8'),
     };
     const ctx = {
@@ -175,7 +175,7 @@ describe('TokenWebhookSignatureGuard', () => {
     reflector.get.mockReturnValue('billing');
     const req = {
       params: { orgId: undefined as unknown as string },
-      headers: { 'x-token-signature': sign(BILLING_SECRET, BODY) },
+      headers: { 'x-kf-signature': sign(BILLING_SECRET, BODY) },
       rawBody: Buffer.from(BODY, 'utf8'),
     };
     const ctx = {
