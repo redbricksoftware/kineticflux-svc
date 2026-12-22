@@ -1113,6 +1113,15 @@ describe('FlowService.revert', () => {
     expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), ORG, FLOW_ID, revertedGraph, ACTOR);
   });
 
+  it('refuses a version with a schedule that cannot run, like publish (svc-924-05)', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const { sut, em, triggerSync, events } = build(flow);
+    em.findOne.mockImplementation((cls) => Promise.resolve(cls === FlowVersion ? buildVersion({ flowVersionId: 'old-version-id' }) : flow));
+    triggerSync.rebuildForFlow.mockResolvedValue({ secrets: [], events: [], invalidSchedules: [{ vertexId: 'v1', message: 'too often' }], switchedOff: [] });
+    await expect(sut.revert(ORG, FLOW_ID, 'old-version-id', ACTOR)).rejects.toMatchObject({ status: 422, response: { errors: [{ code: 'INVALID_SCHEDULE', nodeId: 'v1', message: 'too often' }] } });
+    expect(events.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('SVC-BUG-003: threads triggerSecrets from rebuildForFlow into the revert result (one-time reveal, mirrors update())', async () => {
     const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
     const targetVersionId = 'old-version-id';
@@ -1123,7 +1132,7 @@ describe('FlowService.revert', () => {
       if (cls === FlowVersion) return Promise.resolve(targetVersion);
       return Promise.resolve(flow);
     });
-    triggerSync.rebuildForFlow.mockResolvedValue({ secrets: [{ vertexId: 'v1', signingSecret: 'whsec_reveal_once' }], events: [] });
+    triggerSync.rebuildForFlow.mockResolvedValue({ secrets: [{ vertexId: 'v1', signingSecret: 'whsec_reveal_once' }], events: [], invalidSchedules: [], switchedOff: [] });
 
     const result = await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
 

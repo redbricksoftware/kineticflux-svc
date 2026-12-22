@@ -104,7 +104,7 @@ export class FlowVersionController {
   @ApiOperation({
     summary: 'Revert the flow to a prior published version',
     description:
-      "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Reconciles Trigger rows against the reverted graph (a vertex the revert removes is disabled) and emits flow.reverted. When the reverted graph reintroduces a webhook/schedule vertex with no existing Trigger row, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. Requires FLOW_PUBLISH.",
+      "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Reconciles Trigger rows against the reverted graph (a vertex the revert removes is disabled) and emits flow.reverted. When the reverted graph reintroduces a webhook/schedule vertex with no existing Trigger row, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. A version with a connection that is gone, or with a schedule that cannot run, is refused with 422, which names the step. Requires FLOW_PUBLISH.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })

@@ -195,6 +195,8 @@ function describeValidationError(err: ValidationError, displayName?: string): st
       return `The secret bound to "${err.inputName}"${where} is inactive. Re-enter it.`;
     case 'TEMPLATE_PARSE_ERROR':
       return `Template expression in "${err.inputName}"${where} is invalid: ${err.message}.`;
+    case 'TEMPLATE_DATA_JSON_INVALID':
+      return `The JSON around the variables in "${err.inputName}"${where} is invalid: ${err.message}.`;
     case 'TEMPLATE_UNKNOWN_NODE_REF':
       return `Template in "${err.inputName}"${where} references an unknown step (${err.referencedNodeId}).`;
     case 'TEMPLATE_UNREACHABLE_NODE':

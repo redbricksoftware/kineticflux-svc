@@ -18,6 +18,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { findDeadSteps, joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
 import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
+import { readJsonTemplate } from '@kineticflux/shared-dto/template-expressions/jsonTemplate';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { RESERVED_NOW_REF } from '@kineticflux/shared-dto/template-expressions/date-presets';
@@ -310,6 +311,12 @@ export class FlowGraphValidator {
             }
           }
           // No manifest or empty outputs → skip (defer to runtime)
+        }
+
+        // The engine reads the template by the same function, so what passes here also runs.
+        if (input.type === InputTypeENUM.DATA && refSegments.length > 0) {
+          const { error } = readJsonTemplate(parseResult.segments);
+          if (error !== undefined) errors.push({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: node.id, inputName: input.name, message: error });
         }
       }
     }
