@@ -1,8 +1,8 @@
 import { Queue, Worker } from 'bullmq';
-import type { Redis } from 'ioredis';
+import type { Redis, RedisOptions } from 'ioredis';
 import { ForgetfulRedis } from '../../test-support/forgetfulRedis.js';
 import { UnclearOutcomeError } from './guardedRedis.js';
-import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS } from './redisClientFactory.js';
+import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS, WITHOUT_COMMAND_TIMEOUT } from './redisClientFactory.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -13,7 +13,7 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
   beforeEach(async () => {
     server = new ForgetfulRedis();
     url = await server.listen();
-    client = makeRedisClient('test', url, { maxRetriesPerRequest: null, socketTimeout: 600 });
+    client = makeRedisClient('test', url, { ...WITHOUT_COMMAND_TIMEOUT, maxRetriesPerRequest: null, socketTimeout: 600 });
     await new Promise((resolve) => client.once('ready', resolve));
   });
   afterEach(async () => {
@@ -62,6 +62,65 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
     await new Promise((resolve) => client.once('close', resolve));
     await expect(client.incr('n')).resolves.toBe(1);
     expect(server.times('incr')).toBe(1);
+  });
+
+  /**
+   * With a `commandTimeout`, ioredis's own CLIENT SETINFO of a lost connection times out
+   * while the next one is being waited for. Without a ready check that made the client
+   * "ready" with no connection, and it never made another one.
+   */
+  it('comes back by itself after a server that takes connections and drops them (svc-913-01)', async () => {
+    const flapped = makeRedisClient('test', url, { maxRetriesPerRequest: null, socketTimeout: 600, commandTimeout: 300, enableReadyCheck: false } as RedisOptions);
+    await new Promise((resolve) => flapped.once('ready', resolve));
+    server.flapping = true;
+    server.dropConnections();
+    await sleep(1_500);
+    server.flapping = false;
+    await sleep(2_200);
+    await expect(flapped.incr('n')).resolves.toBe(1);
+    flapped.disconnect();
+  });
+
+  it('a command its caller has given up on is not run later, unless twice does no harm', async () => {
+    const impatient = makeRedisClient('test', url, { maxRetriesPerRequest: null, socketTimeout: 600, commandTimeout: 300, enableReadyCheck: false } as RedisOptions);
+    await new Promise((resolve) => impatient.once('ready', resolve));
+    server.flapping = true;
+    server.dropConnections();
+    await new Promise((resolve) => impatient.once('close', resolve));
+    const told = await Promise.allSettled([impatient.incr('n'), impatient.publish('evict', 'k')]);
+    expect(told.map((t) => t.status)).toEqual(['rejected', 'rejected']);
+    server.flapping = false;
+    await sleep(2_500);
+    await impatient.get('k');
+    expect([server.times('incr'), server.times('publish')]).toEqual([0, 1]);
+    impatient.disconnect();
+  });
+
+  // ioredis sends some commands before it calls the connection ready, and forgets them.
+  it('a command that went out on a connection that never became ready is not forgotten', async () => {
+    server.mute = ([n]) => n?.toLowerCase() === 'client';
+    const early = makeRedisClient('test', url, { maxRetriesPerRequest: null, socketTimeout: 600, commandTimeout: undefined, enableReadyCheck: false } as RedisOptions);
+    await new Promise((resolve) => early.once('connect', resolve));
+    const channel = early.subscribe('fanout');
+    const transaction = early.multi({ pipeline: false }).catch((e: Error) => e);
+    await sleep(50);
+    server.mute = () => false;
+    server.dropConnections();
+    await expect(channel).resolves.toBe(1);
+    expect(server.times('subscribe')).toBe(2);
+    await expect(transaction).resolves.toBeInstanceOf(UnclearOutcomeError);
+    early.disconnect();
+  });
+
+  it('a command is given up after a while when there is no Redis, unless the client is made to wait', async () => {
+    server.flapping = true;
+    const [asked, blocking] = [makeRedisClient('test', url), makeRedisClient('test', url, WITHOUT_COMMAND_TIMEOUT)];
+    await expect(asked.get('k')).rejects.toThrow('Command timed out');
+    const read = blocking.get('k');
+    await expect(Promise.race([read, sleep(300).then(() => 'waits')])).resolves.toBe('waits');
+    server.flapping = false;
+    await expect(read).resolves.toBe('OK');
+    [asked, blocking].forEach((c) => c.disconnect());
   });
 
   it('BullMQ sees a lost connection in it, and repeats what it can repeat itself', async () => {

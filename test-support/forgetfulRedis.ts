@@ -5,11 +5,15 @@ import type { AddressInfo } from 'node:net';
 export class ForgetfulRedis {
   readonly ran: string[][] = [];
   mute: (command: string[]) => boolean = () => false;
+  /** Takes connections and closes them again, like the port of a container that is starting. */
+  flapping = false;
   connections = 0;
   private readonly sockets = new Set<net.Socket>();
   private readonly server = net.createServer((socket) => {
     this.connections++;
     this.sockets.add(socket);
+    const flaps = this.flapping;
+    if (flaps) setTimeout(() => socket.destroy(), 20);
     let rest = '';
     let silent = false;
     socket.on('error', () => undefined).on('close', () => this.sockets.delete(socket));
@@ -18,7 +22,7 @@ export class ForgetfulRedis {
       for (let c = this.next(rest); c; c = this.next(rest)) {
         rest = c.rest;
         this.ran.push(c.args);
-        silent ||= this.mute(c.args);
+        silent ||= flaps || this.mute(c.args);
         if (!silent) socket.write(this.reply(c.args));
       }
     });
@@ -55,6 +59,7 @@ export class ForgetfulRedis {
   }
   private reply([name = '']: string[]): string {
     if (name.toLowerCase() === 'info') return '$33\r\nredis_version:7.2.0\r\nloading:0\r\nx:1\r\n'.replace('$33', '$' + 'redis_version:7.2.0\r\nloading:0\r\nx:1'.length);
+    if (/^subscribe$/i.test(name)) return '*3\r\n$9\r\nsubscribe\r\n$6\r\nfanout\r\n:1\r\n';
     if (/^(incr|del|expire|publish|eval|evalsha)$/i.test(name)) return ':1\r\n';
     return '+OK\r\n';
   }

@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { createIORedisClient, RedisConnection } from 'bullmq';
 import type { Redis, RedisOptions } from 'ioredis';
 import { GuardedRedis } from './guardedRedis.js';
+import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from './shared.constants.js';
 
 /**
  * Minimum gap between logged errors from one client, after the first.
@@ -80,25 +81,32 @@ export function attachSampledErrorListener(client: Redis, label: string, interva
 }
 
 /**
+ * For a client that blocks or subscribes, and for one whose commands nobody waits for:
+ * those are sent when Redis is back.
+ */
+export const WITHOUT_COMMAND_TIMEOUT = { commandTimeout: undefined };
+
+/**
  * The single way to build an ioredis client in svc (RES-SVC-7).
  *
  * `options` win over the factory's own, because the right options differ by
  * role and getting that wrong breaks things in opposite directions:
  *
- *  - COMMAND clients must set `commandTimeout`. With `maxRetriesPerRequest:
+ *  - COMMAND clients need a `commandTimeout`, and have one by default. With `maxRetriesPerRequest:
  *    null` and the offline queue on, a command issued during an outage
  *    otherwise never settles — it hangs instead of rejecting, and every
  *    fail-open `catch` written against it is dead code.
  *  - BLOCKING/SUBSCRIBE clients (BullMQ's connection, SUBSCRIBE clients,
- *    XREADGROUP BLOCK consumers) must NOT set one, or the timer fires
- *    mid-wait and kills a call that is behaving correctly.
+ *    XREADGROUP BLOCK consumers) must NOT have one, or the timer fires
+ *    mid-wait and kills a call that is behaving correctly: `WITHOUT_COMMAND_TIMEOUT`.
  *
- * What the factory DOES guarantee for every client is the `'error'` listener, and that
- * it recovers from a connection that froze: `socketTimeout`, which a client with a
+ * What the factory DOES guarantee for every client is the `'error'` listener, that it
+ * makes a new connection after any outage (svc-913-01), and that it
+ * recovers from a connection that froze: `socketTimeout`, which a client with a
  * blocking read longer than 10 s must raise, and a heartbeat.
  */
-export function makeRedisClient(label: string, url: string, options: RedisOptions = {}, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS): Redis {
-  const client = new GuardedRedis(url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, ...options });
+export function makeRedisClient(label: string, url: string, options: Omit<RedisOptions, 'enableReadyCheck'> = {}, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS): Redis {
+  const client = new GuardedRedis(url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS, ...options });
   attachSampledErrorListener(client, label);
   startHeartbeat(client, heartbeatIntervalMs);
   return client;

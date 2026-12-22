@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
-import { defaultRedisUrl, makeRedisClient, STREAM_REDIS_SOCKET_TIMEOUT_MS, streamRedisUrl } from '../shared/redisClientFactory.js';
+import { defaultRedisUrl, makeRedisClient, STREAM_REDIS_SOCKET_TIMEOUT_MS, streamRedisUrl, WITHOUT_COMMAND_TIMEOUT } from '../shared/redisClientFactory.js';
 import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../shared/shutdownCoordinator.js';
 import { FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
@@ -41,6 +41,7 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
           // XREADGROUP loop also benefits from leaving retry/timeout to the
           // application loop. No commandTimeout here for the same reason: this
           // client issues BLOCKING reads.
+          ...WITHOUT_COMMAND_TIMEOUT,
           maxRetriesPerRequest: null,
         }),
     },
@@ -52,6 +53,7 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
       provide: STREAM_REDIS_CLIENT,
       useFactory: () =>
         makeRedisClient('STREAM_REDIS_CLIENT', streamRedisUrl(), {
+          ...WITHOUT_COMMAND_TIMEOUT,
           maxRetriesPerRequest: null,
           socketTimeout: STREAM_REDIS_SOCKET_TIMEOUT_MS,
           lazyConnect: false,
@@ -66,6 +68,8 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
       provide: PUBLISH_REDIS_CLIENT,
       useFactory: () =>
         makeRedisClient('PUBLISH_REDIS_CLIENT', streamRedisUrl(), {
+          // Only the background bridge waits for it, and drops an event it could not publish.
+          ...WITHOUT_COMMAND_TIMEOUT,
           maxRetriesPerRequest: null,
           lazyConnect: false,
         }),
@@ -73,7 +77,7 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
     // One connection per background reader (svc-905-03). They block, so no `commandTimeout`.
     ...[RUN_EVENTS_CONSUMER_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT].map((provide) => ({
       provide,
-      useFactory: () => makeRedisClient(provide, streamRedisUrl(), { maxRetriesPerRequest: null, lazyConnect: false }),
+      useFactory: () => makeRedisClient(provide, streamRedisUrl(), { ...WITHOUT_COMMAND_TIMEOUT, maxRetriesPerRequest: null, lazyConnect: false }),
     })),
     // SHUTDOWN-DRAIN-HANG: drains the stream consumer with the BullMQ workers,
     // while the usage-retry queue it enqueues onto is still open.

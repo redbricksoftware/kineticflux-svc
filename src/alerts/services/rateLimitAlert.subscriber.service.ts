@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleInit, OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
-import { makeRedisClient } from '../../shared/redisClientFactory.js';
+import { makeRedisClient, WITHOUT_COMMAND_TIMEOUT } from '../../shared/redisClientFactory.js';
 import { withTimeout } from '../../shared/withTimeout.js';
 import { forceDisconnectClient } from '../../shared/redisShutdownGuard.js';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
@@ -93,7 +93,7 @@ export class RateLimitAlertSubscriberService implements OnModuleInit, OnApplicat
     // Pub/Sub requires a dedicated connection — the subscribed client cannot
     // be used for other commands. We create a sibling of the queue connection
     // (same pattern as `runEvents.module.ts` and `cancelSubscriber.ts`).
-    this.subscriber = makeRedisClient('RateLimitAlertSubscriber', redisUrl, { maxRetriesPerRequest: null });
+    this.subscriber = makeRedisClient('RateLimitAlertSubscriber', redisUrl, { ...WITHOUT_COMMAND_TIMEOUT, maxRetriesPerRequest: null });
 
     // svc-02-F5: attach error listener so Redis connection errors are logged
     // rather than surfacing as unhandled EventEmitter 'error' events.

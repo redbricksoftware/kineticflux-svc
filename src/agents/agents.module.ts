@@ -1,7 +1,7 @@
 // svc/src/agents/agents.module.ts
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { makeRedisClient, streamRedisUrl } from '../shared/redisClientFactory.js';
+import { makeRedisClient, streamRedisUrl, WITHOUT_COMMAND_TIMEOUT } from '../shared/redisClientFactory.js';
 import { Agent, FlowRun, Flow, FlowVersion } from '@kineticflux/shared-dto';
 import { AgentAuthService } from './services/agentAuth.service.js';
 import { AgentsService } from './services/agents.service.js';
@@ -34,6 +34,8 @@ import { PlatformSettingsModule } from '../platform-settings/platform-settings.m
       provide: AGENT_STREAM_REDIS_CLIENT,
       useFactory: () =>
         makeRedisClient('AGENT_STREAM_REDIS_CLIENT', streamRedisUrl(), {
+          // Log lines, which nobody waits for.
+          ...WITHOUT_COMMAND_TIMEOUT,
           maxRetriesPerRequest: null,
           lazyConnect: false,
         }),

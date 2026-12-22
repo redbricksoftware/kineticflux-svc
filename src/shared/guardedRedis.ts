@@ -170,6 +170,8 @@ function mayRepeat(command: Command, scripts: ReadonlyMap<string, string>): bool
   }
 }
 
+const HANDSHAKE: ReadonlySet<string> = new Set(['auth', 'hello', 'select', 'client', 'info', 'readonly']);
+
 const sha1 = (text: string): string => createHash('sha1').update(text).digest('hex');
 
 /**
@@ -188,13 +190,22 @@ export class GuardedRedis extends Redis {
   readonly silenceLimitMs: number | undefined;
   /** Commands that were written to a socket once. */
   private readonly sent = new WeakSet<Command>();
+  /** Commands whose callers have been told that they failed; `noted`: those we watch for it. */
+  private readonly rejected = new WeakSet<Command>();
+  private readonly noted = new WeakSet<Command>();
   /** SHA1 of a script → the name it was defined with, without BullMQ's version. */
   private readonly scriptNames = new Map<string, string>();
 
-  constructor(url: string | undefined, { socketTimeout, ...options }: RedisOptions) {
+  constructor(url: string | undefined, { socketTimeout, ...given }: RedisOptions) {
+    // Without the ready check, ioredis 5.11.1 calls a client ready when its own CLIENT
+    // SETINFO is settled, on whatever connection that was sent. With a `commandTimeout`
+    // that also happens while it waits for the next connection, and as it is "ready", it
+    // then makes none any more (svc-913-01).
+    const options: RedisOptions = { ...given, enableReadyCheck: true };
     if (url === undefined) super(options);
     else super(url, options);
     this.silenceLimitMs = socketTimeout;
+    this.keepEarlyCommands();
     if (socketTimeout !== undefined) this.watchSilence(socketTimeout);
   }
 
@@ -211,15 +222,51 @@ export class GuardedRedis extends Redis {
     super.defineCommand(name, definition);
   }
 
-  /** ioredis calls this again, with the same command, for each one left unanswered. */
+  /**
+   * ioredis calls this again, with the same command, for each one left unanswered, and
+   * for each one that had to wait for a connection.
+   */
   override sendCommand(...[command, stream]: Parameters<Redis['sendCommand']>): unknown {
-    if (this.sent.has(command) && !mayRepeat(command, this.scriptNames)) {
+    const again = this.sent.has(command);
+    // One that timed out while it waited: its caller has been told that it failed.
+    if ((again || this.rejected.has(command)) && !mayRepeat(command, this.scriptNames)) {
       command.reject(new UnclearOutcomeError(command.name));
       return command.promise;
     }
+    if (!again) this.noteRejection(command);
     const result = super.sendCommand(command, stream);
     if (this.commandQueue.peekBack()?.command === command) this.sent.add(command);
     return result;
+  }
+
+  private noteRejection(command: Command): void {
+    if (this.options.commandTimeout === undefined || this.noted.has(command)) return;
+    this.noted.add(command);
+    const reject = command.reject;
+    command.reject = (error) => {
+      this.rejected.add(command);
+      reject(error);
+    };
+  }
+
+  /**
+   * ioredis sends some commands (SUBSCRIBE, PUBLISH, MULTI) before it calls the
+   * connection ready. When that one is lost first, it forgets them, and their callers
+   * would wait for good.
+   */
+  private keepEarlyCommands(): void {
+    let ready = false;
+    this.on('ready', () => (ready = true));
+    this.on('close', () => {
+      const wasReady = ready;
+      ready = false;
+      if (wasReady) return;
+      for (let item = this.commandQueue.shift(); item; item = this.commandQueue.shift()) {
+        const command = item.command as Command;
+        // What ioredis itself says on a new connection is of no use on the next.
+        if (!HANDSHAKE.has(command.name)) this.sendCommand(command);
+      }
+    });
   }
 
   private watchSilence(limitMs: number): void {

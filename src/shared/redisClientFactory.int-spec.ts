@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { Queue, Worker } from 'bullmq';
 import { Redis, type RedisOptions } from 'ioredis';
 import { startFreezeProxy, type FreezeProxy } from '../../test-support/freezeProxy.js';
-import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS, STREAM_REDIS_SOCKET_TIMEOUT_MS } from './redisClientFactory.js';
+import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS, STREAM_REDIS_SOCKET_TIMEOUT_MS, WITHOUT_COMMAND_TIMEOUT } from './redisClientFactory.js';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 async function within<T>(ms: number, what: Promise<T>): Promise<T | 'NEVER'> {
@@ -27,7 +27,7 @@ describe('Redis clients after their connection froze — integration', () => {
   let key: string;
   const open: Redis[] = [];
   const client = (options: RedisOptions = {}): Redis => {
-    const c = makeRedisClient('test', url, { maxRetriesPerRequest: null, ...options });
+    const c = makeRedisClient('test', url, { ...WITHOUT_COMMAND_TIMEOUT, maxRetriesPerRequest: null, ...options });
     open.push(c);
     return c;
   };
