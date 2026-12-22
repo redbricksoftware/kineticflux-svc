@@ -28,6 +28,9 @@ export interface AppendInput {
   messages: AppendMessageInput[];
 }
 
+/** The highest value of the `seq` column (integer). Postgres refuses a comparison with a higher one. */
+const MAX_SEQ = 2_147_483_647;
+
 @Injectable()
 export class ConversationService {
   constructor(
@@ -144,7 +147,7 @@ export class ConversationService {
       where: {
         organizationId: input.organizationId,
         conversationId: convo.conversationId,
-        ...(forward ? { seq: MoreThan(afterSeq) } : {}),
+        ...(forward ? { seq: MoreThan(Math.min(afterSeq, MAX_SEQ)) } : {}),
       },
       order: { seq: forward ? 'ASC' : 'DESC' },
       take: n + 1,
