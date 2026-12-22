@@ -731,6 +731,34 @@ describe('ComponentAssistService', () => {
   // bryced ruling 2026-08-06: the popover now settles its pre-flight hold on
   // the usage POST too, same as the panel — this is true for a BYO source
   // ('org' here) same as a platform one, since the reserve is unconditional.
+  it.each([
+    ['what the vendor reported', { inputTokens: 100, outputTokens: 1, cacheCreationTokens: 0, cacheReadTokens: 0 }],
+    ['nothing when the vendor reported nothing, and leaves a record with an estimate', null],
+  ])('a request that the client stops charges %s (svc-926-07)', async (_name, reported) => {
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    const sink = fakeSink();
+    svc.setProviderForTest({
+      async *streamTurn(_req: unknown, signal: AbortSignal) {
+        await Promise.resolve();
+        yield { type: 'text-delta', text: 'x'.repeat(400) };
+        sink.close();
+        expect(signal.aborted).toBe(true);
+        if (reported) yield { type: 'usage', usage: { ...reported, reasoningTokens: 0 } };
+        throw new Error('Request was aborted.');
+      },
+      complete: () => Promise.reject(new Error('not used')),
+    } as never);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink).catch(() => undefined);
+
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    const posted = firstUsageCall();
+    expect(posted['usage']).toEqual(reported ?? { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 });
+    // The step assistant reads tool calls only, so its estimate is of the input.
+    const { estimatedNotCharged } = posted['metadata'] as { estimatedNotCharged?: { inputTokens: number } };
+    if (reported) expect(estimatedNotCharged).toBeUndefined();
+    else expect(estimatedNotCharged!.inputTokens).toBeGreaterThan(10);
+  });
+
   it('settles its credit hold by naming it on the usage POST, then releases it', async () => {
     const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-popover-1' });
     const releaseCredits = jest.fn().mockResolvedValue(undefined);

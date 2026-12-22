@@ -1175,6 +1175,71 @@ describe('AssistService — sendUserMessage', () => {
     expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
   });
 
+  describe('what a tool is given (svc-926-07)', () => {
+    const SHEET = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+    const call = (id: string, name: AssistToolNameENUM, input: unknown) =>
+      asyncIterable([
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id, name, input } },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 10, output_tokens: 5 } },
+      ]);
+    const done = () =>
+      asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done.' } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } },
+      ]);
+
+    it.each(['test', 'prod'])('run_flow can save the edits of the turn, also after a confirmation (%s)', async (mode) => {
+      const updateData = jest.fn().mockResolvedValue([]);
+      const parts = svc as unknown as { flowsService: { updateData: unknown }; userService: UserService };
+      parts.flowsService.updateData = updateData;
+      parts.userService = fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE] }]);
+      const savedDuringTheTool: unknown[][] = [];
+      const run = jest
+        .spyOn(
+          realAssistTools.find((t) => t.name === AssistToolNameENUM.RUN_FLOW)!,
+          'handler',
+        )
+        .mockImplementation(async (_args, ctx) => {
+          ctx.workingFlowData!.nodes.push({ id: 'new', type: 'component', position: { x: 0, y: 0 }, data: {} });
+          await ctx.saveWorkingFlow!();
+          savedDuringTheTool.push(...(updateData.mock.calls as unknown[][]));
+          return { flowRunId: 'r1', status: 'QUEUED' };
+        });
+      try {
+        anthropicMock.messages.stream.mockReturnValueOnce(call('tu-run', AssistToolNameENUM.RUN_FLOW, { mode })).mockReturnValueOnce(done());
+        await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it' }, fakeSink());
+        if (mode === 'prod') {
+          expect(run).not.toHaveBeenCalled();
+          await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-run', values: { __confirmation: true, confirmed: true } as never } }, fakeSink());
+        }
+      } finally {
+        run.mockRestore();
+      }
+      const withNode = expect.objectContaining({ nodes: [expect.objectContaining({ id: 'new' })] }) as unknown;
+      expect(savedDuringTheTool).toContainEqual(['org-1', 'flow-1', withNode, 'user-1', noTakeover]);
+    });
+
+    it('its arguments are shown and kept as they are, without the secrets, by the input that they are for', async () => {
+      const node = { id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'google.gsheets_get_values' } };
+      Object.assign(svc as unknown as { flowsService: object; componentsService: object }, {
+        flowsService: { getById: () => Promise.resolve({ id: 'flow-1', data: { nodes: [node], edges: [] } }), updateData: () => Promise.resolve([]) },
+        componentsService: { listManifests: () => [{ componentId: 'google.gsheets_get_values', name: 'x', inputs: [{ name: 'spreadsheetId', type: InputTypeENUM.STRING }], outputs: [] }] },
+      });
+      const set = (value: string) => ({ vertexId: 'v1', fieldName: 'spreadsheetId', value });
+      const token = `xoxb-${'1234567890'}-abcdefghijklmnop`;
+      anthropicMock.messages.stream
+        .mockReturnValueOnce(call('tu-1', AssistToolNameENUM.SET_FIELD_VALUE, set(SHEET)))
+        .mockReturnValueOnce(call('tu-2', AssistToolNameENUM.SET_FIELD_VALUE, set(token)))
+        .mockReturnValueOnce(done());
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'use this sheet' }, sink);
+      const saved = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)?.blocks as Array<Record<string, unknown>>;
+      for (const calls of [saved.filter((b) => b['kind'] === 'tool-call'), sink.events.filter((e) => e.type === 'tool-call')]) {
+        expect(calls.map((c) => c['args'])).toEqual([set(SHEET), set('[REDACTED]')]);
+      }
+    });
+  });
+
   it('Stop lets the tool that is running finish, and does not start the next one', async () => {
     const sink = fakeSink();
     const tool = (name: AssistToolNameENUM) => realAssistTools.find((t) => t.name === name)!;
@@ -4250,13 +4315,81 @@ describe('AssistService — turn usage metering (site A)', () => {
     expect(budgetGate.releaseCredits).toHaveBeenCalledWith('org-1', 'credit-res-1');
   });
 
-  it('sizes the credit hold for one response at the output cap and fifteen ordinary ones', async () => {
+  it('sizes the credit hold for one ordinary response, so that few credits are enough to ask (svc-909-01)', async () => {
     const { svc, budgetGate } = build({ source: 'platform' });
     const calculate = jest.spyOn((svc as unknown as { cost: CostCalculatorService }).cost, 'calculate');
     anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
-    expect(calculate.mock.calls[0][0]).toMatchObject({ inputTokens: 16 * 8192, outputTokens: 25_000 + 15 * 4096 });
+    expect(calculate.mock.calls[0][0]).toMatchObject({ inputTokens: 8192, outputTokens: 4096 });
     expect(budgetGate.reserveCreditsForPlatformCost).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a turn that spends more than its first hold (svc-909-01)', () => {
+    const round = (outputTokens: number) =>
+      asyncIterable([
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: `tu-${Math.random()}`, name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 1000, output_tokens: outputTokens } },
+      ]);
+    const run = async (reserve: jest.Mock, rounds: number[]) => {
+      const h = build({ source: 'platform', budgetGate: { reserveCreditsForPlatformCost: reserve } });
+      for (const out of rounds) anthropicMock.messages.stream.mockReturnValueOnce(round(out));
+      anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+      const before = anthropicMock.messages.stream.mock.calls.length;
+      const sink = fakeSink();
+      await h.svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+      return { ...h, sink, requests: anthropicMock.messages.stream.mock.calls.length - before };
+    };
+
+    it('holds the difference before the next response, and releases every hold', async () => {
+      const reserve = jest.fn().mockResolvedValueOnce({ reservationId: 'first' }).mockResolvedValueOnce({ reservationId: 'second' }).mockResolvedValueOnce({ reservationId: 'third' });
+      const { budgetGate, heartbeat, recordAssistUsage, requests } = await run(reserve, [20_000, 10]);
+      expect(requests).toBe(3);
+      // The third response needs nearly the same as the second: the few cents more are held, not the sum again.
+      const cents = reserve.mock.calls.map(([, amount]) => Number(amount));
+      expect(cents[1]).toBeGreaterThan(cents[0]);
+      expect(cents[2]).toBeLessThan(cents[0]);
+      expect(reserve.mock.calls.map(([, , posture]) => posture as string)).toEqual(['deny', ...cents.slice(1).map(() => 'allow')]);
+      expect(firstCallArg(recordAssistUsage)).toMatchObject({ creditReservationId: 'first', usage: { outputTokens: 20_012 } });
+      expect(budgetGate.releaseCredits.mock.calls).toEqual([
+        ['org-1', 'first'],
+        ['org-1', 'second'],
+        ['org-1', 'third'],
+      ]);
+      expect(heartbeat.stopped).toBe(3);
+    });
+
+    it('takes no further hold while the first covers it', async () => {
+      const reserve = jest.fn().mockResolvedValue({ reservationId: 'first' });
+      await run(reserve, []);
+      expect(reserve).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends when the credits do: no further response, what was used is recorded, and the person is told what is missing', async () => {
+      const reserve = jest
+        .fn()
+        .mockResolvedValueOnce({ reservationId: 'first' })
+        .mockRejectedValueOnce(
+          new BudgetExceededException({
+            code: 'BUDGET_EXCEEDED',
+            blockedBy: TokenBudgetBlockerENUM.CREDITS,
+            remaining: {},
+            cap: {},
+            currency: 'CREDITS',
+            message: 'Not enough credits: up to 51 are set aside while this runs, and 3 are available',
+            requiredCredits: '51',
+          } as never),
+        );
+      const { sink, requests, recordAssistUsage, budgetGate } = await run(reserve, [20_000]);
+      expect(requests).toBe(1);
+      const error = sink.events.find((e) => e.type === 'error');
+      expect(error).toMatchObject({ code: 'BUDGET_EXCEEDED', message: expect.stringMatching(/up to 51 .* 3 are available .*smaller model/) as string });
+      expect(sink.events.at(-1)?.type).toBe('done');
+      expect(firstCallArg(recordAssistUsage)).toMatchObject({ usage: { outputTokens: 20_000 } });
+      expect(budgetGate.releaseCredits.mock.calls).toEqual([['org-1', 'first']]);
+      const saved = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)?.blocks as Array<Record<string, unknown>>;
+      expect(saved.map((b) => b['kind'])).toEqual(expect.arrayContaining(['tool-call', 'tool-result']));
+      expect(saved.at(-1)).toMatchObject({ kind: 'error', code: 'BUDGET_EXCEEDED' });
+    });
   });
 
   it('heartbeats the credit hold for the life of the turn and stops it when the turn settles', async () => {

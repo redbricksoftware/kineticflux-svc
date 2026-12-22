@@ -41,7 +41,7 @@ import { hideSecretsInToolArgs, hideSecretsInValue } from '../tools/mutation/con
 import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
-import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetGate, type DegradedPosture } from '../../budget/services/budgetGate.service.js';
 import { CreditHoldHeartbeat, type CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BUDGET_CHECK_UNAVAILABLE_CODE, BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
@@ -177,11 +177,10 @@ function buildFlowSaveRepairNote(e: unknown): string {
 const TURN_MAX_OUTPUT_TOKENS = 25_000;
 
 /**
- * Output tokens assumed for all but one request when sizing the credit hold; the
- * one is assumed to reach the cap above. An expected upper range: a hold sized on
- * the cap for all 16 iterations would refuse organizations that can easily afford
- * the turn.
+ * What one response is expected to use at most, for the size of the credit hold. Not the
+ * cap above: a hold of that size refuses organizations that can easily afford the turn.
  */
+const HOLD_INPUT_TOKENS_PER_REQUEST = 8192;
 const HOLD_OUTPUT_TOKENS_PER_REQUEST = 4096;
 
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
@@ -367,6 +366,8 @@ interface RunTurnParams {
   onEndOfTurn?: (blocks: AssistMessageBlock[]) => Promise<void>;
 }
 
+type LlmUsageTotals = { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+
 /**
  * The pre-authorisation every turn holds while it runs, regardless of funding
  * source (bryced ruling 2026-08-06 — supersedes the 2026-08-02 BYO carve-out
@@ -376,10 +377,10 @@ interface RunTurnParams {
  * taken, no matter which branch took it or where the turn ended.
  */
 interface TurnSpendHolds {
-  /** Flux credits, sized from the turn's cost estimate at the credit peg. */
-  creditReservationId: string | null;
-  /** Keeps the credit hold alive past token-svc's max-hold TTL; null when there is no hold. */
-  creditHold: CreditHoldHandle | null;
+  /** Each keeps its credit hold alive past token-svc's max-hold TTL. The first is taken before the turn, the others as it spends. */
+  credits: CreditHoldHandle[];
+  /** What they cover together. */
+  heldCents: number;
 }
 
 @Injectable()
@@ -1009,7 +1010,7 @@ export class AssistService {
     let totalOutputTokens = 0;
     let notCharged: ReturnType<typeof unreportedUsageOf> = null;
 
-    const holds: TurnSpendHolds = { creditReservationId: null, creditHold: null };
+    const holds: TurnSpendHolds = { credits: [], heldCents: 0 };
 
     // ASMISC-2-GAP2 + R4b: release the hold on EVERY terminal path below —
     // success, form-prompt suspend, abort, error, and the budget-block early
@@ -1053,19 +1054,8 @@ export class AssistService {
         // and before the first provider stream, so no tokens have been burned:
         // the turn has not started costing money yet. The ruling's accepted
         // cost is explicit here — a token-svc outage is an Assist outage.
-        const estimatedCostCents = this.estimateTurnCostCents(resolved.modelId);
-        const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents, 'deny');
-        holds.creditReservationId = credit.reservationId;
-        if (credit.reservationId) {
-          // The hold outlives a single request only as long as this process
-          // does, which is exactly right: if the pod dies the turn died with
-          // it, and token-svc's max-hold TTL reclaims the orphan. `start` is
-          // used rather than `withHeartbeat` because the drain point is the
-          // existing turn-wide `finally` below — wrapping the whole dispatch
-          // loop in a closure to get the same guarantee would restructure this
-          // method for no additional safety.
-          holds.creditHold = this.creditHeartbeat.start(orgId, credit.reservationId);
-        } else {
+        await this.holdCreditsFor(orgId, resolved.modelId, holds, null, 'deny');
+        if (holds.credits.length === 0) {
           // No hold, for a reason that is OUR fault (unpriceable model, missing
           // or unreadable peg, a replayed key) — never the org's. Fall back to
           // the read-only gate so the credits CHECK does not silently disappear
@@ -1229,6 +1219,21 @@ export class AssistService {
 
       let endedEarly = false;
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
+        // The hold covers one response, and grows only when a turn spends more: with few
+        // credits an organization can still ask. Billable work is under way, so an
+        // unreachable token-svc does not end it.
+        if (loop > 0 && holds.credits.length > 0 && !abortCtrl.signal.aborted) {
+          try {
+            await this.holdCreditsFor(orgId, resolved.modelId, holds, { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens }, 'allow');
+          } catch (e) {
+            const denial = this.budgetDenialFor(e);
+            if (!denial) throw e;
+            blocks.push({ kind: 'error', code: denial.code, message: denial.message });
+            this.stream.emitError(sink, assistantMsg.id, denial.code, denial.message);
+            endedEarly = true;
+            break;
+          }
+        }
         this.logger.log(`runTurn[${surface}]: provider stream iter=${loop} pendingMessages=${pendingMessages.length}`);
         // The provider adapter owns wire serialization, tool_use/tool_result
         // pairing repair, and (Anthropic-only) the ephemeral cache_control system
@@ -1565,10 +1570,10 @@ export class AssistService {
       // the error path, replace the original error). A failed release is at worst
       // a brief over-reservation that token-svc's TTL reaps — never user-visible.
       try {
-        holds.creditHold?.stop();
-        await this.budgetGate.releaseCredits(orgId, holds.creditReservationId);
+        for (const hold of holds.credits) hold.stop();
+        await Promise.all(holds.credits.map((hold) => this.budgetGate.releaseCredits(orgId, hold.reservationId)));
       } catch (releaseErr) {
-        this.logger.warn(`runTurn[${surface}]: hold release failed orgId=${orgId} creditReservationId=${holds.creditReservationId ?? 'null'} err=${String(releaseErr)} — the reservation will expire via TTL`);
+        this.logger.warn(`runTurn[${surface}]: hold release failed orgId=${orgId} err=${String(releaseErr)} — the reservation will expire via TTL`);
       }
     }
   }
@@ -1644,14 +1649,11 @@ export class AssistService {
    * racing the heartbeat, and both are worth seeing.
    */
   private liveCreditHoldId(orgId: string, surface: AssistSurface, holds: TurnSpendHolds): string | null {
-    if (!holds.creditReservationId) return null;
-    if (holds.creditHold && !holds.creditHold.isAlive()) {
-      this.logger.warn(
-        `runTurn[${surface}]: credit hold ${holds.creditReservationId} for org=${orgId} died mid-turn — posting usage WITHOUT it. The charge still lands (token-svc prices PLATFORM credits from actual cost, not from the hold); only the netting is lost.`,
-      );
-      return null;
+    const live = holds.credits.find((hold) => hold.isAlive());
+    if (!live && holds.credits.length > 0) {
+      this.logger.warn(`runTurn[${surface}]: every credit hold for org=${orgId} died mid-turn — posting usage WITHOUT one. The charge still lands (token-svc prices PLATFORM credits from actual cost, not from the hold); only the netting is lost.`);
     }
-    return holds.creditReservationId;
+    return live?.reservationId ?? null;
   }
 
   /**
@@ -2382,7 +2384,10 @@ export class AssistService {
       return { code: BUDGET_CHECK_UNAVAILABLE_CODE, message: 'Billing service is temporarily unavailable — assistant paused. Please try again in a moment.' };
     }
     if (e instanceof BudgetExceededException) {
-      const errBody = e.getResponse() as { blockedBy?: string; message?: string };
+      const errBody = e.getResponse() as { blockedBy?: string; message?: string; requiredCredits?: string };
+      if (errBody.requiredCredits) {
+        return { code: 'BUDGET_EXCEEDED', message: `${errBody.message ?? 'Not enough credits'} — assistant paused. A smaller model needs fewer credits: choose one in the assistant settings, or add credits.` };
+      }
       // F2 review: the raw blockedBy enum reads poorly for BILLING
       // ("BILLING cap reached — assistant paused."). Prefer the richer human
       // message BudgetGate already built (e.g. "Subscription inactive — billing
@@ -2394,37 +2399,28 @@ export class AssistService {
   }
 
   /**
-   * ASMISC-2 — conservative pre-turn cost estimate (integer cents), used to size
-   * every turn's credit hold (every funding source, bryced ruling 2026-08-06)
-   * after `BudgetGate.reserveCreditsForPlatformCost` converts it at the credit
-   * peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch iterations: one is
-   * assumed to use the whole output cap, the others 4096 tokens on average; we
-   * bound input per iteration at ~8K tokens (system prompt + history).
+   * Holds credits for what the turn has spent so far and for one more response, as far as
+   * the holds it has do not cover that. Takes none when the model has no price: the
+   * read-only credits gate still runs, and token-svc prices the event.
    *
-   * Over-estimating only reserves headroom for the length of the turn — it never
-   * over-CHARGES, because the charge is a separate thing: token-svc prices the
-   * real spend from the token counts on the usage POST at settle time (zero for
-   * a BYO event, which token-svc always waives), and the hold is consumed
-   * rather than billed. For an unknown/unpriced model the estimate is 0, which
-   * takes no credit hold at all (the read-only credits gate still runs) and
-   * which token-svc treats as a no-cost reservation.
+   * A hold is headroom, never the charge: token-svc prices the real spend from the token
+   * counts on the usage POST (zero for a BYO event, which it always waives). Each hold is
+   * an addition, so nobody can take the credits between an old one and a larger new one.
    */
-  private estimateTurnCostCents(modelId: string): string {
+  private async holdCreditsFor(orgId: string, modelId: string, holds: TurnSpendHolds, spent: LlmUsageTotals | null, onDegraded: DegradedPosture): Promise<void> {
     if (!this.cost.isKnownModel(modelId)) {
-      recordPricingMiss(this.logger, 'assist_turn_estimate', modelId);
-      return '0';
+      if (!spent) recordPricingMiss(this.logger, 'assist_turn_estimate', modelId);
+      return;
     }
-    const PER_TURN_OUTPUT_TOKENS = TURN_MAX_OUTPUT_TOKENS + (MAX_DISPATCH_LOOPS - 1) * HOLD_OUTPUT_TOKENS_PER_REQUEST;
-    const PER_TURN_INPUT_TOKENS = MAX_DISPATCH_LOOPS * 8192;
-    const { costUsd } = this.cost.calculate({
-      modelId,
-      inputTokens: PER_TURN_INPUT_TOKENS,
-      outputTokens: PER_TURN_OUTPUT_TOKENS,
-      cacheCreationTokens: 0,
-      cacheReadTokens: 0,
-    });
-    // costUsd is a numeric(12,6) string in dollars → integer cents, rounded up.
-    return String(Math.ceil(Number(costUsd) * 100));
+    const cents = (usage: LlmUsageTotals) => Number(this.cost.calculate({ modelId, ...usage }).costUsd) * 100;
+    const next = cents({ inputTokens: HOLD_INPUT_TOKENS_PER_REQUEST, outputTokens: HOLD_OUTPUT_TOKENS_PER_REQUEST, cacheCreationTokens: 0, cacheReadTokens: 0 });
+    const missing = Math.ceil((spent ? cents(spent) : 0) + next - holds.heldCents);
+    if (missing <= 0) return;
+    const { reservationId } = await this.budgetGate.reserveCreditsForPlatformCost(orgId, String(missing), onDegraded);
+    if (!reservationId) return;
+    holds.heldCents += missing;
+    // If this server dies, so does the turn, and token-svc's max-hold TTL reclaims the hold.
+    holds.credits.push(this.creditHeartbeat.start(orgId, reservationId));
   }
 
   private async persistMessage(conversationId: string, orgId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): Promise<AssistMessage> {

@@ -140,6 +140,16 @@ describe('get_credential_schema', () => {
     expect(() => getCredentialSchemaTool.outputSchema?.parse(result)).not.toThrow();
   });
 
+  it('names the ways to sign in when there is more than one (svc-926-07)', async () => {
+    const ctx = buildCtx(jest.fn().mockReturnValue(adpSchema));
+    expect(await getCredentialSchemaTool.handler({ vendor: 'adp' }, ctx)).not.toHaveProperty('authTypes');
+    const authTypeChoicesByVendor = jest.fn().mockResolvedValue(['API_KEY', 'OAUTH2']);
+    ctx.services.connectorInstances = { authTypeChoicesByVendor };
+    const out = await getCredentialSchemaTool.handler({ vendor: 'adp' }, ctx);
+    expect(authTypeChoicesByVendor).toHaveBeenCalledWith('adp');
+    expect(getCredentialSchemaTool.outputSchema?.parse(out)).toMatchObject({ authTypes: ['API_KEY', 'OAUTH2'] });
+  });
+
   it('re-throws non-NotFound errors', async () => {
     const getSchema = jest.fn().mockImplementation(() => {
       throw new Error('Database down');

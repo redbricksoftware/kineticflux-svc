@@ -57,6 +57,13 @@ describe('propose_flow_fix tool', () => {
     expect(s?.detail).not.toContain(secret);
     expect(s?.detail).toContain('[REDACTED]');
   });
+  it('shows an ordinary value of a declared input in the card, however random it looks (svc-926-07)', () => {
+    const ctx = buildCtx();
+    (ctx.services.components as { listManifests: () => unknown }).listManifests = () => [{ componentId: 'http_request', inputs: [{ name: 'spreadsheetId', type: InputTypeENUM.STRING }] }];
+    const sheet = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+    const s = proposeFlowFixTool.confirmationSummary?.({ rationale: 'the other sheet', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'spreadsheetId', value: sheet }] }, ctx);
+    expect(s?.detail).toContain(sheet);
+  });
   it('SVC-SEC-149: confirmationSummary scrubs a secret embedded in the free-text rationale', () => {
     const secret = 'xoxb-1234567890-abcdefghijklmnop';
     const s = proposeFlowFixTool.confirmationSummary?.({ rationale: `use token ${secret} for auth`, changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'url', value: 'https://x.test' }] }, buildCtx());

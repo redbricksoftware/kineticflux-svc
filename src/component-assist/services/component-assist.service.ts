@@ -520,7 +520,7 @@ export class ComponentAssistService {
 
   /**
    * Conservative pre-request cost estimate (integer cents), used to size the
-   * popover's credit hold — mirrors `AssistService.estimateTurnCostCents`,
+   * popover's credit hold — mirrors `AssistService.holdCreditsFor`,
    * scaled down to this surface's much smaller call shape: at most
    * MAX_VALIDATION_RETRIES real provider calls, each up to its output cap, with
    * input bounded at ~4K tokens
