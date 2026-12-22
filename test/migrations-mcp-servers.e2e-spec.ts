@@ -8,12 +8,8 @@ import { AppModule } from '../src/app.module.js';
  * `AddMcpServerPermissions1780280001000`, `CreateMcpServerFlows1780280002000`,
  * `AddFlowRunMcpServerId1780280003000`.
  *
- * AppModule boot itself IS the rehearsal — `TypeOrmModule.forRoot({
- * migrationsRun: true, migrations: MIGRATIONS })` (src/app.module.ts) runs
- * every registered migration against the real test DB before `app.init()`
- * resolves, exactly the pattern `community-templates.e2e-spec.ts` documents
- * ("AppModule boot itself is a correctness proof — it runs RbacSeed + every
- * migration against the test DB"). This suite then asserts the resulting
+ * The e2e global setup IS the rehearsal: it runs `npm run migration:run` on an
+ * empty database, and AppModule refuses to boot if one is missing. This suite then asserts the resulting
  * schema directly via `information_schema` / `pg_catalog`, independent of
  * TypeORM's entity mapping, so a wrong migration statement fails loudly here
  * even if the shared-dto entity shape would otherwise paper over it.

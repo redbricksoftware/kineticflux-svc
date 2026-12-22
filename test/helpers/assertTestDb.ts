@@ -1,6 +1,6 @@
 // Test-DB safety net for the real-Postgres test tiers (e2e + integration).
 //
-// Both tiers connect to a REAL Postgres and run `migrationsRun` + truncate
+// Both tiers connect to a REAL, migrated Postgres and truncate
 // between specs. The `npm run test:e2e` / `npm run test:int` scripts inject
 // `DB_NAME=kineticflux_svc_test` (which survives a later `dotenv/config` load,
 // since dotenv never overrides an already-set var). But invoking jest directly
