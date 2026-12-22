@@ -200,7 +200,10 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
     }
     for (const cidr of allowlist) {
       try {
-        const [range, bits] = ipaddr.parseCIDR(cidr);
+        // No prefix means one host. Postgres drops the /32 or /128 of a full-length
+        // inet, so a stored '203.0.113.5/32' comes back bare. (svc-002-01, svc-004-12)
+        const host = cidr.includes('/') ? null : ipaddr.parse(cidr);
+        const [range, bits] = host ? [host, host.kind() === 'ipv6' ? 128 : 32] : ipaddr.parseCIDR(cidr);
         if (addr.kind() === range.kind() && addr.match([range, bits])) return;
       } catch {
         continue;
