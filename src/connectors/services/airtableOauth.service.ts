@@ -178,15 +178,17 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
-    // (SVC-BUG-244 WS-E follow-up). Both names are CONSTANT per org, so a reconnect
-    // retires the prior ref + upserts the instance in place.
+    // (SVC-BUG-244 WS-E follow-up). The id of the account decides which
+    // instance is updated, never a name.
+    const airtableUserId = await this.fetchUserId(tokens.access_token);
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `Airtable OAuth — ${payload.organizationId.slice(0, 8)}`,
+        account: { id: airtableUserId },
+        secretName: `Airtable OAuth — ${airtableUserId}`,
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Date.now() + oauthExpiresInSec('airtable', tokens.expires_in) * 1000 }),
         instanceName: `Airtable — OAuth2`,
         authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2,
@@ -234,6 +236,17 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
       throw new BadRequestException({ code: 'AIRTABLE_OAUTH_EXCHANGE_FAILED', message: `Airtable returned HTTP ${resp.status}` });
     }
     return (await resp.json()) as AirtableOAuthTokenResponse;
+  }
+
+  /** The Airtable user who signed in. The endpoint needs no scope: https://airtable.com/developers/web/api/get-user-id-scopes */
+  private async fetchUserId(accessToken: string): Promise<string> {
+    const resp = await fetch('https://api.airtable.com/v0/meta/whoami', { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(30_000) });
+    const id = resp.ok ? ((await resp.json()) as { id?: unknown }).id : undefined;
+    if (typeof id !== 'string' || !id) {
+      this.logger.warn(`Airtable /v0/meta/whoami gave no user id (HTTP ${resp.status})`);
+      throw new BadRequestException({ code: 'AIRTABLE_OAUTH_NO_USER_ID', message: 'Airtable did not say which account was connected. Try connecting again.' });
+    }
+    return id;
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

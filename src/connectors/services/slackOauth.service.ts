@@ -124,6 +124,7 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
+        account: { id: exchange.team.id, storedAs: { workspaceId: exchange.team.id } },
         secretName,
         secretValue: JSON.stringify({ botToken: exchange.access_token }),
         instanceName,

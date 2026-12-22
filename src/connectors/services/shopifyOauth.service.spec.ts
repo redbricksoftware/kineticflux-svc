@@ -46,6 +46,7 @@ function buildSvc(opts: { redisSetResult?: string | null } = {}) {
   // `secretRefService.create` / `events.emit` as plain jest.Mock types for assertions
   // (matches the convention already used in zoomOauth.service.spec.ts).
   const instanceWrite = {
+    find: jest.fn<Promise<unknown[]>, []>().mockResolvedValue([]),
     findOne: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
     create: jest.fn<unknown, [Partial<ConnectorInstance>]>().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-shopify-instance-id' })),
     save: jest.fn<Promise<unknown>, [ConnectorInstance]>().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-shopify-instance-id' })),
@@ -54,7 +55,7 @@ function buildSvc(opts: { redisSetResult?: string | null } = {}) {
     manager: {
       transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
         cb({
-          find: () => Promise.resolve([]),
+          find: () => instanceWrite.find(),
           findOne: (_t: unknown, opts: unknown) => instanceWrite.findOne(opts),
           create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
           save: (e: ConnectorInstance) => instanceWrite.save(e),
@@ -247,7 +248,7 @@ describe('ShopifyOauthService.completeCallback', () => {
 
     const { svc, instanceWrite, secretRefService, events } = buildSvc();
     // Simulate a prior connect: an instance already exists for (org, shop).
-    instanceWrite.findOne.mockResolvedValue({ connectorInstanceId: 'existing-shopify-id', secretRefId: 'old-secret-id', name: `Shopify — ${SHOP}` });
+    instanceWrite.find.mockResolvedValue([{ connectorId: CONNECTOR_ID, connectorInstanceId: 'existing-shopify-id', secretRefId: 'old-secret-id', name: `Shopify — ${SHOP}`, metadata: { oauthAccountId: SHOP } }]);
     const state = new URL(svc.buildAuthorizeUrl(ORG, USER, SHOP)).searchParams.get('state')!;
     const query = makeQuery('auth-code-123', SHOP, state);
 

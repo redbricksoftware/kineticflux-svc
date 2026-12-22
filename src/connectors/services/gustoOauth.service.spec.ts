@@ -40,8 +40,8 @@ type FetchStubResponse = { ok: boolean; status?: number; json: () => Promise<unk
 function stubFetch(...responses: FetchStubResponse[]): jest.Mock {
   const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
   for (const r of responses) fn.mockResolvedValueOnce({ status: 200, ...r } as unknown as Response);
-  global.fetch = fn as unknown as typeof fetch;
-  return fn as unknown as jest.Mock;
+  global.fetch = fn;
+  return fn;
 }
 const ORIGINAL_FETCH = global.fetch;
 
@@ -314,6 +314,7 @@ describe('GustoOauthService', () => {
         companyUuid: COMPANY_UUID,
         environment: 'production',
         grantedScope: 'employees:read payrolls:read',
+        oauthAccountId: COMPANY_UUID,
       });
     });
 

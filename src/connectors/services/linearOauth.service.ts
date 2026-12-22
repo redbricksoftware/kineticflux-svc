@@ -129,18 +129,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
       throw new BadRequestException({ code: 'LINEAR_CONNECTOR_NOT_SEEDED' });
     }
 
-    // Resolve the workspace name for the instance label via the Linear SDK.
-    let workspaceName = 'Linear workspace';
-    try {
-      const client = new LinearClient({ accessToken: tokens.access_token });
-      const org = await client.organization;
-      if (org?.name) {
-        workspaceName = org.name;
-      }
-    } catch (err) {
-      // Non-fatal — use fallback label. The connector instance is still created.
-      this.logger.warn(`LinearOauthService: failed to fetch organization name: ${(err as Error).message}`);
-    }
+    const workspace = await this.fetchWorkspace(tokens.access_token);
 
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
@@ -152,11 +141,12 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `Linear OAuth — ${workspaceName}`,
+        account: { id: workspace.id },
+        secretName: `Linear OAuth — ${workspace.name} (${workspace.id})`,
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Date.now() + oauthExpiresInSec('linear', tokens.expires_in) * 1000 }),
-        instanceName: `Linear — ${workspaceName}`,
+        instanceName: `Linear — ${workspace.name}`,
         authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2,
-        metadata: { workspaceName },
+        metadata: { workspaceName: workspace.name },
         eventSource: 'linear-oauth',
       },
     );
@@ -203,6 +193,17 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
     }
 
     return (await resp.json()) as LinearOAuthTokenResponse;
+  }
+
+  /** The workspace the token belongs to. Its name can change and can be shared; its id cannot. */
+  private async fetchWorkspace(accessToken: string): Promise<{ id: string; name: string }> {
+    try {
+      const { id, name } = await new LinearClient({ accessToken }).organization;
+      if (id) return { id, name: name || 'Linear workspace' };
+    } catch (err) {
+      this.logger.warn(`LinearOauthService: failed to fetch the organization: ${(err as Error).message}`);
+    }
+    throw new BadRequestException({ code: 'LINEAR_OAUTH_NO_WORKSPACE_ID', message: 'Linear did not say which workspace was connected. Try connecting again.' });
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

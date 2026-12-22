@@ -173,6 +173,7 @@ export class MondayOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
+        account: { id: accountId, storedAs: { accountId } },
         secretName: `Monday.com OAuth — ${accountId}`,
         secretValue: JSON.stringify({ accessToken: tokens.accessToken }),
         instanceName: `Monday.com — ${accountName ?? accountId}`,

@@ -232,6 +232,7 @@ describe('PinterestOauthService', () => {
           status: 200,
           json: () =>
             Promise.resolve({
+              id: '2783136121146311751',
               username: 'testuser',
               account_type: 'BUSINESS',
             }),

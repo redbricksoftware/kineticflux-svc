@@ -161,6 +161,7 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
+        account: { id: personId, storedAs: { personId } },
         secretName: `LinkedIn OAuth — ${personId}`,
         secretValue: JSON.stringify(secretValue),
         instanceName: `LinkedIn — ${personId}`,

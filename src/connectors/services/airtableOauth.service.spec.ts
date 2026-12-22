@@ -156,7 +156,7 @@ describe('AirtableOauthService', () => {
     it('svc-032-01: authenticates the token request with HTTP Basic, as Airtable requires for a client with a secret', async () => {
       const { svc } = build();
       const state = new URL(await svc.buildAuthorizeUrl(ORG, USER)).searchParams.get('state')!;
-      stubFetch({ ok: true, status: 200, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt' }) });
+      stubFetch({ ok: true, status: 200, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt' }) }, { ok: true, status: 200, json: () => Promise.resolve({ id: 'usr1' }) });
 
       await svc.completeCallback('auth-code', state);
 
@@ -179,7 +179,7 @@ describe('AirtableOauthService', () => {
       const state = mintState({ organizationId: ORG, userId: USER, nonce });
 
       // 2) Token exchange succeeds.
-      stubFetch({ ok: true, status: 200, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'data.records:read' }) });
+      stubFetch({ ok: true, status: 200, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'data.records:read' }) }, { ok: true, status: 200, json: () => Promise.resolve({ id: 'usr1' }) });
 
       const result = await svc.completeCallback('auth-code', state);
       expect(result.connectorInstanceId).toBe('new-instance-id');

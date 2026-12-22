@@ -89,13 +89,18 @@ export class Dynamics365OauthService extends MicrosoftOauthBaseService<Dynamics3
   }
 
   protected buildScope(state: Dynamics365StatePayload): string {
-    return `${state.dataverseUrl}/.default offline_access`;
+    return `${state.dataverseUrl}/.default openid offline_access`;
   }
 
   /**
    * Persist dataverseUrl as ConnectorInstance metadata so the runner-side
    * client can read it when resolving the credential envelope.
    */
+  /** One user can connect several Dataverse environments; each is a connection of its own. */
+  protected override accountId(idToken: string | undefined, state: Dynamics365StatePayload): string {
+    return `${state.dataverseUrl.toLowerCase()} ${super.accountId(idToken, state)}`;
+  }
+
   protected getExtraMetadata(state: Dynamics365StatePayload): Record<string, unknown> {
     return { dataverseUrl: state.dataverseUrl };
   }

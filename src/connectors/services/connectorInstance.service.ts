@@ -26,6 +26,7 @@ import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultOperationError, VaultUnavai
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
+import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
@@ -774,6 +775,10 @@ export class ConnectorInstanceService {
     if (dto.lastTestedAt !== undefined) {
       instance.lastTestedAt = dto.lastTestedAt ? new Date(dto.lastTestedAt) : null;
     }
+
+    // Credentials changed by hand can belong to another account, so a reconnect of the old one must not find this connection.
+    const credsChanged = pendingRotation !== null || instance.secretRefId !== oldSecretRefId || (dto.credsJsonPatch !== undefined && !metadataPatchIsNoOp);
+    if (credsChanged && instance.metadata?.[OAUTH_ACCOUNT_ID_KEY]) instance.metadata = { ...instance.metadata, [OAUTH_ACCOUNT_ID_KEY]: null };
 
     // No-op short-circuit: a metadata-only fast-path PATCH whose merged metadata
     // equals what's already stored AND which mutates nothing else. Skip the row

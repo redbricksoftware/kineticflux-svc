@@ -28,7 +28,7 @@ import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/
  * DB, so the actual partial unique index enforces the invariant. Two
  * representative vendors:
  *   - zendesk — subdomain-scoped name, already had the instance-upsert branch
- *   - intercom — CONSTANT name (`Intercom OAuth` / `Intercom`), the worst case;
+ *   - intercom — its token answer does not say which workspace it is for;
  *     also exercises the BUG-245 instance-upsert branch this change added.
  *
  * Vault is mocked (write/read only) so the suite needs just Postgres + Redis —
@@ -146,12 +146,13 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     expect(instances[0].secretRefId).toBe(active[0].secretRefId);
   });
 
-  it('intercom (CONSTANT name — worst case): reconnect succeeds and leaves EXACTLY ONE active secret_ref', async () => {
+  it('intercom (no name in the token answer): reconnect succeeds and leaves EXACTLY ONE active secret_ref', async () => {
     const svc = app.get(IntercomOauthService);
     const orgId = fixture.org.organizationId;
     const userId = randomUUID();
-    const secretName = `Intercom OAuth`;
-    stubTokenFetch({ access_token: 'intercom-token-1', token_type: 'bearer' });
+    const secretName = 'Intercom OAuth — ws1';
+    // The token answer and the one of GET /me.
+    stubTokenFetch({ access_token: 'intercom-token-1', token_type: 'bearer', app: { id_code: 'ws1' } });
 
     const state1 = new URL(svc.buildAuthorizeUrl(orgId, userId)).searchParams.get('state')!;
     await svc.completeCallback('code-1', state1);
@@ -235,6 +236,8 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     let minted = 0;
     const redeemed: (string | null)[] = [];
     jest.spyOn(global, 'fetch').mockImplementation((input, init) => {
+      if (input === 'https://api.airtable.com/v0/meta/whoami') return Promise.resolve(new Response(JSON.stringify({ id: 'usr1' })));
+      if (input === 'https://api.linear.app/graphql') return Promise.resolve(new Response(JSON.stringify({ data: { organization: { id: 'org-1', name: 'Acme', projectStatuses: [] } } }), { headers: { 'content-type': 'application/json' } }));
       if (input !== tokenUrl) return Promise.reject(new Error('no network in this test'));
       const body = new URLSearchParams(init!.body as string);
       redeemed.push(body.get('refresh_token'));
