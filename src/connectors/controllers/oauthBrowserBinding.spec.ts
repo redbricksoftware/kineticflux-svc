@@ -26,6 +26,7 @@ const START_BODY: Record<string, Record<string, unknown>> = {
  */
 describe('connector OAuth browser binding', () => {
   let app: INestApplication;
+  let routes: RouteEntry[];
   let callbacks: RouteEntry[];
   let mintedStates = 0;
   const completed = jest.fn((_code: string, _state: string) => Promise.resolve({ connectorInstanceId: 'ci-1' }));
@@ -33,7 +34,8 @@ describe('connector OAuth browser binding', () => {
   const nextUrl = (): { authorizeUrl: string } => ({ authorizeUrl: `https://vendor.test/authorize?client_id=x&state=state-${++mintedStates}.sig` });
 
   beforeAll(async () => {
-    callbacks = (await collectRoutes(AppModule)).filter((r) => OAUTH_CALLBACK_PATH_PATTERN.test(r.path));
+    routes = await collectRoutes(AppModule);
+    callbacks = routes.filter((r) => OAUTH_CALLBACK_PATH_PATTERN.test(r.path));
     const moduleRef = await Test.createTestingModule({ controllers: callbacks.map((c) => c.controller as Type) })
       .useMocker(() => ({
         buildAuthorizeUrl: () => nextUrl().authorizeUrl,
@@ -82,6 +84,16 @@ describe('connector OAuth browser binding', () => {
 
   it('covers every vendor callback in the route table', () => {
     expect(callbacks.length).toBeGreaterThanOrEqual(22);
+  });
+
+  /** Where a vendor could send a browser back to, whatever the route is called. */
+  const mayBeCallback = (path: string): boolean => /^\/connectors\//.test(path) || /callback|redirect/i.test(path);
+  const NOT_A_CALLBACK = ['/connectors/:connectorId', '/connectors/:vendor/credential-schema'];
+
+  it('knows every route a vendor could send a browser back to: a callback under another path would miss the checks above and its CSP', () => {
+    const unsorted = routes.filter((r) => mayBeCallback(r.path) && !OAUTH_CALLBACK_PATH_PATTERN.test(r.path)).map((r) => r.path);
+    expect([...new Set(unsorted)].sort()).toEqual(NOT_A_CALLBACK);
+    for (const path of ['/connectors/x/callback', '/connectors/x/oauth/v2/callback', '/oauth/x/callback']) expect(mayBeCallback(path)).toBe(true);
   });
 
   it('refuses every vendor callback in a browser that did not start the flow, before the code is used', async () => {

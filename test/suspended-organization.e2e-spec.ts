@@ -127,13 +127,50 @@ describe('a suspended organization (e2e)', () => {
   };
   /** These answer 200 with a reason per run. */
   const STARTS_MANY = ['/organizations/:orgId/runs/rerun-bulk', '/organizations/:orgId/runs/flows/:flowId/rerun-failed'];
-  const STARTS_NONE = ['/organizations/:orgId/flows/:flowId/runs/partial/preview', '/organizations/:orgId/runs/:flowRunId/cancel'];
+  const STARTS_NONE = [
+    '/admin/metering/dropped-usage/:id/replay',
+    '/admin/organizations/:orgId/flows/:flowId/restore',
+    '/admin/token-svc/orgs/:id/billing-export/run',
+    '/organizations/:orgId/flows',
+    '/organizations/:orgId/flows/:flowId',
+    '/organizations/:orgId/flows/:flowId/assist/greet',
+    '/organizations/:orgId/flows/:flowId/assist/messages', // its tools go through RunsEnqueueService, see below
+    '/organizations/:orgId/flows/:flowId/assist/reset',
+    '/organizations/:orgId/flows/:flowId/assist/secrets/from-form',
+    '/organizations/:orgId/flows/:flowId/assist/undo',
+    '/organizations/:orgId/flows/:flowId/component-assist/stream',
+    '/organizations/:orgId/flows/:flowId/cost-estimate',
+    '/organizations/:orgId/flows/:flowId/disable',
+    '/organizations/:orgId/flows/:flowId/duplicate',
+    '/organizations/:orgId/flows/:flowId/enable',
+    '/organizations/:orgId/flows/:flowId/lock',
+    '/organizations/:orgId/flows/:flowId/pro-service-quotes',
+    '/organizations/:orgId/flows/:flowId/pro-service-quotes/preview',
+    '/organizations/:orgId/flows/:flowId/publish',
+    '/organizations/:orgId/flows/:flowId/revert/:flowVersionId',
+    '/organizations/:orgId/flows/:flowId/runs/partial/preview',
+    '/organizations/:orgId/flows/:flowId/todos',
+    '/organizations/:orgId/flows/:flowId/todos/:flowTodoItemId',
+    '/organizations/:orgId/flows/:flowId/triggers',
+    '/organizations/:orgId/flows/:flowId/triggers/:triggerId',
+    '/organizations/:orgId/flows/:flowId/triggers/:triggerId/signing-secret',
+    '/organizations/:orgId/flows/:flowId/triggers/by-vertex/:vertexId/rotate',
+    '/organizations/:orgId/flows/:flowId/unlock',
+    '/organizations/:orgId/mcp-servers/:id/flows/:flowId',
+    '/organizations/:orgId/runs/:flowRunId/cancel',
+  ];
+  /**
+   * Every write under a flow or a run, whatever it is called, and anything named
+   * like a start. `/agent` and `/internal` are machines working on runs that exist.
+   */
+  const mayStartARun = ({ method, path }: { method: string; path: string }): boolean =>
+    ['POST', 'PUT', 'PATCH', 'ALL'].includes(method) && !/^\/(agent|internal)\//.test(path) && /\/(flows|runs?|rerun[^/]*|test-run|execut[^/]*|invoke|launch|fire|replay|retry)(\/|$)/.test(path);
 
-  it('knows every run route there is', async () => {
-    const found = (await collectRoutes(AppModule)).filter((r) => r.method === 'POST' && /\/(runs?|test-run|rerun[^/]*)(\/|$)/.test(r.path)).map((r) => r.path);
+  it('knows every route that could start a run', async () => {
+    const found = new Set((await collectRoutes(AppModule)).filter(mayStartARun).map((r) => r.path));
     const known = [...Object.keys(STARTS), ...STARTS_MANY, ...STARTS_NONE];
-    expect(found.filter((p) => !known.includes(p) && p.startsWith('/organizations/'))).toEqual([]);
-    expect(known.filter((p) => !found.includes(p))).toEqual([]);
+    expect([...found].sort()).toEqual([...known].sort());
+    for (const path of ['/flows/:id/execute', '/organizations/:orgId/flows/:flowId/go', '/organizations/:orgId/templates/:id/launch']) expect(mayStartARun({ method: 'POST', path })).toBe(true);
   });
 
   it.each(Object.keys(STARTS))('POST %s is refused with a clear message', async (route) => {
