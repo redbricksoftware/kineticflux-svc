@@ -131,6 +131,23 @@ describe('CommunityTemplateScanService.scan', () => {
     expect(JSON.stringify(setArg(qb).scanVerdict).length).toBeLessThan(100_000);
   });
 
+  describe('svc-910-01: a secret in a name', () => {
+    const secret = 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS';
+
+    it('as the key of a field sends a new template to review', async () => {
+      const { svc, qb } = makeSvc({ ...base, nodes: [{ id: 'n1', data: { headers: { [secret]: '' } } }] });
+      await svc.scan('t1');
+      expect(setArg(qb).reviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+    });
+
+    it('as the proposed name of an update sends the update to review', async () => {
+      const { svc, qb } = makeSvc({ ...pendingUpdateRow, pendingMetadata: { ...STAGED_METADATA, name: secret } });
+      await svc.scan('t1');
+      expect(setArg(qb).pendingReviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+      expect(setArg(qb).name).toBeUndefined();
+    });
+  });
+
   it('LLM UNAVAILABLE → PENDING_REVIEW (never LIVE, fail-closed)', async () => {
     const { svc, qb } = makeSvc({ ...base }, { outcome: 'UNAVAILABLE', findings: [{ code: 'llm_unavailable', detail: 'x' }] });
     await svc.scan('t1');

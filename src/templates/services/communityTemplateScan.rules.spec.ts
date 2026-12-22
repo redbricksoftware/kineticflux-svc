@@ -1,5 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 
 // Mock node:dns/promises so we can model resolved addresses / NXDOMAIN / hangs
 // without ever touching the real network — same pattern as fetchPinned.spec.ts,
@@ -171,6 +172,64 @@ describe('runDeterministicScan', () => {
   //    unscanned and unflagged.
   // The scan runs synchronously over publisher-controlled text; quadratic code
   // needs minutes for these, linear code well under 100 ms each.
+  describe('svc-910-01: names are scanned like values', () => {
+    const codes = async (nodes: FlowNode[], edges: unknown[] = [], metadata?: { name: string; description: string | null }): Promise<string[]> => (await runDeterministicScan(nodes, edges, metadata)).map((f) => f.code);
+
+    it.each([
+      ['a field of a node', nodeWith({ [SECRET]: 'x' })],
+      ['a key in a map', nodeWith({ headers: { [SECRET]: '' } })],
+      ['a key in a list of maps', nodeWith({ rows: [{ [SECRET]: null }] })],
+      ['the only variable of a value', nodeWith({ auth: `{{${SECRET}}}` })],
+      ['a variable within a text', nodeWith({ auth: `Token {{ ${SECRET} }}` })],
+      ['a default within a variable', nodeWith({ auth: `{{ apiKey | default('${SECRET}') }}` })],
+      ['a variable in a key', nodeWith({ headers: { [`{{${SECRET}}}`]: 'x' } })],
+      ['the node id', nodeWith({}, SECRET)],
+    ])('a secret as %s', async (_label, node) => {
+      expect(await codes([node])).toEqual(['secret_shaped_value']);
+    });
+
+    it('a secret as a key in the data of an edge', async () => {
+      expect(await codes([], [{ id: 'e1', source: 'n1', target: 'n2', data: { [SECRET]: true } }])).toEqual(['secret_shaped_value']);
+    });
+
+    it.each(['name', 'description'])('a secret as the %s of the template', async (field) => {
+      const findings = await runDeterministicScan([], [], { name: 'T', description: null, [field]: SECRET });
+      expect(findings).toEqual([expect.objectContaining({ code: 'secret_shaped_value', nodeId: 'template', field })]);
+    });
+
+    it('a URL with a credential, a private target and an address as a key', async () => {
+      expect(await codes([nodeWith({ map: { 'http://user:pass@10.0.0.5/': 1, 'me@example.com': 2 } })])).toEqual(['credential_in_url', 'private_target', 'pii_email']);
+    });
+
+    it('a URL with a credential or a private target as the default of a variable', async () => {
+      expect(await codes([nodeWith({ url: "{{ base | default('http://user:pass@10.0.0.5/') }}" })])).toEqual(['credential_in_url', 'private_target']);
+    });
+
+    it('a JWT and a SendGrid key as a name', async () => {
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmN';
+      const sendGrid = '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';
+      for (const name of [jwt, sendGrid]) {
+        expect(await codes([nodeWith({ [name]: 1 })])).toEqual(['secret_shaped_value']);
+        expect(await codes([nodeWith({ v: `{{${name}}}` })])).toEqual(['secret_shaped_value']);
+      }
+    });
+
+    it('ordinary names stay clean', async () => {
+      const id = '019f0e1d-7b1c-7c3a-9f2e-3a5b7c9d1e2f';
+      const node = nodeWith({
+        mapping: { 'customer.billing_address.postal_code': '{{customer.billing_address.postal_code}}', [id]: `{{${id}.structured_output}}`, 'Content-Type': 'text/plain' },
+        text: `{{nodes["${id}"].outputs.response_text}} {{ now | date('yyyy-MM-dd') }} {{KF_VAR_client_certificate_pem_0a1b2c3d}}`,
+      });
+      expect(await codes([node], [], { name: 'Send a welcome message', description: 'Greets new customers in a channel.' })).toEqual([]);
+    });
+
+    it('every ordinary field name of the components stays clean', async () => {
+      const names = ALL_MANIFESTS.flatMap((m) => [...m.inputs, ...m.outputs].map((field) => field.name));
+      expect(names.length).toBeGreaterThan(1_000);
+      expect(await codes([nodeWith(Object.fromEntries(names.map((name) => [name, true])))])).toEqual([]);
+    });
+  });
+
   describe('svc-904-01: the result stays small, and a cut one is never clean', () => {
     const MAX_JSON = 100_000;
     /** `count` flagged values below one field with a long name. */
@@ -235,6 +294,20 @@ describe('runDeterministicScan', () => {
       dns.lookup.mockResolvedValue([PUBLIC_IP]);
       const start = performance.now();
       await runDeterministicScan([nodeWith({ note: text })]);
+      expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+    });
+
+    it.each([
+      ['a key', nodeWith({ [`${fill('a-')}`]: 1 })],
+      ['a key with dots', nodeWith({ [`${fill('abcdefgh.')}`]: 1 })],
+      ['a variable', nodeWith({ v: `{{${fill('a.')}}}` })],
+      ['a variable of many words', nodeWith({ v: `{{${fill("'x' ")}}}` })],
+      // Smaller, because each URL has a high but constant cost.
+      ['a variable of many URLs', nodeWith({ v: `{{${'http://a_b/?a_ '.repeat(10_000)}}}` })],
+      ['many variables', nodeWith({ v: fill('{{a.b}} ') })],
+    ])('%s', async (_label, node) => {
+      const start = performance.now();
+      await runDeterministicScan([node]);
       expect(performance.now() - start).toBeLessThan(LIMIT_MS);
     });
 

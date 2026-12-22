@@ -79,7 +79,7 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
       // nothing is staged (a row staged before this column existed).
       const screened = pendingMode && row.pendingMetadata ? { name: row.pendingMetadata.name, description: row.pendingMetadata.description } : { name: row.name, description: row.description };
 
-      const scanned = await runDeterministicScan(nodes, edges);
+      const scanned = await runDeterministicScan(nodes, edges, screened);
       const llm = await this.llmScreen.screen({ nodes, edges }, screened, row.organizationId!);
       const findings = [...scanned, ...boundFindings(llm.findings)];
 
