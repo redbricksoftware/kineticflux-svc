@@ -13,7 +13,7 @@ const mockMetrics: QueueMetric[] = [
 /** Without an SDK all OTEL gauges are one object, so a spy on one sees the others, too. */
 function ownReaperGauge(): { addCallback: jest.Mock; removeCallback: jest.Mock } {
   const gauge = { addCallback: jest.fn(), removeCallback: jest.fn() };
-  jest.replaceProperty(KFMetrics, 'reaperUp', gauge as never);
+  jest.replaceProperty(KFMetrics, 'reaperUp', gauge);
   return gauge;
 }
 
@@ -119,7 +119,7 @@ describe('QueueMetricsExporterService', () => {
       const { addCallback: add, removeCallback: remove } = ownReaperGauge();
       try {
         service.onModuleInit();
-        const callback = add.mock.calls[0][0] as (result: { observe: jest.Mock }) => Promise<void>;
+        const [[callback]] = add.mock.calls as [[(result: { observe: jest.Mock }) => Promise<void>]];
         const observe = jest.fn();
         readState.mockResolvedValue({ status: 'down' });
         await callback({ observe });

@@ -1,27 +1,13 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import type { Repository, UpdateResult } from 'typeorm';
+import type { Repository } from 'typeorm';
 import { getQueueToken } from '@nestjs/bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { RunsCancelService } from './runsCancel.service.js';
 import { ORPHANED_VERTEX_ID_SUBQUERY, RunsReconcilerService, WORKER_INTERRUPTED_VERTEX_ERROR } from './runsReconciler.service.js';
-
-function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
-  return {
-    flowRunId: 'fr-stale-1',
-    organizationId: 'org-1',
-    flowId: 'flow-1',
-    actorUserId: 'user-1',
-    status: RunStatusENUM.RUNNING,
-    triggeredBy: RunTriggerENUM.API,
-    priorityTier: RunPriorityTierENUM.DEFAULT,
-    heartbeatAt: new Date(Date.now() - 10 * 60 * 1000), // 10 minutes ago — stale
-    ...overrides,
-  } as FlowRun;
-}
 
 function makeQueuedRun(overrides: Partial<FlowRun> = {}): FlowRun {
   return {
