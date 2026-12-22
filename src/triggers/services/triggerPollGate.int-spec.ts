@@ -68,6 +68,20 @@ describe('TriggerPollGate — integration', () => {
     await Promise.all([served, ...running.slice(1)].map(release));
   });
 
+  it('tells a waiting job how many are ahead of it, and a running one how long it waited', async () => {
+    const running = await Promise.all(Array.from({ length: POLLS_PER_ORG }, (_, i) => podA.enter(org, trigger(i), `job-${i}`)));
+    expect(running[0]).toMatchObject({ outcome: 'RUN', waitedMs: 0 });
+    expect(await podA.enter(org, trigger(50), 'w-50')).toEqual({ outcome: 'WAIT', ahead: 0 });
+    expect(await podA.enter(org, trigger(51), 'w-51')).toEqual({ outcome: 'WAIT', ahead: 1 });
+    await new Promise((r) => setTimeout(r, 300));
+    await release(running[0]);
+    const served = await podB.enter(org, trigger(50), 'w-50');
+    expect(served.outcome === 'RUN' && served.waitedMs).toBeGreaterThanOrEqual(300);
+    expect(served.outcome === 'RUN' && served.waitedMs).toBeLessThan(5_000);
+    expect(await podA.enter(org, trigger(51), 'w-51')).toEqual({ outcome: 'WAIT', ahead: 0 });
+    await Promise.all([served, ...running.slice(1)].map(release));
+  });
+
   it('keeps one waiting job per trigger: the next interval does not add another', async () => {
     const running = await Promise.all(Array.from({ length: POLLS_PER_ORG }, (_, i) => podA.enter(org, trigger(i), `job-${i}`)));
     expect((await podA.enter(org, trigger(50), 'interval-1')).outcome).toBe('WAIT');

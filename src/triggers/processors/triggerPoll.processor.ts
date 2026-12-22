@@ -2,7 +2,7 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { DelayedError, Job } from 'bullmq';
 import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollJobData } from '../services/triggerPollScheduler.service.js';
-import { TriggerPollGate, type PollAdmission } from '../services/triggerPollGate.service.js';
+import { POLLS_PER_ORG, TriggerPollGate, type PollAdmission } from '../services/triggerPollGate.service.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
@@ -14,8 +14,13 @@ import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
  */
 const POLL_CONCURRENCY = posIntEnv(process.env.TRIGGER_POLL_CONCURRENCY, 10);
 
-/** How soon a job asks again when its organization is at its limit. */
-const WAIT_RETRY_MS = 2_000;
+/**
+ * How soon a job asks again when its organization is at its limit. A place that
+ * comes free stays empty until the next in line asks for it, so those ask often.
+ */
+const WAIT_RETRY_MIN_MS = 500;
+const WAIT_RETRY_MAX_MS = 2_000;
+const waitRetryMs = (ahead: number): number => Math.min(WAIT_RETRY_MAX_MS, WAIT_RETRY_MIN_MS * (1 + Math.floor(ahead / POLLS_PER_ORG)));
 
 /**
  * BullMQ processor for the `trigger-poll` queue.
@@ -61,11 +66,11 @@ export class TriggerPollProcessor extends WorkerHost implements OnApplicationBoo
     }
     if (admission.outcome === 'SKIP') return;
     if (admission.outcome === 'WAIT') {
-      await job.moveToDelayed(Date.now() + WAIT_RETRY_MS, token);
+      await job.moveToDelayed(Date.now() + waitRetryMs(admission.ahead), token);
       throw new DelayedError();
     }
     try {
-      await this.scheduler.executePoll(triggerId, organizationId);
+      await this.scheduler.executePoll(triggerId, organizationId, admission.waitedMs);
     } catch (err) {
       // Do not re-throw: transient poll failures should not retry via BullMQ.
       // The next repeatable firing will attempt again.
