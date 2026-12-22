@@ -242,6 +242,28 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
     }
   });
 
+  /**
+   * The runner's reaper leaves agent runs to this sweep (runner-170-05), so nobody else
+   * ends one whose agent died: it has to find the run among all others.
+   */
+  it('ends the RUNNING run of a dead agent behind more finished and cloud runs than one batch', async () => {
+    const others = { startedAt: minutesAgo(600), heartbeatAt: null, finishedAt: minutesAgo(599) };
+    const first = await seedRun({ ...others, status: RunStatusENUM.SUCCEEDED });
+    const cloud = await seedRun({ status: RunStatusENUM.RUNNING, executionTargetAgentId: null, startedAt: minutesAgo(600), heartbeatAt: null });
+    const { flowRunId: _id, ...copy } = await reload(first);
+    await flowRunWrite.insert(Array.from({ length: 250 }, () => ({ ...copy, flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } })) as never);
+    const dead = await seedRun({ status: RunStatusENUM.RUNNING, startedAt: minutesAgo(30), heartbeatAt: minutesAgo(30), workerId: `agent:${AGENT_ID}` });
+    try {
+      await makeSvc().svc.sweep();
+
+      expect(await reload(dead)).toMatchObject({ status: RunStatusENUM.FAILED, error: { type: 'agent_stale_heartbeat' } });
+      expect((await reload(cloud)).status).toBe(RunStatusENUM.RUNNING);
+    } finally {
+      await flowRunWrite.delete({ organizationId: first.orgId });
+      for (const seed of [first, cloud, dead]) await teardown(seed);
+    }
+  });
+
   // -------------------------------------------------------------------------
   // F5 — offline eligibility keys on GREATEST(enqueuedAt, retryAvailableAt)
   // -------------------------------------------------------------------------
