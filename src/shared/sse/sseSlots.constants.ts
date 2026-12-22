@@ -31,6 +31,15 @@ export function agentSseSlotsKey(orgId: string): string {
   return `${SSE_SLOTS_KEY_PREFIX}agent:org:${orgId}`;
 }
 
+/**
+ * Per-org ZSET of when each on-prem agent was last heard from. Unlike
+ * {@link agentSseSlotsKey}, a disconnect does NOT remove the member: this answers
+ * "for how long has the agent been gone", which the slot set cannot. (svc-002-03)
+ */
+export function agentLastSeenKey(orgId: string): string {
+  return `${SSE_SLOTS_KEY_PREFIX}agent-last-seen:org:${orgId}`;
+}
+
 /** Per-USER key for the platform event-log tail (`GET /admin/platform/event-log/stream`). */
 export function platformEventLogSseSlotsKey(userId: string): string {
   return `${SSE_SLOTS_KEY_PREFIX}event-log:user:${userId}`;
@@ -67,3 +76,9 @@ export const SSE_SLOT_STALE_AFTER_MS = SSE_SLOT_HEARTBEAT_MS * 3;
  * generous value is fine.
  */
 export const SSE_SLOT_KEY_SAFETY_TTL_SECONDS = 60 * 60;
+
+/**
+ * TTL of a last-seen ZSET, refreshed by every write AND read. Losing the key is
+ * safe: the reader then starts the absence clock over, which only delays.
+ */
+export const LAST_SEEN_KEY_TTL_SECONDS = 24 * 60 * 60;

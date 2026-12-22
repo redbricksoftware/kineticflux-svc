@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
@@ -8,7 +8,10 @@ import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto
 import type { ArtifactSubstitutionDTO } from '@kineticflux/shared-dto/run-artifact/dto/reconcile-artifacts.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { SignedUrlService, type S3CredsCache } from './signed-url.service.js';
+import { CONNECTOR_HOST_NOT_ALLOWED } from '../../connectors/services/credentialSsrfGuard.service.js';
+import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
+import { classifyPublicUrl } from '../../shared/network/classifyPublicUrl.js';
+import { S3DeleteTimeoutError, SignedUrlService, type S3CredsCache } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_METADATA_KIND } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -30,6 +33,10 @@ const MAX_LIST_FOR_RUN = 200;
 // consecutive all-fail batches turns that into a fast, loud no-op; the next
 // scheduled sweep retries (and succeeds once the creds are fixed).
 const MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES = 3;
+// The sweep deletes one object at a time, so each custom endpoint that does not
+// answer costs a whole delete timeout. After this many in one org, the rest of
+// that org's custom endpoints wait for the next sweep.
+const MAX_DEAD_S3_ENDPOINTS_PER_ORG = 3;
 
 /**
  * svc-30-F3: serializes every writer of an internal (svc-side) artifact for one
@@ -200,6 +207,8 @@ export class RunArtifactService {
       throw new BadRequestException(`vertexId '${RUN_SENTINEL_VERTEX_ID}' is reserved for platform-generated run-scoped artifacts and cannot be supplied by a caller`);
     }
 
+    await this.assertS3EndpointsAllowed(records);
+
     const now = new Date();
     const rows: Partial<RunArtifact>[] = records.map((dto) => {
       // Enforce metadata 8 KB cap. When over the cap, store an explicit
@@ -354,7 +363,41 @@ export class RunArtifactService {
       });
     }
 
-    return saved;
+    // Callers pair their placeholders with this response by index, so return one
+    // row per request record, in request order. The re-read has no order, holds
+    // one row for two records that share a key, and may hold two for one key
+    // (the residual race above). (svc-005-02, svc-006-07)
+    const savedByKey = new Map<string, RunArtifact>();
+    for (const artifact of saved) {
+      const key = dedupeKey(artifact);
+      if (!savedByKey.has(key)) savedByKey.set(key, artifact);
+    }
+    return rows.map((r) => savedByKey.get(dedupeKey(r))).filter((r) => r !== undefined);
+  }
+
+  /**
+   * `destinationRef` is free-form JSON from the runner or a tenant's own agent,
+   * and svc later sends DeleteObject to its `endpoint`. Refuse one that points
+   * at a private, loopback or metadata address. SignedUrlService checks again
+   * before it connects.
+   *
+   * A name that cannot be resolved right now is stored: the bytes are already in
+   * S3, this row is the only pointer to them, and the runner does not send the
+   * record a second time. (svc-006-02)
+   */
+  private async assertS3EndpointsAllowed(records: CreateRunArtifactDTO[]): Promise<void> {
+    const endpoints = new Set<unknown>(records.filter((r) => r.destinationKind === DestinationKindENUM.S3).map((r) => (r.destinationRef as { endpoint?: unknown } | undefined)?.endpoint ?? undefined));
+    for (const endpoint of endpoints) {
+      if (endpoint === undefined) continue;
+      if (typeof endpoint !== 'string') throw new BadRequestException('destinationRef.endpoint must be a string');
+      // Local S3 stand-ins (LocalStack, MinIO) are fine on a developer's machine.
+      if (!endpoint || !isDeployedEnv()) continue;
+      const target = await classifyPublicUrl(endpoint);
+      if (target === 'blocked') {
+        throw new BadRequestException({ code: CONNECTOR_HOST_NOT_ALLOWED, message: 'destinationRef.endpoint must be a public http(s) URL' });
+      }
+      if (target === 'unresolvable') this.logger.warn('createBatch: an S3 endpoint could not be resolved; stored, to be checked before each use');
+    }
   }
 
   /**
@@ -479,14 +522,21 @@ export class RunArtifactService {
       throw new MethodNotAllowedException(`Cannot delete ${row.destinationKind} artifacts via the platform — ` + `this destination is customer-owned. Delete the file at source and ` + `this metadata row will be cleaned up by the retention sweep.`);
     }
 
+    // Step traces live in the platform's own bucket, which no connector credential
+    // reaches and which has no delete path yet. Say so instead of dropping the
+    // only pointer to the object.
+    if ((row.destinationRef as { connectorInstanceId?: string } | null)?.connectorInstanceId === PLATFORM_S3_SENTINEL) {
+      throw new MethodNotAllowedException('This artifact is stored by the platform and cannot be deleted here.');
+    }
+
     // Remove the bytes BEFORE the row. The metadata row is the only pointer we
     // hold to the object, so deleting it after a failed DeleteObject orphans
     // the bytes with nothing left to retry against — and inverts the retention
     // sweep's invariant ("never delete the row without the S3 removal step").
-    let credsFailed: boolean;
+    let outcome: Awaited<ReturnType<SignedUrlService['deleteObject']>>;
     try {
       // 'deleted' | 'not_found' both mean the bytes are gone (or never were).
-      credsFailed = (await this.signedUrl.deleteObject(orgId, row)) === 'creds_failed';
+      outcome = await this.signedUrl.deleteObject(orgId, row);
     } catch (err) {
       // A thrown error (5xx, AccessDenied, network) means the object may well
       // still be there. Leave the row in place — same semantics as the sweep —
@@ -495,16 +545,21 @@ export class RunArtifactService {
       throw new BadGatewayException(`Could not delete artifact ${runArtifactId} from S3; the artifact was left in place. Retry, or contact support if this persists.`);
     }
 
-    if (credsFailed) {
+    if (outcome === 'creds_failed') {
+      // Vault down or locked, or a broken secret. The object is most likely still
+      // there and a retry can reach it once that is fixed, so the row stays.
+      this.logger.error(`Could not resolve S3 creds to delete artifact ${runArtifactId} — leaving the metadata row in place`);
+      throw new ServiceUnavailableException("The credentials of this artifact's S3 connector could not be read, so nothing was deleted. Check the connector, then retry.");
+    }
+
+    if (outcome === 'connector_gone') {
       // DELIBERATE CARVE-OUT, and the one place this endpoint diverges from the
-      // sweep (which leaves creds_failed rows alone): 'creds_failed' means the
-      // connector instance that owned the bucket is deleted or unreadable, so
-      // NO retry of this endpoint can ever reach the object. Keeping the row
-      // would make the artifact permanently undeletable from the UI. We drop
-      // the metadata and accept the orphan — the bytes are in the customer's
-      // own bucket and remain theirs to remove. The sweep can afford the
-      // opposite default because it re-runs daily and the creds may come back.
-      this.logger.warn(`Could not resolve S3 creds to delete artifact ${runArtifactId} — deleting the metadata row anyway (connector gone; no retry can reach the object)`);
+      // sweep (which leaves such rows alone): the connector instance that owned
+      // the bucket is deleted, so NO retry of this endpoint can ever reach the
+      // object. Keeping the row would make the artifact permanently undeletable
+      // from the UI. We drop the metadata and accept the orphan — the bytes are
+      // in the customer's own bucket and remain theirs to remove.
+      this.logger.warn(`S3 connector of artifact ${runArtifactId} is gone — deleting the metadata row only (no retry can reach the object)`);
     }
 
     await this.artifactWrite.delete({ runArtifactId, organizationId: orgId });
@@ -571,6 +626,8 @@ export class RunArtifactService {
     // orgs' connector instances — amortizes the DB + Vault resolve across
     // the whole run, not just within a single 500-row page.
     const credsCache: S3CredsCache = new Map();
+    // Custom endpoints that did not answer in this sweep, by org.
+    const deadEndpoints = new Map<string, Set<string>>();
     do {
       const s3Page = await this.fetchSweepPage({
         kind: DestinationKindENUM.S3,
@@ -582,19 +639,25 @@ export class RunArtifactService {
 
       let deletedInPage = 0;
       for (const { row: artifact } of s3Page) {
+        const endpoint = (artifact.destinationRef as { endpoint?: string } | null)?.endpoint;
+        const dead = deadEndpoints.get(artifact.organizationId);
         try {
+          if (endpoint && dead && (dead.has(endpoint) || dead.size >= MAX_DEAD_S3_ENDPOINTS_PER_ORG)) {
+            throw new Error('skipped, S3 endpoints of this organization did not answer earlier in this sweep');
+          }
           const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact, credsCache);
-          if (result === 'creds_failed') {
-            this.logger.warn(`sweep: creds failed for artifact ${artifact.runArtifactId} — leaving row in place`);
+          if (result === 'creds_failed' || result === 'connector_gone') {
+            this.logger.warn(`sweep: ${result} for artifact ${artifact.runArtifactId} — leaving row in place`);
             this.events.emit('artifact.sweep_failed', {
               runArtifactId: artifact.runArtifactId,
               organizationId: artifact.organizationId,
-              reason: 'creds_failed',
+              reason: result,
             });
             continue;
           }
           // deleted or not_found — both mean the bytes are gone (or never were)
         } catch (err) {
+          if (endpoint && err instanceof S3DeleteTimeoutError) deadEndpoints.set(artifact.organizationId, (dead ?? new Set<string>()).add(endpoint));
           this.logger.warn(`sweep: S3 delete failed for artifact ${artifact.runArtifactId}: ${(err as Error).message} — leaving row in place`);
           this.events.emit('artifact.sweep_failed', {
             runArtifactId: artifact.runArtifactId,

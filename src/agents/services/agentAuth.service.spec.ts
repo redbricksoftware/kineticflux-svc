@@ -177,6 +177,36 @@ describe('AgentAuthService', () => {
     expect(() => check([], '8.8.8.8')).not.toThrow();
   });
 
+  it('treats an entry without a prefix as a single host (svc-002-01, svc-004-12)', () => {
+    // The column is inet[], and Postgres prints a full-length host without its
+    // /32 or /128, so '203.0.113.5/32' is read back as '203.0.113.5'.
+    const svcWithCheckIp = svc as unknown as { checkIp: (a: string[] | null, ip: string) => void };
+    const check = (a: string[] | null, ip: string): void => {
+      svcWithCheckIp.checkIp(a, ip);
+    };
+    expect(() => check(['203.0.113.5'], '203.0.113.5')).not.toThrow();
+    expect(() => check(['203.0.113.5'], '203.0.113.6')).toThrow(/allowlist/i);
+    expect(() => check(['2001:db8::1'], '2001:db8:0:0::1')).not.toThrow();
+    expect(() => check(['2001:db8::1'], '2001:db8::2')).toThrow(/allowlist/i);
+    // A malformed entry still matches nothing, and does not hide a good one.
+    expect(() => check(['nonsense', '203.0.113.5'], '203.0.113.5')).not.toThrow();
+    expect(() => check(['nonsense'], '203.0.113.5')).toThrow(/allowlist/i);
+  });
+
+  it('matches an IPv4 client that a dual-stack socket reports as ::ffff:a.b.c.d (svc-002-02)', () => {
+    const svcWithCheckIp = svc as unknown as { checkIp: (a: string[] | null, ip: string) => void };
+    const check = (a: string[] | null, ip: string): void => {
+      svcWithCheckIp.checkIp(a, ip);
+    };
+    expect(() => check(['203.0.113.5'], '::ffff:203.0.113.5')).not.toThrow();
+    expect(() => check(['203.0.113.0/24'], '::ffff:cb00:7105')).not.toThrow();
+    expect(() => check(['203.0.113.0/24'], '::ffff:203.0.114.5')).toThrow(/allowlist/i);
+    // An entry written in the mapped form keeps matching.
+    expect(() => check(['::ffff:203.0.113.0/120'], '::ffff:203.0.113.5')).not.toThrow();
+    // A plain IPv6 address is not one of these.
+    expect(() => check(['203.0.113.5'], '::cb00:7105')).toThrow(/allowlist/i);
+  });
+
   it('SVC-BUG-007: an unparseable source IP is denied (401), not surfaced as a 500', () => {
     const svcWithCheckIp = svc as unknown as { checkIp: (a: string[] | null, ip: string) => void };
     const check = (a: string[] | null, ip: string): void => {

@@ -1,13 +1,15 @@
 // svc/src/agents/services/agentRuntime.service.spec.ts
 import { Test } from '@nestjs/testing';
-import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
-import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
+import { FlowRun, Flow, FlowRunKindENUM, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT, AGENT_ASSIGNED_RUNS_LIMIT } from './agentRuntime.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { runCancelRequestKey } from '../../shared/runCancelRequest.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
@@ -106,6 +108,8 @@ describe('AgentRuntimeService', () => {
   let artifactService: { createBatch: jest.Mock };
   let connectorCredentials: { resolveCredentialsEnvelopeForRun: jest.Mock };
   let streamRedis: { xadd: jest.Mock };
+  let sharedRedis: { get: jest.Mock };
+  const cancelledDto = { status: RunStatusENUM.CANCELLED } as RunTerminalDto;
   let platformSettings: { getInt: jest.Mock };
 
   beforeEach(async () => {
@@ -136,6 +140,7 @@ describe('AgentRuntimeService', () => {
     artifactService = { createBatch: jest.fn() };
     connectorCredentials = { resolveCredentialsEnvelopeForRun: jest.fn() };
     streamRedis = { xadd: jest.fn().mockResolvedValue('1234-0') };
+    sharedRedis = { get: jest.fn().mockResolvedValue(null) };
     platformSettings = { getInt: jest.fn().mockResolvedValue(SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT) };
 
     const module = await Test.createTestingModule({
@@ -153,6 +158,7 @@ describe('AgentRuntimeService', () => {
         { provide: RunArtifactService, useValue: artifactService },
         { provide: ConnectorInstanceInternalService, useValue: connectorCredentials },
         { provide: AGENT_STREAM_REDIS_CLIENT, useValue: streamRedis },
+        { provide: SHARED_REDIS_CLIENT, useValue: sharedRedis },
         { provide: PlatformSettingsService, useValue: platformSettings },
       ],
     }).compile();
@@ -357,6 +363,43 @@ describe('AgentRuntimeService', () => {
       expect(dsManager.findOne).toHaveBeenCalledWith(FlowVersion, expect.objectContaining({ where: { flowVersionId: 'pinned-version' } }));
     });
 
+    describe('partial runs (svc-003-02, runner-003-01)', () => {
+      // a → target → downstream, plus an unrelated branch.
+      const graph = {
+        nodes: ['a', 'target', 'downstream', 'other'].map((id) => ({ id })),
+        edges: [
+          { id: 'e1', source: 'a', target: 'target' },
+          { id: 'e2', source: 'target', target: 'downstream' },
+          { id: 'e3', source: 'a', target: 'other' },
+        ],
+      } as unknown as FlowRun['flowSnapshot'];
+
+      beforeEach(() => flowsRead.findOne.mockResolvedValue(makeFlow()));
+
+      it('hands the agent only the target and what leads to it, with the outputs to reuse', async () => {
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.PARTIAL, targetVertexId: 'target', seedOutputs: { a: { out: 1 } }, parentFlowRunId: 'run-0' }));
+
+        const result = await svc.getSnapshot('run-1', agentCtx);
+
+        expect(result.flow.data).toEqual({ nodes: [{ id: 'a' }, { id: 'target' }], edges: [{ id: 'e1', source: 'a', target: 'target' }] });
+        expect(result.flowRun).toMatchObject({ seedOutputs: { a: { out: 1 } }, parentFlowRunId: 'run-0' });
+        // seedOutputs is select:false, so an unlisted column reads as undefined.
+        expect(flowRunsRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ targetVertexId: true, seedOutputs: true, parentFlowRunId: true }) as unknown }));
+      });
+
+      it('refuses a target that is not in the graph instead of sending an empty run', async () => {
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.PARTIAL, targetVertexId: 'missing' }));
+        await expect(svc.getSnapshot('run-1', agentCtx)).rejects.toBeInstanceOf(UnprocessableEntityException);
+      });
+
+      it('leaves a full run whole and sends no seed keys', async () => {
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: graph, kind: FlowRunKindENUM.FULL, targetVertexId: null, seedOutputs: null }));
+        const result = await svc.getSnapshot('run-1', agentCtx);
+        expect(result.flow.data).toEqual(graph);
+        expect(result.flowRun).not.toHaveProperty('seedOutputs');
+      });
+    });
+
     it('populates limits.schemaValidateTimeoutMs from the platform setting', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
@@ -481,7 +524,7 @@ describe('AgentRuntimeService', () => {
     it('bumps heartbeatAt via a writer compare-and-swap on status=RUNNING (affected>0 → success)', async () => {
       qbMock.execute.mockResolvedValue({ affected: 1 });
 
-      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toBeUndefined();
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toEqual({ cancelRequested: false });
 
       // F4: writer CAS (repo query builder), NOT a plain repo .update() and NOT
       // a prior replica read. The heartbeatAt value is the DB clock (() => now()),
@@ -812,14 +855,56 @@ describe('AgentRuntimeService', () => {
       expect(terminalSetPatch().result).toMatchObject({ _truncated: true, _reason: 'too_many_keys' });
     });
 
-    it('rejects CANCELLED — agents may not self-report cancellation (server-initiated only)', async () => {
+    it('refuses CANCELLED for a run nobody asked to cancel', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
-      const cancelledDto = { status: RunStatusENUM.CANCELLED } as RunTerminalDto;
 
-      await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ForbiddenException);
+      // 409, not 403: the runner takes a 403 here as a dead session and exits.
+      await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ConflictException);
       // No DB write must have occurred
       expect(dsManager.createQueryBuilder).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    // svc-003-04, D17
+    describe('when the user asked to cancel the run', () => {
+      beforeEach(() => {
+        sharedRedis.get.mockResolvedValue('1');
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
+      });
+
+      it('records CANCELLED and emits run.cancelled', async () => {
+        await svc.applyTerminal('run-1', agentCtx, cancelledDto);
+        expect(sharedRedis.get).toHaveBeenCalledWith(runCancelRequestKey('run-1'));
+        expect(terminalSetPatch()).toMatchObject({ status: RunStatusENUM.CANCELLED });
+        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'run-1', status: RunStatusENUM.CANCELLED }));
+      });
+
+      it.each([RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT])('does not queue a retry after %s', async (status) => {
+        await svc.applyTerminal('run-1', agentCtx, { status } as RunTerminalDto);
+        expect(terminalSetPatch()).toMatchObject({ status });
+        expect(events.emit).not.toHaveBeenCalledWith('run.retrying', expect.anything());
+      });
+    });
+
+    it('answers a retryable 503 to CANCELLED while the request cannot be read', async () => {
+      sharedRedis.get.mockRejectedValue(new Error('ECONNREFUSED'));
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('still accepts an ordinary terminal while the request cannot be read', async () => {
+      sharedRedis.get.mockRejectedValue(new Error('ECONNREFUSED'));
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.FAILED });
+      expect(terminalSetPatch()).toMatchObject({ status: RunStatusENUM.FAILED });
+    });
+
+    it('heartbeat reports the cancel request, and "none" when it cannot be read', async () => {
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toEqual({ cancelRequested: false });
+      sharedRedis.get.mockResolvedValueOnce('1');
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toEqual({ cancelRequested: true });
+      sharedRedis.get.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toEqual({ cancelRequested: false });
     });
 
     it('is idempotent (no-op) when run is already CANCELLED — agent cannot overwrite server cancellation', async () => {
@@ -935,6 +1020,26 @@ describe('AgentRuntimeService', () => {
       const oversized = Array.from({ length: 51 }, (_, i) => ({ flowRunId: 'run-1', vertexId: `v${i}` })) as Parameters<typeof svc.batchCreateArtifacts>[2];
       await expect(svc.batchCreateArtifacts('run-1', agentCtx, oversized)).rejects.toBeInstanceOf(ForbiddenException);
       expect(artifactService.createBatch).not.toHaveBeenCalled();
+    });
+
+    // svc-006-03: the row binds an object to a connector whose credentials svc
+    // later uses to sign and to delete. An agent may name only a connector its
+    // run references, the same rule resolve-credentials applies.
+    it.each<[string, (id: string) => object]>([
+      ['destination', (id) => ({ destination: { kind: 'S3', connectorInstanceId: id, bucketKey: 'k' }, destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' } })],
+      // Never sent by the runner; a hostile agent might. shared-dto refuses it too.
+      ['destinationRef', (id) => ({ destination: { kind: 'LOCAL_FS', path: '/x' }, destinationRef: { connectorInstanceId: id } })],
+    ])('refuses a connector the run does not reference, named in %s', async (_where, build) => {
+      const referenced = '11111111-1111-1111-1111-111111111111';
+      const other = '22222222-2222-2222-2222-222222222222';
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(referenced) as unknown as FlowRun['flowSnapshot'] }));
+      artifactService.createBatch.mockResolvedValue([fakeArtifact]);
+      const records = (id: string) => [{ flowRunId: 'run-1', vertexId: 'v1', destinationKind: 'S3', ...build(id) }] as unknown as Parameters<typeof svc.batchCreateArtifacts>[2];
+
+      await expect(svc.batchCreateArtifacts('run-1', agentCtx, records(other))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(artifactService.createBatch).not.toHaveBeenCalled();
+
+      await expect(svc.batchCreateArtifacts('run-1', agentCtx, records(referenced))).resolves.toEqual([fakeArtifact]);
     });
 
     it('does NOT use organizationId from records — only from the run row', async () => {

@@ -1,11 +1,12 @@
 // svc/src/agents/controllers/agentRuntime.controller.ts
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiBearerAuth, ApiOperation, ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse } from '@nestjs/swagger';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiOkResponse, ApiProperty, ApiPropertyOptional, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse } from '@nestjs/swagger';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { AgentClaimStartDto, RunTerminalDto } from '@kineticflux/shared-dto';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
+import type { Response } from 'express';
 import { AgentBearerGuard } from '../guards/agentBearer.guard.js';
 import type { RequestWithAgent } from '../guards/agentBearer.guard.js';
 import { AgentRuntimeService } from '../services/agentRuntime.service.js';
@@ -175,9 +176,17 @@ export class AgentRuntimeController {
 
   @Post(':flowRunId/heartbeat')
   @HttpCode(204)
-  @ApiOperation({ summary: 'Heartbeat for an in-progress run' })
-  heartbeat(@Param('flowRunId', ParseUUIDPipe) id: string, @Req() req: RequestWithAgent) {
-    return this.runtime.heartbeat(id, req.agent);
+  @ApiOperation({
+    summary: 'Heartbeat for an in-progress run',
+    description: 'Answers 204, or 200 with `{ cancelRequested: true }` once the user asked to cancel the run. The agent then stops the run and reports CANCELLED.',
+  })
+  @ApiOkResponse({ schema: { type: 'object', properties: { cancelRequested: { type: 'boolean', example: true } } }, description: 'The user asked to cancel this run.' })
+  @ApiNoContentResponse({ description: 'Carry on.' })
+  async heartbeat(@Param('flowRunId', ParseUUIDPipe) id: string, @Req() req: RequestWithAgent, @Res({ passthrough: true }) res: Response): Promise<{ cancelRequested: true } | undefined> {
+    const { cancelRequested } = await this.runtime.heartbeat(id, req.agent);
+    if (!cancelRequested) return undefined;
+    res.status(200);
+    return { cancelRequested };
   }
 
   @Post(':flowRunId/terminal')
@@ -220,7 +229,10 @@ export class AgentRuntimeController {
   // Wave 4.1b: agent connector-credential resolution
   // ---------------------------------------------------------------------------
 
+  // A read with a body, so 200. Without @HttpCode Nest answers a POST with 201,
+  // which runners up to and including 2026-12 reject. (runner-001-01)
   @Post(':flowRunId/resolve-credentials')
+  @HttpCode(200)
   @ApiOperation({
     summary: 'Resolve connector-instance credentials for an agent run',
     description:
@@ -231,6 +243,7 @@ export class AgentRuntimeController {
       "The lookup is also org-scoped (via the run's owning org) so a cross-org id 404s. " +
       'Credential access is audit-logged (actor + run + connectorInstanceId; values are never logged).',
   })
+  @ApiOkResponse({ description: 'The tagged `{ vendor?, authType, creds }` envelope.' })
   @ApiForbiddenResponse({ description: 'Run not assigned to this agent, or connectorInstanceId not referenced by the run graph.' })
   @ApiNotFoundResponse({ description: "FlowRun not found, or ConnectorInstance not found in the run's org." })
   agentResolveCredentials(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: AgentResolveCredentialsBody, @Req() req: RequestWithAgent): Promise<ResolvedConnectorCredentialsEnvelope> {

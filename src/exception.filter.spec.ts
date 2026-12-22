@@ -1,4 +1,6 @@
 import { ArgumentsHost, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import express from 'express';
+import request from 'supertest';
 import { KFHttpError } from '@kineticflux/shared-dto/errors/http-error';
 import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/enums/httpErrorCode.enum';
 import { GlobalExceptionFilter } from './exception.filter.js';
@@ -51,6 +53,23 @@ describe('GlobalExceptionFilter', () => {
     // Plain HttpException should NOT have a `code` field
     const body = jsonFn.mock.calls[0][0];
     expect(body.statusCode).toBe(400);
+  });
+
+  it("body-parser's over-limit error returns 413, not 500 (runner-001-02, svc-003-07)", async () => {
+    // Through a real parser: the error is an http-errors instance, not a Nest
+    // HttpException, and its shape is what the filter has to recognise.
+    const app = express();
+    app.use(express.json({ limit: '1kb' }));
+    app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      filter.catch(err, { switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }) } as unknown as ArgumentsHost);
+    });
+
+    const res = await request(app)
+      .post('/x')
+      .send({ blob: 'x'.repeat(2000) });
+
+    expect(res.status).toBe(413);
+    expect((res.body as ErrorResponseBody).error).toBe('Payload Too Large');
   });
 
   it('non-Error exception returns 500', () => {

@@ -13,6 +13,7 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { RUN_ASSIGNED_EVENT } from './runAssigned.payload.js';
 import type { AgentContext } from './agentAuth.service.js';
 import type { Response } from 'express';
@@ -117,6 +118,7 @@ describe('run-assigned payload parity (SSE frame vs reconciliation list)', () =>
         { provide: ConnectorInstanceInternalService, useValue: { resolveCredentialsEnvelopeForRun: jest.fn() } },
         { provide: AGENT_STREAM_REDIS_CLIENT, useValue: { xadd: jest.fn() } },
         { provide: PlatformSettingsService, useValue: { getInt: jest.fn() } },
+        { provide: SHARED_REDIS_CLIENT, useValue: { get: jest.fn() } },
       ],
     }).compile();
     runtime = runtimeModule.get(AgentRuntimeService);

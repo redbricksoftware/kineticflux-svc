@@ -108,6 +108,30 @@ describe('CredentialSsrfGuardService', () => {
       expect(body.code).toBe('CONNECTOR_HOST_NOT_ALLOWED');
     });
 
+    // A client library may accept more than a string (the AWS SDK takes an endpoint
+    // object, kafkajs a broker array), so a value this guard cannot read is not a
+    // value it may wave through. (svc-007-01)
+    it.each([
+      ['s3', 'endpoint', { protocol: 'http:', hostname: '127.0.0.1', port: 80, path: '/' }],
+      ['s3', 'endpoint', ['http://127.0.0.1']],
+      ['generic_http', 'tokenUrl', ['http://127.0.0.1']],
+      ['ldap', 'url', ['ldap://127.0.0.1']],
+      ['elasticsearch', 'baseUrl', { url: 'http://127.0.0.1' }],
+      ['redis-streams', 'host', ['127.0.0.1']],
+      ['sftp', 'host', ['127.0.0.1']],
+      ['zendesk', 'subdomain', ['evil.com/#']],
+      ['datadog', 'site', ['evil.com']],
+      ['mongodb', 'connectionString', ['mongodb://127.0.0.1/db']],
+      ['kafka', 'brokers', ['127.0.0.1:9092']],
+      // JSON.parse turns a one-element array back into its string.
+      ['gcs', 'serviceAccountJson', ['{"type":"external_account"}']],
+    ])('%s: refuses a %s that is not a string', async (vendor, field, value) => {
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { [field]: value })).rejects.toMatchObject({ response: { errors: [{ property: field }] } });
+      // Absent stays the schema validator's business.
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { [field]: undefined })).resolves.toBeUndefined();
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { [field]: null })).resolves.toBeUndefined();
+    });
+
     // Format-constraint rejections are NOT ssrf rejections — they describe a
     // malformed field, not a blocked target, and keep their existing messages.
     it('leaves the two format-constraint throws untouched', async () => {

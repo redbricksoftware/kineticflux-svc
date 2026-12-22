@@ -1,13 +1,28 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { ConflictException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { requestRunCancel } from '../../shared/runCancelRequest.js';
+import { withDeadline } from '../../shared/withDeadline.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
+
+/**
+ * Bound on each BullMQ command of a cancel. BullMQ's connection has no
+ * `commandTimeout` (its blocking reads forbid one), so with Redis down a command
+ * waits for the reconnect instead of failing.
+ *
+ * A command that ran out of time may still take effect then, and that is harmless:
+ * a late publish stops the run the user asked to stop, and a late removal takes the
+ * job of a run that is CANCELLED, or whose job the QUEUED sweep of
+ * RunsReconcilerService puts back.
+ */
+const QUEUE_COMMAND_TIMEOUT_MS = 1_000;
 
 @Injectable()
 export class RunsCancelService {
@@ -20,6 +35,7 @@ export class RunsCancelService {
     @InjectQueue('runs-high') private readonly highQueue: Queue,
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
+    @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
   ) {}
 
   async cancel(organizationId: string, flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
@@ -46,44 +62,43 @@ export class RunsCancelService {
 
     const previousStatus = run.status;
 
-    // Cover the RUNNING case: worker subscribes to this channel and aborts.
-    // If the worker pod is already dead the publish is a no-op and the run
-    // stays RUNNING until the startup reconciler (RunsReconcilerService.
-    // reconcileStaleRunningRuns) flips it to FAILED after the heartbeat
-    // threshold (~5 min). The run therefore appears RUNNING for up to 5 min
-    // after a dead-worker cancel request — this is a known/accepted window.
-    // A richer fix (record `cancelRequestedAt` + resolve to CANCELLED in the
-    // reconciler) is deferred to a future spec because the user-visible impact
-    // is minimal (the row goes FAILED not CANCELLED after at most 5 min).
-    // Publish on the queue that owns the run's priority tier so the correct
-    // Redis connection receives the message (future-proofs per-tier Redis
-    // splits; today all tiers share one instance but the semantics are
-    // correct either way).
+    // Tell whoever executes the run, before the QUEUED compare-and-swap below, so
+    // that an executor which claims the run first still learns of it.
+    //  - An on-prem agent reads this record on its next heartbeat. One older than
+    //    2026-12 does not act on it. (svc-003-04)
+    //  - A cloud worker subscribes to the run's channel and aborts. If its pod is
+    //    already dead the publish reaches nobody and the run stays RUNNING until
+    //    RunsReconcilerService fails it after the heartbeat threshold (~5 min).
+    //    That window is known and accepted.
+    const onAgent = !!run.executionTargetAgentId;
+    let tellError: Error | null = null;
     try {
-      // bullmq's Queue.client getter resolves to bullmq's own IRedisClient,
-      // not the ioredis Redis it is at runtime, so a plain `: Redis`
-      // annotation fails to compile (IRedisClient is the narrower type).
-      // Assert through unknown so `.publish` is typed (not unsafe-call).
-      const client = (await this.queueForTier(run.priorityTier).client) as unknown as Redis;
-      await client.publish(`run:${flowRunId}:cancel`, '1');
+      if (onAgent) await requestRunCancel(this.sharedRedis, flowRunId);
+      else await withDeadline(this.publishCancel(run), QUEUE_COMMAND_TIMEOUT_MS, 'cancel publish');
     } catch (err) {
-      this.log.warn(`failed to publish cancel for run=${flowRunId}: ${(err as Error).message}`);
+      tellError = err as Error;
+      this.log.error(`failed to pass on the cancel request for run=${flowRunId}: ${tellError.message}`);
     }
 
     // Cover the QUEUED case: drop the job from BullMQ. Job id == flowRunId by
     // convention (set in RunsEnqueueService). remove() is a no-op for jobs
-    // that don't exist or are already active.
-    for (const queue of [this.defaultQueue, this.highQueue, this.lowQueue]) {
-      try {
-        await queue.remove(flowRunId);
-      } catch (err) {
-        this.log.warn(`failed to remove job ${flowRunId} from queue ${queue.name}: ${(err as Error).message}`);
-      }
+    // that don't exist or are already active. An agent run never has a job.
+    if (!onAgent) {
+      await Promise.all(
+        [this.defaultQueue, this.highQueue, this.lowQueue].map(async (queue) => {
+          try {
+            await withDeadline(queue.remove(flowRunId), QUEUE_COMMAND_TIMEOUT_MS, 'job removal');
+          } catch (err) {
+            this.log.warn(`failed to remove job ${flowRunId} from queue ${queue.name}: ${(err as Error).message}`);
+          }
+        }),
+      );
     }
 
     let nextStatus = previousStatus;
     let transitioned = false;
-    if (previousStatus === RunStatusENUM.QUEUED) {
+    // An agent run can go back to QUEUED for a retry while we are here.
+    if (previousStatus === RunStatusENUM.QUEUED || onAgent) {
       // Worker hasn't picked it up — write the terminal state ourselves, but
       // guard on status=QUEUED so we never clobber a row the worker advanced to
       // RUNNING between our read and this write (H2 TOCTOU). affected===0 means
@@ -98,7 +113,11 @@ export class RunsCancelService {
         nextStatus = RunStatusENUM.RUNNING;
       }
     }
-    // For RUNNING the worker writes CANCELLED on observing the abort.
+    // For RUNNING the worker writes CANCELLED on observing the abort, and an
+    // agent reports it after its next heartbeat.
+    if (tellError && !transitioned) {
+      throw new ServiceUnavailableException('The cancel request could not be delivered. Try again.');
+    }
 
     // Only emit run.cancelled when THIS service performed the QUEUED→CANCELLED
     // transition. For the RUNNING path (and the lost-race path above) the
@@ -116,6 +135,22 @@ export class RunsCancelService {
     }
 
     return { flowRunId, status: nextStatus };
+  }
+
+  /**
+   * Publish on the queue that owns the run's priority tier so the correct Redis
+   * connection receives the message (future-proofs per-tier Redis splits; today
+   * all tiers share one instance but the semantics are correct either way).
+   */
+  private async publishCancel(run: FlowRun): Promise<void> {
+    // bullmq's Queue.client getter resolves to bullmq's own IRedisClient,
+    // not the ioredis Redis it is at runtime, so a plain `: Redis`
+    // annotation fails to compile (IRedisClient is the narrower type).
+    // Assert through unknown so `.publish` is typed (not unsafe-call).
+    const deadline = Date.now() + QUEUE_COMMAND_TIMEOUT_MS;
+    const client = (await this.queueForTier(run.priorityTier).client) as unknown as Redis;
+    if (Date.now() >= deadline) return; // reported as failed already
+    await client.publish(`run:${run.flowRunId}:cancel`, '1');
   }
 
   private queueForTier(tier: RunPriorityTierENUM): Queue {

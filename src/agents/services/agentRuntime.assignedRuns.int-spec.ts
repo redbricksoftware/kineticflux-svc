@@ -89,6 +89,7 @@ describe('AgentRuntimeService.listAssignedRuns (real Postgres)', () => {
       {} as unknown as ConnectorInstanceInternalService,
       {} as unknown as Redis,
       {} as unknown as PlatformSettingsService,
+      { get: () => Promise.resolve(null) } as unknown as Redis,
     );
   });
 

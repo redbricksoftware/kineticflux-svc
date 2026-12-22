@@ -11,7 +11,7 @@ import type { Response } from 'express';
 import type { Pool, PoolClient, Notification } from 'pg';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
-import { agentSseSlotsKey, SSE_SLOT_STALE_AFTER_MS } from '../../shared/sse/sseSlots.constants.js';
+import { agentLastSeenKey, agentSseSlotsKey, SSE_SLOT_STALE_AFTER_MS } from '../../shared/sse/sseSlots.constants.js';
 import { buildRunAssignedPayload, RUN_ASSIGNED_EVENT } from './runAssigned.payload.js';
 
 // Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
@@ -277,6 +277,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     // reconnect-before-close race.
     const carried = this.slots.get(agentId)?.inFlight ?? new Map<string, number>();
     this.slots.set(agentId, { max: runsMaxConcurrent, inFlight: carried });
+    void this.sseSlots.recordSeen(agentLastSeenKey(organizationId), agentId);
     this.logger.log(`Agent ${agentId} connected (maxConcurrent=${runsMaxConcurrent}, org=${organizationId})`);
     return true;
   }
@@ -318,7 +319,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     // prune. Guarded on `organizationId` so a compare-and-delete that skipped
     // (stale close for an already-replaced entry returns before this line) can
     // never release the live reconnection's slot.
-    if (organizationId) void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId);
+    if (organizationId) {
+      void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId);
+      // The offline timeout starts here. (svc-002-03)
+      void this.sseSlots.recordSeen(agentLastSeenKey(organizationId), agentId);
+    }
     this.logger.log(`Agent ${agentId} disconnected`);
   }
 
@@ -332,6 +337,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     const organizationId = this.agentOrg.get(agentId);
     if (!organizationId) return;
     void this.sseSlots.touch(agentSseSlotsKey(organizationId), agentId);
+    void this.sseSlots.recordSeen(agentLastSeenKey(organizationId), agentId);
   }
 
   hasConnection(agentId: string): boolean {
@@ -830,7 +836,10 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Drop candidates whose target agent is holding a live SSE stream on ANY pod.
+   * Keep only candidates whose target agent is gone: no live SSE stream on ANY
+   * pod, and not heard from for the whole offline timeout. The candidates query
+   * checks only the RUN's age, and a run can be old because its agent is busy: a
+   * few seconds of disconnect must not fail that backlog. (svc-002-03)
    *
    * Returns `null` when cluster-wide state could not be read — the sweep then
    * fails NOTHING this tick and arms {@link clusterLivenessDegradedUntilMs}.
@@ -840,17 +849,21 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
    * not have. Runs simply wait for the next tick.
    */
   private async filterClusterOfflineRuns(candidates: FlowRun[]): Promise<FlowRun[] | null> {
-    const liveByOrg = new Map<string, Set<string>>();
+    const goneSince = Date.now() - getOfflineTimeoutS() * 1000;
+    const offlineByOrg = new Map<string, Set<string>>();
     for (const organizationId of new Set(candidates.map((r) => r.organizationId))) {
       const members = await this.sseSlots.liveMembers(agentSseSlotsKey(organizationId));
-      if (members === null) {
+      const targets = new Set(candidates.filter((r) => r.organizationId === organizationId).map((r) => r.executionTargetAgentId));
+      const absent = [...targets].filter((id): id is string => !!id && !members?.has(id));
+      const seen = members && (await this.sseSlots.lastSeen(agentLastSeenKey(organizationId), absent));
+      if (!seen) {
         this.clusterLivenessDegradedUntilMs = Date.now() + CLUSTER_LIVENESS_RECOVERY_MS;
         this.logger.warn(`sweepOfflineRuns: cluster connection state unreadable for org ${organizationId}; failing no runs for ${CLUSTER_LIVENESS_RECOVERY_MS}ms`);
         return null;
       }
-      liveByOrg.set(organizationId, members);
+      offlineByOrg.set(organizationId, new Set(absent.filter((id) => (seen.get(id) ?? Infinity) < goneSince)));
     }
-    return candidates.filter((run) => !(run.executionTargetAgentId && liveByOrg.get(run.organizationId)?.has(run.executionTargetAgentId)));
+    return candidates.filter((run) => run.executionTargetAgentId && offlineByOrg.get(run.organizationId)?.has(run.executionTargetAgentId));
   }
 
   /**

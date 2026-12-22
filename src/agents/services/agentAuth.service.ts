@@ -192,16 +192,21 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
     // trust proxy). Treat an unparseable source IP as not-in-allowlist and surface the
     // same 401 as any other denied IP, rather than letting a generic Error escape the
     // guard as an opaque 500.
-    let addr: ReturnType<typeof ipaddr.parse>;
+    let addrs: ReturnType<typeof ipaddr.parse>[];
     try {
-      addr = ipaddr.parse(sourceIp);
+      // A dual-stack socket reports an IPv4 client as ::ffff:a.b.c.d. process() turns
+      // that into plain IPv4; the original stays for entries in that form. (svc-002-02)
+      addrs = [ipaddr.parse(sourceIp), ipaddr.process(sourceIp)];
     } catch {
       throw new UnauthorizedException('ip not in allowlist');
     }
     for (const cidr of allowlist) {
       try {
-        const [range, bits] = ipaddr.parseCIDR(cidr);
-        if (addr.kind() === range.kind() && addr.match([range, bits])) return;
+        // No prefix means one host. Postgres drops the /32 or /128 of a full-length
+        // inet, so a stored '203.0.113.5/32' comes back bare. (svc-002-01, svc-004-12)
+        const host = cidr.includes('/') ? null : ipaddr.parse(cidr);
+        const [range, bits] = host ? [host, host.kind() === 'ipv6' ? 128 : 32] : ipaddr.parseCIDR(cidr);
+        if (addrs.some((addr) => addr.kind() === range.kind() && addr.match([range, bits]))) return;
       } catch {
         continue;
       }

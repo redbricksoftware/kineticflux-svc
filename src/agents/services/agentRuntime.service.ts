@@ -1,9 +1,9 @@
 // svc/src/agents/services/agentRuntime.service.ts
-import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ConflictException, GoneException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ConflictException, GoneException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, IsNull, LessThanOrEqual } from 'typeorm';
 import type { Redis } from 'ioredis';
-import type { RunEvent } from '@kineticflux/shared-dto';
+import type { FlowGraph, RunEvent } from '@kineticflux/shared-dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import {
@@ -26,6 +26,9 @@ import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artif
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
+import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
+import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
@@ -101,21 +104,16 @@ const AGENT_BUDGET_ALLOW: CreditVerdictDTO = {
 
 // CANCELLED is included so an agent cannot overwrite a server-initiated
 // cancellation with SUCCEEDED/FAILED/TIMED_OUT. AGENT_REPORTABLE_TERMINAL_STATUSES
-// (below) is the orthogonal gate that prevents agents from actively self-reporting
-// CANCELLED; TERMINAL_STATUSES is the idempotent early-return guard.
+// (below) is the orthogonal gate that prevents agents from reporting a CANCELLED
+// nobody asked for; TERMINAL_STATUSES is the idempotent early-return guard.
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
 /**
  * Statuses an agent may self-report via the terminal endpoint.
  *
- * CANCELLED is explicitly excluded: cancellation is server-initiated (via the
- * admin or user surface) and is written by svc, not by the agent. An agent
- * reporting CANCELLED would mask the real outcome; the run state machine should
- * only move to CANCELLED through the authoritative cancel endpoint.
- *
- * Follow-up: tighten shared-dto RunTerminalDto.status @IsIn to exclude
- * CANCELLED at the DTO level in a coordinated release (the DTO is shared with
- * the worker runner, which also cannot self-report CANCELLED).
+ * CANCELLED is not one of them: an agent reporting it unasked would mask the real
+ * outcome. It is accepted only for a run whose cancel was requested through the
+ * cancel endpoint, which the agent learns from its heartbeat. (svc-003-04)
  */
 const AGENT_REPORTABLE_TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
 
@@ -129,6 +127,16 @@ const RETRY_CEILING_S = requirePosIntEnv('WORKER_AGENT_RETRY_CEILING_S', process
 // typo (→ NaN) or an out-of-[0,1) value throws at construction rather than
 // silently corrupting the backoff (a NaN jitter → Invalid Date retryAvailableAt).
 const RETRY_JITTER_RATIO = requireRatioEnv('WORKER_RETRY_JITTER_RATIO', process.env.WORKER_RETRY_JITTER_RATIO, 0.25);
+
+/**
+ * What the snapshot's `flowRun` carries beyond shared-dto's RunSnapshotFlowRunDto.
+ * Present only on a run that reuses outputs of an earlier one. An agent that
+ * predates them ignores them and re-executes the reused vertices. (svc-003-02)
+ */
+interface SnapshotReuseFields {
+  seedOutputs?: Record<string, unknown>;
+  parentFlowRunId?: string;
+}
 
 @Injectable()
 export class AgentRuntimeService {
@@ -145,6 +153,7 @@ export class AgentRuntimeService {
     private readonly connectorCredentials: ConnectorInstanceInternalService,
     @Inject(AGENT_STREAM_REDIS_CLIENT) private readonly streamRedis: Redis,
     private readonly platformSettings: PlatformSettingsService,
+    @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -331,6 +340,10 @@ export class AgentRuntimeService {
         actorUserId: true,
         flowVersionId: true,
         flowSnapshot: true,
+        targetVertexId: true,
+        parentFlowRunId: true,
+        // select:false too, so it must be named.
+        seedOutputs: true,
       },
     });
     if (!flowRun) {
@@ -346,14 +359,18 @@ export class AgentRuntimeService {
 
     // SVC-BUG-003: resolve the graph the run was actually created against —
     // see resolvePinnedGraphData for the priority order.
-    const graphData = await this.resolvePinnedGraphData(flowRun, flow);
+    const pinnedGraph = await this.resolvePinnedGraphData(flowRun, flow);
+    // A partial run stores the WHOLE graph and leaves the slicing to whoever
+    // executes it. The agent executes every vertex it is given, so slice here:
+    // that also protects agents already deployed. (svc-003-02, runner-003-01)
+    const graphData = flowRun.targetVertexId ? this.sliceForPartialRun(pinnedGraph, flowRun.targetVertexId) : pinnedGraph;
 
     // TODO(task-4.5): Wire in OrgVaultService.resolveSecretsForRun() once E2E tests exist.
     // For MVP, return an empty map — agents receive secret values via a separate
     // /internal/runs/:id/resolve-secrets endpoint.
     const resolvedSecrets: Record<string, string> = {};
 
-    const flowRunDto = new RunSnapshotFlowRunDto();
+    const flowRunDto: RunSnapshotFlowRunDto & SnapshotReuseFields = new RunSnapshotFlowRunDto();
     flowRunDto.flowRunId = flowRun.flowRunId;
     flowRunDto.flowId = flowRun.flowId;
     flowRunDto.organizationId = flowRun.organizationId;
@@ -361,6 +378,10 @@ export class AgentRuntimeService {
     flowRunDto.timeoutSeconds = flowRun.timeoutSeconds ?? 0;
     flowRunDto.attempt = flowRun.attempt;
     flowRunDto.maxRetries = flowRun.maxRetries;
+    if (flowRun.seedOutputs) {
+      flowRunDto.seedOutputs = flowRun.seedOutputs;
+      if (flowRun.parentFlowRunId) flowRunDto.parentFlowRunId = flowRun.parentFlowRunId;
+    }
 
     const flowDto = new RunSnapshotFlowDto();
     flowDto.flowId = flow.flowId;
@@ -400,6 +421,15 @@ export class AgentRuntimeService {
     return snapshot;
   }
 
+  /** The target and its ancestors. Throws when the target is not in the graph: an empty slice would "succeed". */
+  private sliceForPartialRun(graph: unknown, targetVertexId: string): FlowGraph {
+    const sliced = sliceToUpstreamCone((graph ?? {}) as FlowGraph, targetVertexId);
+    if (!sliced.nodes.some((n) => n.id === targetVertexId)) {
+      throw new UnprocessableEntityException(`Target vertex ${targetVertexId} is not in the run's flow graph`);
+    }
+    return sliced;
+  }
+
   // ---------------------------------------------------------------------------
   // claimStart
   // ---------------------------------------------------------------------------
@@ -433,7 +463,7 @@ export class AgentRuntimeService {
   // heartbeat
   // ---------------------------------------------------------------------------
 
-  async heartbeat(flowRunId: string, agentCtx: AgentContext): Promise<void> {
+  async heartbeat(flowRunId: string, agentCtx: AgentContext): Promise<{ cancelRequested: boolean }> {
     // F4 (SVC-BUG-001 CAS discipline): bump heartbeatAt with a compare-and-swap
     // on the WRITER guarded by `status = RUNNING`, and derive the liveness
     // decision from the write's affected-count — NOT from a prior read-replica
@@ -456,7 +486,7 @@ export class AgentRuntimeService {
       .execute();
 
     if (result.affected && result.affected > 0) {
-      return;
+      return { cancelRequested: await this.wasCancelRequested(flowRunId) };
     }
 
     // The CAS matched nothing: the run is not this agent's RUNNING run. Read on
@@ -478,6 +508,16 @@ export class AgentRuntimeService {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
     throw new GoneException(`FlowRun ${flowRunId} is no longer RUNNING (status: ${flowRun.status})`);
+  }
+
+  /** Unreadable counts as "no": the next heartbeat asks again, and a beat or a terminal must not fail over it. */
+  private async wasCancelRequested(flowRunId: string): Promise<boolean> {
+    try {
+      return await isRunCancelRequested(this.sharedRedis, flowRunId);
+    } catch (err) {
+      this.logger.warn(`cancel request of run ${flowRunId} could not be read: ${(err as Error).message}`);
+      return false;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -502,14 +542,23 @@ export class AgentRuntimeService {
       return;
     }
 
-    // Defense-in-depth: reject CANCELLED — server-initiated only. Even if
-    // shared-dto's @IsIn is ever relaxed, this service guard is the authoritative
-    // gate. See AGENT_REPORTABLE_TERMINAL_STATUSES comment for the follow-up.
-    if (!AGENT_REPORTABLE_TERMINAL_STATUSES.has(dto.status)) {
-      throw new ForbiddenException(`Agents may not self-report status '${dto.status}'. Only SUCCEEDED, FAILED, and TIMED_OUT are permitted.`);
+    if (dto.status === RunStatusENUM.CANCELLED) {
+      let requested: boolean;
+      try {
+        requested = await isRunCancelRequested(this.sharedRedis, flowRunId);
+      } catch (err) {
+        // The agent retries a 5xx, so the outcome is not lost.
+        this.logger.warn(`cancel request of run ${flowRunId} could not be read: ${(err as Error).message}`);
+        throw new ServiceUnavailableException('The cancel request could not be checked. Try again.');
+      }
+      // Not a 403: the runner takes that as a dead session, drains and exits.
+      if (!requested) throw new ConflictException(`Nobody asked to cancel run ${flowRunId}`);
+    } else if (!AGENT_REPORTABLE_TERMINAL_STATUSES.has(dto.status)) {
+      throw new ForbiddenException(`Agents may not report status '${dto.status}'.`);
     }
 
-    const shouldRetry = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && flowRun.attempt < flowRun.maxRetries;
+    // A run the user asked to stop is not started again. (svc-003-04)
+    const shouldRetry = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && flowRun.attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
 
     if (shouldRetry) {
       // Exponential backoff with jitter: min(baseDelaySec * 2^(attempt-1), ceiling) * (1 ± jitter)
@@ -667,7 +716,7 @@ export class AgentRuntimeService {
    * Agent-authed equivalent of POST /internal/runs/:id/artifacts.
    *
    * Security: run-ownership is verified (executionTargetAgentId = agentId +
-   * organizationId = agent.organizationId) via resolveRunOrg before any write.
+   * organizationId = agent.organizationId) before any write.
    * orgId is resolved from the FlowRun row — it is NEVER trusted from the body.
    *
    * Idempotent for the same reason as the internal route: RunArtifact rows have
@@ -681,8 +730,30 @@ export class AgentRuntimeService {
     }
     // Ownership check: resolves the real orgId from the DB; throws 404 if the
     // run doesn't exist or isn't assigned to this agent's org + agentId.
-    const orgId = await this.resolveRunOrg(flowRunId, agent);
-    return this.artifactService.createBatch(orgId, flowRunId, records);
+    const flowRun = await this.flowRunsRead.findOne({
+      where: { flowRunId, executionTargetAgentId: agent.agentId, organizationId: agent.organizationId },
+      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
+    });
+    if (!flowRun) {
+      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    }
+
+    // svc signs URLs for and deletes these objects with the named connector's
+    // credentials, so an agent may name only a connector its run references —
+    // the same gate resolveCredentials applies. (svc-006-03)
+    const connectorIds = new Set<string>();
+    for (const record of records) {
+      for (const holder of [record.destination, record.destinationRef] as Array<{ connectorInstanceId?: unknown } | undefined>) {
+        const id = holder?.connectorInstanceId;
+        // A non-string id matches nothing in the graph, so it is refused below.
+        if (id !== undefined && id !== null) connectorIds.add(typeof id === 'string' ? id : '(malformed)');
+      }
+    }
+    if (connectorIds.size > 0) {
+      await this.assertConnectorInstancesReferencedByRun(flowRun, connectorIds);
+    }
+
+    return this.artifactService.createBatch(flowRun.organizationId, flowRunId, records);
   }
 
   // ---------------------------------------------------------------------------
@@ -726,7 +797,7 @@ export class AgentRuntimeService {
     }
 
     // Run-reference gate: connectorInstanceId must appear in the run's pinned graph.
-    await this.assertConnectorInstanceReferencedByRun(flowRun, connectorInstanceId);
+    await this.assertConnectorInstancesReferencedByRun(flowRun, [connectorInstanceId]);
 
     // WARN-level so the credential-access trail survives aggregator INFO filters.
     // Values are never logged — keys only.
@@ -741,8 +812,8 @@ export class AgentRuntimeService {
   }
 
   /**
-   * Verify that `connectorInstanceId` appears in the run's PINNED graph, and
-   * throw 403 if it does not.
+   * Verify that every id in `connectorInstanceIds` appears in the run's PINNED
+   * graph, and throw 403 if one does not.
    *
    * Accepts the already-fetched `flowRun` fields (flowId/organizationId/
    * flowVersionId/flowSnapshot) so the caller doesn't pay an extra FlowRun
@@ -756,15 +827,14 @@ export class AgentRuntimeService {
    * current draft would false-403 mid-run, and a connector added to the live
    * version but absent from the run's actual graph would false-pass.
    */
-  private async assertConnectorInstanceReferencedByRun(
-    flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>,
-    connectorInstanceId: string,
-  ): Promise<void> {
+  private async assertConnectorInstancesReferencedByRun(flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>, connectorInstanceIds: Iterable<string>): Promise<void> {
     const referenced = await this.extractConnectorInstanceIdsForRun(flowRun);
-    if (!referenced.has(connectorInstanceId)) {
-      // Use 403 (not 404) to avoid confirming that the connector instance exists
-      // at all; an attacker probing for valid IDs gets nothing useful.
-      throw new ForbiddenException(`ConnectorInstance ${connectorInstanceId} is not referenced by the run's flow graph`);
+    for (const connectorInstanceId of connectorInstanceIds) {
+      if (!referenced.has(connectorInstanceId)) {
+        // Use 403 (not 404) to avoid confirming that the connector instance exists
+        // at all; an attacker probing for valid IDs gets nothing useful.
+        throw new ForbiddenException(`ConnectorInstance ${connectorInstanceId} is not referenced by the run's flow graph`);
+      }
     }
   }
 
