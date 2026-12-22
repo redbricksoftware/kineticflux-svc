@@ -171,7 +171,9 @@ export class OrgVaultController {
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Lock the org vault',
-    description: 'Evicts K_derived from the in-process cache so the vault cannot be used to decrypt secrets until ' + '/verify-token is called again. Requires MANAGE_ORG_VAULT.',
+    description:
+      'Secrets cannot be read on any server until /verify-token or a recovery unlocks the vault, and flows that use secrets cannot start. ' +
+      'A run in progress may use secrets until it ends, but only if auto-unseal is on. With auto-unseal off it fails at its next encrypted secret. Works while Redis is down. Requires MANAGE_ORG_VAULT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: "{ status: 'LOCKED' }" })
