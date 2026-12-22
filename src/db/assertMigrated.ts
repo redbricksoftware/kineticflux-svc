@@ -1,20 +1,42 @@
-import type { DataSource } from 'typeorm';
+import { DataSource, type DataSourceOptions } from 'typeorm';
+import { MIGRATIONS } from '../migrations/index.js';
+
+/** The names under which TypeORM records the migrations of this build. */
+export const MIGRATION_NAMES: readonly string[] = MIGRATIONS.map((M) => (new M() as { name?: string }).name ?? M.name);
 
 /**
  * Refuses a database that has not had every migration of this build. Migrations
- * are a deployment step of their own (`npm run migration:run:prod`); an instance
- * never runs them, so that several can start at once and a slow one is not killed
- * by a start-up probe.
+ * are a deployment step of their own (db/migrate.ts); an instance never runs
+ * them, so that several can start at once and a slow one is not killed by a
+ * start-up probe.
  *
- * Only reads. A database that is AHEAD of this build is fine: that is the old
- * version during a deployment.
+ * Only reads. A database that is AHEAD of this build is fine: that is the
+ * previous version during a deployment, or after a rollback.
  */
-export async function assertMigrated(dataSource: DataSource): Promise<void> {
-  const [found] = await dataSource.query<Array<{ found: string | null }>>(`SELECT to_regclass('migrations') AS found`);
-  const rows = found?.found ? await dataSource.query<Array<{ name: string }>>('SELECT name FROM migrations') : [];
+export async function assertMigrated(dataSource: Pick<DataSource, 'query'>, names = MIGRATION_NAMES): Promise<void> {
+  const [table] = await dataSource.query<Array<{ found: string | null }>>(`SELECT to_regclass('migrations') AS found`);
+  const rows = table?.found ? await dataSource.query<Array<{ name: string }>>('SELECT name FROM migrations') : [];
   const done = new Set(rows.map((row) => row.name));
-  const pending = dataSource.migrations.map((m) => m.name ?? m.constructor.name).filter((name) => !done.has(name));
+  const pending = names.filter((name) => !done.has(name));
   if (pending.length > 0) {
-    throw new Error(`${pending.length} database migration(s) have not run, the first is ${pending[0]}. ` + 'Run `npm run migration:run` (from source) or `npm run migration:run:prod` (from a build) before starting svc.');
+    throw new Error(
+      `${pending.length} database migration(s) have not run, the first is ${pending[0]}. Run \`npm run migration:run:prod\` (from a build) or \`npm run migration:run\` (from source), then start svc again. See "Database migrations" in the README.`,
+    );
   }
+}
+
+/**
+ * Connects for TypeOrmModule, before any module can write (seeds run in
+ * onModuleInit). Nest tries again for half a minute when this fails, which also
+ * gives a read replica the time to catch up with the migration step.
+ */
+export async function connectMigrated(options?: DataSourceOptions): Promise<DataSource> {
+  const dataSource = await new DataSource(options!).initialize();
+  try {
+    await assertMigrated(dataSource);
+  } catch (err) {
+    await dataSource.destroy();
+    throw err;
+  }
+  return dataSource;
 }

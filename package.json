@@ -1,6 +1,6 @@
 {
   "name": "svc",
-  "version": "0.0.1210",
+  "version": "0.0.1211",
   "description": "kineticflux backend service — NestJS 11 + TypeORM + Postgres REST API",
   "author": "",
   "private": true,
@@ -47,8 +47,8 @@
     "pretest:e2e:serial": "npm run test:e2e:build-fixtures",
     "pretest:int": "npm run test:e2e:build-fixtures",
     "migration:generate": "echo 'migration:generate is disabled — hand-author migrations against the squashed baseline (see CLAUDE.md / processes). To override, run typeorm-ts-node-esm directly.' && exit 1",
-    "migration:run": "typeorm-ts-node-esm migration:run -d src/data-source.ts",
-    "migration:run:prod": "typeorm migration:run -d dist/data-source.js",
+    "migration:run": "node --loader ts-node/esm --no-warnings src/db/migrate.ts",
+    "migration:run:prod": "node dist/db/migrate.js",
     "migration:revert": "typeorm-ts-node-esm migration:revert -d src/data-source.ts"
   },
   "dependencies": {

@@ -38,17 +38,29 @@ You will also need to add a matching `SVC_INTERNAL_TOKEN` to both
 
 ## Database migrations
 
-svc does not migrate at start-up. Every deployment has a step of its own that runs
-once, before any new instance starts:
+svc does not migrate at start-up. Every deployment, self-hosted ones included, has
+a step of its own that runs before the new instances start:
 
 ```bash
-npm run migration:run:prod   # uses dist/, and the same DB_* variables as svc
+npm run migration:run:prod   # the same build and DB_* variables as svc
 ```
 
-An instance checks at start-up that every migration of its build has run. If not,
-it tries again for half a minute and then exits with the name of the first one
-that is missing. Instances of the previous version keep running during the step,
-so a migration must not break them.
+It needs no dev dependencies. Its database user must be allowed to change the
+schema. If your connection goes through a pooler in transaction mode, give this
+step a direct connection, because it holds a session lock.
+
+- **While the previous version runs:** fine, as long as the migration itself keeps
+  it working. A migration waits at most 5 seconds for a busy table, so that it does
+  not hold up traffic, and is tried 6 times.
+- **Twice at once:** the second run waits, then finds nothing to do.
+- **When it fails:** the exit code is 1. Migrations that finished are kept. Fix the
+  cause and run it again.
+- **Rolling back svc:** an older build starts on a newer database. Migrations are
+  not undone.
+
+An instance checks at start-up that the database, and the read replica if there is
+one, have every migration of its build. If not, it tries again for half a minute and
+then exits with the number of missing migrations and this command.
 
 Locally, `npm run start`, `start:dev` and `start:debug` run `migration:run` first. The
 e2e and chaos tiers migrate their own databases.

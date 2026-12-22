@@ -12,9 +12,12 @@ loadEnv();
 assertDbProductionConfig();
 
 /**
- * For the TypeORM command line, which is the only thing that runs migrations.
- * It has no `statement_timeout`: a migration that may wait for a lock on a busy
- * table sets its own `lock_timeout`.
+ * For db/migrate.ts, which is the only thing that runs migrations, and for the
+ * TypeORM command line.
+ *
+ * No `statement_timeout`, because an index or a backfill may take long. But a
+ * migration gives up a table lock after a few seconds: while it waits for one,
+ * every other query on that table waits behind it.
  */
 export const AppDataSource = new DataSource({
   type: 'postgres',
@@ -27,5 +30,6 @@ export const AppDataSource = new DataSource({
   // TypeORM's default 'all' mode rejects any migration that overrides this.
   migrationsTransactionMode: 'each',
   synchronize: false,
+  extra: { options: '-c lock_timeout=5s' },
   logging: false,
 });
