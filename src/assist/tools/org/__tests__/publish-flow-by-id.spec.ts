@@ -71,6 +71,13 @@ describe('publish_flow_by_id org tool', () => {
     });
   });
 
+  it('passes on warnings about steps that can never run (D26)', async () => {
+    const warnings = [{ code: 'STEP_NEVER_RUNS', nodeId: 'n1', inputNames: ['value'] }];
+    const flows = { findOne: jest.fn().mockResolvedValue({}), publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v', publishedVersionNumber: 3, publishedAt: PUBLISHED_AT, warnings }) };
+    const out = await publishFlowByIdTool.handler({ flowId: FLOW_ID }, buildCtx({ services: { ...buildCtx().services, flows } }));
+    expect(publishFlowByIdTool.outputSchema!.parse(out)).toMatchObject({ warnings });
+  });
+
   it('propagates NotFoundException from findOne (org-guard) without calling publish', async () => {
     const findOne = jest.fn().mockRejectedValue(new Error('Flow not found'));
     const publish = jest.fn();

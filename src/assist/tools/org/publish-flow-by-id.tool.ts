@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, type FlowGraphWarning, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition } from '../types.js';
 import { resolveFlowLabel } from './flow-label.js';
 
 interface FlowsPublishLike {
   /** Org-guard: throws NotFoundException when the flow does not exist in this org. */
   findOne: (organizationId: string, flowId: string) => Promise<{ flowId: string; name: string }>;
-  publish: (organizationId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+  publish: (organizationId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date; warnings?: FlowGraphWarning[] }>;
 }
 
 const inputSchema = z.object({ flowId: z.string().uuid() });
@@ -14,12 +14,13 @@ const outputSchema = z.object({
   publishedVersionId: z.string(),
   versionNumber: z.number().int(),
   publishedAt: z.string(),
+  warnings: z.array(z.object({ code: z.literal('STEP_NEVER_RUNS'), nodeId: z.string(), inputNames: z.array(z.string()) })).optional(),
 });
 
 export const publishFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> = {
   name: AssistToolNameENUM.PUBLISH_FLOW_BY_ID,
   description:
-    "Publish a flow identified by flowId: make its draft the runnable (published) version that live runs and triggers use. Requires confirmation. The flow must be complete — publishing surfaces completeness errors. Unlike the in-canvas publish, this promotes the flow's EXISTING draft (there is no in-memory edit to flush). The flowId must come from list_flows.",
+    "Publish a flow identified by flowId: make its draft the runnable (published) version that live runs and triggers use. Requires confirmation. The flow must be complete — publishing surfaces completeness errors. `warnings` in the result name steps that can never run; tell the user about them. Unlike the in-canvas publish, this promotes the flow's EXISTING draft (there is no in-memory edit to flush). The flowId must come from list_flows.",
   inputSchema,
   outputSchema,
   surfaces: ['org'],
@@ -41,6 +42,7 @@ export const publishFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchem
       publishedVersionId: r.publishedVersionId,
       versionNumber: r.publishedVersionNumber,
       publishedAt: r.publishedAt.toISOString(),
+      ...(r.warnings?.length ? { warnings: r.warnings } : {}),
     };
   },
 };

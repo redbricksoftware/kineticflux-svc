@@ -335,6 +335,33 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     expect(redis.xack).toHaveBeenCalledWith(expect.any(String), expect.any(String), id);
   });
 
+  it('vertex-cancelled with usage is metered like any other finished step, also when it is delivered twice (D28)', async () => {
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-c', replayed: false, costCents: '5', costUsd: '$0.05', creditHoldStatus: null });
+    const event: RunEvent = {
+      type: 'vertex-cancelled',
+      runId: 'fr-c',
+      vertexId: 'v-c',
+      ts: '2026-12-22T00:00:00Z',
+      usage: [
+        { inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' },
+        { inputTokens: 10, outputTokens: 0, provider: 'openai', model: 'gpt-x' },
+      ],
+      connectorApiCalls: [{ connectorSlug: 'github', method: 'GET', endpoint: '/repos', statusCode: 200, occurredAt: '2026-12-22T00:00:00Z', vertexId: 'v-c', callSeq: 0 }],
+      category: 'terminal',
+    };
+    const connector = jest.spyOn(consumer, 'resolveConnectorUsage').mockResolvedValue(undefined);
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+    await consumer.processEntry(id, fields);
+
+    const keys = tokenSvcClient.recordUsageAdmin.mock.calls.map(([body]) => (body as { idempotencyKey: string }).idempotencyKey);
+    expect(keys).toHaveLength(4);
+    expect(new Set(keys).size).toBe(2); // the second delivery repeats the keys, so token-svc charges once
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-cancelled' }), EVENT_SEQ, expect.objectContaining({ inputTokens: 110, outputTokens: 200 }));
+    expect(connector).toHaveBeenCalledWith(event.connectorApiCalls, 'org-123', 'fr-c');
+  });
+
   it('vertex-failed-handled WITHOUT usage does not call token-svc (42-F1)', async () => {
     const event: RunEvent = {
       type: 'vertex-failed-handled',

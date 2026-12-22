@@ -20,9 +20,20 @@
 // compatible with the metadata-probe suppression; enableNetConnect() undoes any
 // disableNetConnect() a prior file forgot to restore. A no-op for the many
 // files that never touch nock.
+//
+// The beforeAll alone is not enough: jest gives every file its own copy of nock,
+// while all copies patch the one `http` of the process. It resets only the copy
+// of the file that starts, never the block that an earlier file's copy still
+// holds. So each file also releases its own copy when it ends. This runs after
+// the file's own afterAll hooks, whether or not they do the same.
 import nock from 'nock';
 
 beforeAll(() => {
+  nock.cleanAll();
+  nock.enableNetConnect();
+});
+
+afterAll(() => {
   nock.cleanAll();
   nock.enableNetConnect();
 });
