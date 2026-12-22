@@ -1,5 +1,6 @@
+import net, { type AddressInfo } from 'node:net';
 import { Queue, Worker } from 'bullmq';
-import type { Redis, RedisOptions } from 'ioredis';
+import { AbstractConnector, type Redis, type RedisOptions } from 'ioredis';
 import { ForgetfulRedis } from '../../test-support/forgetfulRedis.js';
 import { UnclearOutcomeError } from './guardedRedis.js';
 import { bullRedisConnection, makeRedisClient, REDIS_SOCKET_TIMEOUT_MS, WITHOUT_COMMAND_TIMEOUT } from './redisClientFactory.js';
@@ -79,6 +80,43 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
     await sleep(2_200);
     await expect(flapped.incr('n')).resolves.toBe(1);
     flapped.disconnect();
+  });
+
+  // Such a client re-sent the commands of its last connection into the same queue it took
+  // them from, without an end: the event loop stood still and the heap grew by about
+  // 100 MB a second until the process died.
+  it('does not send for ever when a late handshake timeout meets the next connection', async () => {
+    const silent = net.createServer((socket) => void socket.on('error', () => undefined));
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const { port } = silent.address() as AddressInfo;
+    let connections = 0;
+    /** The first connection is lost at once. The second one is lost after the first one's handshake timed out, and the third one takes long. */
+    class Scripted extends AbstractConnector {
+      constructor() {
+        super(0);
+      }
+      connect(): Promise<net.Socket> {
+        const n = ++connections;
+        const lookup: net.LookupFunction = (_host, options, done) => void setTimeout(() => (options.all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4)), n === 3 ? 1_000 : 0);
+        const socket = net.connect({ port, host: 'redis.test', lookup });
+        this.stream = socket;
+        if (n < 3) socket.once('connect', () => setTimeout(() => socket.destroy(), n === 1 ? 0 : 230));
+        return Promise.resolve(socket);
+      }
+    }
+    const lost = makeRedisClient('test', url, { Connector: Scripted, maxRetriesPerRequest: null, commandTimeout: 300, enableReadyCheck: false, retryStrategy: () => (connections === 1 ? 150 : 10) } as RedisOptions);
+    let sent = 0;
+    const send = lost.sendCommand.bind(lost);
+    lost.sendCommand = (...args) => {
+      // Ends the loop, or the test would never fail but take all memory.
+      if (++sent > 10_000) return undefined;
+      return send(...args);
+    };
+    await sleep(1_800);
+    lost.disconnect();
+    silent.close();
+    expect(connections).toBeGreaterThanOrEqual(3);
+    expect(sent).toBeLessThan(100);
   });
 
   it('a command its caller has given up on is not run later, unless twice does no harm', async () => {
