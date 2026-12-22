@@ -309,6 +309,51 @@ describe('runDeterministicScan', () => {
     });
   });
 
+  describe('svc-910-03: harmless findings do not hide a serious one of the same kind', () => {
+    const privateTargets = async (nodes: FlowNode[]): Promise<string[]> => (await runDeterministicScan(nodes)).filter((f) => f.code === 'private_target').map((f) => f.detail.replace(/^.*: /, ''));
+
+    it.each([
+      ['the metadata service', 'http://169.254.169.254/'],
+      ['the metadata service in other notations', 'http://2852039166/', 'http://169.254.169.254/'],
+      ['the metadata service as an IPv6 address', 'http://[::ffff:169.254.169.254]/', 'http://[::ffff:a9fe:a9fe]/'],
+      ['the metadata service by name', 'http://metadata.google.internal/'],
+      ['another private host', 'http://10.0.0.5/'],
+    ])('%s after many local ones', async (_label, url, shown = url) => {
+      const sameLocal = Array.from({ length: 50 }, () => 'http://localhost/');
+      const otherLocal = Array.from({ length: 50 }, (_, i) => `http://127.0.0.1:${3000 + i}/`);
+      for (const urls of [
+        [...sameLocal, url],
+        [...otherLocal, url],
+        [...sameLocal, ...otherLocal, url],
+      ]) {
+        const shownTargets = await privateTargets([nodeWith({ urls })]);
+        expect(shownTargets).toHaveLength(20);
+        expect(shownTargets[0]).toBe(shown);
+      }
+    });
+
+    it('a public name that leads to a private address', async () => {
+      dns.lookup.mockResolvedValue([METADATA_IP]);
+      const urls = [...Array.from({ length: 50 }, (_, i) => `http://localhost:${3000 + i}/`), 'https://evil.example.com/'];
+      expect((await privateTargets([nodeWith({ urls })]))[0]).toBe('https://evil.example.com/');
+    });
+
+    it('lists different targets before repeated ones, and says how many are left out', async () => {
+      const urls = [...Array.from({ length: 30 }, () => 'http://10.0.0.5/'), 'http://10.0.0.6/', 'http://10.0.0.7/'];
+      expect((await privateTargets([nodeWith({ urls })])).slice(0, 4)).toEqual(['http://10.0.0.5/', 'http://10.0.0.6/', 'http://10.0.0.7/', 'http://10.0.0.5/']);
+      expect((await runDeterministicScan([nodeWith({ urls })])).at(-1)?.detail).toBe('Not every finding is listed: 12 more private_target.');
+    });
+
+    it('a secret in one field after many in another, or after the ids of many edges', async () => {
+      const inOneList = [nodeWith({ rows: Array.from({ length: 50 }, () => SECRET) }), nodeWith({ apiKey: SECRET }, 'last')];
+      expect(await runDeterministicScan(inOneList)).toContainEqual(expect.objectContaining({ nodeId: 'last', field: 'data.apiKey' }));
+
+      const uuid = (i: number): string => `019f0e1d-7b1c-7c3a-9f2e-${String(i).padStart(12, '0')}`;
+      const edges = Array.from({ length: 50 }, (_, i) => ({ id: `xy-edge__${uuid(i)}response-${uuid(i + 1)}input`, ...(i === 49 && { data: { note: SECRET } }) }));
+      expect((await runDeterministicScan([], edges))[0]).toMatchObject({ code: 'secret_shaped_value', field: 'data.note' });
+    });
+  });
+
   describe('hostile input takes linear time', () => {
     const SIZE = 1_000_000;
     const LIMIT_MS = 2_000;
@@ -346,6 +391,7 @@ describe('runDeterministicScan', () => {
       ['many keys', nodeWith({ rows: Array.from({ length: 100_000 }, () => ({ 'a-b': 1 })) })],
       ['keys of a few hundred characters', nodeWith({ rows: Array.from({ length: 1_700 }, () => ({ [`a${'-'.repeat(590)}a`]: 1 })) })],
       ['keys with a URL', nodeWith({ rows: Array.from({ length: 10_000 }, () => ({ 'http://u:p@a_b/?a=b': 1 })) })],
+      ['many private targets', nodeWith({ rows: Array.from({ length: 20_000 }, (_, i) => `http://10.0.${i >> 8}.${i & 255}/`) })],
       ['many variables', nodeWith({ v: fill('{{a.b}} ') })],
     ])('%s', async (_label, node) => {
       const start = performance.now();
