@@ -37,8 +37,8 @@ import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
-import { hideSecretsInToolArgs } from '../tools/mutation/config-secrets.js';
-import { looksLikeSecret, redactSecretsDeep, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
+import { hideSecretsInToolArgs, hideSecretsInValue } from '../tools/mutation/config-secrets.js';
+import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -1102,7 +1102,7 @@ export class AssistService {
         const suspended = this.findSuspendedToolCall(allMsgs, body.formSubmission.callId);
         // SVC-BUG-164: the suspended call is reconstructed from the PERSISTED (redacted)
         // tool-call block — the original in-memory input is gone (resume is a NEW request).
-        // redactSecretsDeep redacts by VALUE, and run_flow inputs / propose_flow_fix set_field
+        // The arguments are redacted by VALUE, and run_flow inputs / propose_flow_fix set_field
         // values can legitimately carry a high-entropy NON-secret (40-char hex, base64 blob,
         // token-shaped external id) that was replaced with the sentinel. The confirmation card
         // showed the REAL value (the user approved THAT), but replaying the sentinel would
@@ -2021,7 +2021,7 @@ export class AssistService {
       // CredentialFieldDTO's identifier property is literally named `key`, which
       // collides with SENSITIVE_KEY_SEGMENTS. Scoped by tool name — never add a
       // tool here whose result can echo user-supplied or vault-derived VALUES.
-      const redactedResult = REDACTION_EXEMPT_TOOL_RESULTS.has(tu.name as AssistToolNameENUM) ? result : redactSecretsDeep(result);
+      const redactedResult = REDACTION_EXEMPT_TOOL_RESULTS.has(tu.name as AssistToolNameENUM) ? result : hideSecretsInValue(result);
       blocks.push({ kind: 'tool-result', callId: tu.id, result: redactedResult });
       this.stream.emitToolResult(sink, assistantMessageId, tu.id, redactedResult);
       // Mutation tools changed `workingFlowData` — push the new graph to
@@ -2105,7 +2105,7 @@ export class AssistService {
 
   /**
    * SVC-BUG-164: deep-scan a reconstructed confirm-resume input for the redaction sentinel.
-   * `redactSecretsDeep` replaces each secret-shaped LEAF with exactly `SECRET_REDACTION_SENTINEL`
+   * `hideSecretsInToolArgs` replaces each secret-shaped LEAF with exactly `SECRET_REDACTION_SENTINEL`
    * (and a depth-cap subtree with the same), so an EXACT leaf match — never a substring — flags
    * a value that was redacted before persistence. Its presence means a non-secret value the user
    * actually confirmed can no longer be replayed faithfully, so the resume path refuses rather
@@ -2254,7 +2254,7 @@ export class AssistService {
       cost = { costUsd: '0.000000' };
     }
     this.logger.log(`finalizeAssistantMessage: messageId=${messageId} source=${source} inputTokens=${inputTokens} outputTokens=${outputTokens} costUsd=${cost.costUsd}`);
-    // SVC-SEC-136: the dispatch loop redacts tool-call args (redactSecretsDeep) and tool
+    // SVC-SEC-136: the dispatch loop redacts tool-call args (hideSecretsInToolArgs) and tool
     // results, but the model's OWN free-text blocks had no backstop — a model that read a
     // raw tool result (e.g. get_vertex_output on a run whose output echoed an OAuth token)
     // could restate that secret in its prose, which was then persisted verbatim to
@@ -2589,7 +2589,8 @@ export class AssistService {
    * A value is redacted when EITHER:
    *   - the form descriptor declares the field `kind: 'secret'` (regardless of
    *     length) — the authoritative signal that this is a credential field, OR
-   *   - the raw string matches a known secret pattern (`looksLikeSecret`) — a
+   *   - the value looks like a credential, judged with the name of the field
+   *     (`hideSecretsInValue`) — a
    *     defense-in-depth backstop for a misbehaving client that submits a
    *     secret-shaped value for a non-secret field.
    * Long-but-non-secret free-text answers (e.g. a 40-char Slack channel name)
@@ -2614,7 +2615,7 @@ export class AssistService {
         } else if (typeof v === 'object' && v !== null) {
           // Non-variableName-ref object under a secret key: deep-scan and redact.
           // An out-of-spec client submitting `{raw:'sk_live_...'}` lands here.
-          // redactSecretsDeep returns unknown; the result is a redacted structure
+          // The result is a redacted structure
           // but we unconditionally sentinel the whole thing for safety since
           // AssistFormSubmissionValue only allows string | number | boolean | {variableName}.
           out[k] = SECRET_REDACTION_SENTINEL;
@@ -2622,10 +2623,8 @@ export class AssistService {
           // String or other primitive under a secret key: always redact.
           out[k] = SECRET_REDACTION_SENTINEL;
         }
-      } else if (typeof v === 'string' && looksLikeSecret(v)) {
-        out[k] = SECRET_REDACTION_SENTINEL;
       } else {
-        out[k] = v;
+        out[k] = hideSecretsInValue(v, k) as typeof v;
       }
     }
     return out;

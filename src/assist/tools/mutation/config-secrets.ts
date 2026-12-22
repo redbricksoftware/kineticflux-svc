@@ -71,7 +71,7 @@ function isBasicCredential(text: string): boolean {
   return /^[\x20-\x7e]*:[\x20-\x7e]+$/.test(Buffer.from(text, 'base64').toString('latin1'));
 }
 
-function isSecretText(raw: string, name: string | undefined): boolean {
+function isSecretText(raw: string, name: string | undefined, formsOnly: boolean): boolean {
   if (name !== undefined && isCredentialName(name) && isLiteral(raw)) return true;
   const text = withoutTemplates(raw);
   if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text)) return true;
@@ -88,26 +88,27 @@ function isSecretText(raw: string, name: string | undefined): boolean {
     // An AWS secret access key has no prefix, but always this length and all kinds of characters.
     if (/^[A-Za-z0-9+/]{40}$/.test(word) && /\d/.test(word) && /[a-z]/.test(word) && /[A-Z]/.test(word) && !isMadeOfWords(word)) return true;
   }
+  if (formsOnly) return false;
   const isRandom = secretKind(text) === 'entropy' || (/^[0-9a-f]{32,}$/i.test(text.trim()) && /\d/.test(text) && /[a-f]/i.test(text));
   return isRandom && !isIdentifierName(name) && !isMadeOfWords(text.trim());
 }
 
 /** A copy of an ordinary field's value with each secret in it replaced, and whether there was one. */
-function hideKnownSecrets(value: unknown, name: string | undefined, depth = 0): { hidden: unknown; found: boolean } {
+function hideKnownSecrets(value: unknown, name: string | undefined, formsOnly = false, depth = 0): { hidden: unknown; found: boolean } {
   if (depth > 64) return { hidden: SECRET_REDACTION_SENTINEL, found: true };
   if (typeof value === 'string' || typeof value === 'number') {
-    const found = typeof value === 'string' ? isSecretText(value, name) : name !== undefined && isCredentialName(name);
+    const found = typeof value === 'string' ? isSecretText(value, name, formsOnly) : name !== undefined && isCredentialName(name);
     return { hidden: found ? SECRET_REDACTION_SENTINEL : value, found };
   }
   if (typeof value !== 'object' || value === null) return { hidden: value, found: false };
   if (Array.isArray(value)) {
-    const items = value.map((v) => hideKnownSecrets(v, name, depth + 1));
+    const items = value.map((v) => hideKnownSecrets(v, name, formsOnly, depth + 1));
     return { hidden: items.map((i) => i.hidden), found: items.some((i) => i.found) };
   }
   // A row such as { key: 'X-Api-Key', value: '…' }: the name of the value stands beside it.
   const row = value as Record<string, unknown>;
-  const rowName = [row.key, row.name, row.header].find((n) => typeof n === 'string');
-  const entries = Object.entries(row).map(([k, v]) => [k, hideKnownSecrets(v, k === 'value' && rowName !== undefined ? rowName : k, depth + 1)] as const);
+  const rowName = [row.key, row.name, row.header, row.fieldName].find((n) => typeof n === 'string');
+  const entries = Object.entries(row).map(([k, v]) => [k, hideKnownSecrets(v, k === 'value' && rowName !== undefined ? rowName : k, formsOnly, depth + 1)] as const);
   return { hidden: Object.fromEntries(entries.map(([k, h]) => [k, h.hidden])), found: entries.some(([, h]) => h.found) };
 }
 
@@ -132,6 +133,31 @@ function broad(value: unknown): { hidden: unknown; found: boolean } {
   return { hidden, found: JSON.stringify(hidden) !== JSON.stringify(value) };
 }
 
+/**
+ * A copy without the secrets of a value that comes with no manifest, such as the result of a tool or
+ * an answer in a form. The names beside the values say what they are for. `formsOnly` is for values
+ * that nothing names at all, the free inputs of a run: random text in them is not taken for a secret.
+ */
+export function hideSecretsInValue(value: unknown, name?: string, formsOnly = false): unknown {
+  return hideKnownSecrets(value, name, formsOnly).hidden;
+}
+
+const RUN_INPUTS_SHOWN = 2_000;
+
+/** The inputs of a run, for the person who is asked to confirm it. */
+export function describeRunInputs(inputs: Record<string, unknown> | undefined): string {
+  if (!inputs || Object.keys(inputs).length === 0) return '';
+  const text = JSON.stringify(hideSecretsInValue(inputs, undefined, true));
+  return ` Inputs: ${text.length > RUN_INPUTS_SHOWN ? `${text.slice(0, RUN_INPUTS_SHOWN)}… (${text.length - RUN_INPUTS_SHOWN} more characters)` : text}`;
+}
+
+/** Why a run cannot take these inputs, or null. A production run is confirmed first, and then runs from the stored arguments, which hold no secrets. */
+export function runInputsProblem(mode: 'test' | 'prod', inputs: Record<string, unknown> | undefined): string | null {
+  if (holdsSentinel(inputs)) return `inputs contain ${SECRET_REDACTION_SENTINEL}, which stands for a value that is hidden from you. Ask the user for the value.`;
+  if (mode === 'prod' && hideKnownSecrets(inputs, undefined, true).found) return 'inputs contain a credential. Keep it in a secret field or a connection of the flow, not in the inputs of a run.';
+  return null;
+}
+
 /** Whether a value stands for one that was hidden. Written into a flow it would replace the real one. */
 export function holdsSentinel(value: unknown): boolean {
   return JSON.stringify(value ?? null).includes(JSON.stringify(SECRET_REDACTION_SENTINEL));
@@ -144,7 +170,12 @@ export function holdsSentinel(value: unknown): boolean {
  */
 export function hideSecretsInToolArgs(toolName: string, args: unknown, flow: AssistToolWorkingFlowData | undefined, components: unknown): unknown {
   const edit = args as Record<string, unknown> | null;
-  if (!flow || typeof edit !== 'object' || edit === null) return redactSecretsDeep(args);
+  if (typeof edit !== 'object' || edit === null) return redactSecretsDeep(args);
+  if (toolName === (AssistToolNameENUM.RUN_FLOW as string) || toolName === (AssistToolNameENUM.RUN_FLOW_BY_ID as string)) {
+    const { inputs, ...rest } = edit;
+    return { ...(redactSecretsDeep(rest) as object), ...(inputs === undefined ? {} : { inputs: hideSecretsInValue(inputs, undefined, true) }) };
+  }
+  if (!flow) return redactSecretsDeep(args);
   const inputOf = (componentId: unknown, field: unknown) =>
     (components as { listManifests: () => ReadonlyArray<{ componentId: string; inputs: ConfigInput[] }> })
       .listManifests()

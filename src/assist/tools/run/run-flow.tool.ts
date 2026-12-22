@@ -1,15 +1,18 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { describeRunInputs, runInputsProblem } from '../mutation/config-secrets.js';
 import type { AssistToolDefinition } from '../types.js';
 
-const inputSchema = z.object({
-  mode: z.enum(['test', 'prod']).default('test'),
-  inputs: z.record(z.string(), z.unknown()).optional(),
-});
+const inputSchema = z
+  .object({
+    mode: z.enum(['test', 'prod']).default('test'),
+    inputs: z.record(z.string(), z.unknown()).optional(),
+  })
+  .superRefine((a, refinement) => {
+    const message = runInputsProblem(a.mode, a.inputs);
+    if (message) refinement.addIssue({ code: 'custom', path: ['inputs'], message });
+  });
 
-// NOTE: run_flow args (mode, inputs) must remain non-secret-shaped — the confirmation-resume
-// path reconstructs them from the redacted persisted tool-call block. Secrets travel as field
-// {variableName} refs, never as run inputs.
 export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { flowRunId: string; status: string }> = {
   name: AssistToolNameENUM.RUN_FLOW,
   description: 'Run (execute) the current flow. Use mode "test" for a sandboxed test run; "prod" runs against production and requires confirmation.',
@@ -18,7 +21,7 @@ export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { fl
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
   consequenceFor: (a) => (a.mode === 'prod' ? 'confirm' : undefined),
-  confirmationSummary: (a) => ({ title: 'Run flow', detail: `Run this flow against ${a.mode === 'prod' ? 'production' : 'test'}.` }),
+  confirmationSummary: (a) => ({ title: 'Run flow', detail: `Run this flow against ${a.mode === 'prod' ? 'production' : 'test'}.${describeRunInputs(a.inputs)}` }),
   handler: async (args, ctx) => {
     // A test runs the saved draft, and edits of this turn are saved only at its end.
     if (args.mode === 'test') await ctx.saveWorkingFlow?.();

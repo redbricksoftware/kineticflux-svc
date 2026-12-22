@@ -4,7 +4,9 @@ import { AssistToolNameENUM, type FlowNode, InputTypeENUM } from '@kineticflux/s
 import type { AssistToolContext } from '../../types.js';
 import { addNodeTool } from '../add-node.tool.js';
 import { applySetField } from '../apply-set-field.js';
-import { hideSecretsInField, hideSecretsInToolArgs, isCredentialName } from '../config-secrets.js';
+import { runFlowByIdTool } from '../../org/run-flow-by-id.tool.js';
+import { runFlowTool } from '../../run/run-flow.tool.js';
+import { describeRunInputs, hideSecretsInField, hideSecretsInToolArgs, hideSecretsInValue, isCredentialName } from '../config-secrets.js';
 
 /** svc-016-02, svc-023-02. Every value is made up: it has the form of a real one and was never issued. */
 
@@ -85,6 +87,8 @@ const ORDINARY: Record<string, string[]> = {
   subject: ['CustomerExportDailyBucketProductionEurope'],
 };
 
+const TOKEN_OF_SLACK = SECRETS['Slack bot'];
+const CREDENTIAL_ID = '3f0c2a4e-6d1b-4c8f-9a57-2e9d1b7c4a10';
 const plain = (name: string) => ({ name, type: InputTypeENUM.STRING });
 
 describe('a real secret in an ordinary field', () => {
@@ -144,6 +148,40 @@ it('tells the names of credentials from other keys and tokens', () => {
   expect([...new Set(others.filter(isCredentialName))].sort()).toEqual(['apiKey', 'verifyToken']);
 });
 
+describe('values without a manifest', () => {
+  const opaque = random('t1', 32, HEX);
+  const run = (tool: AssistToolNameENUM, inputs: unknown) => (hideSecretsInToolArgs(tool, { mode: 'prod', inputs }, undefined, undefined) as { inputs: unknown }).inputs;
+
+  it('the inputs of a run keep all but the forms of credentials, as the person confirms them', () => {
+    const inputs = { order: opaque, sheet: ORDINARY.spreadsheetId[0], key: 'PROJ-1', rows: [{ id: 7 }] };
+    for (const tool of [AssistToolNameENUM.RUN_FLOW, AssistToolNameENUM.RUN_FLOW_BY_ID]) {
+      expect(run(tool, inputs)).toEqual(inputs);
+      for (const secret of Object.values(SECRETS)) expect(run(tool, { order: secret })).toEqual({ order: '[REDACTED]' });
+    }
+    expect(describeRunInputs(inputs)).toBe(` Inputs: ${JSON.stringify(inputs)}`);
+    expect(describeRunInputs({ a: 'x'.repeat(5000) })).toMatch(/x… \(\d+ more characters\)$/);
+    expect(describeRunInputs({})).toBe('');
+  });
+
+  it('a production run is not offered with a credential, and no run with a hidden value', () => {
+    for (const tool of [runFlowTool, runFlowByIdTool]) {
+      const parse = (mode: string, inputs: unknown) => tool.inputSchema.safeParse({ flowId: CREDENTIAL_ID, mode, inputs }).success;
+      expect(parse('prod', { order: opaque })).toBe(true);
+      for (const secret of Object.values(SECRETS)) expect(parse('prod', { order: secret })).toBe(false);
+      expect(parse('test', { order: '[REDACTED]' })).toBe(false);
+      expect(parse('test', { token: 'part of a sample event' })).toBe(true);
+    }
+  });
+
+  it('the result of a tool, and an answer in a form, are judged by the names in them', () => {
+    const result = { spreadsheetId: ORDINARY.spreadsheetId[0], key: 'reports/2026.csv', nextPageToken: ORDINARY.pageToken[0], fields: [{ fieldName: 'databaseId', value: opaque }] };
+    expect(hideSecretsInValue(result)).toEqual(result);
+    expect(hideSecretsInValue({ note: opaque, access_token: 'short', data: { x: TOKEN_OF_SLACK } })).toEqual({ note: '[REDACTED]', access_token: '[REDACTED]', data: { x: '[REDACTED]' } });
+    expect(hideSecretsInValue(result.spreadsheetId, 'spreadsheetId')).toBe(result.spreadsheetId);
+    expect(hideSecretsInValue(TOKEN_OF_SLACK, 'spreadsheetId')).toBe('[REDACTED]');
+  });
+});
+
 describe('the tools that edit a flow', () => {
   const components = { listManifests: () => ALL_MANIFESTS as never[] };
   const SHEET = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
@@ -181,7 +219,6 @@ describe('the tools that edit a flow', () => {
       expect(hide(wrap[0], wrap[1](TOKEN))).toEqual(wrap[1]('[REDACTED]'));
     }
     expect(JSON.stringify(hide(AssistToolNameENUM.PROPOSE_FLOW_FIX, { rationale: TOKEN, changes: [{ ...change('x'), fieldName: TOKEN }, TOKEN] }))).not.toContain(TOKEN);
-    expect(hide(AssistToolNameENUM.RUN_FLOW, { inputs: { a: TOKEN } })).toEqual({ inputs: { a: '[REDACTED]' } });
     expect(hide(AssistToolNameENUM.SET_FIELD_VALUE, TOKEN)).toBe('[REDACTED]');
   });
 });

@@ -3260,7 +3260,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       mcpReadOnly: false,
       surfaces: ['flow'] as const,
       requiredPermissions: PermissionENUM.CONNECTOR_MANAGE, // SVC-SEC-154: the dispatcher now fails closed on empty perms
-      handler: () => Promise.resolve({ key: 'sk-live-abc' }),
+      handler: () => Promise.resolve({ key: 'sk-ant-api03-MadeUpForThisTest00000' }),
     },
   ];
 

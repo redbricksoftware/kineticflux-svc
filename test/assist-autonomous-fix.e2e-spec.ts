@@ -455,6 +455,22 @@ describe('Assist autonomous-fix loop (e2e)', () => {
     expect(readVertexField(await readDraftGraph(ds, flowId, orgId), vertexId, 'spreadsheetId')).toBe(sheet);
   });
 
+  it('a confirmed production run gets the ordinary id that the user saw (svc-016-02)', async () => {
+    const { orgId, flowId, token } = await seedScenario(ds, jwt, seededOrgs, seededUsers);
+    await ds.getRepository(Flow).update({ flowId, organizationId: orgId }, { publishedVersionId: (await ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId })).draftVersionId });
+    const send = (body: object) => request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send(body);
+    const inputs = { order: 'd90cdd1676708bfe57ef84fc55dcf962' };
+    anthropic.enqueue([toolUse('toolu_prod', 'run_flow', { mode: 'prod', inputs }), stop()]);
+    const asked = await send({ text: 'run it for this order' });
+    expect(extractConfirmationRequired(asked.text)).toMatchObject({ summary: { detail: expect.stringContaining(inputs.order) as string } });
+
+    anthropic.enqueue([textDelta('Started.'), stop()]);
+    const confirmed = await send({ formSubmission: { callId: 'toolu_prod', values: { __confirmation: true, confirmed: true } } });
+    expect(extractToolResult(confirmed.text, 'toolu_prod')).toMatchObject({ status: 'QUEUED' });
+    const [run] = await ds.getRepository(FlowRun).find({ where: { organizationId: orgId } });
+    expect(JSON.stringify(run)).toContain(inputs.order);
+  });
+
   // ─── Case 4: Undo anchors to pre-loop graph ────────────────────────────────
 
   describe('Case 4: undo anchors to the pre-loop graph after an auto-apply turn', () => {
