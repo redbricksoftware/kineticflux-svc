@@ -358,7 +358,16 @@ export class RunArtifactService {
       });
     }
 
-    return saved;
+    // Callers pair their placeholders with this response by index, so return one
+    // row per request record, in request order. The re-read has no order, holds
+    // one row for two records that share a key, and may hold two for one key
+    // (the residual race above). (svc-005-02, svc-006-07)
+    const savedByKey = new Map<string, RunArtifact>();
+    for (const artifact of saved) {
+      const key = dedupeKey(artifact);
+      if (!savedByKey.has(key)) savedByKey.set(key, artifact);
+    }
+    return rows.map((r) => savedByKey.get(dedupeKey(r))).filter((r) => r !== undefined);
   }
 
   /**

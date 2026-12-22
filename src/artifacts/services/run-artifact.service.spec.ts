@@ -224,7 +224,7 @@ describe('RunArtifactService', () => {
         }),
       );
 
-      expect(result).toBe(saved);
+      expect(result).toEqual(saved);
     });
 
     describe('S3 endpoint (svc-006-02)', () => {
@@ -324,6 +324,19 @@ describe('RunArtifactService', () => {
       expect(savedRows).toHaveLength(1);
       expect(events.emit).toHaveBeenCalledTimes(1);
       expect(events.emit).toHaveBeenCalledWith('artifact.created', expect.objectContaining({ organizationId: ORG_A }));
+    });
+
+    it('returns one row per request record, in request order (svc-005-02, svc-006-07)', async () => {
+      // The runner and the agent pair their placeholders with this response by
+      // index, and a find() with no ORDER BY promises nothing.
+      const a = savedForDto({ runArtifactId: 'id-a' });
+      const b = savedForDto({ runArtifactId: 'id-b', vertexId: 'v2', checksum: 'def' });
+      const duplicateOfA = savedForDto({ runArtifactId: 'id-a2' });
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([b, a, duplicateOfA]);
+
+      const result = await service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto({ vertexId: 'v2', checksum: 'def' }), makeDto()]);
+
+      expect(result.map((r) => r.runArtifactId)).toEqual(['id-a', 'id-b', 'id-a']);
     });
 
     it('persists and emits EVERY record when a batch has all-distinct dedupeKeys (runart-4 negative control)', async () => {
