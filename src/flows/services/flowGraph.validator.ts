@@ -345,36 +345,6 @@ export class FlowGraphValidator {
           }
           // No manifest or empty outputs → skip (defer to runtime)
         }
-
-        // 4. DATA inputs in embedded mode: validate JSON structure.
-        //
-        // Locate the {{…}} spans via the shared template parser's segments —
-        // the SAME parser (and therefore the same span boundaries) the runtime
-        // resolver uses — NOT a naive `[^}]*` regex. A parse-valid ref whose
-        // braces enclose a `}` (e.g. `{{ up.x | default('{}') }}`, where the
-        // parser's readStringLiteral permits `}` inside a quoted filter arg) is
-        // one span here; the old regex mis-split it, leaving raw template text
-        // in the JSON.parse probe → spurious TEMPLATE_DATA_JSON_INVALID.
-        // `parseResult` is guaranteed `ok` at this point (the `!parseResult.ok`
-        // branch above `continue`s).
-        if (input.type === InputTypeENUM.DATA) {
-          const segments = parseResult.segments;
-          const refCount = segments.reduce((n, s) => (s.kind === 'ref' ? n + 1 : n), 0);
-          // Whole-value mode: exactly one ref and only whitespace literal text
-          // around it (mirrors the prior `^\s*{{…}}\s*$` intent, brace-safely).
-          const hasNonWhitespaceLiteral = segments.some((s) => s.kind === 'literal' && s.text.trim() !== '');
-          const isWholeValue = refCount === 1 && !hasNonWhitespaceLiteral;
-          if (!isWholeValue) {
-            // Embedded mode: rebuild the value with each {{…}} ref replaced by a
-            // JSON string placeholder, then check the surrounding structure parses.
-            const placeholder = segments.map((s) => (s.kind === 'ref' ? '"__TPLREF__"' : s.text)).join('');
-            try {
-              JSON.parse(placeholder);
-            } catch {
-              errors.push({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: node.id, inputName: input.name, message: 'Template expression embedded in DATA input is not valid JSON' });
-            }
-          }
-        }
       }
     }
 
@@ -691,14 +661,8 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
         break;
       }
       case InputTypeENUM.DATA:
-        if (value !== null && typeof value !== 'object') {
-          errors.push({
-            code: 'INVALID_TYPE',
-            nodeId: node.id,
-            inputName: input.name,
-            expected: 'object',
-          });
-        }
+        // Any JSON value, as over a wire. The component's own schema decides the
+        // shape when the step runs, as in the runner's validateInputValuesAgainstManifest.
         break;
       // HANDLE is filtered out earlier (continue at the top of the loop), so
       // it's already excluded from `input.type` here.
