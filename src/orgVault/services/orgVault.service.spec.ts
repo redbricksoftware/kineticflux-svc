@@ -747,6 +747,25 @@ describe('OrgVaultService', () => {
       }
     });
 
+    it('ends also when secrets are written all the time, and does the last ones itself while the writers wait', async () => {
+      const { canaryCiphertext, canaryExpected, kDerived: kOld } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      const vault = h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      const ref = h.seedSecretRef(ORG_ID, { kekVersion: 1 });
+      const inner = packAesGcm(aesGcmEncrypt(Buffer.alloc(32, 0x42), kOld));
+      h.vaultClient.transitDecrypt.mockImplementation(() => Promise.resolve(Buffer.from(inner, 'utf8')));
+      // Whenever the vault row is free, somebody stores a new value under the old key.
+      const transaction = h.dataSource.transaction.getMockImplementation() as (work: unknown) => Promise<unknown>;
+      let transactions = 0;
+      h.dataSource.transaction.mockImplementation(async (work: unknown) => {
+        if (++transactions > 100) throw new Error('it does not end');
+        if (vault.pendingKekVersion) Object.assign(ref, { kekVersion: 1, wrappedDek: `vault:v1:${transactions}` });
+        return transaction(work);
+      });
+
+      await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).resolves.toMatchObject({ kekVersion: 2 });
+      expect(ref.kekVersion).toBe(2);
+    });
+
     it('names the secrets that Vault refuses to decrypt, and gives nothing up (svc-919-06, svc-925-01)', async () => {
       const { canaryCiphertext, canaryExpected, kDerived: kOld } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
       const vault = h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
