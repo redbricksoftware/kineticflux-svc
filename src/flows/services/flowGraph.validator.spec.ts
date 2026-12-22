@@ -516,11 +516,11 @@ describe('FlowGraphValidator — per-input-type validation', () => {
     expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'sOpt', expected: 'string' });
   });
 
-  it('DATA with non-object non-null -> INVALID_TYPE', async () => {
+  it.each(['<a/>', 5, false, [1], { k: 1 }])('DATA takes any JSON value: %p (runner-161-02)', async (dt) => {
     const g = emptyGraph();
-    g.nodes = [node('n', 'test.full', withReq({ dt: 'oops' }))];
+    g.nodes = [node('n', 'test.full', withReq({ dt }))];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'dt', expected: 'object' });
+    expect(errs.filter((e) => 'inputName' in e && e.inputName === 'dt')).toEqual([]);
   });
 
   it('DATA null is allowed', async () => {

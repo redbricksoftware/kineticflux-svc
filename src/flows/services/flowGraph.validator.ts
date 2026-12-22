@@ -691,14 +691,8 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
         break;
       }
       case InputTypeENUM.DATA:
-        if (value !== null && typeof value !== 'object') {
-          errors.push({
-            code: 'INVALID_TYPE',
-            nodeId: node.id,
-            inputName: input.name,
-            expected: 'object',
-          });
-        }
+        // Any JSON value, as over a wire. The component's own schema decides the
+        // shape when the step runs, as in the runner's validateInputValuesAgainstManifest.
         break;
       // HANDLE is filtered out earlier (continue at the top of the loop), so
       // it's already excluded from `input.type` here.
