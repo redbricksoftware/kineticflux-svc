@@ -25,6 +25,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { fetchPinned } from '../../shared/network/fetchPinned.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
+import type { AssistAvailabilityDTO } from '../dto/assist-availability.dto.js';
 import { AssistModelRegistryService, assertKeyForProviderChange } from './assist-model-registry.service.js';
 import { assertStillPreparedAgainst, deleteReplacedSecret, deleteUnusedSecret, type ProviderKey } from './assist-key-switch.js';
 
@@ -262,6 +263,26 @@ export class AssistConfigService {
       if (typeof getStatus === 'function' && getStatus.call(err) === 404) return true;
     }
     return false;
+  }
+
+  /**
+   * What `resolveForOrg` would find, from the rows alone: no key is read, so a page may ask at any
+   * time. A key that has gone from the vault shows only when it is used.
+   */
+  async availabilityForOrg(organizationId: string): Promise<AssistAvailabilityDTO> {
+    const org = await this.organizationRepoRead.findOne({ where: { organizationId } });
+    if (!org) throw new NotFoundException(`Organization ${organizationId} not found`);
+    if (org.assistMode === AssistModeENUM.DISABLED) return { available: false, reason: 'disabled' };
+
+    if (org.assistMode === AssistModeENUM.PLATFORM_KEY) {
+      const cfg = await this.platformRepoRead.findOne({ where: {} });
+      const usable = cfg?.provider === AssistProviderENUM.OLLAMA || Boolean(cfg?.apiKeyVaultPath);
+      return usable ? { available: true, reason: null } : { available: false, reason: 'platform_not_configured' };
+    }
+
+    const cfg = await this.orgRepoRead.findOne({ where: { organizationId } });
+    const usable = cfg?.provider === AssistProviderENUM.OLLAMA || (cfg?.apiKeySecretRefId && (await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId, organizationId } })));
+    return usable ? { available: true, reason: null } : { available: false, reason: 'org_not_configured' };
   }
 
   async resolveForOrg(organizationId: string): Promise<ResolvedAssistConfig> {

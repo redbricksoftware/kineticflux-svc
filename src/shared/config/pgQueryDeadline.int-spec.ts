@@ -61,4 +61,49 @@ describe('pgPoolGuards — integration', () => {
     await runner.commitTransaction();
     await runner.release();
   });
+
+  const sleeps = 'SELECT pg_sleep(1.5)'; // longer than the pool's limit of 1 s
+
+  // The vertex results and the artifacts name their limit as a parameter.
+  it.each([
+    ['a parameter', `SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`, ['500ms', '3000ms']],
+    ['a literal', `SET LOCAL statement_timeout = '3s'`, undefined],
+    ['0', `SELECT set_config('statement_timeout', '0', true)`, undefined],
+  ])('waits as long as a transaction allows itself (%s), and no longer after it', async (_name, sql, values) => {
+    const runner = ds.createQueryRunner();
+    try {
+      await runner.startTransaction();
+      await runner.query(sql, values);
+      await expect(runner.query(sleeps)).resolves.toBeDefined();
+      await runner.commitTransaction();
+      await expect(runner.query(sleeps)).rejects.toThrow('Query read timeout');
+    } finally {
+      await runner.release();
+    }
+  });
+
+  it('does not take the END of a DO block, or a savepoint, for the end of the transaction', async () => {
+    const runner = ds.createQueryRunner();
+    try {
+      await runner.startTransaction();
+      await runner.query(`SELECT set_config('statement_timeout', '0', true)`);
+      await runner.query('DO $$ BEGIN PERFORM 1; END $$');
+      await runner.query('SAVEPOINT a');
+      await runner.query('ROLLBACK TO SAVEPOINT a');
+      await expect(runner.query(sleeps)).resolves.toBeDefined();
+      await runner.rollbackTransaction();
+    } finally {
+      await runner.release();
+    }
+  });
+
+  // A migration outside a transaction does this, and the pool keeps its connection.
+  it('has its limit again when a connection that lifted it for the session is used by the next', async () => {
+    const runner = ds.createQueryRunner();
+    await runner.query('SET statement_timeout = 0');
+    await expect(runner.query(sleeps)).resolves.toBeDefined();
+    await runner.release();
+    const all = await Promise.allSettled(Array.from({ length: POOL }, () => ds.query(sleeps)));
+    expect(all.map((r) => r.status)).toEqual(Array(POOL).fill('rejected'));
+  });
 });

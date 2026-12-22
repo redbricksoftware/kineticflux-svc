@@ -6,12 +6,11 @@ import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
 import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { TriggerMessageIngest } from '../../triggers/services/triggerMessageIngest.service.js';
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
-import { awaitsVendorSecret, matchesEventTypeFilter } from '../../triggers/services/connectorWebhookTriggers.js';
+import { awaitsVendorSecret, matchesEventTypeFilter, normalizeEventType, normalizeEventTypes } from '../../triggers/services/connectorWebhookTriggers.js';
 
 /**
  * SECURITY (svc-15-F4): Validate the Zendesk timestamp BEFORE any DB or Vault
@@ -28,6 +27,65 @@ function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boo
   const ts = new Date(timestamp).getTime();
   if (Number.isNaN(ts)) return false;
   return Math.abs(now.getTime() - ts) / 1000 <= ZENDESK_MAX_AGE_SEC;
+}
+
+/**
+ * What a flow saved with version 2 of the trigger or earlier may hold: names that Zendesk
+ * never sends, with the types they stand for. The same as FORMER_EVENT_TYPES of the runner's
+ * trigger. A list and not "starts with ticket.", for with a type that the runner does
+ * not know the run would have empty outputs.
+ * https://developer.zendesk.com/api-reference/webhooks/event-types/ticket-events/
+ */
+const FORMER_EVENT_TYPES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['comment.created', ['ticket.comment_added']],
+  [
+    'ticket.updated',
+    [
+      'ticket.comment_added',
+      'ticket.status_changed',
+      'ticket.agent_assignment_changed',
+      'ticket.attachment_linked_to_comment',
+      'ticket.attachment_redacted_from_comment',
+      'ticket.brand_changed',
+      'ticket.comment_made_private',
+      'ticket.comment_redacted',
+      'ticket.csat_received',
+      'ticket.csat_requested',
+      'ticket.custom_field_changed',
+      'ticket.custom_status_changed',
+      'ticket.description_changed',
+      'ticket.email_ccs_changed',
+      'ticket.external_id_changed',
+      'ticket.followers_changed',
+      'ticket.form_changed',
+      'ticket.group_assignment_changed',
+      'ticket.marked_as_spam',
+      'ticket.merged',
+      'ticket.next_sla_breach_changed',
+      'ticket.ola_policy_changed',
+      'ticket.organization_changed',
+      'ticket.permanently_deleted',
+      'ticket.priority_changed',
+      'ticket.problem_link_changed',
+      'ticket.requester_changed',
+      'ticket.schedule_changed',
+      'ticket.sla_policy_changed',
+      'ticket.soft_deleted',
+      'ticket.subject_changed',
+      'ticket.submitter_changed',
+      'ticket.tags_changed',
+      'ticket.task_due_at_changed',
+      'ticket.type_changed',
+      'ticket.undeleted',
+    ],
+  ],
+]);
+
+function withCurrentEventTypes(config: ZendeskTriggerConfig): ZendeskTriggerConfig {
+  const selected = normalizeEventTypes(config.eventTypes);
+  const single = normalizeEventType(config.eventType);
+  if (selected.length === 0 && single !== null) selected.push(single);
+  return { ...config, eventTypes: [...new Set(selected.flatMap((type) => FORMER_EVENT_TYPES.get(type) ?? type))] };
 }
 
 interface ZendeskTriggerConfig {
@@ -65,48 +123,20 @@ interface ZendeskTriggerConfig {
  */
 const ZENDESK_TRIGGER_COMPONENT_ID = 'zendesk.zendesk_events_trigger';
 
+const ZENDESK_EVENT_TYPE_PREFIX = 'zen:event-type:';
+
+/** True for a body Zendesk makes itself, false for one that a customer wrote for a trigger or automation. */
+function isZendeskEvent(p: unknown): boolean {
+  const type = (p as Record<string, unknown> | undefined | null)?.['type'];
+  return typeof type === 'string' && type.startsWith(ZENDESK_EVENT_TYPE_PREFIX);
+}
+
 function inferEventType(p: unknown): string {
   // Zendesk webhook v2 payload type is like 'zen:event-type:ticket.created'
   // Strip the prefix to get 'ticket.created'.
   const rawType = (p as Record<string, unknown> | undefined | null)?.['type'];
   const t = typeof rawType === 'string' ? rawType : '';
-  return t.startsWith('zen:event-type:') ? t.slice('zen:event-type:'.length) : t;
-}
-
-/**
- * Normalize a raw Zendesk webhook payload into the typed trigger output shape.
- *
- * Mirrors ZendeskEventsTrigger.normalize() from runner. Inlined here because
- * the Zendesk connector dist is not yet built in the installed runner package.
- */
-function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
-  eventType: string;
-  eventId: string;
-  subject: string;
-  ticketId: number | null;
-  occurredAt: string;
-  raw: unknown;
-} {
-  const r = args.raw as Record<string, unknown> | undefined | null;
-  const ticketEvent = r?.['ticket_event'] as Record<string, unknown> | undefined;
-  const ticket = ticketEvent?.['ticket'] as Record<string, unknown> | undefined;
-
-  const ticketId = typeof ticket?.['id'] === 'number' ? ticket['id'] : null;
-  const subject = ticketId !== null ? `ticket:${ticketId}` : '';
-
-  const occurredAt = (typeof ticket?.['created_at'] === 'string' ? ticket['created_at'] : undefined) ?? (typeof ticket?.['updated_at'] === 'string' ? ticket['updated_at'] : undefined) ?? new Date().toISOString();
-
-  const rawEventId = r?.['event_id'];
-  const eventId = typeof rawEventId === 'string' ? rawEventId : '';
-
-  return {
-    eventType: args.eventType,
-    eventId,
-    subject,
-    ticketId,
-    occurredAt,
-    raw: args.raw,
-  };
+  return t.startsWith(ZENDESK_EVENT_TYPE_PREFIX) ? t.slice(ZENDESK_EVENT_TYPE_PREFIX.length) : t;
 }
 
 /**
@@ -142,7 +172,7 @@ export class ZendeskEventsTriggerController {
   constructor(
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     private readonly secrets: SecretRefService,
-    private readonly runs: RunsEnqueueService,
+    private readonly ingest: TriggerMessageIngest,
   ) {}
 
   @ApiOperation({
@@ -206,16 +236,10 @@ export class ZendeskEventsTriggerController {
     // `awaitsVendorSecret` branch, which this controller bypasses by owning its
     // own verification.
     //
-    // DORMANT TODAY, AND DELIBERATELY SO. Zendesk declares no
-    // `secretProvenance` in `CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES`, so every
-    // row this route sees is platform-minted and the predicate is false for all
-    // of them. It is here because the invariant belongs to the ROUTE, not to
-    // today's classification: the moment a vendor is reclassified VENDOR_MINTED
-    // (as both Slack triggers were), its existing rows keep a platform-minted
-    // `signingSecretRefId` that provably cannot verify, and the only thing
-    // rejecting them would be the arithmetic accident that random bytes do not
-    // reproduce the vendor's HMAC. Pinned by a negative-control test asserting
-    // the live platform-minted path still passes.
+    // Zendesk generates the signing secret, so a trigger that the operator has
+    // not given it yet cannot verify anything. A row from before Zendesk was
+    // declared VENDOR_MINTED holds a platform-minted `signingSecretRefId` that can
+    // never match; it gets the declaration, and so this gate, on the next flow save.
     //
     // Placed AHEAD of the ref check and the Vault read so the state is decided
     // by provenance, not by whether a stale ref happens to resolve.
@@ -292,38 +316,18 @@ export class ZendeskEventsTriggerController {
     // is array-first. The signature + replay-window checks above still gate
     // every delivery; this decides only which VERIFIED deliveries are
     // interesting.
-    if (!matchesEventTypeFilter(cfg, payloadEventType)) {
+    if (!matchesEventTypeFilter(withCurrentEventTypes(cfg), payloadEventType)) {
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 204 so Zendesk does not retry.
       return;
     }
 
-    // Normalize the payload into the typed trigger output shape.
-    const normalized = normalizeZendeskPayload({ eventType: payloadEventType, raw: payload });
-
-    // svc-15-F5 at-least-once contract: Zendesk retries on timeout/non-2xx so
-    // duplicate FlowRuns are possible when a delivery is slow or drops the
-    // response.  The Zendesk payload carries a stable event_id (normalized.eventId)
-    // that could be used for per-(trigger,eventId) dedup (same pattern as the
-    // Slack chat branch).  Dedup is deferred to a follow-up migration so flow
-    // authors should treat Zendesk triggers as at-least-once; idempotent
-    // downstream flows are the recommended mitigation today.
-    try {
-      await this.runs.enqueue({
-        organizationId: trigger.organizationId,
-        flowId: trigger.flowId,
-        triggeredBy: RunTriggerENUM.WEBHOOK,
-        triggerId: trigger.triggerId,
-        triggerVertexId: trigger.vertexId,
-        inputs: {
-          [trigger.vertexId]: { data: JSON.stringify(normalized) },
-        },
-      });
-    } catch (err) {
-      if (!(err instanceof PostCommitEnqueueError)) throw err;
-      // The run exists and the runs reconciler re-enqueues it. Answering 5xx
-      // would make Zendesk redeliver and create a second one.
-      this.logger.warn(`Zendesk trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);
-    }
+    // One run per event: a retry has the same `id`, a replay also the same signature. Only
+    // Zendesk's own events have an event id; in a body written by the customer, `id` can be
+    // the ticket's (svc-915-01).
+    const eventId = (payload as Record<string, unknown> | null)?.['id'];
+    const messageId = isZendeskEvent(payload) && typeof eventId === 'string' && eventId ? eventId : signature;
+    // The runner's ZendeskEventsTrigger normalizes, so it gets the body as it came.
+    await this.ingest.ingest(trigger, { id: messageId, body: rawBody }, RunTriggerENUM.WEBHOOK, { inputs: { [trigger.vertexId]: { data: rawBody } } });
   }
 }

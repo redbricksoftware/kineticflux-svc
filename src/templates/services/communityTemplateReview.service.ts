@@ -1,10 +1,27 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { ConflictException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
-import { AdminCommunityTemplateRowDTO, Organization, Template, TemplateReport, TemplateReportRowDTO, TemplateReportStatusENUM, TemplateReviewStatusENUM, TemplateScopeENUM } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import {
+  AdminCommunityTemplateRowDTO,
+  type ComponentManifestDTO,
+  type FlowEdge,
+  type FlowNode,
+  Organization,
+  Template,
+  TemplateReport,
+  TemplateReportRowDTO,
+  TemplateReportStatusENUM,
+  TemplateReviewStatusENUM,
+  TemplateScopeENUM,
+} from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_APPROVED, TEMPLATE_REINSTATED, TEMPLATE_REJECTED, TEMPLATE_SUSPENDED, type TemplateApprovedPayload, type TemplateReinstatedPayload, type TemplateRejectedPayload, type TemplateSuspendedPayload } from '../events/template.events.js';
+import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
+import type { AdminCommunityTemplateDetailDTO, CommunityTemplateGraphDTO } from '../dto/communityTemplateReview.dto.js';
 import { toAdminCommunityTemplateRowDTO, toTemplateReportRowDTO } from '../mappers/communityTemplate.mapper.js';
 import { promoteTemplateMetadataSet } from './pendingTemplateMetadata.js';
 
@@ -16,6 +33,20 @@ interface AdminQueueRawRow {
 
 interface OpenCountRow {
   openCount: number;
+}
+
+/** `reviewedVersion`: the `contentVersion` the moderator looked at. An older web client sends none. */
+function assertStillReviewed(row: Template, reviewedVersion: string | undefined): void {
+  if (reviewedVersion !== undefined && reviewedVersion !== contentVersion(row)) {
+    throw new ConflictException({ code: 'TEMPLATE_CONTENT_CHANGED', message: 'The template has changed since you opened it. Look at the new content before you decide.' });
+  }
+}
+
+/** Hash of everything an approval puts into the catalog. `lockVersion` would not do: every install raises it. */
+function contentVersion(t: Template): string {
+  const { name, description, icon, gradient, attribution } = t.pendingMetadata ?? t;
+  const content = [t.pendingNodes ?? t.nodes, t.pendingNodes ? t.pendingEdges : t.edges, name, description, icon, gradient, attribution];
+  return createHash('sha256').update(JSON.stringify(content)).digest('hex');
 }
 
 /**
@@ -45,6 +76,9 @@ interface OpenCountRow {
  */
 @Injectable()
 export class CommunityTemplateReviewService {
+  /** All component manifests keyed by componentId — the secret-blanking gate. */
+  private readonly manifestById: ReadonlyMap<string, ComponentManifestDTO>;
+
   constructor(
     @InjectRepository(Template) private readonly templateWrite: Repository<Template>,
     @InjectRepository(Template, 'read') private readonly templateRead: Repository<Template>,
@@ -52,7 +86,12 @@ export class CommunityTemplateReviewService {
     @InjectRepository(TemplateReport, 'read') private readonly reportRead: Repository<TemplateReport>,
     private readonly dataSource: DataSource,
     private readonly events: KFEventEmitterV2,
-  ) {}
+    @Optional()
+    @Inject(COMPONENT_MANIFESTS_TOKEN)
+    manifests?: ReadonlyArray<ComponentManifestDTO>,
+  ) {
+    this.manifestById = new Map((manifests ?? ALL_MANIFESTS).map((m) => [m.componentId, m]));
+  }
 
   // ─── listQueue ───────────────────────────────────────────────────────────
 
@@ -84,6 +123,27 @@ export class CommunityTemplateReviewService {
     );
   }
 
+  // ─── getDetail ───────────────────────────────────────────────────────────
+
+  /**
+   * The live and the staged graph of one template, so that a moderator sees what he
+   * approves (svc-107-02). Both are served as the catalog would serve them: with secret
+   * fields blanked; the verdict says where the scan found one. Read from the primary,
+   * because `contentVersion` goes back to `approve` and `reject`.
+   */
+  async getDetail(templateId: string): Promise<AdminCommunityTemplateDetailDTO> {
+    const { template, row } = await this.loadAdminRow(templateId);
+    const graph = (nodes: FlowNode[], edges: FlowEdge[]): CommunityTemplateGraphDTO => ({ nodes: blankSecretFieldsForServe(nodes, this.manifestById), edges });
+    return {
+      ...row,
+      icon: template.icon,
+      gradient: template.gradient,
+      current: graph(template.nodes, template.edges),
+      staged: template.pendingNodes ? graph(template.pendingNodes, template.pendingEdges ?? []) : null,
+      contentVersion: contentVersion(template),
+    };
+  }
+
   // ─── approve ─────────────────────────────────────────────────────────────
 
   /**
@@ -106,13 +166,17 @@ export class CommunityTemplateReviewService {
    * pending columns untouched) THEN `approve()`/`reject()` the pending update.
    *
    * initial mode (first-publish row flagged for review): PENDING_REVIEW → LIVE.
+   *
+   * `reviewedVersion` is the `contentVersion` the moderator looked at. The write also
+   * requires the `lockVersion` read here, so what goes live is what was compared (svc-107-02).
    */
-  async approve(templateId: string, adminUserId: string): Promise<AdminCommunityTemplateRowDTO> {
+  async approve(templateId: string, adminUserId: string, reviewedVersion?: string): Promise<AdminCommunityTemplateRowDTO> {
     const row = await this.loadOrThrow(templateId);
     const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW && row.reviewStatus === TemplateReviewStatusENUM.LIVE;
     if (!pendingMode && row.reviewStatus !== TemplateReviewStatusENUM.PENDING_REVIEW) {
       throw this.wrongStateConflict(templateId, row);
     }
+    assertStillReviewed(row, reviewedVersion);
 
     const now = new Date();
     const result = pendingMode
@@ -133,14 +197,14 @@ export class CommunityTemplateReviewService {
             // an approved update lands as one unit (and clears pendingMetadata).
             ...promoteTemplateMetadataSet(row.pendingMetadata),
           } as unknown as QueryDeepPartialEntity<Template>)
-          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW' AND "lockVersion" = :lockVersion`, { templateId, lockVersion: row.lockVersion })
           .execute()
       : await this.templateWrite
           .createQueryBuilder()
           .comment('@cross-org: platform-admin community review approve (initial)')
           .update(Template)
           .set({ reviewStatus: TemplateReviewStatusENUM.LIVE, approvedAt: now })
-          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'PENDING_REVIEW'`, { templateId })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'PENDING_REVIEW' AND "lockVersion" = :lockVersion`, { templateId, lockVersion: row.lockVersion })
           .execute();
 
     if ((result.affected ?? 0) === 0) {
@@ -167,14 +231,16 @@ export class CommunityTemplateReviewService {
    * LIVE` in addition to `pendingReviewStatus === PENDING_REVIEW`, so a row
    * suspended out from under a staged update 409s instead of silently
    * discarding the update (and emitting `template.rejected`) on a row that
-   * isn't actually LIVE.
+   * isn't actually LIVE. `reviewedVersion` and `lockVersion` as in `approve()`: what is
+   * discarded is what the moderator looked at.
    */
-  async reject(templateId: string, adminUserId: string, reason: string): Promise<AdminCommunityTemplateRowDTO> {
+  async reject(templateId: string, adminUserId: string, reason: string, reviewedVersion?: string): Promise<AdminCommunityTemplateRowDTO> {
     const row = await this.loadOrThrow(templateId);
     const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW && row.reviewStatus === TemplateReviewStatusENUM.LIVE;
     if (!pendingMode && row.reviewStatus !== TemplateReviewStatusENUM.PENDING_REVIEW) {
       throw this.wrongStateConflict(templateId, row);
     }
+    assertStillReviewed(row, reviewedVersion);
 
     const result = pendingMode
       ? await this.templateWrite
@@ -188,14 +254,14 @@ export class CommunityTemplateReviewService {
           // rejected stayed in the cross-org catalog, removable only by
           // suspending the whole template.
           .set({ pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null, pendingMetadata: null, reviewNote: reason })
-          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW' AND "lockVersion" = :lockVersion`, { templateId, lockVersion: row.lockVersion })
           .execute()
       : await this.templateWrite
           .createQueryBuilder()
           .comment('@cross-org: platform-admin community review reject (initial)')
           .update(Template)
           .set({ reviewStatus: TemplateReviewStatusENUM.REJECTED, reviewNote: reason })
-          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'PENDING_REVIEW'`, { templateId })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'PENDING_REVIEW' AND "lockVersion" = :lockVersion`, { templateId, lockVersion: row.lockVersion })
           .execute();
 
     if ((result.affected ?? 0) === 0) {
@@ -390,22 +456,27 @@ export class CommunityTemplateReviewService {
    * OPEN-report COUNT(DISTINCT organizationId).
    */
   private async reloadAsAdminRow(templateId: string): Promise<AdminCommunityTemplateRowDTO> {
+    return (await this.loadAdminRow(templateId)).row;
+  }
+
+  private async loadAdminRow(templateId: string): Promise<{ template: Template; row: AdminCommunityTemplateRowDTO }> {
     const { entities, raw } = await this.templateWrite
       .createQueryBuilder('t')
-      .comment('@cross-org: platform-admin community review — post-mutation reload')
+      .comment('@cross-org: platform-admin community review — one row from the primary')
       .leftJoin(Organization, 'org', 'org."organizationId" = t."organizationId"')
       .addSelect('org.name', 'orgName')
       .addSelect((sub) => sub.select('COUNT(DISTINCT r."organizationId")').from(TemplateReport, 'r').where(`r."templateId" = t."templateId" AND r."status" = 'OPEN'`), 'openReportOrgCount')
-      .where('t."templateId" = :templateId', { templateId })
+      .where(`t."templateId" = :templateId AND t."scope" = 'COMMUNITY'`, { templateId })
       .getRawAndEntities<AdminQueueRawRow>();
 
     const template = entities[0];
     if (!template) {
       throw new NotFoundException(`Community template ${templateId} not found`);
     }
-    return toAdminCommunityTemplateRowDTO(template, {
+    const row = toAdminCommunityTemplateRowDTO(template, {
       organizationName: raw[0]?.orgName ?? '',
       openReportOrgCount: Number(raw[0]?.openReportOrgCount ?? 0),
     });
+    return { template, row };
   }
 }

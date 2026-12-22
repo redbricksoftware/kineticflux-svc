@@ -20,7 +20,7 @@
  *    ioredis `'end'` event that an infinite `retryStrategy` never emits. The
  *    committed-row recovery (`PostCommitEnqueueError` → dedup-claim confirm →
  *    boot reconciler) is unreachable unless that add actually throws.
- *  - **recovery needs no restart** — readiness returns to 200 once Redis is back.
+ *  - **recovery needs no restart** — readiness reports Redis as up once it is back.
  *  - **SHUTDOWN-DRAIN-HANG: `app.close()` itself completes, bounded** — a
  *    SEPARATE app instance (its own module graph, so closing it cannot disturb
  *    the shared `app` the rest of this file depends on) boots while Redis is
@@ -169,6 +169,13 @@ describe('chaos: Redis dies under a running svc', () => {
       expect(elapsedMs).toBeLessThan(LIVENESS_BUDGET_MS);
     });
 
+    it('stays READY and names redis as degraded (svc-911-01)', async () => {
+      const res = await request(httpServer(app)).get('/health/ready').expect(200);
+      const body = res.body as { degraded: string[]; dependencies: Record<string, { status: string }> };
+      expect(body.degraded.join(' | ')).toMatch(/redis/i);
+      expect(body.dependencies.redis).toMatchObject({ status: 'down' });
+    });
+
     it('answers a THROTTLED route — degraded, not hung', async () => {
       // The global ThrottlerGuard carries `skipIf: () => NODE_ENV === 'test'`,
       // evaluated PER REQUEST. Every test tier therefore runs with the
@@ -188,13 +195,8 @@ describe('chaos: Redis dies under a running svc', () => {
         const elapsedMs = Date.now() - startedAt;
 
         expect(elapsedMs).toBeLessThan(THROTTLED_ROUTE_BUDGET_MS);
-        // Today this is a 500: `ThrottlerRedisStorage.increment` rejects when
-        // `commandTimeout` fires and `ThrottlerGuard` has no catch, so the
-        // rejection reaches the global filter. That is DEGRADED — the request
-        // completes and the caller can retry. The audit's [S] follow-up (an
-        // in-memory fallback counter) would turn this into a 401; both satisfy
-        // the invariant under test, which is why the assertion admits either.
-        expect([401, 429, 500, 503]).toContain(res.status);
+        // The default limit is counted by this server while Redis is away (svc-916-01).
+        expect(res.status).toBe(401);
       } finally {
         process.env.NODE_ENV = previousNodeEnv;
       }
@@ -275,18 +277,18 @@ describe('chaos: Redis dies under a running svc', () => {
     }, 60_000);
   });
 
-  it('returns to READY once Redis is back — no restart', async () => {
+  it('reports Redis as up again once it is back — no restart', async () => {
     // `redis.up()` already waited for the container to answer PING; the retry
     // loop here covers ioredis' own reconnect backoff (≤2s per attempt).
     const deadline = Date.now() + 30_000;
-    let lastStatus: number;
+    let lastStatus: string | undefined;
     for (;;) {
       const res = await request(httpServer(app)).get('/health/ready');
-      lastStatus = res.status;
-      if (lastStatus === 200 || Date.now() > deadline) break;
+      lastStatus = (res.body as { dependencies: Record<string, { status: string }> }).dependencies.redis?.status;
+      if (lastStatus === 'up' || Date.now() > deadline) break;
       await sleep(500);
     }
-    expect(lastStatus).toBe(200);
+    expect(lastStatus).toBe('up');
   });
 });
 

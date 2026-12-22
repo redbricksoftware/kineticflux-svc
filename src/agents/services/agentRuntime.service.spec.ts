@@ -7,6 +7,7 @@ import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum'
 import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
+import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT, AGENT_ASSIGNED_RUNS_LIMIT } from './agentRuntime.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { runCancelRequestKey } from '../../shared/runCancelRequest.js';
@@ -485,6 +486,12 @@ describe('AgentRuntimeService', () => {
           workerId: 'agent:agent-1',
         }),
       );
+    });
+
+    it('does not take a run whose flow is deleted (svc-924-01)', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 1 });
+      await svc.claimStart('run-1', agentCtx);
+      expect(qbMock.andWhere).toHaveBeenCalledWith(FLOW_NOT_DELETED);
     });
 
     it('scopes the UPDATE by agentId and orgId', async () => {

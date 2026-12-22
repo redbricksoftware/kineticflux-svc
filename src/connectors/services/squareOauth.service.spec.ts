@@ -40,8 +40,8 @@ type FetchStubResponse = { ok: boolean; status?: number; json: () => Promise<unk
 function stubFetch(...responses: FetchStubResponse[]): jest.Mock {
   const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
   for (const r of responses) fn.mockResolvedValueOnce({ status: 200, ...r } as unknown as Response);
-  global.fetch = fn as unknown as typeof fetch;
-  return fn as unknown as jest.Mock;
+  global.fetch = fn;
+  return fn;
 }
 const ORIGINAL_FETCH = global.fetch;
 
@@ -61,6 +61,7 @@ function build() {
     manager: {
       transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
         cb({
+          find: () => Promise.resolve([]),
           findOne: (_t: unknown, opts: FindOneOptions<ConnectorInstance>) => instanceWrite.findOne(opts),
           create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
           save: (e: ConnectorInstance) => instanceWrite.save(e),
@@ -106,8 +107,7 @@ function stubHappyPath(expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 100
   return stubFetch(
     {
       ok: true,
-      json: () =>
-        Promise.resolve({ access_token: 'at-1', refresh_token: 'rt-1', merchant_id: MERCHANT_ID, expires_at: expiresAt }),
+      json: () => Promise.resolve({ access_token: 'at-1', refresh_token: 'rt-1', merchant_id: MERCHANT_ID, expires_at: expiresAt }),
     },
     { ok: true, json: () => Promise.resolve({ locations: [{ id: 'L-PRIMARY', name: 'Main Street' }] }) },
   );
@@ -162,9 +162,7 @@ describe('SquareOauthService', () => {
     it('requests space-delimited scopes covering exactly what the shipped components need', () => {
       const url = new URL(build().svc.buildAuthorizeUrl(ORG, USER));
       const scopes = (url.searchParams.get('scope') ?? '').split(' ');
-      expect(scopes).toEqual(
-        expect.arrayContaining(['MERCHANT_PROFILE_READ', 'PAYMENTS_READ', 'CUSTOMERS_READ', 'CUSTOMERS_WRITE', 'ORDERS_READ', 'ORDERS_WRITE']),
-      );
+      expect(scopes).toEqual(expect.arrayContaining(['MERCHANT_PROFILE_READ', 'PAYMENTS_READ', 'CUSTOMERS_READ', 'CUSTOMERS_WRITE', 'ORDERS_READ', 'ORDERS_WRITE']));
       // Guard against scope creep: anything beyond this set needs a deliberate change.
       expect(scopes).toHaveLength(6);
     });
@@ -200,9 +198,7 @@ describe('SquareOauthService', () => {
 
     it('rejects a tampered state signature', async () => {
       const { svc } = build();
-      await expect(svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }) + 'tampered')).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }) + 'tampered')).rejects.toThrow(BadRequestException);
     });
 
     it('rejects an expired state', async () => {
@@ -259,9 +255,7 @@ describe('SquareOauthService', () => {
         status: 400,
         json: () => Promise.resolve({ errors: [{ category: 'INVALID_REQUEST_ERROR', detail: 'internal detail leak' }] }),
       });
-      await expect(svc.completeCallback('bad-code', mintState({ organizationId: ORG, userId: USER }))).rejects.toThrow(
-        /must be re-authorized/i,
-      );
+      await expect(svc.completeCallback('bad-code', mintState({ organizationId: ORG, userId: USER }))).rejects.toThrow(/must be re-authorized/i);
     });
 
     it('fails when the token response carries no merchant_id', async () => {
@@ -290,10 +284,7 @@ describe('SquareOauthService', () => {
     // there must not discard a perfectly good authorization.
     it('still creates the connection when the locations call fails', async () => {
       const { svc, instanceCreate } = build();
-      stubFetch(
-        { ok: true, json: () => Promise.resolve({ access_token: 'at-1', refresh_token: 'rt-1', merchant_id: MERCHANT_ID }) },
-        { ok: false, status: 500, json: () => Promise.resolve({}) },
-      );
+      stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-1', refresh_token: 'rt-1', merchant_id: MERCHANT_ID }) }, { ok: false, status: 500, json: () => Promise.resolve({}) });
 
       const result = await svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }));
       expect(result).toEqual({ connectorInstanceId: 'new-instance-id' });
@@ -303,10 +294,7 @@ describe('SquareOauthService', () => {
 
     it('still creates the connection when the seller has no locations yet', async () => {
       const { svc, instanceCreate } = build();
-      stubFetch(
-        { ok: true, json: () => Promise.resolve({ access_token: 'at-1', refresh_token: 'rt-1', merchant_id: MERCHANT_ID }) },
-        { ok: true, json: () => Promise.resolve({ locations: [] }) },
-      );
+      stubFetch({ ok: true, json: () => Promise.resolve({ access_token: 'at-1', refresh_token: 'rt-1', merchant_id: MERCHANT_ID }) }, { ok: true, json: () => Promise.resolve({ locations: [] }) });
 
       await svc.completeCallback('code', mintState({ organizationId: ORG, userId: USER }));
       const metadata = (instanceCreate.mock.calls[0]?.[0] as { metadata: Record<string, unknown> }).metadata;
@@ -336,6 +324,7 @@ describe('SquareOauthService', () => {
         environment: 'production',
         locationId: 'L-PRIMARY',
         merchantName: 'Main Street',
+        oauthAccountId: MERCHANT_ID,
       });
     });
 

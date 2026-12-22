@@ -88,7 +88,6 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
       useFactory: () =>
         makeRedisClient('RunsModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
-          enableReadyCheck: false,
           // Command-only client: see the rule in redisClientFactory.ts.
           commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
         }),

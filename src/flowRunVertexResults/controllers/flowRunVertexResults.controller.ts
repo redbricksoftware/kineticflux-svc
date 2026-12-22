@@ -96,7 +96,7 @@ export class FlowRunVertexResultsController {
     // Same pattern the DTO enforces on the write side, so a value that could
     // never have been stored is a 400 rather than a silent 404.
     if (loopIterationPath !== undefined && !LOOP_ITERATION_PATH_PATTERN.test(loopIterationPath)) {
-      throw new BadRequestException('loopIterationPath must be dot-separated non-negative integers, e.g. "2.0.7"');
+      throw new BadRequestException('loopIterationPath must be dot-separated non-negative integers, e.g. "2.0.7", with the tag of the loop in front when there is one');
     }
     return this.svc.findPayload(orgId, flowRunId, vertexId, iterationIndex ?? null, loopIterationPath ?? null);
   }

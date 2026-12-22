@@ -20,7 +20,9 @@
  *    restart storm. → asserted by the sub-second `/health` bound.
  *  - **RES-SVC-1 / -4** — there was no readiness endpoint at all, so an
  *    orchestrator could not tell "alive" from "alive but useless".
- *    → asserted by `GET /health/ready` answering 503 with a redis reason.
+ *  - **svc-911-01** — that endpoint then took ALL pods out of rotation when only
+ *    Redis was down, though people can still sign in and work (D42).
+ *    → asserted by `GET /health/ready` answering 200 with redis in `degraded`.
  *
  * Postgres is a real container this spec starts; Redis is a port nothing is
  * listening on, so every connect is refused immediately.
@@ -96,24 +98,23 @@ describe('chaos: svc boots with Redis unreachable', () => {
     expect(elapsedMs).toBeLessThan(LIVENESS_BUDGET_MS);
   });
 
-  it('answers GET /health/ready with 503 and names redis as the reason', async () => {
+  it('answers GET /health/ready with 200 and names redis as degraded', async () => {
     const res = await request(httpServer(app)).get('/health/ready');
 
-    expect(res.status).toBe(503);
-    const body = res.body as { status: string; bootComplete: boolean; reasons: string[]; dependencies: Record<string, { status: string; critical: boolean }> };
-    expect(body.status).toBe('not_ready');
-    // Boot COMPLETED — the pod is alive and merely unfit to serve. That
-    // distinction is the entire point of splitting readiness from liveness.
+    expect(res.status).toBe(200);
+    const body = res.body as { status: string; bootComplete: boolean; reasons: string[]; degraded: string[]; dependencies: Record<string, { status: string; critical: boolean }> };
+    expect(body.status).toBe('ready');
     expect(body.bootComplete).toBe(true);
-    expect(body.reasons.join(' | ')).toMatch(/redis/i);
-    expect(body.dependencies.redis).toMatchObject({ status: 'down', critical: true });
+    expect(body.reasons).toEqual([]);
+    expect(body.degraded.join(' | ')).toMatch(/redis/i);
+    expect(body.dependencies.redis).toMatchObject({ status: 'down', critical: false });
   });
 
   it('bounds the readiness probe rather than hanging on the Redis round-trip', async () => {
-    // READINESS_STATE_TIMEOUT_MS is 1.5s; anything beyond ~3s means the bound
+    // READINESS_REDIS_TIMEOUT_MS is 300 ms; anything beyond ~3s means the bound
     // was removed and the probe is waiting on ioredis' offline queue again.
     const startedAt = Date.now();
-    await request(httpServer(app)).get('/health/ready').expect(503);
+    await request(httpServer(app)).get('/health/ready').expect(200);
     expect(Date.now() - startedAt).toBeLessThan(3_000);
   });
 

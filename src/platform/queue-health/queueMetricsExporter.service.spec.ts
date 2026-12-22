@@ -10,6 +10,13 @@ const mockMetrics: QueueMetric[] = [
   { queue: 'runs-high', waiting: 0, active: 1, delayed: 0, failed: 3 },
 ];
 
+/** Without an SDK all OTEL gauges are one object, so a spy on one sees the others, too. */
+function ownReaperGauge(): { addCallback: jest.Mock; removeCallback: jest.Mock } {
+  const gauge = { addCallback: jest.fn(), removeCallback: jest.fn() };
+  jest.replaceProperty(KFMetrics, 'reaperUp', gauge as never);
+  return gauge;
+}
+
 describe('QueueMetricsExporterService', () => {
   let service: QueueMetricsExporterService;
   let getMetrics: jest.Mock<Promise<QueueMetric[]>, []>;
@@ -109,8 +116,7 @@ describe('QueueMetricsExporterService', () => {
     });
 
     it('is an OTEL gauge, too, with no point while unknown', async () => {
-      const add = jest.spyOn(KFMetrics.reaperUp, 'addCallback');
-      const remove = jest.spyOn(KFMetrics.reaperUp, 'removeCallback');
+      const { addCallback: add, removeCallback: remove } = ownReaperGauge();
       try {
         service.onModuleInit();
         const callback = add.mock.calls[0][0] as (result: { observe: jest.Mock }) => Promise<void>;
@@ -123,8 +129,7 @@ describe('QueueMetricsExporterService', () => {
         service.onModuleDestroy();
         expect(remove).toHaveBeenCalledWith(callback);
       } finally {
-        add.mockRestore();
-        remove.mockRestore();
+        jest.restoreAllMocks();
       }
     });
   });
@@ -173,6 +178,9 @@ describe('QueueMetricsExporterService', () => {
   // callback, the callback feeds real QueueMetricsService data into it, and
   // destroy unregisters it again.
   describe('OTEL queueDepth gauge callback (M3)', () => {
+    beforeEach(() => void ownReaperGauge());
+    afterEach(() => jest.restoreAllMocks());
+
     it('registers a callback with KFMetrics.queueDepth on init', () => {
       const addCallbackSpy = jest.spyOn(KFMetrics.queueDepth, 'addCallback');
       try {

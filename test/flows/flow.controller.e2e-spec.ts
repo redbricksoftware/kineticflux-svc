@@ -135,7 +135,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
     expect(validationErrors(res)).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'UNKNOWN_COMPONENT_ID', nodeId: 'n1' })]));
   });
 
-  it('rejects cross-org SECRET binding with 422 + SECRET_REF_NOT_FOUND', async () => {
+  it('rejects cross-org SECRET binding with 422 that says not found', async () => {
     // Seed a SecretRef belonging to orgB. From orgA's perspective, this ref
     // is filtered out at the DB layer (org-scoped query) and surfaces as
     // SECRET_REF_NOT_FOUND — we deliberately do NOT leak that the ID exists
@@ -181,27 +181,12 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
-    // PATCH: cross-org ref is allowed as a draft now — structural validation only.
+    // Refused when it is saved already: a draft must not hold on to another org's secret.
     const patchRes = await request(httpServer(app)).patch(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ data });
-    expect(patchRes.status).toBe(200);
-    // POST /publish: completeness validation surfaces SECRET_REF_NOT_FOUND.
-    const publishRes = await request(httpServer(app)).post(`/organizations/${orgA.org.organizationId}/flows/${orgA.flow.flowId}/publish`).set('Authorization', `Bearer ${userEdit.accessToken}`).send();
-    expect(publishRes.status).toBe(422);
-    const errs = validationErrors(publishRes);
-    expect(errs).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'SECRET_REF_NOT_FOUND',
-          inputName: secretInput.name,
-        }),
-      ]),
-    );
-    // And specifically: the WRONG_ORG diagnostic must not leak.
-    expect(errs.find((e) => e.code === 'SECRET_REF_WRONG_ORG')).toBeUndefined();
-    // Cleanup: PATCH succeeded and rebuilt flow_secret_bindings to reference
-    // this ref, so the binding row must go before the SecretRef itself (FK is
-    // ON DELETE RESTRICT).
-    await ds.getRepository(FlowSecretBinding).delete({ secretRefId: ref.secretRefId });
+    expect(patchRes.status).toBe(422);
+    // The answer does not tell that the secret exists in another org.
+    expect(patchRes.body).toEqual({ message: 'One or more secret references are not found in this organization', invalidSecretRefIds: [ref.secretRefId] });
+    expect(await ds.getRepository(FlowSecretBinding).countBy({ secretRefId: ref.secretRefId })).toBe(0);
     await ds.getRepository(SecretRef).delete({ secretRefId: ref.secretRefId });
   });
 

@@ -16,7 +16,9 @@ import {
   ValidationError,
   VERTEX_SAMPLE_OUTPUTS_KEY,
 } from '@kineticflux/shared-dto';
-import { findDeadSteps } from '@kineticflux/shared-dto/flow-graph/deadSteps';
+import { findDeadSteps, joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
+import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
+import { readJsonTemplate } from '@kineticflux/shared-dto/template-expressions/jsonTemplate';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { RESERVED_NOW_REF } from '@kineticflux/shared-dto/template-expressions/date-presets';
@@ -145,13 +147,16 @@ export class FlowGraphValidator {
    */
   async validateCompleteness(graph: FlowGraph, organizationId: string, em: EntityManager): Promise<ValidationError[]> {
     const errors: ValidationError[] = [];
+    const steps = new Set(graph.nodes.filter((n) => n.type === COMPONENT_NODE_TYPE).map((n) => n.id));
 
     for (const node of graph.nodes) {
       if (node.type !== COMPONENT_NODE_TYPE) continue;
       const componentId = (node.data as ComponentNodeData)?.componentId;
       const manifest = typeof componentId === 'string' ? this.manifestById.get(componentId) : undefined;
       if (!manifest) continue;
-      errors.push(...validateInputCompleteness(node, manifest));
+      // Whether the edges themselves are valid is for validateStructure.
+      const wired = new Set(graph.edges.filter((e) => e.target === node.id && steps.has(e.source)).map((e) => e.targetHandle));
+      errors.push(...validateInputCompleteness(node, manifest, wired));
     }
 
     errors.push(...this.validateTemplates(graph));
@@ -173,52 +178,14 @@ export class FlowGraphValidator {
       }
     }
 
-    // Build backward adjacency map: target → [sources] (for loop body membership)
-    const backwardAdj = new Map<string, string[]>();
-    for (const e of graph.edges) {
-      const list = backwardAdj.get(e.target) ?? [];
-      list.push(e.source);
-      backwardAdj.set(e.target, list);
-    }
-
-    // Pre-compute loop nesting depth for each vertex.
-    // A vertex is inside a Loop's body if it is reachable forward from the Loop
-    // AND backward from the paired LoopEnd vertex. Each Loop that contains a
-    // vertex contributes +1 to that vertex's nesting depth.
-    const loopNestingDepth = new Map<string, number>();
-    for (const node of graph.nodes) {
-      const data = node.data as Record<string, unknown>;
-      if (data.componentId !== 'core.loop') continue;
-      const endVertexId = typeof data.endVertexId === 'string' ? data.endVertexId : null;
-      if (!endVertexId) continue;
-
-      // BFS forward from Loop node
-      const fwdVisited = new Set<string>();
-      const fwdQueue = [node.id];
-      while (fwdQueue.length > 0) {
-        const cur = fwdQueue.shift()!;
-        if (fwdVisited.has(cur)) continue;
-        fwdVisited.add(cur);
-        for (const next of forwardAdj.get(cur) ?? []) fwdQueue.push(next);
-      }
-
-      // BFS backward from paired LoopEnd node
-      const bwdVisited = new Set<string>();
-      const bwdQueue = [endVertexId];
-      while (bwdQueue.length > 0) {
-        const cur = bwdQueue.shift()!;
-        if (bwdVisited.has(cur)) continue;
-        bwdVisited.add(cur);
-        for (const next of backwardAdj.get(cur) ?? []) bwdQueue.push(next);
-      }
-
-      // Vertices in both sets (excluding the Loop and LoopEnd nodes themselves) are body members
-      for (const id of fwdVisited) {
-        if (bwdVisited.has(id) && id !== node.id && id !== endVertexId) {
-          loopNestingDepth.set(id, (loopNestingDepth.get(id) ?? 0) + 1);
-        }
-      }
-    }
+    // How many loops a vertex can count on for $loop: the fewest around any place where it
+    // runs. A handler of a step before the loop and of a body step runs outside too.
+    const loops = graph.nodes.flatMap(({ id, data }) => (data.componentId === 'core.loop' && typeof data.endVertexId === 'string' && data.endVertexId ? [{ loopId: id, endId: data.endVertexId }] : []));
+    const scopes = loopScopes(
+      loops,
+      joinEdgesOf(graph, (id) => this.manifestById.get(id)),
+    );
+    const loopNestingDepth = (id: string): number => Math.min(...scopes.scopesOf(id).map((scope) => scopes.loopsAround(scope).length));
 
     // BFS reachability: can we reach `targetId` from `startId` following edges forward?
     const canReach = (startId: string, targetId: string): boolean => {
@@ -278,7 +245,7 @@ export class FlowGraphValidator {
         for (const ref of refSegments) {
           // $loop virtual variable — special handling before node-ref check
           if (ref.nodeId === '$loop') {
-            const depth = loopNestingDepth.get(node.id) ?? 0;
+            const depth = loopNestingDepth(node.id);
             if (depth === 0) {
               errors.push({ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: node.id, inputName: input.name });
               continue;
@@ -346,34 +313,10 @@ export class FlowGraphValidator {
           // No manifest or empty outputs → skip (defer to runtime)
         }
 
-        // 4. DATA inputs in embedded mode: validate JSON structure.
-        //
-        // Locate the {{…}} spans via the shared template parser's segments —
-        // the SAME parser (and therefore the same span boundaries) the runtime
-        // resolver uses — NOT a naive `[^}]*` regex. A parse-valid ref whose
-        // braces enclose a `}` (e.g. `{{ up.x | default('{}') }}`, where the
-        // parser's readStringLiteral permits `}` inside a quoted filter arg) is
-        // one span here; the old regex mis-split it, leaving raw template text
-        // in the JSON.parse probe → spurious TEMPLATE_DATA_JSON_INVALID.
-        // `parseResult` is guaranteed `ok` at this point (the `!parseResult.ok`
-        // branch above `continue`s).
-        if (input.type === InputTypeENUM.DATA) {
-          const segments = parseResult.segments;
-          const refCount = segments.reduce((n, s) => (s.kind === 'ref' ? n + 1 : n), 0);
-          // Whole-value mode: exactly one ref and only whitespace literal text
-          // around it (mirrors the prior `^\s*{{…}}\s*$` intent, brace-safely).
-          const hasNonWhitespaceLiteral = segments.some((s) => s.kind === 'literal' && s.text.trim() !== '');
-          const isWholeValue = refCount === 1 && !hasNonWhitespaceLiteral;
-          if (!isWholeValue) {
-            // Embedded mode: rebuild the value with each {{…}} ref replaced by a
-            // JSON string placeholder, then check the surrounding structure parses.
-            const placeholder = segments.map((s) => (s.kind === 'ref' ? '"__TPLREF__"' : s.text)).join('');
-            try {
-              JSON.parse(placeholder);
-            } catch {
-              errors.push({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: node.id, inputName: input.name, message: 'Template expression embedded in DATA input is not valid JSON' });
-            }
-          }
+        // The engine reads the template by the same function, so what passes here also runs.
+        if (input.type === InputTypeENUM.DATA && refSegments.length > 0) {
+          const { error } = readJsonTemplate(parseResult.segments);
+          if (error !== undefined) errors.push({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: node.id, inputName: input.name, message: error });
         }
       }
     }
@@ -573,7 +516,8 @@ function validateInputKeys(node: FlowGraph['nodes'][number], manifest: Component
   return errors;
 }
 
-function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
+/** `wired`: the inputs that an edge supplies. The run takes the value of the edge, so the field may be empty. */
+function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO, wired: ReadonlySet<string | null | undefined>): ValidationError[] {
   const errors: ValidationError[] = [];
   const data = (node.data ?? {}) as Record<string, unknown>;
 
@@ -594,7 +538,7 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
       // validates them at execution). Saving a flow without filling in secrets
       // must be allowed so users can configure them after the flow is created.
       const isSecretInput = input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE;
-      if (isRequired && !isSecretInput) {
+      if (isRequired && !isSecretInput && !wired.has(input.name)) {
         errors.push({
           code: 'MISSING_REQUIRED_INPUT',
           nodeId: node.id,
@@ -691,14 +635,8 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
         break;
       }
       case InputTypeENUM.DATA:
-        if (value !== null && typeof value !== 'object') {
-          errors.push({
-            code: 'INVALID_TYPE',
-            nodeId: node.id,
-            inputName: input.name,
-            expected: 'object',
-          });
-        }
+        // Any JSON value, as over a wire. The component's own schema decides the
+        // shape when the step runs, as in the runner's validateInputValuesAgainstManifest.
         break;
       // HANDLE is filtered out earlier (continue at the top of the loop), so
       // it's already excluded from `input.type` here.
@@ -818,9 +756,16 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       }
     }
 
-    // Dynamic FlowInput→FlowReturn edges: both ends are 'json' data type.
-    // Skip the detailed type-compatibility check — runtime Zod handles it.
-    if (isDynamicFlowInputSource || isDynamicFlowReturnTarget) continue;
+    // A dynamic handle carries 'json'. Runtime Zod checks the value, so the detailed
+    // type-compatibility check is skipped, but an input that takes no edge at all (a
+    // connection, a schema) takes none from here either: the caller of the flow would
+    // choose the connection (svc-924-04).
+    if (isDynamicFlowInputSource || isDynamicFlowReturnTarget) {
+      if (inp && inp.type !== InputTypeENUM.HANDLE && effectiveAcceptsForNonHandleInput(inp.type).length === 0) {
+        errors.push({ code: 'HANDLE_TYPE_MISMATCH', edgeId: edge.id, sourceHandleType: 'json', targetAccepts: [] });
+      }
+      continue;
+    }
 
     // At this point both out and inp are guaranteed defined: any path where
     // either was absent has already continued above.

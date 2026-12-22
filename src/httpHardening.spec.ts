@@ -154,6 +154,14 @@ describe('CORS_ALLOWED_HEADERS (XC-jwt-cors-cookies-F1)', () => {
     expect(CORS_ALLOWED_HEADERS).toContain('X-Impersonation-Reason');
   });
 
+  it('includes Idempotency-Key, which web sends with a credit top-up (web-001-01)', () => {
+    expect(CORS_ALLOWED_HEADERS).toContain('Idempotency-Key');
+  });
+
+  it('includes Last-Event-ID, with which web resumes the events of a run', () => {
+    expect(CORS_ALLOWED_HEADERS).toContain('Last-Event-ID');
+  });
+
   it('includes X-Request-Id (propagated by web client + sse-gateway for tracing)', () => {
     expect(CORS_ALLOWED_HEADERS).toContain('X-Request-Id');
   });
@@ -194,6 +202,13 @@ describe('OAuth-callback CSP relaxation (SVC-XUX-001)', () => {
     const scriptSrc = scriptSrcDirective(res.headers['content-security-policy']);
     expect(scriptSrc).toMatch(/^script-src 'self' 'nonce-[A-Za-z0-9+/=]+'$/);
     expect(scriptSrc).not.toContain('unsafe-inline');
+  });
+
+  it('svc-026-01: a callback page keeps its window.opener, and only a callback page', async () => {
+    const opener = async (path: string) => (await request(buildApp()).get(path)).headers['cross-origin-opener-policy'];
+    expect(await opener('/connectors/slack/oauth/callback')).toBe('unsafe-none');
+    expect(await opener('/connectors/slack/oauth/start')).toBe('same-origin');
+    expect(await opener('/health')).toBe('same-origin');
   });
 
   it('makes the same nonce available to the route handler via getCspNonce (matches the header)', async () => {

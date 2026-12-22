@@ -13,6 +13,7 @@ import { WEBHOOK_DELIVERY_LIMITER_MAX, WEBHOOK_DELIVERY_LIMITER_DURATION_MS } fr
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { WebhookCircuitBreakerService } from '../services/webhookCircuitBreaker.service.js';
 import { isHostFailureStatus } from '../services/webhookCircuitBreaker.js';
+import { BULL_WORKER_OPTIONS } from '../../shared/bullWorkerOptions.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
@@ -95,7 +96,7 @@ const ATTEMPT_WARN_SAMPLE_RATE = 0.1;
  * which bounds per-org fan-in at enqueue time rather than total worker
  * throughput at process time.
  */
-@Processor('webhooks-delivery', { concurrency: WEBHOOK_DELIVERY_CONCURRENCY, limiter: { max: WEBHOOK_DELIVERY_LIMITER_MAX, duration: WEBHOOK_DELIVERY_LIMITER_DURATION_MS } })
+@Processor('webhooks-delivery', { ...BULL_WORKER_OPTIONS, concurrency: WEBHOOK_DELIVERY_CONCURRENCY, limiter: { max: WEBHOOK_DELIVERY_LIMITER_MAX, duration: WEBHOOK_DELIVERY_LIMITER_DURATION_MS } })
 @Injectable()
 export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly log = new Logger(WebhookDeliveryProcessor.name);

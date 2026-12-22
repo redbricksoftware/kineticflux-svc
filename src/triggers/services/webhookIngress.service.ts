@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowRun, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { challengeResponderFor, verificationResponderFor, type ChallengeResponderSpec } from '@kineticflux/runner/challenges';
@@ -10,7 +10,7 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { allowsArrayBody, awaitsVendorSecret } from './connectorWebhookTriggers.js';
+import { allowsArrayBody, awaitsVendorSecret, normalizeVerifyToken, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
@@ -244,7 +244,7 @@ export class WebhookIngressService {
     // exactly as it does for the POST arm's pre-config rejections.
     const sigHeaderRaw: string | undefined = void 0;
 
-    const trigger = await this.resolveTriggerForRequest({
+    const { trigger, publishedVertexData } = await this.resolveTriggerForRequest({
       flowId: args.flowId,
       triggerId: args.triggerId,
       startedAt,
@@ -316,7 +316,10 @@ export class WebhookIngressService {
     const answered = verifier.respond({
       query: args.query,
       headers: args.headers,
-      config: trigger.config ?? {},
+      // The token the author entered, read from the PUBLISHED graph. The trigger
+      // row has no copy of it: a copy was made only when the row was created, so
+      // a token entered or changed later never took effect.
+      config: { ...trigger.config, [VERIFY_TOKEN_KEY]: normalizeVerifyToken(publishedVertexData[VERIFY_TOKEN_KEY]) },
     });
 
     if (!answered) {
@@ -361,7 +364,7 @@ export class WebhookIngressService {
   async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult | WebhookChallengeResult> {
     const startedAt = Date.now();
     const bodyHash = createHash('sha256').update(args.rawBody).digest('hex');
-    const trigger = await this.resolveTriggerForRequest({
+    const { trigger } = await this.resolveTriggerForRequest({
       flowId: args.flowId,
       triggerId: args.triggerId,
       startedAt,
@@ -989,7 +992,7 @@ export class WebhookIngressService {
    * signature header's NAME comes from the trigger config, which is not
    * assembled until after this returns.
    */
-  private async resolveTriggerForRequest(args: { flowId: string; triggerId: string; startedAt: number; bodyHash: string; sourceIp: string | null; userAgent: string | null }): Promise<Trigger> {
+  private async resolveTriggerForRequest(args: { flowId: string; triggerId: string; startedAt: number; bodyHash: string; sourceIp: string | null; userAgent: string | null }): Promise<{ trigger: Trigger; publishedVertexData: Record<string, unknown> }> {
     // Destructured so the extracted block below stays byte-identical to what
     // `ingress()` ran before — it used these as locals.
     const { startedAt, bodyHash } = args;
@@ -1083,16 +1086,16 @@ export class WebhookIngressService {
     // Response is uniform 401 (matches NOT_FOUND, audit I4) so external callers
     // cannot distinguish draft-only triggers from non-existent ones.
     const publishedVersionId = flowRow?.publishedVersionId ?? null;
-    let publishedVersionVertexFound = false;
+    let publishedVertex: FlowGraph['nodes'][number] | undefined;
     if (publishedVersionId) {
       const publishedVersion = await this.flowVersionsRead.findOne({
         where: { flowVersionId: publishedVersionId, organizationId: trigger.organizationId },
         select: { flowVersionId: true, data: true },
       });
       const nodes = publishedVersion?.data?.nodes ?? [];
-      publishedVersionVertexFound = nodes.some((n) => n.id === trigger.vertexId);
+      publishedVertex = nodes.find((n) => n.id === trigger.vertexId);
     }
-    if (!publishedVersionVertexFound) {
+    if (!publishedVertex) {
       await this.recordReject({
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
@@ -1111,7 +1114,7 @@ export class WebhookIngressService {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
-    return trigger;
+    return { trigger, publishedVertexData: publishedVertex.data ?? {} };
   }
 
   /**

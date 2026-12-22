@@ -21,8 +21,8 @@ import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type Depe
 /**
  * I3 — DELETE /organizations/:orgId/connectors/:id is blocked with 409
  * DEPENDENT_FLOWS_EXIST when the connector instance is still referenced by a
- * published flow.  An ADMIN user who also holds ORG_DEPENDENCY_GRAPH_ADMIN can
- * bypass the guard with ?force=true and receives 204 No Content.
+ * published flow, also with ?force=true (D19): see force-delete-instance.e2e-spec.ts
+ * for what force does allow.
  *
  * OWNER-has-admin resolution:
  *   The B2 migration (AddDependencyGraphPermissionEnums1781000000001) grants
@@ -36,7 +36,7 @@ import { seedFlowWithConnectorInstanceVertex, deleteConnectorInstance, type Depe
  * Route: DELETE /organizations/:orgId/connectors/:id
  *   (ConnectorInstanceController is bound to @Controller('organizations/:orgId/connectors'))
  */
-describe('Dependency Graph E2E — delete instance blocked, force=true admin succeeds (I3)', () => {
+describe('Dependency Graph E2E — delete instance blocked, also with force=true (I3)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
@@ -123,8 +123,7 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
     await deleteSeededOrg(ds, blockedFixture.seeded.org.organizationId);
     await deleteBootstrappedUser(ds, blockedOwner);
 
-    // Force path: connector instance WAS deleted by ?force=true — skip instance
-    // cleanup; only remove org + user.
+    await deleteConnectorInstance(ds, forceFixture.connectorInstance);
     await deleteSeededOrg(ds, forceFixture.seeded.org.organizationId);
     await deleteBootstrappedUser(ds, forceOwner);
 
@@ -151,10 +150,11 @@ describe('Dependency Graph E2E — delete instance blocked, force=true admin suc
     expect(typeof dep.inputName).toBe('string');
   });
 
-  it('returns 204 No Content when ?force=true is passed by an ORG_DEPENDENCY_GRAPH_ADMIN user', async () => {
+  it('?force=true by an ORG_DEPENDENCY_GRAPH_ADMIN user passes the graph guard, but not the check of the published version', async () => {
     const orgId = forceFixture.seeded.org.organizationId;
     const connectorInstanceId = forceFixture.connectorInstance.connectorInstanceId;
 
-    await request(httpServer(app)).delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`).query({ force: 'true' }).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(204);
+    const res = await request(httpServer(app)).delete(`/organizations/${orgId}/connectors/${connectorInstanceId}`).query({ force: 'true' }).set('Authorization', `Bearer ${forceOwner.accessToken}`).expect(409);
+    expect(jsonBody<DependentFlowsConflict>(res).code).toBe('CONNECTOR_INSTANCE_IN_USE');
   });
 });

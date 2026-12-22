@@ -1,3 +1,4 @@
+import type { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { BadRequestException, ConflictException, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { QueryFailedError } from 'typeorm';
 import type { Repository, DataSource, EntityManager } from 'typeorm';
@@ -347,6 +348,7 @@ interface UsageRawRow {
   flowId: string;
   flowName: string;
   vertexName: string;
+  isPublished?: boolean;
 }
 
 function build(instances: ConnectorInstance[] = [buildInstance()], connectors: Connector[] = [buildConnector()], usageRawRows: UsageRawRow[] = []) {
@@ -383,6 +385,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
       return Promise.resolve(match ?? null);
     }),
     findOneOrFail: jest.fn(),
+    existsBy: jest.fn().mockResolvedValue(false),
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...buildInstance(), ...d })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? INSTANCE_ID })),
     remove: jest.fn().mockResolvedValue(undefined),
@@ -493,6 +496,10 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
         return Promise.resolve(entity);
       }),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      // delete() checks the usage and removes the row in one transaction.
+      findOne: (_entityClass: unknown, options: unknown) => instanceWrite.findOne(options) as Promise<unknown>,
+      query: queryMock,
+      delete: (entityClass: unknown, where: unknown) => (entityClass === ConnectorInstance ? (instanceWrite.remove(where) as Promise<unknown>) : Promise.resolve({ affected: 0 })),
     } as unknown as EntityManager;
     return cb(em);
   });
@@ -505,7 +512,8 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // services are needed here (live verification runs at Test-Connection).
   const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth);
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource);
+  const rotatedSecrets = { newest: (_secretRefId: string, stored: string) => Promise.resolve(stored) } as unknown as RotatedSecretStore;
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource, rotatedSecrets);
   return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };
 }
 
@@ -2902,6 +2910,66 @@ describe('ConnectorInstanceService', () => {
         expect(result).toBeDefined();
       });
 
+      // svc-033-01: what CredentialModal sends. `authType` is a field of the form, so it is in credsJson too.
+      const MODAL_CREDS = {
+        NONE: { creds: {}, vault: null, metadata: {} },
+        BEARER: { creds: { token: 'tok-1' }, vault: { token: 'tok-1' }, metadata: {} },
+        BASIC: { creds: { username: 'u', password: 'p' }, vault: { password: 'p' }, metadata: { username: 'u' } },
+        API_KEY: { creds: { headerName: 'X-Api-Key', value: 'k' }, vault: { value: 'k' }, metadata: { headerName: 'X-Api-Key' } },
+        OAUTH2_CLIENT_CREDENTIALS: {
+          creds: { clientId: 'c', clientSecret: 's', tokenUrl: 'https://idp.example.com/token' },
+          vault: { clientSecret: 's' },
+          metadata: { clientId: 'c', tokenUrl: 'https://idp.example.com/token' },
+        },
+      } as const;
+      type HttpMode = keyof typeof MODAL_CREDS;
+      const MODES = Object.keys(MODAL_CREDS) as HttpMode[];
+
+      it.each(MODES)('svc-033-01: creates a %s connection from the body of the form', async (mode) => {
+        const { svc, secretRefService, instanceWrite } = build([], [buildGenericHttpConnector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        const { creds, vault, metadata } = MODAL_CREDS[mode];
+
+        await svc.create(ORG_A, { connectorId: GENERIC_HTTP_CONNECTOR_ID, name: 'HTTP', environment: ConnectorEnvironmentENUM.PRODUCTION, authType: ConnectorAuthTypeENUM[mode], credsJson: { authType: mode, ...creds } }, ACTOR);
+
+        expect(callArg<ConnectorInstance>(instanceWrite.save)).toMatchObject({ authType: mode, metadata });
+        expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toEqual(metadata);
+        if (vault === null) expect(secretRefService.create).not.toHaveBeenCalled();
+        else expect(JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value)).toEqual(vault);
+      });
+
+      it('svc-033-01: refuses a mode in credsJson that is not the authType beside it, and a mode that does not exist', async () => {
+        const { svc } = build([], [buildGenericHttpConnector()]);
+        const dto = { connectorId: GENERIC_HTTP_CONNECTOR_ID, name: 'HTTP', environment: ConnectorEnvironmentENUM.PRODUCTION };
+        await expect(svc.create(ORG_A, { ...dto, authType: ConnectorAuthTypeENUM.BASIC, credsJson: { authType: 'BEARER', token: 't' } }, ACTOR)).rejects.toMatchObject({ response: { code: 'AUTHTYPE_MISMATCH' } });
+        await expect(svc.create(ORG_A, { ...dto, credsJson: { authType: 'NOPE', token: 't' } }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      });
+
+      const switches = MODES.flatMap((from) => MODES.filter((to) => to !== from).map((to) => [from, to] as const));
+      it.each(switches)('svc-033-02: changes a connection from %s to %s and keeps nothing of the old mode', async (from, to) => {
+        const old = MODAL_CREDS[from];
+        const { svc, secretRefService, instanceWrite } = build(
+          [buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID, authType: ConnectorAuthTypeENUM[from], secretRefId: old.vault ? SECRET_REF_ID : null, metadata: { ...old.metadata } })],
+          [buildGenericHttpConnector()],
+        );
+        secretRefService.resolve.mockResolvedValue(JSON.stringify(old.vault ?? {}));
+
+        await svc.update(ORG_A, INSTANCE_ID, { credsJson: { authType: to, ...MODAL_CREDS[to].creds } }, ACTOR);
+
+        const saved = callArg<ConnectorInstance>(instanceWrite.save);
+        expect(saved.authType).toBe(to);
+        expect(saved.metadata).toEqual(MODAL_CREDS[to].metadata);
+        if (to === 'NONE') expect(saved.secretRefId).toBeNull();
+        else expect(JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value)).toEqual(MODAL_CREDS[to].vault);
+      });
+
+      it('svc-033-01: an edit without a new secret may repeat the mode in use, and may not change it', async () => {
+        const { svc, instanceWrite } = build([buildInstance({ connectorId: GENERIC_HTTP_CONNECTOR_ID, authType: ConnectorAuthTypeENUM.BASIC, metadata: { username: 'u' } })], [buildGenericHttpConnector()]);
+        await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { authType: 'BASIC', username: 'u2' } }, ACTOR);
+        expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toEqual({ username: 'u2' });
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { authType: 'BEARER' } }, ACTOR)).rejects.toThrow(/requires a full credsJson/);
+      });
+
       it('rejects creation when authType is missing for a multi-auth connector', async () => {
         const httpConnector = buildGenericHttpConnector();
         const { svc, instanceWrite } = build([], [httpConnector]);
@@ -3417,7 +3485,15 @@ describe('ConnectorInstanceService', () => {
       expect(events.emit).not.toHaveBeenCalledWith('connector_instance.deleted', expect.anything());
     });
 
-    it('skips the usage check when bypassUsageCheck=true even when flows reference the instance', async () => {
+    it('bypassUsageCheck=true does not override a published version (D19)', async () => {
+      const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload', isPublished: true }];
+      const { svc, instanceWrite, secretRefService } = build([buildInstance()], [buildConnector()], rawRows);
+      await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR, true)).rejects.toMatchObject({ response: { code: 'CONNECTOR_INSTANCE_IN_USE' } });
+      expect(instanceWrite.remove).not.toHaveBeenCalled();
+      expect(secretRefService.resolve).not.toHaveBeenCalled();
+    });
+
+    it('bypassUsageCheck=true deletes an instance that only drafts reference', async () => {
       const rawRows: UsageRawRow[] = [{ connectorInstanceId: INSTANCE_ID, flowId: FLOW_ID, flowName: 'Active Flow', vertexName: 'S3 Upload' }];
       const { svc, instanceWrite } = build([buildInstance()], [buildConnector()], rawRows);
       // Should NOT throw even though flows reference the instance
@@ -3757,9 +3833,10 @@ describe('ConnectorInstanceService', () => {
     });
 
     it('merges metadata + vault + patch in the correct priority order', async () => {
-      // Instance with both metadata (non-secret) and vault (secret)
+      // "mode" is not a field of the Stripe form, so the shape gate behind validateAndRun
+      // would refuse it (svc-033-03). apiKey is in both halves here: the vault wins.
       const instanceWithMeta = buildStripeInstance({
-        metadata: { mode: 'live' },
+        metadata: { mode: 'live', apiKey: 'from-metadata' },
       });
       const { svc, secretRefService, connectorRegistry } = build([instanceWithMeta], [buildStripeConnector()]);
 
@@ -3773,10 +3850,7 @@ describe('ConnectorInstanceService', () => {
       await svc.testInstance(ORG_A, INSTANCE_ID, {});
 
       // Merged = metadata + vault (vault wins where keys overlap; no patch supplied)
-      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', {
-        mode: 'live',
-        apiKey: 'sk_test_vault',
-      });
+      expect(validateAndRunSpy).toHaveBeenCalledWith('stripe', { apiKey: 'sk_test_vault' });
 
       validateAndRunSpy.mockRestore();
     });

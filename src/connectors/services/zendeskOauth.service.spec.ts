@@ -42,6 +42,7 @@ function build() {
   };
 
   const instanceWrite = {
+    find: jest.fn<Promise<unknown[]>, []>().mockResolvedValue([]),
     findOne: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(null), // default: no existing instance (create path)
     create: jest.fn<unknown, [Partial<ConnectorInstance>]>().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
     save: jest.fn<Promise<unknown>, [ConnectorInstance]>().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
@@ -51,6 +52,7 @@ function build() {
     manager: {
       transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
         cb({
+          find: () => instanceWrite.find(),
           findOne: (_t: unknown, opts: unknown) => instanceWrite.findOne(opts),
           create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
           save: (entity: ConnectorInstance) => instanceWrite.save(entity),
@@ -329,7 +331,7 @@ describe('ZendeskOauthService', () => {
     it('reconnect (existing instance): routes secret through reissueActive + updates the instance in place (no 500) — SVC-BUG-244', async () => {
       const { svc, secretRefService, instanceWrite, events } = build();
       // Simulate a prior connect: an instance already exists for (org, subdomain).
-      instanceWrite.findOne.mockResolvedValue({ connectorInstanceId: 'existing-instance-id', secretRefId: 'old-secret-id', name: `Zendesk — ${SUBDOMAIN}` });
+      instanceWrite.find.mockResolvedValue([{ connectorId: CONNECTOR_ID, connectorInstanceId: 'existing-instance-id', secretRefId: 'old-secret-id', name: `Zendesk — ${SUBDOMAIN}`, metadata: { oauthAccountId: SUBDOMAIN } }]);
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,

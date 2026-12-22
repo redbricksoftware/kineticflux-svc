@@ -2,6 +2,7 @@ import { jest as jestEsm } from '@jest/globals';
 import { ForbiddenException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AssistStreamService } from '../../assist/services/assist-stream.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { InputTypeENUM } from '@kineticflux/shared-dto';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import type { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import type { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
@@ -281,6 +282,30 @@ describe('ComponentAssistService', () => {
     expect(toolCall).toBeDefined();
     expect(JSON.stringify(toolCall!.args)).not.toContain(SECRET_VALUE);
     expect(JSON.stringify(toolCall!.args)).not.toContain(INLINE_SECRET);
+  });
+
+  it('redacts by what the manifest calls a secret, not by a name with "key" or "token" in it (web-027-01)', async () => {
+    const inputs = [
+      { name: 'key', type: InputTypeENUM.STRING },
+      { name: 'pageToken', type: InputTypeENUM.STRING },
+      { name: 'note', type: InputTypeENUM.STRING },
+      { name: 'headers', type: InputTypeENUM.DATA },
+      { name: 'signing', type: InputTypeENUM.SECRET },
+      { name: 'certificate', type: InputTypeENUM.SECRET_FILE },
+    ];
+    const components = { listManifests: () => [{ ...enabledManifest, inputs }] };
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, components, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+    const patch = { key: 'exports/report.csv', pageToken: 'p2', note: 'AKIAIOSFODNN7EXAMPLE', headers: { Accept: 'text/csv', authorization: 'x' }, signing: 'hunter2', certificate: 'hunter3' };
+    const input = { patch, rationale: 'r' };
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: () => asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input } }]) } } as never));
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the object key', sink);
+
+    const hidden = SECRET_REDACTION_SENTINEL;
+    expect(sink.events.find((e) => e.type === 'tool-result')).toMatchObject({
+      result: { patch: { key: 'exports/report.csv', pageToken: 'p2', note: hidden, headers: { Accept: 'text/csv', authorization: hidden }, signing: hidden, certificate: hidden } },
+    });
   });
 
   it('SVC-XUX-006: logs only rawLen (never raw content) when streamed tool input fails to parse', async () => {

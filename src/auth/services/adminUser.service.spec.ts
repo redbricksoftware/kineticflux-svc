@@ -214,6 +214,7 @@ describe('AdminUserService', () => {
       query: jest.fn(() => Promise.resolve([])),
       update: (_entity: unknown, ...args: unknown[]): unknown => (userRepo.update as jest.Mock)(...args),
       increment: (_entity: unknown, ...args: unknown[]): unknown => (userRepo.increment as jest.Mock)(...args),
+      delete: jest.fn(() => Promise.resolve({ affected: 0 })), // the sessions: test/session-races.e2e-spec.ts
     };
     // Write through membershipRepo.save so callers asserting on it
     // (organizationId=null shape) keep working. When `txnInsertError` is set,
@@ -476,6 +477,12 @@ describe('AdminUserService', () => {
     // The DTO and the emitted event must both reflect the fresh writer state.
     expect(out.isAccountActive).toBe(false);
     expect(events.emit).toHaveBeenCalledWith('user.updated', expect.objectContaining({ userId: 'u1', isAccountActive: false }));
+  });
+
+  it('sendSetPasswordLink locks the row before it looks at the password, so that one set at this moment is not wiped (svc-911-04)', async () => {
+    const { sut, txnEm } = build();
+    await expect(sut.sendSetPasswordLink('u1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(txnEm.findOne).toHaveBeenCalledWith(User, { where: { userId: 'u1' }, lock: { mode: 'pessimistic_write' } });
   });
 
   it('grantPlatformRole rejects org-scoped role with BadRequest', async () => {

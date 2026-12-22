@@ -3,7 +3,7 @@ import type { Redis } from 'ioredis';
 import { RunPriorityTierENUM, RunTriggerENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 /**
@@ -45,7 +45,8 @@ export interface IngestMessage {
 export type IngestOutcome = 'ENQUEUED' | 'DUPLICATE';
 
 /**
- * Shared per-message ingest path for polling AND streaming triggers. Extracted
+ * Shared per-message ingest path for polling AND streaming triggers, and for the
+ * Zendesk webhook. Extracted
  * from TriggerPollScheduler.executePoll (RUNNER-PERF-007) so the stream runtime
  * reuses identical semantics.
  *
@@ -67,14 +68,23 @@ export class TriggerMessageIngest {
 
   /**
    * Resolves only when the message has its run, so the caller may acknowledge it
-   * or move its cursor or offset. Throws when no run was created.
+   * or move its cursor or offset. Throws when no run was created. `run` replaces
+   * what the run is started with, for a source with its own input shape.
    */
-  async ingest(trigger: IngestTriggerRef, message: IngestMessage, triggeredBy: RunTriggerENUM): Promise<IngestOutcome> {
+  async ingest(
+    trigger: IngestTriggerRef,
+    message: IngestMessage,
+    triggeredBy: RunTriggerENUM,
+    run: Pick<EnqueueRunInput, 'inputs' | 'priorityTier'> = {
+      inputs: { [trigger.vertexId]: { messageId: message.id, body: message.body, metadata: message.metadata ?? {} } },
+      priorityTier: RunPriorityTierENUM.DEFAULT,
+    },
+  ): Promise<IngestOutcome> {
     const reservation = await this.reserveRunId(trigger.triggerId, message.id);
     if (reservation === 'SEEN') return 'DUPLICATE';
     // Checked before enqueue() and its gates: a message whose run exists is done,
     // even if the flow has been disabled or the credits have run out since.
-    if (reservation?.seenBefore && (await this.enqueue.runExists(trigger.organizationId, reservation.flowRunId))) {
+    if (reservation.seenBefore && (await this.enqueue.runExists(trigger.organizationId, reservation.flowRunId))) {
       return 'DUPLICATE';
     }
 
@@ -82,18 +92,11 @@ export class TriggerMessageIngest {
       await this.enqueue.enqueue({
         organizationId: trigger.organizationId,
         flowId: trigger.flowId,
-        flowRunId: reservation?.flowRunId,
+        flowRunId: reservation.flowRunId,
         triggeredBy,
         triggerId: trigger.triggerId,
         triggerVertexId: trigger.vertexId,
-        inputs: {
-          [trigger.vertexId]: {
-            messageId: message.id,
-            body: message.body,
-            metadata: message.metadata ?? {},
-          },
-        },
-        priorityTier: RunPriorityTierENUM.DEFAULT,
+        ...run,
       });
       return 'ENQUEUED';
     } catch (err) {
@@ -126,10 +129,12 @@ export class TriggerMessageIngest {
 
   /**
    * Reserve a run id for this message, or read the one an earlier delivery
-   * reserved. Null when Redis is unavailable: the run is then created without
-   * dedup, because a possible second run is better than holding up the source.
+   * reserved. When Redis is unavailable the run is created without knowing about
+   * another one, because a possible second run is better than holding up the source. It
+   * has the id all the same: the reservation may have been made without our being told
+   * (runner-185-01), and the next delivery then finds this run by it.
    */
-  private async reserveRunId(triggerId: string, messageId: string): Promise<{ flowRunId: string; seenBefore: boolean } | 'SEEN' | null> {
+  private async reserveRunId(triggerId: string, messageId: string): Promise<{ flowRunId: string; seenBefore: boolean } | 'SEEN'> {
     const key = `${POLL_DEDUP_KEY_PREFIX}${triggerId}:${messageId}`;
     const flowRunId = uuidv7();
     try {
@@ -148,7 +153,7 @@ export class TriggerMessageIngest {
       throw new Error('reservation expired twice');
     } catch (err) {
       this.logger.warn('Dedup check failed; enqueuing without dedup', { err, triggerId, messageId });
-      return null;
+      return { flowRunId, seenBefore: false };
     }
   }
 }

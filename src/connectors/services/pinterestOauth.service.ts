@@ -21,6 +21,7 @@ interface PinterestOAuthTokenResponse {
 }
 
 interface PinterestUserAccountResponse {
+  id?: string;
   username?: string;
   account_type?: string;
   profile_image?: string;
@@ -146,7 +147,7 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
     }
 
     // Fetch account identity from /v5/user_account.
-    const username = await this.fetchUsername(tokens.access_token);
+    const { id: accountId, username } = await this.fetchAccount(tokens.access_token);
 
     const connector = await this.connectorRead.findOne({ where: { vendor: 'pinterest' } });
     if (!connector) {
@@ -161,15 +162,16 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
     });
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
-    // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
-    // username (display hint only — a Pinterest rename changes it).
+    // (SVC-BUG-244 WS-E follow-up). The id of the account decides which
+    // instance is updated, never a name.
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `Pinterest OAuth — ${username}`,
+        account: { id: accountId },
+        secretName: `Pinterest OAuth — ${username} (${accountId})`,
         secretValue,
         instanceName: `Pinterest — ${username}`,
         authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
@@ -239,7 +241,7 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
    * display hint and in the SecretRef name for readability; do NOT use it as
    * a stable foreign key. This is a Pinterest API limitation with no workaround.
    */
-  private async fetchUsername(accessToken: string): Promise<string> {
+  private async fetchAccount(accessToken: string): Promise<{ id: string; username: string }> {
     const resp = await fetch('https://api.pinterest.com/v5/user_account', {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -266,7 +268,14 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    return username;
+    if (!account.id || typeof account.id !== 'string') {
+      throw new BadRequestException({
+        code: 'PINTEREST_OAUTH_NO_ACCOUNT_ID',
+        message: 'Pinterest /v5/user_account did not return an account id.',
+      });
+    }
+
+    return { id: account.id, username };
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

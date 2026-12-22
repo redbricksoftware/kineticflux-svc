@@ -119,17 +119,17 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
 
     // Reissue the OAuth SecretRef and repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
-    // (SVC-BUG-244 WS-E follow-up). Both names are CONSTANT (`Intercom OAuth` /
-    // `Intercom`) — the worst case, an org holds only ONE Intercom instance and every
-    // reconnect reuses the exact same names — so reissueActive + the in-place upsert
-    // are what keep UQ_secret_refs_org_name / UQ_connector_instances_org_name from 500ing.
+    // (SVC-BUG-244 WS-E follow-up). The id of the account decides which
+    // instance is updated, never a name.
+    const workspaceId = await this.fetchWorkspaceId(tokens.access_token);
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `Intercom OAuth`,
+        account: { id: workspaceId },
+        secretName: `Intercom OAuth — ${workspaceId}`,
         secretValue: JSON.stringify({ accessToken: tokens.access_token }),
         instanceName: `Intercom`,
         authType: ConnectorAuthTypeENUM.INTERCOM_OAUTH2,
@@ -188,6 +188,17 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
     }
 
     return (await resp.json()) as IntercomOAuthTokenResponse;
+  }
+
+  /** The workspace the token belongs to: https://developers.intercom.com/docs/build-an-integration/learn-more/authentication/setting-up-oauth */
+  private async fetchWorkspaceId(accessToken: string): Promise<string> {
+    const resp = await fetch('https://api.intercom.io/me', { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
+    const id = resp.ok ? ((await resp.json()) as { app?: { id_code?: unknown } }).app?.id_code : undefined;
+    if (typeof id !== 'string' || !id) {
+      this.logger.warn(`Intercom /me gave no workspace id (HTTP ${resp.status})`);
+      throw new BadRequestException({ code: 'INTERCOM_OAUTH_NO_WORKSPACE_ID', message: 'Intercom did not say which workspace was connected. Try connecting again.' });
+    }
+    return id;
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

@@ -21,17 +21,18 @@ const PAUSE_MAX_MS = 300_000;
 const TROUBLE_TTL_MS = 3_600_000;
 
 export type PollAdmission =
-  | { outcome: 'RUN'; release: () => Promise<void> }
+  | { outcome: 'RUN'; waitedMs: number; release: () => Promise<void> }
   /** The trigger is being polled, or an earlier job of it waits already. */
   | { outcome: 'SKIP' }
-  /** The organization is at its limit: ask again with the same job. */
-  | { outcome: 'WAIT' };
+  /** The organization is at its limit: ask again with the same job. `ahead` others come first. */
+  | { outcome: 'WAIT'; ahead: number };
 
 /**
  * KEYS: active zset (trigger → end of hold), owners hash, waiting zset
  * (trigger → since), asked zset (trigger → last asked), waiting jobs hash.
  *
  * A waiting trigger gets a free place only when no older one needs it.
+ * Returns the outcome, and with RUN the time waited (ms), with WAIT the number ahead.
  */
 const ENTER_LUA = `
   local t = redis.call('TIME')
@@ -46,24 +47,24 @@ const ENTER_LUA = `
     redis.call('HDEL', KEYS[5], gone)
   end
 
-  if redis.call('ZSCORE', KEYS[1], trigger) then return 'SKIP' end
+  if redis.call('ZSCORE', KEYS[1], trigger) then return { 'SKIP', 0 } end
   local waitingJob = redis.call('HGET', KEYS[5], trigger)
-  if waitingJob and waitingJob ~= job then return 'SKIP' end
+  if waitingJob and waitingJob ~= job then return { 'SKIP', 0 } end
 
   local ahead = redis.call('ZRANK', KEYS[3], trigger) or redis.call('ZCARD', KEYS[3])
   local result
   if limit - redis.call('ZCARD', KEYS[1]) > ahead then
+    result = { 'RUN', now - (redis.call('ZSCORE', KEYS[3], trigger) or now) }
     redis.call('ZADD', KEYS[1], now + hold, trigger)
     redis.call('HSET', KEYS[2], trigger, owner)
     redis.call('ZREM', KEYS[3], trigger)
     redis.call('ZREM', KEYS[4], trigger)
     redis.call('HDEL', KEYS[5], trigger)
-    result = 'RUN'
   else
     redis.call('ZADD', KEYS[3], 'NX', now, trigger)
     redis.call('ZADD', KEYS[4], now, trigger)
     redis.call('HSET', KEYS[5], trigger, job)
-    result = 'WAIT'
+    result = { 'WAIT', ahead }
   end
   for _, key in ipairs(KEYS) do redis.call('PEXPIRE', key, 600000) end
   return result
@@ -113,8 +114,9 @@ export class TriggerPollGate {
     const base = `${PREFIX}${organizationId}:`;
     const owner = randomUUID();
     const hold = [`${base}active`, `${base}owners`] as const;
-    const outcome = (await this.redis.eval(ENTER_LUA, 5, ...hold, `${base}waiting`, `${base}asked`, `${base}jobs`, triggerId, owner, jobId, POLLS_PER_ORG, HOLD_MS, WAITING_MS)) as PollAdmission['outcome'];
-    if (outcome !== 'RUN') return { outcome };
+    const [outcome, n] = (await this.redis.eval(ENTER_LUA, 5, ...hold, `${base}waiting`, `${base}asked`, `${base}jobs`, triggerId, owner, jobId, POLLS_PER_ORG, HOLD_MS, WAITING_MS)) as [PollAdmission['outcome'], number];
+    if (outcome === 'SKIP') return { outcome };
+    if (outcome === 'WAIT') return { outcome, ahead: n };
 
     const renewal = setInterval(() => {
       this.redis.eval(RENEW_LUA, 2, ...hold, triggerId, owner, HOLD_MS).catch((err: unknown) => this.logger.warn('Could not renew the poll place', { err, triggerId }));
@@ -122,6 +124,7 @@ export class TriggerPollGate {
     renewal.unref?.();
     return {
       outcome,
+      waitedMs: n,
       release: async () => {
         clearInterval(renewal);
         await this.redis.eval(RELEASE_LUA, 2, ...hold, triggerId, owner).catch((err: unknown) => this.logger.warn('Could not release the poll place; it runs out by itself', { err, triggerId }));

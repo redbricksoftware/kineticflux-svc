@@ -37,3 +37,18 @@ export async function loadOrgFlowGraph(flowRead: Repository<Flow>, flowVersionRe
 
   return { flow, nodes: version.data?.nodes ?? [], edges: version.data?.edges ?? [] };
 }
+
+/**
+ * Refuses a graph with a step that has no place on the canvas, as a flow written through
+ * the API can have: whoever reviews or installs the template would not see that step.
+ */
+export function assertStepsHavePosition(nodes: FlowNode[]): void {
+  const unplaced = nodes.filter(({ position }: Partial<FlowNode>) => !Number.isFinite(position?.x) || !Number.isFinite(position?.y));
+  if (unplaced.length === 0) return;
+  const names = unplaced.map(({ id, data }) => (typeof data?.label === 'string' && data.label.trim()) || id);
+  throw new UnprocessableEntityException({
+    code: 'TEMPLATE_STEP_WITHOUT_POSITION',
+    message: `These steps have no place on the canvas: ${names.map((name) => `"${name}"`).join(', ')}. Move them in the flow editor, publish the flow and try again.`,
+    nodeIds: unplaced.map(({ id }) => id),
+  });
+}

@@ -165,7 +165,7 @@ describe('ConnectorInstanceController', () => {
       const { ctrl, instanceService, dependencyGraph, mockUser } = build();
       dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
       await ctrl.delete(ORG_A, INSTANCE_ID, undefined, mockUser);
-      expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID);
+      expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID, false);
     });
 
     it('propagates ConflictException from instanceService.delete (task 1.4 usage safety)', async () => {
@@ -195,6 +195,16 @@ describe('ConnectorInstanceController', () => {
       instanceService.delete = jest.fn().mockResolvedValue(undefined);
       await ctrl.delete(ORG_A, INSTANCE_ID, 'true', adminUser);
       expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID, true);
+    });
+
+    it.each([
+      ['with the permission', [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN], true],
+      ['without the permission', [PermissionENUM.CONNECTOR_MANAGE], false],
+    ])('svc-034-01: ?force=true reaches the service when only a draft uses the instance (%s)', async (_name, permissions, forced) => {
+      const { ctrl, instanceService, dependencyGraph, mockUser } = build();
+      dependencyGraph.findInboundEdgesFresh.mockResolvedValue([]);
+      await ctrl.delete(ORG_A, INSTANCE_ID, 'true', { ...mockUser, userPermissions: [{ organizationId: ORG_A, permissions }] });
+      expect(instanceService.delete).toHaveBeenCalledWith(ORG_A, INSTANCE_ID, USER_ID, forced);
     });
 
     it('does NOT bypass the guard with ?force=true if user lacks ORG_DEPENDENCY_GRAPH_ADMIN', async () => {

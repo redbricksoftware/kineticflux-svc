@@ -334,9 +334,23 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
   }
 }
 
+const UUIDS = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi;
+
 /** The id for the findings: the publisher chooses it, so it can hold a secret or be very long. */
 function shownId(id: unknown): string {
   return shorten(redactName(String(id)), MAX_NODE_ID_LENGTH);
+}
+
+/**
+ * True when the id is the one the canvas makes for exactly this edge (xyflow's `getEdgeId`).
+ * Made of two UUIDs, it has as much entropy as a key (svc-107-01).
+ */
+function hasCanvasId(edge: unknown): edge is { id: string } {
+  if (typeof edge !== 'object' || edge === null) return false;
+  const { id, source, sourceHandle, target, targetHandle } = edge as Record<string, unknown>;
+  const isHandle = (handle: unknown): handle is string | null | undefined => handle == null || typeof handle === 'string';
+  if (typeof source !== 'string' || typeof target !== 'string' || !isHandle(sourceHandle) || !isHandle(targetHandle)) return false;
+  return id === `xy-edge__${source}${sourceHandle || ''}-${target}${targetHandle || ''}`;
 }
 
 /**
@@ -364,7 +378,9 @@ export async function runDeterministicScan(nodes: FlowNode[], edges: unknown[] =
     walk(node, shownId(node?.id ?? 'unknown'), '', findings, dnsCandidates);
   }
   for (const edge of edges as Array<{ id?: string }>) {
-    walk(edge, edge?.id ? `edge:${shownId(edge.id)}` : 'edge', '', findings, dnsCandidates);
+    // Only the UUIDs are left out: a secret can be split between a node id and a handle.
+    const scanned = hasCanvasId(edge) ? { ...edge, id: edge.id.replace(UUIDS, '') } : edge;
+    walk(scanned, edge?.id ? `edge:${shownId(edge.id)}` : 'edge', '', findings, dnsCandidates);
   }
   for (const field of ['name', 'description'] as const) checkString(metadata?.[field] ?? '', 'template', field, findings, dnsCandidates, true);
   await checkDnsCandidates(dnsCandidates, findings);

@@ -26,6 +26,8 @@ import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultOperationError, VaultUnavai
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
+import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
+import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { isCredsFieldRemoval, matchesRequiredWhen, mergeCredsPatch } from '../utils/credsRemoval.util.js';
 import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
@@ -83,6 +85,18 @@ const REVOCABLE_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(REVOCAT
  */
 const INSTANCE_SECRET_REF_PREFIX = 'connector-instance:';
 
+/**
+ * Metadata as given, but with the account id that svc itself recorded. A client can send any
+ * metadata; the account id decides which connection a reconnect replaces and whether the
+ * secret goes when the connection is deleted, so it is never taken from there.
+ */
+function withOAuthAccountId(metadata: Record<string, unknown> | null, accountId: unknown): Record<string, unknown> | null {
+  if (metadata?.[OAUTH_ACCOUNT_ID_KEY] === accountId) return metadata;
+  const rest = { ...metadata };
+  delete rest[OAUTH_ACCOUNT_ID_KEY];
+  return accountId === undefined ? rest : { ...rest, [OAUTH_ACCOUNT_ID_KEY]: accountId };
+}
+
 function instanceSecretRefName(instanceName: string): string {
   return `${INSTANCE_SECRET_REF_PREFIX}${instanceName}`;
 }
@@ -108,6 +122,40 @@ function rethrowInstanceNameCollision(err: unknown, name: string): never {
     });
   }
   throw err;
+}
+
+/** Written by the token refresh, which renews the token at the next run when it is absent. */
+const TOKEN_EXPIRY_KEY = 'accessTokenExpiresAt';
+
+/** For a vault envelope that gets new credentials: the known expiry belonged to the old ones. */
+function withoutTokenExpiry(vault: Record<string, unknown>): Record<string, unknown> {
+  const { [TOKEN_EXPIRY_KEY]: _expiry, ...rest } = vault;
+  return rest;
+}
+
+/**
+ * The generic_http form has an `authType` select, so its credentials arrive with the
+ * mode inside. It is not a credential: it moves next to them, and must agree with an
+ * authType that is already there.
+ */
+function authTypeOutOfCreds(connector: Connector, creds: Record<string, unknown>, authType?: ConnectorAuthTypeENUM): { credsJson: Record<string, unknown>; authType?: ConnectorAuthTypeENUM } {
+  if (connector.vendor !== 'generic_http') return { credsJson: creds, authType };
+  const { authType: inCreds, ...credsJson } = creds;
+  if (inCreds === undefined || isCredsFieldRemoval(inCreds)) return { credsJson, authType };
+  if (authType !== undefined && inCreds !== authType) {
+    throw new BadRequestException({ message: `credsJson.authType does not match authType '${authType}'. Send the same value, or only one of them.`, code: 'AUTHTYPE_MISMATCH' });
+  }
+  // Whether the value is one of the modes is checked by resolveEffectiveAuthType.
+  return { credsJson, authType: inCreds as ConnectorAuthTypeENUM };
+}
+
+/** One use of a connector instance by the published or the draft version of a flow. */
+interface CurrentUsageRow {
+  connectorInstanceId: string;
+  flowId: string;
+  flowName: string;
+  vertexName: string;
+  isPublished: boolean;
 }
 
 @Injectable()
@@ -137,6 +185,7 @@ export class ConnectorInstanceService {
     // UQ_secret_refs_org_name collision on the second credsJson save).
     @InjectDataSource()
     private readonly dataSource: DataSource,
+    private readonly rotatedSecrets: RotatedSecretStore,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -215,7 +264,8 @@ export class ConnectorInstanceService {
     if (dto.credsJson === undefined) {
       effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType);
     } else {
-      const resolved = this.resolveAuthMode(connector, { explicit: dto.authType, supplied: dto.credsJson, merged: dto.credsJson, defaultYieldsToMode: true });
+      dto = { ...dto, ...authTypeOutOfCreds(connector, dto.credsJson, dto.authType) };
+      const resolved = this.resolveAuthMode(connector, { explicit: dto.authType, supplied: dto.credsJson!, merged: dto.credsJson!, defaultYieldsToMode: true });
       effectiveAuthType = resolved.authType;
       dto = { ...dto, credsJson: resolved.creds };
     }
@@ -277,7 +327,7 @@ export class ConnectorInstanceService {
         name: dto.name,
         secretRefId,
         authType: persistedAuthType,
-        metadata: resolvedMetadata,
+        metadata: withOAuthAccountId(resolvedMetadata, undefined),
         enabled: true,
         lastUsedAt: null,
         // environment defaults to PRODUCTION when omitted. lastTestStatus and
@@ -325,6 +375,7 @@ export class ConnectorInstanceService {
       actorUserId,
     });
 
+    instance.connector = connector;
     return instance;
   }
 
@@ -359,7 +410,7 @@ export class ConnectorInstanceService {
   }
 
   async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
-    const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId } });
+    const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId }, relations: { connector: true } });
     if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
 
     // Same org-ownership gate as create(): never bind an instance to a ref we
@@ -372,6 +423,7 @@ export class ConnectorInstanceService {
     // needed to tell whether the backing SecretRef is the one this service
     // created for it (and therefore whether a rename should carry it).
     const previousName = instance.name;
+    const oauthAccountId = instance.metadata?.[OAUTH_ACCOUNT_ID_KEY];
 
     // If renaming, check uniqueness
     if (dto.name !== undefined && dto.name !== instance.name) {
@@ -484,6 +536,14 @@ export class ConnectorInstanceService {
 
       const effectiveAuthType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
 
+      // The form sends the mode along. The mode in use may be repeated, not changed.
+      const patch = authTypeOutOfCreds(connector, dto.credsJsonPatch);
+      if (patch.authType !== undefined && patch.authType !== effectiveAuthType) {
+        throw new BadRequestException('authType change requires a full credsJson (credsJsonPatch cannot change auth mode)');
+      }
+      dto = { ...dto, credsJsonPatch: patch.credsJson };
+      const credsJsonPatch = patch.credsJson;
+
       const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
       // Schema-driven fast-path eligibility. Vendors without a registered
@@ -502,7 +562,7 @@ export class ConnectorInstanceService {
       const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
       const fieldByKey = schema ? new Map(schema.fields.map((f) => [f.key, f])) : null;
       const discriminators = schema ? discriminatorFieldKeys(schema) : null;
-      const patchTouchesSecretsOrDiscriminator = fieldByKey === null ? true : Object.keys(dto.credsJsonPatch).some((k) => isVaultField(fieldByKey.get(k)) || (discriminators?.has(k) ?? false));
+      const patchTouchesSecretsOrDiscriminator = fieldByKey === null ? true : Object.keys(credsJsonPatch).some((k) => isVaultField(fieldByKey.get(k)) || (discriminators?.has(k) ?? false));
 
       if (isNoneVaultlessMode) {
         // generic_http NONE / OLLAMA_CONNECTION: no Vault envelope. Apply patch
@@ -511,13 +571,13 @@ export class ConnectorInstanceService {
         this.logger.log('credsJsonPatch: vaultless NONE-mode metadata merge', {
           connectorInstanceId,
           organizationId,
-          patchKeys: Object.keys(dto.credsJsonPatch),
+          patchKeys: Object.keys(credsJsonPatch),
         });
         // This arm runs no shape validation, but a removal still has to be
         // legal — clearing Ollama's required `baseUrl` must 400, not save an
         // instance with no endpoint.
-        if (schema) this.credentialValidation.assertRemovalsAllowed(schema, instance.metadata ?? {}, dto.credsJsonPatch);
-        const mergedMetadata = mergeCredsPatch(instance.metadata ?? {}, dto.credsJsonPatch);
+        if (schema) this.credentialValidation.assertRemovalsAllowed(schema, instance.metadata ?? {}, credsJsonPatch);
+        const mergedMetadata = mergeCredsPatch(instance.metadata ?? {}, credsJsonPatch);
         metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
         instance.metadata = mergedMetadata;
       } else if (schema && !patchTouchesSecretsOrDiscriminator) {
@@ -528,16 +588,16 @@ export class ConnectorInstanceService {
         this.logger.log('credsJsonPatch: fast-path metadata merge (no vault rotation)', {
           connectorInstanceId,
           organizationId,
-          patchKeys: Object.keys(dto.credsJsonPatch),
+          patchKeys: Object.keys(credsJsonPatch),
         });
         try {
-          this.assertCredsMatchAuthType(connector, effectiveAuthType, dto.credsJsonPatch);
+          this.assertCredsMatchAuthType(connector, effectiveAuthType, credsJsonPatch);
         } catch (err) {
           // The stored authType may be the wrong one, so the caller may be right.
           throw authTypeUnverified ? credentialsUnreadable(authTypeUnverified) : err;
         }
-        await this.credentialValidation.validateMetadataPatch(connector, effectiveAuthType, schema, dto.credsJsonPatch, instance.metadata ?? {});
-        const mergedMetadata = mergeCredsPatch(instance.metadata ?? {}, dto.credsJsonPatch);
+        await this.credentialValidation.validateMetadataPatch(connector, effectiveAuthType, schema, credsJsonPatch, instance.metadata ?? {});
+        const mergedMetadata = mergeCredsPatch(instance.metadata ?? {}, credsJsonPatch);
         metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
         instance.metadata = mergedMetadata;
       } else {
@@ -547,7 +607,7 @@ export class ConnectorInstanceService {
         // patch, validate (the merged shape runs through the full DTO
         // validators, which catch e.g. an SFTP authMode flip that leaves
         // the row missing its new mode's required field), rotate.
-        const patchKeys = Object.keys(dto.credsJsonPatch);
+        const patchKeys = Object.keys(credsJsonPatch);
         const rotateReason: 'vault' | 'discriminator' | 'schemaless' = fieldByKey === null ? 'schemaless' : patchKeys.some((k) => isVaultField(fieldByKey.get(k))) ? 'vault' : 'discriminator';
         // Include `vendor` so a future 'schemaless' alert (vendor not yet
         // registered) is easy to pivot on — without it, oncall has to join
@@ -590,10 +650,10 @@ export class ConnectorInstanceService {
 
         // Reconstruct full credsJson: metadata fields first, vault fields override
         // (vault is authoritative for fields that appear in both halves, e.g. SFTP host).
-        const currentCredsJson: Record<string, unknown> = {
-          ...(instance.metadata ?? {}),
-          ...existingVaultJson,
-        };
+        // Only what the vendor's form knows takes part: see storedCreds.
+        const storedMetadata = this.storedCreds(connector, effectiveAuthType, instance.metadata ?? {});
+        const storedVault = this.storedCreds(connector, effectiveAuthType, existingVaultJson);
+        const currentCredsJson: Record<string, unknown> = { ...storedMetadata.declared, ...storedVault.declared };
 
         // Apply patch on top. A removal drops the key from the rebuilt
         // envelope, so a cleared secret is genuinely absent from the new
@@ -602,8 +662,8 @@ export class ConnectorInstanceService {
         // The patch may also have switched `authMode`, and the authType must follow it.
         const { authType: mergedAuthType, creds: mergedCredsJson } = this.resolveAuthMode(connector, {
           stored: instance.authType ?? undefined,
-          supplied: dto.credsJsonPatch,
-          merged: mergeCredsPatch(currentCredsJson, dto.credsJsonPatch),
+          supplied: credsJsonPatch,
+          merged: mergeCredsPatch(currentCredsJson, credsJsonPatch),
         });
         if (connector.allowedAuthTypes.length > 1) instance.authType = mergedAuthType;
 
@@ -615,8 +675,8 @@ export class ConnectorInstanceService {
         // txn block below so old.isActive=false and new INSERT land atomically
         // (the partial unique index would otherwise reject the new INSERT).
         const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, mergedAuthType, mergedCredsJson);
-        pendingRotation = { vaultJson };
-        instance.metadata = { ...metadata };
+        pendingRotation = { vaultJson: { ...withoutTokenExpiry(storedVault.undeclared), ...vaultJson } };
+        instance.metadata = { ...storedMetadata.undeclared, ...metadata };
       }
     }
 
@@ -629,7 +689,8 @@ export class ConnectorInstanceService {
       // dto.authType on a multi-auth connector, that's the new authType (instance
       // changes auth mode). Otherwise we re-use the existing instance.authType
       // (multi-auth) or fall back to connector.authType (single-auth).
-      let effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType ?? instance.authType ?? undefined);
+      const supplied = authTypeOutOfCreds(connector, dto.credsJson, dto.authType);
+      let effectiveAuthType = this.resolveEffectiveAuthType(connector, supplied.authType ?? instance.authType ?? undefined);
 
       // "Leave blank to keep existing" (partial multi-secret update): a caller may
       // send a full credsJson that OMITS unchanged secret fields it cannot see —
@@ -640,7 +701,9 @@ export class ConnectorInstanceService {
       // is exactly why "Test connection" passed but Save 400'd on the required
       // clientSecret. Google is exempt: its credsJson path is a fresh 3-field paste
       // that gets expanded wholesale (merging a prior envelope would corrupt it).
-      let effectiveCredsJson: Record<string, unknown> = dto.credsJson;
+      let effectiveCredsJson: Record<string, unknown> = supplied.credsJson;
+      const storedMetadata = this.storedCreds(connector, effectiveAuthType, instance.metadata ?? {});
+      let undeclaredVault: Record<string, unknown> = {};
       if (instance.secretRefId && effectiveAuthType !== ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
         let existingEnvelope: Record<string, unknown>;
         try {
@@ -656,12 +719,14 @@ export class ConnectorInstanceService {
             throw err;
           }
         }
-        effectiveCredsJson = { ...(instance.metadata ?? {}), ...existingEnvelope, ...dto.credsJson };
+        const storedVault = this.storedCreds(connector, effectiveAuthType, existingEnvelope);
+        undeclaredVault = withoutTokenExpiry(storedVault.undeclared);
+        effectiveCredsJson = { ...storedMetadata.declared, ...storedVault.declared, ...supplied.credsJson };
       }
       ({ authType: effectiveAuthType, creds: effectiveCredsJson } = this.resolveAuthMode(connector, {
-        explicit: dto.authType,
+        explicit: supplied.authType,
         stored: instance.authType ?? undefined,
-        supplied: dto.credsJson,
+        supplied: supplied.credsJson,
         merged: effectiveCredsJson,
       }));
 
@@ -671,7 +736,7 @@ export class ConnectorInstanceService {
       // fresh 3-field input; we exchange it for the full envelope before split.
       // Bound to a local because reassigning dto loses the !== undefined
       // narrowing TypeScript inferred at the if-statement.
-      const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.credentialValidation.expandGoogleOAuth2InputToEnvelope(dto.credsJson) : effectiveCredsJson;
+      const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.credentialValidation.expandGoogleOAuth2InputToEnvelope(supplied.credsJson) : effectiveCredsJson;
 
       const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
@@ -681,7 +746,7 @@ export class ConnectorInstanceService {
         const { metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
         instance.secretRefId = null;
         if (dto.metadata === undefined) {
-          instance.metadata = { ...metadata, ...(instance.metadata ?? {}) };
+          instance.metadata = { ...metadata, ...storedMetadata.declared, ...storedMetadata.undeclared };
         }
       } else {
         const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
@@ -690,7 +755,7 @@ export class ConnectorInstanceService {
         // instance save + markInactive of the old ref all run atomically so
         // the partial unique index UQ_secret_refs_org_name doesn't reject the
         // new SecretRef INSERT on a second consecutive save.
-        pendingRotation = { vaultJson };
+        pendingRotation = { vaultJson: { ...undeclaredVault, ...vaultJson } };
 
         // Merge derived metadata in memory now (the row save still happens
         // below, either inside the rotation txn or in the non-rotation save).
@@ -702,7 +767,7 @@ export class ConnectorInstanceService {
         // would persist the new vault secret but leave the old AKID in
         // metadata — mismatched IAM credentials, AWS rejects). bug #25.
         if (dto.metadata === undefined) {
-          instance.metadata = { ...(instance.metadata ?? {}), ...metadata };
+          instance.metadata = { ...storedMetadata.declared, ...storedMetadata.undeclared, ...metadata };
         }
       }
 
@@ -725,6 +790,10 @@ export class ConnectorInstanceService {
     if (dto.lastTestedAt !== undefined) {
       instance.lastTestedAt = dto.lastTestedAt ? new Date(dto.lastTestedAt) : null;
     }
+
+    // Credentials changed by hand can belong to another account, so a reconnect of the old one must not find this connection.
+    const credsChanged = pendingRotation !== null || instance.secretRefId !== oldSecretRefId || (dto.credsJsonPatch !== undefined && !metadataPatchIsNoOp);
+    instance.metadata = withOAuthAccountId(instance.metadata, credsChanged && oauthAccountId ? null : oauthAccountId);
 
     // No-op short-circuit: a metadata-only fast-path PATCH whose merged metadata
     // equals what's already stored AND which mutates nothing else. Skip the row
@@ -910,27 +979,35 @@ export class ConnectorInstanceService {
 
     const instanceIdSet = instances.map((i) => i.connectorInstanceId);
 
-    // Junction lookup keyed on (organizationId, connectorInstanceId). The
-    // flowVersionId filter prunes orphan-version rows whose flow no longer
-    // points at them (e.g., a flow that has been re-saved many times keeps
-    // junction rows for every historical draft version, but listUsage only
-    // surfaces those still referenced by publishedVersionId or draftVersionId).
+    const rawRows = await this.currentUsage(this.usageRead.manager, organizationId, instanceIdSet);
+
+    return this.groupUsage(instanceIdSet, rawRows);
+  }
+
+  /**
+   * Uses by the version a flow has published and by its draft. The rows of older
+   * versions and of deleted flows stay in the table, but no longer count.
+   */
+  private currentUsage(manager: EntityManager, organizationId: string, connectorInstanceIds: string[]): Promise<CurrentUsageRow[]> {
     const sql = `
       SELECT
         u."connectorInstanceId",
         u."flowId",
         f."name" AS "flowName",
-        u."vertexName"
+        u."vertexName",
+        u."flowVersionId" = f."publishedVersionId" AS "isPublished"
       FROM connector_instance_usages u
       JOIN flows f ON f."flowId" = u."flowId" AND f."organizationId" = u."organizationId"
       WHERE u."organizationId" = $1
         AND u."connectorInstanceId" = ANY($2::uuid[])
         AND u."flowVersionId" IN (f."publishedVersionId", f."draftVersionId")
+        AND f."deletedDate" IS NULL
     `;
+    return manager.query<CurrentUsageRow[]>(sql, [organizationId, connectorInstanceIds]);
+  }
 
-    const rawRows = await this.usageRead.manager.query<Array<{ connectorInstanceId: string; flowId: string; flowName: string; vertexName: string }>>(sql, [organizationId, instanceIdSet]);
-
-    // Group rows by (connectorInstanceId, flowId) in JS — deduplicates publish+draft matches
+  /** Groups rows by (connectorInstanceId, flowId); the published version and the draft count once. */
+  private groupUsage(instanceIdSet: string[], rawRows: CurrentUsageRow[]): ConnectorInstanceUsageDTO[] {
     const usageMap = new Map<string, Map<string, { flowName: string; vertexNames: Set<string> }>>();
     for (const id of instanceIdSet) {
       usageMap.set(id, new Map());
@@ -960,33 +1037,37 @@ export class ConnectorInstanceService {
   }
 
   async delete(organizationId: string, connectorInstanceId: string, actorUserId: string, bypassUsageCheck: boolean = false): Promise<void> {
-    const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId } });
-    if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    const instance = await this.dataSource.transaction(async (em) => {
+      const row = await em.findOne(ConnectorInstance, { where: { connectorInstanceId, organizationId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
 
-    // Task 1.4: Reject deletion when the instance is still referenced by flows.
-    // bypassUsageCheck=true is set by the controller after the graph-based dependency guard
-    // has already cleared the check (force-delete path with ORG_DEPENDENCY_GRAPH_ADMIN).
-    if (!bypassUsageCheck) {
-      const [usage] = await this.listUsage(organizationId, [connectorInstanceId]);
-      if (usage && usage.flowCount > 0) {
+      // bypassUsageCheck is the forced delete of an ORG_DEPENDENCY_GRAPH_ADMIN: it may
+      // break a draft, but not a flow that is live (D19).
+      const usage = await this.currentUsage(em, organizationId, [connectorInstanceId]);
+      const blocking = bypassUsageCheck ? usage.filter((u) => u.isPublished) : usage;
+      if (blocking.length > 0) {
+        const [{ flowCount, flows }] = this.groupUsage([connectorInstanceId], blocking);
         throw new ConflictException({
           code: 'CONNECTOR_INSTANCE_IN_USE',
-          message: `Connector instance is still referenced by ${usage.flowCount} flow(s); disable it or remove the references first.`,
-          flows: usage.flows,
+          message: `Connector instance is still referenced by ${flowCount} ${bypassUsageCheck ? 'published ' : ''}flow(s); disable it or remove the references first.`,
+          flows,
         });
       }
-    }
 
-    // SECURITY (S10): Revoke OAuth tokens at the provider before removing the
-    // row. Best-effort — a revocation failure is logged but MUST NOT block the
-    // delete. The row removal and event emission below always run.
-    await this.revokeOAuthTokenIfApplicable(instance, organizationId);
-
-    // Captured before remove() — TypeORM clears the entity's generated columns
-    // on removal, and nothing downstream re-reads the row.
+      // What is left are the links of older versions, which would block the delete (FK
+      // RESTRICT). The versions themselves stay.
+      await em.delete(ConnectorInstanceUsage, { organizationId, connectorInstanceId });
+      await em.delete(ConnectorInstance, { organizationId, connectorInstanceId });
+      return row;
+    });
     const retiredSecretRefId = instance.secretRefId ?? null;
 
-    await this.instanceWrite.remove(instance);
+    // SECURITY (S10): revoke the OAuth token at the provider, now that the row is gone
+    // for certain: a token cannot be un-revoked if the delete is refused (svc-034-01).
+    // Best-effort, and before the secret below is retired, because it reads the token.
+    // Another connection can use the same secret: then its token must go on working.
+    const secretInUse = retiredSecretRefId !== null && (await this.instanceWrite.existsBy({ organizationId, secretRefId: retiredSecretRefId }));
+    if (!secretInUse) await this.revokeOAuthTokenIfApplicable(instance, organizationId);
 
     // Retire the backing SecretRef. Provider-side revocation above covers only
     // three (vendor, authType) pairs; for every other auth type this is the ONLY
@@ -996,7 +1077,9 @@ export class ConnectorInstanceService {
     // makes re-creating an instance under the same name fail with a misleading
     // "A secret with that name already exists" 409.
     //
-    // ONLY refs this service minted (see INSTANCE_SECRET_REF_PREFIX). Do NOT
+    // ONLY refs this service minted (see INSTANCE_SECRET_REF_PREFIX) or an OAuth
+    // connect made for this instance (it recorded the account id, which a client
+    // cannot set). Do NOT
     // lean on softDelete being "binding-aware" to protect a user's secret: its
     // retain branch counts FlowSecretBinding rows, and the sole writer of those
     // is flow.service.ts (flow → secret VARIABLE bindings). A connector instance
@@ -1017,7 +1100,8 @@ export class ConnectorInstanceService {
     // Best-effort throughout: the instance row is already gone, so neither the
     // ownership lookup nor the retirement may fail the user's delete. An
     // unreadable ref means unknown ownership, which means leave it alone.
-    if (retiredSecretRefId !== null && (await this.isServiceOwnedSecretRef(organizationId, retiredSecretRefId))) {
+    const madeByOAuth = typeof instance.metadata?.[OAUTH_ACCOUNT_ID_KEY] === 'string';
+    if (retiredSecretRefId !== null && !secretInUse && (madeByOAuth || (await this.isServiceOwnedSecretRef(organizationId, retiredSecretRefId)))) {
       try {
         await this.secretRefService.softDelete(organizationId, retiredSecretRefId, actorUserId);
       } catch (err) {
@@ -1038,7 +1122,7 @@ export class ConnectorInstanceService {
 
   /**
    * Attempt to revoke OAuth tokens at the provider for connectors that use
-   * OAuth2. Called just before the ConnectorInstance row is removed.
+   * OAuth2. Called just after the ConnectorInstance row is removed.
    *
    * Coverage (first three highest-traffic OAuth2 connectors per security audit S10):
    *   - Google   (authType=GOOGLE_OAUTH2)  — revoke refresh token
@@ -1082,7 +1166,8 @@ export class ConnectorInstanceService {
 
     let vaultJson: Record<string, unknown>;
     try {
-      const raw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+      // The newest token may not have reached the vault yet.
+      const raw = await this.rotatedSecrets.newest(instance.secretRefId, await this.secretRefService.resolve(organizationId, instance.secretRefId));
       vaultJson = JSON.parse(raw) as Record<string, unknown>;
     } catch (err) {
       this.logger.warn(`OAuth revocation skipped for ConnectorInstance ${instance.connectorInstanceId}: could not resolve vault secret — ${(err as Error).message}`);
@@ -1195,7 +1280,8 @@ export class ConnectorInstanceService {
    *   1. Load the instance (org-scoped → 404 for cross-org attempts).
    *   2. Resolve the Connector row to get vendor + effectiveAuthType.
    *   3. Resolve the stored vault via secretRefService.resolve().
-   *   4. Merge: { metadata, ...vault } overlaid by credsJsonPatch — patch
+   *   4. Merge: { metadata, ...vault }, without what svc stores for itself
+   *      (storedCreds), overlaid by credsJsonPatch — patch
    *      wins, and a patched `''`/`null` CLEARS the field (mergeCredsPatch)
    *      so the probe sees exactly what a Save of the same patch would store.
    *   5. Delegate to ConnectorRegistryService.validateAndRun() which shape-
@@ -1227,9 +1313,8 @@ export class ConnectorInstanceService {
     const connector = await this.connectorRead.findOne({ where: { connectorId: instance.connectorId } });
     if (!connector) throw new NotFoundException(`Connector ${instance.connectorId} not found`);
 
-    // Validate the instance's authType combination (throws on a disallowed
-    // pairing); the resolved value itself isn't needed on the test path.
-    this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
+    // Throws on a disallowed vendor/authType pair.
+    const authType = this.resolveEffectiveAuthType(connector, instance.authType ?? undefined);
     const vendor = connector.vendor;
 
     // Build merged credsJson: stored metadata + vault (when present) + caller patch.
@@ -1254,10 +1339,11 @@ export class ConnectorInstanceService {
         throw err;
       }
       const vaultJson = JSON.parse(vaultRaw) as Record<string, unknown>;
-      mergedCredsJson = mergeCredsPatch({ ...(instance.metadata ?? {}), ...vaultJson }, credsJsonPatch);
+      const stored = { ...(instance.metadata ?? {}), ...vaultJson };
+      mergedCredsJson = mergeCredsPatch(this.storedCreds(connector, authType, stored).declared, credsJsonPatch);
     } else {
       // NONE-mode vaultless instance (e.g. generic_http/NONE) — no vault to load.
-      mergedCredsJson = mergeCredsPatch(instance.metadata ?? {}, credsJsonPatch);
+      mergedCredsJson = mergeCredsPatch(this.storedCreds(connector, authType, instance.metadata ?? {}).declared, credsJsonPatch);
     }
 
     this.logger.debug(`testInstance org=${organizationId} vendor=${vendor} instanceId=${connectorInstanceId} patchKeys=[${Object.keys(credsJsonPatch).join(',')}]`);
@@ -1485,6 +1571,27 @@ export class ConnectorInstanceService {
         code: 'CREDENTIALS_AUTHMODE_MISMATCH',
       });
     }
+  }
+
+  /**
+   * Splits stored metadata or a stored vault envelope into the fields of the vendor's
+   * credential form and the rest. The rest is what svc wrote for itself, such as the
+   * workspace id or the token expiry: it must survive an edit, but the form's shape
+   * check would refuse it. Fields of another generic_http mode are in neither part,
+   * because they are of no use after a change of mode.
+   */
+  private storedCreds(connector: Connector, authType: ConnectorAuthTypeENUM, stored: Record<string, unknown>): { declared: Record<string, unknown>; undeclared: Record<string, unknown> } {
+    const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
+    if (!schema) return { declared: stored, undeclared: {} };
+    const fields = new Map(schema.fields.map((f) => [f.key, f]));
+    const declared: Record<string, unknown> = {};
+    const undeclared: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(stored)) {
+      const field = fields.get(key);
+      if (!field) undeclared[key] = value;
+      else if (connector.vendor !== 'generic_http' || (field.requiredWhen !== undefined && matchesRequiredWhen(authType, field.requiredWhen.equals))) declared[key] = value;
+    }
+    return { declared, undeclared };
   }
 
   /** The credential fields that only some `authMode` values of this vendor require. */

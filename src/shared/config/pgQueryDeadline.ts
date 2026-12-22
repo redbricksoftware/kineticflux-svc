@@ -18,22 +18,84 @@ const KEEPALIVE_IDLE_MS = 10_000;
 
 const TIMEOUT_MESSAGE = 'Query read timeout';
 
-/** `SET statement_timeout = 0` or `set_config('statement_timeout', '0', …)`: see app.module.ts, migrations. */
-const LIFTS_STATEMENT_TIMEOUT = /statement_timeout'?\s*(?:=|,|\bto\b)\s*'?0\b/i;
+const SET_LIMIT = /\b(?:set\s+(?:(local)|session)?\s*statement_timeout\s*(?:=|\bto\b)\s*('[^']*'|\w+)|(reset)\s+statement_timeout\b)/i;
+const SET_CONFIG_LIMIT = /\bset_config\(\s*'statement_timeout'\s*,\s*(?:'([^']*)'|\$(\d+))\s*,\s*(true|false)\s*\)/i;
+/** At the start only: `; END` also closes the block of a DO statement. */
+const ENDS_TRANSACTION = /^\s*(?:commit|end|abort|rollback(?!\s+(?:work\s+|transaction\s+)?to\b))\b/i;
+
+const UNIT_MS: Record<string, number> = { us: 0.001, ms: 1, s: 1_000, min: 60_000, h: 3_600_000, d: 86_400_000 };
+
+/** `ms` undefined means back to the default; the whole result undefined: this sets no limit we can read. */
+export function statementTimeoutIn(sql: string, values: unknown): { ms: number | undefined; local: boolean } | undefined {
+  let value: unknown;
+  let local: boolean;
+  const call = SET_CONFIG_LIMIT.exec(sql);
+  if (call) {
+    value = call[2] ? (values as unknown[] | undefined)?.[Number(call[2]) - 1] : call[1];
+    local = call[3].toLowerCase() === 'true';
+  } else {
+    const set = SET_LIMIT.exec(sql);
+    if (!set) return undefined;
+    value = set[3] ? 'default' : set[2].replaceAll("'", '');
+    local = set[1] !== undefined;
+  }
+  if (typeof value === 'number') return { ms: value, local };
+  if (typeof value !== 'string') return undefined;
+  if (value.toLowerCase() === 'default') return { ms: undefined, local };
+  const parts = /^\s*(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?\s*$/.exec(value);
+  return parts ? { ms: Number(parts[1]) * UNIT_MS[parts[2] ?? 'ms'], local } : undefined;
+}
 
 /**
+ * Follows the limit that the session gives itself. A transaction that may take 60 s is
+ * not cut off at the pool's 35 s, and one that lifted the limit does not leave the
+ * connection without one (svc-115 follow-up).
+ *
  * pg's `query_timeout` rejects the query but keeps the connection. TypeORM would
  * put it back into the pool, dead, with the query still active, and everyone who
  * gets it next would wait for the timeout again. So the socket goes too, and the
  * pool opens a new connection.
  */
 class DeadlineClient extends pg.Client {
+  /** What the pool was configured with. */
+  private poolLimit: number | false | undefined;
+  /** Until the connection is released, and until the transaction ends. Undefined: not set. */
+  private sessionLimit: number | false | undefined;
+  private localLimit: number | false | undefined;
+  private releaseToPool: unknown;
+
+  /**
+   * pg-pool assigns this at every checkout and every release; the client has no other
+   * sign of either. What one user set for the session is not the next one's limit.
+   */
+  get release(): unknown {
+    return this.releaseToPool;
+  }
+  set release(fn: unknown) {
+    this.releaseToPool = fn;
+    this.sessionLimit = this.localLimit = undefined;
+  }
+
+  private followLimit(text: string, values: unknown): void {
+    const { connectionParameters } = this as unknown as { connectionParameters: { query_timeout: number | false } };
+    this.poolLimit ??= connectionParameters.query_timeout;
+    const set = statementTimeoutIn(text, values);
+    if (set) {
+      const limit = set.ms === undefined ? this.poolLimit : set.ms > 0 && set.ms + MARGIN_MS;
+      if (set.local) this.localLimit = limit;
+      else [this.sessionLimit, this.localLimit] = [limit, undefined];
+    }
+    connectionParameters.query_timeout = this.localLimit ?? this.sessionLimit ?? this.poolLimit;
+    // The COMMIT itself still has the transaction's limit.
+    if (ENDS_TRANSACTION.test(text)) this.localLimit = undefined;
+  }
+
   // pg's overloads (config, values, callback, submittable) are passed through.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   override query(...args: any[]): any {
-    const { connectionParameters } = this as unknown as { connectionParameters: { query_timeout: number | false } };
-    const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: unknown } | null)?.text;
-    if (typeof text === 'string' && LIFTS_STATEMENT_TIMEOUT.test(text)) connectionParameters.query_timeout = false;
+    const config = args[0] as string | { text?: unknown; values?: unknown } | null;
+    const text = typeof config === 'string' ? config : config?.text;
+    if (typeof text === 'string') this.followLimit(text, Array.isArray(args[1]) ? args[1] : typeof config === 'object' ? config?.values : undefined);
 
     const onError = (err: unknown): void => {
       // end() destroys the socket when a query is active, and marks the client at

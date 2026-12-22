@@ -67,6 +67,9 @@ export const OAUTH_CALLBACK_PATH_PATTERN = /^\/connectors\/[^/]+\/oauth\/callbac
  * policy untouched (same ordering trick `main.ts` already uses for the
  * `/api/docs` Swagger relaxation).
  *
+ * It also turns off the opener policy for these routes: the page must reach the
+ * window that opened it (svc-026-01).
+ *
  * The minted nonce is stashed on `res.locals.cspNonce` for
  * {@link getCspNonce} to read — `buildOauthCloseHtml`'s callers pass it
  * through so the `<script nonce="...">` attribute matches the header.
@@ -91,6 +94,9 @@ export function oauthCallbackCspMiddleware(): RequestHandler {
           objectSrc: ["'none'"],
         },
       },
+      // svc-026-01: helmet's default `same-origin` puts this page in a browsing context
+      // group of its own, where `window.opener` is null and the result cannot be sent.
+      crossOriginOpenerPolicy: { policy: 'unsafe-none' },
       crossOriginEmbedderPolicy: false,
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     })(req, res, next);
@@ -191,12 +197,14 @@ export const WEBHOOK_JSON_BODY_LIMIT = '2mb';
  *     required by PlatformImpersonationReadOnlyGuard. X-Impersonation-Reason's
  *     value is base64 of the reason's UTF-8 bytes (WEB-BUG-002) — decoded by
  *     platform/helpers/impersonationReasonTransport.ts, fail-closed.
+ *   - Idempotency-Key — sent by web with a credit top-up (useBilling.ts).
+ *   - Last-Event-ID — sent by web when it takes up the events of a run again.
  *   - X-Request-Id — propagated by the web client and sse-gateway for tracing.
  *
  * Standard headers (Authorization, Content-Type) are intentionally listed
  * explicitly rather than via a wildcard to maintain a closed allowlist.
  */
-export const CORS_ALLOWED_HEADERS = ['Authorization', 'Content-Type', 'X-Impersonation-Elevate', 'X-Impersonation-Reason', 'X-Request-Id'] as const;
+export const CORS_ALLOWED_HEADERS = ['Authorization', 'Content-Type', 'Idempotency-Key', 'Last-Event-ID', 'X-Impersonation-Elevate', 'X-Impersonation-Reason', 'X-Request-Id'] as const;
 
 /**
  * Whether to mount Swagger UI / openapi.json at all. Enabled by default outside

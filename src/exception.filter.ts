@@ -1,9 +1,11 @@
-import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger, PayloadTooLargeException } from '@nestjs/common';
+import { ArgumentsHost, BadRequestException, Catch, ExceptionFilter, HttpException, HttpStatus, Logger, PayloadTooLargeException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { STATUS_CODES } from 'node:http';
+import { QueryFailedError } from 'typeorm';
 import { isKFError } from '@kineticflux/shared-dto/errors/kf-error';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
-import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailableError, retryAfterSecondsOf } from './shared/errors/infraUnavailable.js';
+import { PostCommitEnqueueError } from './runs/exceptions/postCommitEnqueue.exception.js';
+import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailableError, isRedisUnavailableError, REDIS_UNAVAILABLE_CODE, REDIS_UNAVAILABLE_MESSAGE, retryAfterSecondsOf, sqlState } from './shared/errors/infraUnavailable.js';
 
 // Widened to `number` so it can be compared against `HttpException.getStatus()`,
 // which is a plain number and not the enum type.
@@ -12,6 +14,19 @@ const TOO_MANY_REQUESTS: number = HttpStatus.TOO_MANY_REQUESTS;
 
 function isBodyTooLarge(err: unknown): boolean {
   return err instanceof Error && (err as { type?: unknown }).type === 'entity.too.large';
+}
+
+/**
+ * Text that Postgres refuses to hold or compare: a NUL (`?search=%00`), as text
+ * (22021) or in JSON (22P05), and half of a surrogate pair in JSON (22P02, a code
+ * that has other causes too). `@IsEmail` throws a URIError for the last one.
+ * It fails the same way every time, so not a 500.
+ */
+function isTextNotStorable(err: unknown): boolean {
+  if ((err as Error | undefined)?.name === 'URIError') return true;
+  if (!(err instanceof QueryFailedError)) return false;
+  const { detail } = err.driverError as { detail?: unknown };
+  return ['22021', '22P05'].includes(sqlState(err) ?? '') || (sqlState(err) === '22P02' && typeof detail === 'string' && /surrogate/.test(detail));
 }
 
 @Catch()
@@ -66,7 +81,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     // body-parser rejects an over-limit body with its own error type, before any
     // controller runs. As an unknown error it became a 500, which clients retry
     // with the same body; a 413 tells them to send less. (runner-001-02, svc-003-07)
-    const exception = isBodyTooLarge(thrown) ? new PayloadTooLargeException('Request body is too large.') : thrown;
+    const exception = isBodyTooLarge(thrown) ? new PayloadTooLargeException('Request body is too large.') : isTextNotStorable(thrown) ? new BadRequestException('The request contains a character that is not allowed, such as NUL.') : thrown;
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
@@ -85,6 +100,20 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         statusCode: SERVICE_UNAVAILABLE,
         code: DB_UNAVAILABLE_CODE,
         message: 'A required datastore is temporarily unavailable. Retry shortly.',
+        error: STATUS_CODES[SERVICE_UNAVAILABLE] ?? 'Service Unavailable',
+      });
+      return;
+    }
+
+    // Without Retry-After: whether Redis, or the work before it, was done is unknown,
+    // so nothing may send a write again by itself (svc-916-01).
+    const runWaits = exception instanceof PostCommitEnqueueError;
+    if (runWaits || (!(exception instanceof HttpException) && !isKFError(exception) && isRedisUnavailableError(exception))) {
+      this.logger.error(`${SERVICE_UNAVAILABLE} ${where} [${REDIS_UNAVAILABLE_CODE}] ${exception.message}`);
+      response.status(SERVICE_UNAVAILABLE).json({
+        statusCode: SERVICE_UNAVAILABLE,
+        code: REDIS_UNAVAILABLE_CODE,
+        message: runWaits ? 'The run was saved and starts by itself in a few minutes, when the queue works again. Do not start it a second time.' : REDIS_UNAVAILABLE_MESSAGE,
         error: STATUS_CODES[SERVICE_UNAVAILABLE] ?? 'Service Unavailable',
       });
       return;

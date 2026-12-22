@@ -5,6 +5,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
 import { FlowRun, FlowRunVertexResult, RUN_QUEUE_BY_TIER, RunStatusENUM, RunPriorityTierENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
+import { RunsCancelService } from './runsCancel.service.js';
+import { cancelWaitingRunsOfDeletedFlows } from './runsOfDeletedFlows.js';
 import { JOB_OPTS, QUEUE_ADD_TIMEOUT_MS } from './runsEnqueue.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { DeadlineExceededError, withDeadline } from '../../shared/withDeadline.js';
@@ -98,8 +100,8 @@ export const ORPHANED_VERTEX_ID_SUBQUERY = `
   )`;
 
 /**
- * Puts QUEUED runs without a job back on their queue, at boot and on a timer, and closes
- * the steps that lost workers left open.
+ * Puts QUEUED runs without a job back on their queue and cancels those of deleted flows,
+ * at boot and on a timer, and closes the steps that lost workers left open.
  *
  * It does not end RUNNING runs. For a run of the cloud that is the runner's reaper alone:
  * it knows whether the run may be repeated, and it writes only to the attempt it has seen
@@ -111,12 +113,14 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
   private readonly logger = new Logger(RunsReconcilerService.name);
 
   constructor(
+    @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
     @InjectRepository(FlowRunVertexResult) private readonly vertexResultsRepo: Repository<FlowRunVertexResult>,
     @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
     @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
     @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly leaderLock: RedisLeaderLockService,
+    private readonly runsCancel: RunsCancelService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -169,13 +173,7 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     // CANCELLED and the set strictly shrinks until it drains. Mirrors
     // FlowRunVertexResultService.purgePayloadsOlderThanDays.
     for (let i = 0; i < 1_000; i += 1) {
-      const result = await this.vertexResultsRepo
-        .createQueryBuilder()
-        .update(FlowRunVertexResult)
-        .set(INTERRUPTED_VERTEX)
-        .where(ORPHANED_VERTEX_ID_SUBQUERY, { limit: VERTEX_SWEEP_BATCH_SIZE })
-        .comment(VERTEX_SWEEP_CROSS_ORG_COMMENT)
-        .execute();
+      const result = await this.vertexResultsRepo.createQueryBuilder().update(FlowRunVertexResult).set(INTERRUPTED_VERTEX).where(ORPHANED_VERTEX_ID_SUBQUERY, { limit: VERTEX_SWEEP_BATCH_SIZE }).comment(VERTEX_SWEEP_CROSS_ORG_COMMENT).execute();
 
       const affected = result.affected ?? 0;
       cancelledCount += affected;
@@ -219,8 +217,16 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
    * the add is ignored (the job id is the run id), and otherwise the extra job can
    * at most start it early, because the runner claims a run only while it is
    * QUEUED with the matching nonce.
+   *
+   * Before that it cancels the waiting runs of deleted flows, whatever their age.
    */
   async reconcileStaleQueuedRuns(): Promise<{ sweptCount: number }> {
+    const cancelled = await cancelWaitingRunsOfDeletedFlows(this.runsRepo.manager);
+    if (cancelled.length > 0) {
+      this.logger.log(`Reconciler (QUEUED): cancelled ${cancelled.length} waiting run(s) of deleted flows`, { flowRunIds: cancelled.map((r) => r.flowRunId) });
+      await this.runsCancel.announceCancelled(cancelled);
+    }
+
     const threshold = new Date(Date.now() - STALE_QUEUED_THRESHOLD_MS);
     let sweptCount = 0;
     let rejectedCount = 0;

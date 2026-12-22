@@ -45,6 +45,7 @@ export interface MicrosoftOauthResourceConfig {
 interface MicrosoftTokenResponse {
   access_token?: string;
   refresh_token?: string;
+  id_token?: string;
   token_type?: string;
   scope?: string;
   error?: string;
@@ -201,28 +202,25 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
       refreshToken: tokens.refresh_token,
     };
 
-    // reissueActive (not create): secretName is CONSTANT per (org, vendor), so a
-    // reconnect must retire the prior active ref + insert the new one atomically
-    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244). Applies to
-    // every Microsoft-family subclass (m365, dynamics365, power-bi).
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
-    // (SVC-BUG-244 WS-E follow-up). Both names are CONSTANT per vendor; this base had
-    // NO existing-instance branch before WS-E (all three Microsoft-family vendors 500'd
-    // on reconnect), which the helper's in-place upsert also fixes.
+    // (SVC-BUG-244 WS-E follow-up). The id of the account decides which
+    // instance is updated, never a name.
     const metadata: Record<string, unknown> = {
       tenantId,
       clientId,
       grantedScopes: tokens.scope ?? scope,
       ...this.getExtraMetadata(payload),
     };
+    const accountId = this.accountId(tokens.id_token, payload);
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `${this.resource.displayName} OAuth — ${payload.organizationId}`,
+        account: { id: accountId },
+        secretName: `${this.resource.displayName} OAuth — ${accountId}`,
         secretValue: JSON.stringify(vaultPayload),
         instanceName: this.resource.displayName,
         authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
@@ -232,6 +230,25 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
     );
 
     return { connectorInstanceId: saved.connectorInstanceId };
+  }
+
+  /**
+   * The account the user signed in with: `sub` never changes, is never reused and needs
+   * no more than the `openid` scope. The id_token came straight from the token endpoint
+   * over TLS, so its signature needs no check (OpenID Connect Core 3.1.3.7).
+   * https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference
+   */
+  protected accountId(idToken: string | undefined, _state: S): string {
+    let sub: unknown;
+    try {
+      sub = (JSON.parse(Buffer.from(idToken?.split('.')[1] ?? '', 'base64url').toString('utf8')) as { sub?: unknown }).sub;
+    } catch {
+      // Handled below.
+    }
+    if (typeof sub !== 'string' || !sub) {
+      throw new BadRequestException({ code: this.resource.exchangeFailedErrorCode, message: 'Microsoft did not say which account was connected. Try connecting again.' });
+    }
+    return sub;
   }
 
   // ─── State token helpers ──────────────────────────────────────────────────

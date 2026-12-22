@@ -282,6 +282,8 @@ export class AdminUserService {
         keepAnAdministrator(em, userId, null, async () => {
           await em.update(User, { userId }, patch);
           await em.increment(User, { userId }, 'tokenVersion', 1);
+          // Or an old refresh cookie would work again once the account is reopened (svc-914-03).
+          await em.delete(RefreshTokenSession, { user: { userId } });
         }),
       );
     } else {

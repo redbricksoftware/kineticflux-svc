@@ -2,30 +2,15 @@ import { JwtService } from '@nestjs/jwt';
 import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { Test } from '@nestjs/testing';
-import { FlowRun, PermissionENUM } from '@kineticflux/shared-dto';
-import { defaultRegistry } from '@kineticflux/runner';
+import { FlowRun, FlowRunKindENUM, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { z } from 'zod';
 import { AppModule } from '../../src/app.module.js';
 import { httpServer } from '../helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
-class EchoComponent {
-  static displayName = 'Echo';
-  static description = 'echo';
-  static category = 'utility';
-  static icon = 'a';
-  static inputs = [{ name: 'value', type: 'string' as const }];
-  static outputs = [{ name: 'value', type: 'string' as const }];
-  static inputSchema = z.object({ value: z.string() });
-  static outputSchema = z.object({ value: z.string() });
-  build(ctx: { inputs: { value: string } }): Promise<{ value: string }> {
-    return Promise.resolve({ value: ctx.inputs.value });
-  }
-}
-
+/** Without a worker. singleVertexRun.e2e-spec.ts runs a step on a real one. */
 describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
@@ -40,34 +25,32 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
     await app.init();
     jwt = app.get(JwtService);
     ds = app.get(DataSource);
-
-    if (!defaultRegistry.has('echo')) {
-      defaultRegistry.register('echo', EchoComponent as never);
-    }
   });
 
   afterAll(async () => {
     await app?.close();
   });
 
-  it('runs a single vertex inline and returns the output (no FlowRun row)', async () => {
+  it('leaves the step to the worker, and hands out the run to ask for when none has finished it in time', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
-    try {
-      const before = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId } });
+    const limit = process.env.VERTEX_RUN_SYNC_TIMEOUT_MS;
+    process.env.VERTEX_RUN_SYNC_TIMEOUT_MS = '1000';
 
+    try {
       const res = await request(httpServer(app))
         .post(`/organizations/${org.organizationId}/flows/${flow.flowId}/vertices/v1/runs`)
         .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
         .send({ inputs: { value: 'hi' } })
-        .expect(201);
+        .expect(504);
 
-      expect(res.body).toEqual({ vertexId: 'v1', output: { value: 'hi' } });
-
-      const after = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId } });
-      expect(after).toBe(before); // no FlowRun row created
+      const run = await ds.getRepository(FlowRun).findOneByOrFail({ organizationId: org.organizationId });
+      expect(res.body).toMatchObject({ code: 'VERTEX_RUN_TIMEOUT', flowRunId: run.flowRunId });
+      expect(run).toMatchObject({ kind: FlowRunKindENUM.SINGLE_VERTEX, targetVertexId: 'v1', status: RunStatusENUM.QUEUED });
     } finally {
+      if (limit === undefined) delete process.env.VERTEX_RUN_SYNC_TIMEOUT_MS;
+      else process.env.VERTEX_RUN_SYNC_TIMEOUT_MS = limit;
       await deleteBootstrappedUser(ds, bootstrapped);
       await deleteSeededOrg(ds, org.organizationId);
     }

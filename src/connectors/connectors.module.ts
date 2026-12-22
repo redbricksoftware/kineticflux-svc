@@ -34,6 +34,7 @@ import { ConnectorInstanceService } from './services/connectorInstance.service.j
 import { CredentialSsrfGuardService } from './services/credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './services/credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from './internal/connectorInstanceInternal.service.js';
+import { RotatedSecretStore } from './internal/credentials/rotatedSecret.store.js';
 import { ConnectorRefreshLeaseService } from './internal/credentials/refreshLease.service.js';
 import { ConnectorSeedService } from './services/connectorSeed.service.js';
 import { SlackOauthService } from './services/slackOauth.service.js';
@@ -85,6 +86,7 @@ import { GustoOauthService } from './services/gustoOauth.service.js';
 import { GustoTokenService } from './services/gustoToken.service.js';
 import { SquareOauthService } from './services/squareOauth.service.js';
 import { SquareTokenService } from './services/squareToken.service.js';
+import { OauthRefreshTokenService } from './services/oauthRefreshToken.service.js';
 import { MondayOauthService } from './services/mondayOauth.service.js';
 import { MondayTokenService } from './services/mondayToken.service.js';
 import { AdpProxyService } from './internal/adpProxy.service.js';
@@ -136,6 +138,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     // instance, so concurrent resolves cannot double-spend a single-use OAuth
     // refresh token. Vendor-agnostic: no materialiser references it.
     ConnectorRefreshLeaseService,
+    RotatedSecretStore,
     ConnectorInstanceInternalService,
     AdpProxyService,
     SlackOauthService,
@@ -173,6 +176,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     GustoTokenService,
     SquareOauthService,
     SquareTokenService,
+    OauthRefreshTokenService,
     MondayOauthService,
     MondayTokenService,
     OneloginTokenService,
@@ -194,7 +198,6 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
       useFactory: () =>
         makeRedisClient('ConnectorsModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
-          enableReadyCheck: false,
           // Command-only client: see the rule in redisClientFactory.ts.
           commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
         }),
@@ -227,6 +230,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     GustoTokenService,
     SquareOauthService,
     SquareTokenService,
+    OauthRefreshTokenService,
     MondayOauthService,
     MondayTokenService,
     OneloginTokenService,

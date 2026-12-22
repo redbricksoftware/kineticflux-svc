@@ -36,6 +36,7 @@ class FakeSubscriber {
 
 jestEsm.unstable_mockModule('../../shared/redisClientFactory.js', () => ({
   makeRedisClient: () => new FakeSubscriber(),
+  WITHOUT_COMMAND_TIMEOUT: {},
 }));
 
 const { RateLimitAlertSubscriberService, RATE_LIMIT_ALERT_CHANNEL, SUBSCRIBE_TIMEOUT_MS } = await import('./rateLimitAlert.subscriber.service.js');

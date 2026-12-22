@@ -106,8 +106,8 @@ describe('Locking a vault without Redis (e2e)', () => {
 
     it('no other route is let through without its rate limit', async () => {
       redis.set(mode);
-      await post(`/organizations/${org.org.organizationId}/vault/verify-token`, owner).send({ token: 'x' }).expect(500);
-      await post('/auth/password-reset/request').send({ emailOrUserName: 'a@e2e.test' }).expect(500);
+      await post(`/organizations/${org.org.organizationId}/vault/verify-token`, owner).send({ token: 'x' }).expect(503);
+      await post('/auth/password-reset/request').send({ emailOrUserName: 'a@e2e.test' }).expect(503);
     });
   });
 });

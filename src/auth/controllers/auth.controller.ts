@@ -13,7 +13,7 @@ import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.gu
 import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
 import { AuthService, BuiltSession } from '../services/auth.service.js';
 import { countLocallyWithoutRedis } from '../../shared/throttlerRedisStorage.js';
-import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy.js';
+import { extractFromCookie, REFRESH_COOKIE_NAME, type RefreshTokenPayload } from '../strategies/refreshToken.strategy.js';
 
 // SECURITY (audit C2): tight rate limit on credential-handling routes.
 // 10 requests / minute / IP across login, refresh, change-password,
@@ -88,7 +88,7 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Invalid credentials or inactive account.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
   async login(@Body() dto: LoginDTO, @Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<LoginResponseDTO> {
-    const session = await this.auth.login(dto);
+    const session = await this.auth.login(dto, extractFromCookie(req));
     setRefreshCookie(res, req, session);
     return session.response;
   }
@@ -108,7 +108,7 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Missing, expired, or revoked refresh token.' })
   async refresh(
     @CurrentUser()
-    user: { payload: { sub: string; jti: string } },
+    user: { payload: RefreshTokenPayload },
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<LoginResponseDTO> {
@@ -116,7 +116,7 @@ export class AuthController {
     // sole strategy guarding this route via RefreshTokenGuard → 'jwt-refresh'),
     // so the param is exactly that single shape — no dual-shape narrowing needed.
     const { payload } = user;
-    const session = await this.auth.refresh({ sub: payload.sub, jti: payload.jti });
+    const session = await this.auth.refresh(payload);
     setRefreshCookie(res, req, session);
     return session.response;
   }
@@ -134,12 +134,12 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid refresh token.' })
   async logout(
     @CurrentUser()
-    user: { payload: { sub: string; jti: string } },
+    user: { payload: RefreshTokenPayload },
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
     // Same single { payload, rawToken } shape from RefreshTokenStrategy.validate.
     const { payload } = user;
-    await this.auth.logout({ sub: payload.sub, jti: payload.jti });
+    await this.auth.logout(payload);
     clearRefreshCookie(res);
   }
 

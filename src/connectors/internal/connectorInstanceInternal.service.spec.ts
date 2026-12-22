@@ -30,8 +30,10 @@ import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
+import type { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import type { Redis } from 'ioredis';
+import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
@@ -347,6 +349,7 @@ function build(
   const gustoToken = { refresh: gustoRefreshFn } as unknown as GustoTokenService;
   const squareRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-square-token', refreshToken: 'rotated-square-rt', expiresInSec: 2_592_000 });
   const squareToken = { refresh: squareRefreshFn } as unknown as SquareTokenService;
+  const oauthRefreshToken = { refresh: jest.fn().mockResolvedValue({ accessToken: 'fresh-oauth-token', refreshToken: 'rotated-oauth-rt', expiresInSec: 3600 }) } as unknown as OauthRefreshTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
   // RES-SVC-12r: the bootstrap lookup now takes a primary fallback. Both stubs
   // stay empty here for the same reason flowRunRead always has — these tests
@@ -360,12 +363,15 @@ function build(
   const ssrfGuardFn = jest.fn().mockResolvedValue(undefined);
   const ssrfGuard = { enforceSchemaRegisteredUrlSsrfGuard: ssrfGuardFn } as unknown as CredentialSsrfGuardService;
 
+  // Without a renewal that failed to reach the vault it only passes on; see rotatedSecret.store.spec.ts.
+  const rotatedSecrets = new RotatedSecretStore({ get: () => Promise.resolve(null), set: () => Promise.resolve('OK'), del: () => Promise.resolve(1) } as unknown as Redis, secretRefService);
+
   // Single-flight lease over materialisation. Pass-through by default (run the
   // work, no Redis) so every pre-existing test in this file is unaffected; the
   // lease's own behaviour — including that the resolver actually takes it — is
   // covered in credentials/refreshLease.service.spec.ts and by the
   // concurrent-resolve tests at the bottom of this file.
-  const runExclusiveFn = jest.fn(<T>(_connectorInstanceId: string, work: () => Promise<T>): Promise<T> => work());
+  const runExclusiveFn = jest.fn(<T>(_connectorInstanceId: string, work: (stillLeased: () => Promise<boolean>) => Promise<T>): Promise<T> => work(() => Promise.resolve(true)));
   const refreshLease = opts.refreshLease ?? ({ runExclusive: runExclusiveFn } as unknown as ConnectorRefreshLeaseService);
 
   const svc = new ConnectorInstanceInternalService(
@@ -397,9 +403,11 @@ function build(
     yotpoToken,
     gustoToken,
     squareToken,
+    oauthRefreshToken,
     flowRunRead,
     flowRunPrimary,
     ssrfGuard,
+    rotatedSecrets,
     refreshLease,
   );
   return {
@@ -2976,7 +2984,7 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
 
     await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-    expect(runExclusiveFn).toHaveBeenCalledWith(INSTANCE_ID, expect.any(Function));
+    expect(runExclusiveFn).toHaveBeenCalledWith(SECRET_REF_ID, expect.any(Function));
   });
 
   it('a Redis outage degrades to today’s lock-free behaviour rather than failing the resolve', async () => {

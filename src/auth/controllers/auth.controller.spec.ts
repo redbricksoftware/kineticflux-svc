@@ -77,6 +77,14 @@ describe('AuthController — refresh-cookie security flags (SVC-TEST-001)', () =
     });
   });
 
+  it('login passes on the cookie of the session that the browser had, which the new one replaces', async () => {
+    const authSvc = { login: jest.fn().mockResolvedValue(session) };
+    const controller = new AuthController(authSvc as unknown as AuthService);
+    const dto = { emailOrUserName: 'a@b', password: 'x' };
+    await controller.login(dto, { secure: true, cookies: { [REFRESH_COOKIE_NAME]: 'old' } } as unknown as Request, fakeRes() as unknown as Response);
+    expect(authSvc.login).toHaveBeenCalledWith(dto, 'old');
+  });
+
   it('login sets secure:false on a genuine plain-http request (local dev)', async () => {
     const authSvc = { login: jest.fn().mockResolvedValue(session) } as unknown as AuthService;
     const controller = new AuthController(authSvc);

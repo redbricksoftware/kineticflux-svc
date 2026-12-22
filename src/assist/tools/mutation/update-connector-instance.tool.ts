@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import type { ConnectorInstanceService } from '../../../connectors/services/connectorInstance.service.js';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
 import { resolveCredsRefs, type VariableRefResolverLike } from './resolve-creds-refs.js';
@@ -37,15 +38,7 @@ interface UpdateDTO {
   lastTestedAt?: string;
 }
 
-interface ConnectorInstanceRow {
-  connectorInstanceId: string;
-  name: string;
-  connector: { vendor: string };
-}
-
-interface ConnectorInstancesServiceLike {
-  update(organizationId: string, connectorInstanceId: string, dto: UpdateDTO, actorUserId: string): Promise<ConnectorInstanceRow>;
-}
+type ConnectorInstancesServiceLike = Pick<ConnectorInstanceService, 'update'>;
 
 function extractConflictCode(err: unknown): string | undefined {
   if (err instanceof ConflictException) {

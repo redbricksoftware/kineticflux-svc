@@ -155,6 +155,8 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
     }
 
     const { accountId, extensionId } = await this.fetchIdentity(tokens.access_token, environment);
+    // The token acts as one extension (user) of the account, and sandbox and production number theirs apart.
+    const userKey = `${environment}/${accountId}/${extensionId}`;
 
     const connector = await this.connectorRead.findOne({ where: { vendor: 'ringcentral' } });
     if (!connector) {
@@ -164,15 +166,16 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
     // Vault: accessToken + refreshToken (both sensitive)
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
-    // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
-    // accountId, so a reconnect retires the prior ref + upserts the instance in place.
+    // (SVC-BUG-244 WS-E follow-up). The id of the account decides which
+    // instance is updated, never a name.
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `RingCentral OAuth — ${accountId}`,
+        account: { id: userKey, storedAs: { environment, accountId, extensionId } },
+        secretName: `RingCentral OAuth — ${userKey}`,
         secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
         instanceName: `RingCentral — ${accountId}`,
         authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2,

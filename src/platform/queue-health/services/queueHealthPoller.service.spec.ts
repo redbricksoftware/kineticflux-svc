@@ -57,6 +57,89 @@ function makeRig(build: jest.Mocked<Partial<QueueHealthSnapshotService>>, lock: 
 }
 
 describe('QueueHealthPollerService', () => {
+  // svc-906-03: the cron fires every 5 s, whether or not the last snapshot is done.
+  describe('a snapshot that takes longer than the interval', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const slowBuilds = () => {
+      const finish: Array<(r: QueueHealthBuildResult) => void> = [];
+      const build = jest.fn(() => new Promise<QueueHealthBuildResult>((resolve) => finish.push(resolve)));
+      return { build, finish };
+    };
+    const settle = () => jest.advanceTimersByTimeAsync(0);
+
+    it('does not start a second one beside it, but keeps the leadership', async () => {
+      const { build, finish } = slowBuilds();
+      const lock = makeLeaderLock([true, true, true]);
+      const { poller, emitCalls } = makeRig({ build }, lock);
+      void poller.runOnce();
+      await settle();
+      finish[0](buildResult([w('w1')]));
+      await settle();
+
+      void poller.runOnce();
+      await settle();
+      const third = poller.runOnce();
+      await settle();
+      expect(build).toHaveBeenCalledTimes(2);
+      expect(renewMock(lock)).toHaveBeenCalledTimes(3);
+      finish[1](buildResult([w('w1'), w('w2')]));
+      await settle();
+      await third;
+      expect(emitCalls().map(([, e]) => [e.workerId, e.next])).toEqual([['w2', 'online']]);
+    });
+
+    it('gives a stuck one up after a while, and ignores what it still brings', async () => {
+      const { build, finish } = slowBuilds();
+      const { poller, emitCalls, sseSpy } = makeRig({ build }, makeLeaderLock([true, true, true]));
+      void poller.runOnce();
+      await settle();
+      finish[0](buildResult([w('w1')]));
+      await settle();
+
+      void poller.runOnce(); // never comes back in time
+      await jest.advanceTimersByTimeAsync(20_000);
+      void poller.runOnce();
+      await settle();
+      expect(build).toHaveBeenCalledTimes(3);
+      finish[2](buildResult([w('w1'), w('w2')]));
+      await settle();
+      sseSpy.mockClear();
+      finish[1](buildResult([w('w1')]));
+      await settle();
+      expect(emitCalls().map(([, e]) => [e.workerId, e.next])).toEqual([['w2', 'online']]);
+      expect(sseSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not compare an old worker list with a newer one when it was the store that was slow', async () => {
+      const lists = [[w('w1')], [w('w1')], [w('w1'), w('w2')]];
+      const build = jest.fn(() => Promise.resolve(buildResult(lists.shift()!)));
+      const { poller, leaderState, emitCalls } = makeRig({ build }, makeLeaderLock([true, true, true]));
+      await poller.runOnce();
+
+      let stored!: () => void;
+      jest.spyOn(leaderState, 'setLatest').mockReturnValueOnce(new Promise((resolve) => (stored = resolve)));
+      void poller.runOnce();
+      await jest.advanceTimersByTimeAsync(15_000);
+      await poller.runOnce();
+      stored();
+      await settle();
+      expect(emitCalls().map(([, e]) => [e.workerId, e.next])).toEqual([['w2', 'online']]);
+    });
+
+    it('goes on after a snapshot that failed', async () => {
+      const build = jest
+        .fn<Promise<QueueHealthBuildResult>, []>()
+        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValue(buildResult([w('w1')]));
+      const { poller } = makeRig({ build }, makeLeaderLock([true, true]));
+      await poller.runOnce();
+      await poller.runOnce();
+      expect(build).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('skips the tick when the leader lock is not acquired', async () => {
     const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn() };
     const { poller } = makeRig(snapshotSvc, makeLeaderLock([false]));

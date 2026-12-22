@@ -152,6 +152,7 @@ export class GustoOauthService extends AuthCodeOauthBaseService {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
+        account: { id: companyUuid, storedAs: { companyUuid } },
         secretName: `Gusto OAuth — ${companyUuid}`,
         secretValue: JSON.stringify({
           accessToken: tokens.accessToken,

@@ -135,6 +135,35 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     return [STREAM_ID, ['event', JSON.stringify(event)]];
   }
 
+  // runner-185-01: the runner writes an event again when the connection is lost before
+  // the answer. Both entries then carry the same `id`, but have a stream id of their own.
+  it('bills an event that is in the stream twice under one key, and a failed one with the same sequence', async () => {
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+    tokenSvcClient.recordUsageAdmin.mockRejectedValue(new BadGatewayException('down'));
+    const usage = { inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' };
+    const event: RunEvent = { type: 'vertex-built', runId: 'fr-1', vertexId: 'v-abc', ts: '2026-05-21T00:00:00Z', usage: [usage, usage], category: 'terminal' };
+    const send = (streamId: string, id: string) => consumer.processEntry(streamId, ['event', JSON.stringify(event), 'id', id]);
+    await send('1716249600123-0', 'a7d0b6f2-0000-4000-8000-000000000001');
+    await send('1716249600125-0', 'a7d0b6f2-0000-4000-8000-000000000001');
+    await send('1716249600127-0', 'a7d0b6f2-0000-4000-8000-000000000002');
+
+    const keys = tokenSvcClient.recordUsageAdmin.mock.calls.map(([body]) => String(body.idempotencyKey));
+    expect(keys).toHaveLength(6);
+    expect(keys.slice(2, 4)).toEqual(keys.slice(0, 2));
+    expect(new Set(keys).size).toBe(4);
+
+    const seq = keys[0].split(':')[2];
+    expect(keys[1]).toBe(`fr-1:v-abc:${seq}:1`);
+    // It is kept in a Postgres bigint, and is never the sequence of a stream entry.
+    expect(BigInt(seq)).toBeLessThan(2n ** 63n);
+    expect(BigInt(seq)).toBeGreaterThanOrEqual(2n ** 62n);
+    // The order still comes from the stream.
+    expect(results.upsertFromEvent.mock.calls.map(([, order]) => order)).toEqual(['1716249600123-0', '1716249600125-0', '1716249600127-0'].map(parseEventSeqFromStreamId));
+    expect(results.upsertFromEvent.mock.calls[0][2]).toMatchObject({ billingSeq: seq });
+    // The retry job finds the row and the key by the same number.
+    expect((usageRetryQueue.add.mock.calls as unknown[][])[0][1]).toMatchObject({ eventSeq: seq });
+  });
+
   it('on event.usage present, computes costMicros locally AND POSTs to token-svc admin', async () => {
     // 3 USD/Mtok input × 100 tokens + 15 USD/Mtok output × 200 tokens
     // = 300 micros + 3000 micros = 3300 micros

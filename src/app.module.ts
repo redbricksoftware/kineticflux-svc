@@ -78,6 +78,7 @@ import { ThrottlerRedisStorage } from './shared/throttlerRedisStorage.js';
 import { DEFAULT_POOL_CONNECTION_TIMEOUT_MS, pgSessionExtra, poolConnectionTimeoutMs, poolMax, poolMin } from './shared/config/dbPoolConfig.js';
 import { pgPoolGuards } from './shared/config/pgQueryDeadline.js';
 import { buildPgConnection } from './shared/config/dbConnection.js';
+import { bullRedisConnection } from './shared/redisClientFactory.js';
 
 // Re-export ENTITIES so existing code that imports from app.module.ts continues to work.
 export { ENTITIES } from './entities.js';
@@ -216,6 +217,9 @@ export { ENTITIES } from './entities.js';
       extra: {
         min: 0,
         max: 1,
+        // Stays open while idle: when all connections of Postgres are taken it could not
+        // reopen, and the server would report itself unready while it still works (svc-914-04).
+        idleTimeoutMillis: 0,
         connectionTimeoutMillis: poolConnectionTimeoutMs(process.env.DB_POOL_CONNECTION_TIMEOUT_MS, DEFAULT_POOL_CONNECTION_TIMEOUT_MS),
       },
     }),
@@ -234,12 +238,7 @@ export { ENTITIES } from './entities.js';
     }),
     BullModule.forRootAsync({
       useFactory: () => ({
-        connection: {
-          // BullMQ takes a single URL via the `url` shorthand; ioredis interprets it.
-          url: process.env.REDIS_URL ?? 'redis://localhost:6379',
-          // BullMQ requires this when sharing a connection across producers.
-          maxRetriesPerRequest: null,
-        },
+        connection: bullRedisConnection(),
         // Test-only BullMQ key namespace (TRTO Task C). Absent in dev/prod, so
         // the `prefix` key is omitted entirely and BullMQ falls back to its
         // default `bull` — runtime behavior is byte-identical. The parallel-e2e
