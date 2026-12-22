@@ -96,7 +96,7 @@ import { AddFlowRunsUnwrittenNonce1781280000000 } from './1781280000000-AddFlowR
 import { CreateVaultHandoversAndSecretValuePurges1781290000000 } from './1781290000000-CreateVaultHandoversAndSecretValuePurges.js';
 import { AddTriggersDisabledReason1781300000000 } from './1781300000000-AddTriggersDisabledReason.js';
 import { TrackEveryConnectorInput1781310000000 } from './1781310000000-TrackEveryConnectorInput.js';
-import { CreateAssistTurnLeases1781320000000 } from './1781320000000-CreateAssistTurnLeases.js';
+import { CreateAssistTurnLeases1781330000000 } from './1781330000000-CreateAssistTurnLeases.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -203,5 +203,5 @@ export const MIGRATIONS = [
   CreateVaultHandoversAndSecretValuePurges1781290000000,
   AddTriggersDisabledReason1781300000000,
   TrackEveryConnectorInput1781310000000,
-  CreateAssistTurnLeases1781320000000,
+  CreateAssistTurnLeases1781330000000,
 ];

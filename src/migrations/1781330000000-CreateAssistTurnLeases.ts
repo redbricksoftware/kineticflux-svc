@@ -1,7 +1,7 @@
 import type { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class CreateAssistTurnLeases1781320000000 implements MigrationInterface {
-  name = 'CreateAssistTurnLeases1781320000000';
+export class CreateAssistTurnLeases1781330000000 implements MigrationInterface {
+  name = 'CreateAssistTurnLeases1781330000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
