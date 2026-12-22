@@ -1,11 +1,11 @@
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { AssistProviderENUM, AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import { stopReasonError } from '../../assist/llm/stop-reason-message.js';
 import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolCall, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
-import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { redactSecretsDeep, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import { componentAssistUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
@@ -95,6 +95,16 @@ const POPOVER_MAX_OUTPUT_TOKENS = 8192;
 interface PopoverSpendHolds {
   creditReservationId: string | null;
   creditHold: CreditHoldHandle | null;
+}
+
+/**
+ * Whether a field of the step holds a secret is what the manifest says, not its name: the `key` of
+ * an S3 object or a `pageToken` is none. What looks like a credential, and what stands under such a
+ * name inside a value, is hidden in every field.
+ */
+function redactProposedPatch(patch: Record<string, unknown>, inputs: readonly { name: string; type: unknown }[]): Record<string, unknown> {
+  const secret = new Set(inputs.filter((i) => i.type === InputTypeENUM.SECRET).map((i) => i.name));
+  return Object.fromEntries(Object.entries(patch).map(([name, value]) => [name, secret.has(name) ? SECRET_REDACTION_SENTINEL : redactSecretsDeep(value)]));
 }
 
 @Injectable()
@@ -404,8 +414,9 @@ export class ComponentAssistService {
         // the model echoed from the prompt/config never reaches the browser.
         // Mirrors AssistService.dispatchOneTool — redactSecretsDeep on the tool
         // args (whole-value / sensitive-key matches), redactSecretsFromText on the
-        // free-form rationale (inline token matches).
-        const redactedPatch = redactSecretsDeep(proposedPatch);
+        // free-form rationale (inline token matches). The browser applies this copy, and
+        // leaves out every field with the sentinel in it: see redactProposedPatch.
+        const redactedPatch = redactProposedPatch(proposedPatch, manifest.inputs);
         const redactedRationale = redactSecretsFromText(proposedRationale);
         this.logger.debug(`emitting proposal — keys=${Object.keys(proposedPatch).join(',')}`);
         this.stream.emitToolCall(sink, messageId, toolUseId, AssistToolNameENUM.PROPOSE_CONFIG_UPDATE, { patch: redactedPatch, rationale: redactedRationale });
