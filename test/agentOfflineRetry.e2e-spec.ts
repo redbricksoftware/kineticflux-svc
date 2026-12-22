@@ -150,8 +150,15 @@ describe('offline-agent sweep', () => {
     expect(Date.now() - enqueuedMs).toBeGreaterThan(5_000); // well past 1s threshold
   });
 
-  it('sweep() marks the run FAILED with error.type = agent_offline', async () => {
+  it('the first sweep() spares the run: the timeout counts from when the agent was last heard from', async () => {
+    await app.get(AgentDispatcherService).sweep();
+    const row = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: offlineRunId } });
+    expect(row!.status).toBe(RunStatusENUM.QUEUED);
+  });
+
+  it('sweep() marks the run FAILED with error.type = agent_offline once the agent is gone for the timeout', async () => {
     const dispatcher = app.get(AgentDispatcherService);
+    await new Promise((r) => setTimeout(r, 1_100)); // the timeout is 1 s here
     await dispatcher.sweep();
 
     const row = await ds.getRepository(FlowRun).findOne({ where: { flowRunId: offlineRunId } });
