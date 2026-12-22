@@ -22,7 +22,7 @@ import { httpServer, jsonBody } from './helpers/http.js';
  * error and discards what arrived), which is exactly the signal the
  * post-flush CSV-teardown branch produces.
  */
-async function rawGet(app: INestApplication, path: string, token: string): Promise<{ status?: number; headers: IncomingHttpHeaders; body: string; complete: boolean }> {
+async function rawGet(app: INestApplication, path: string, token: string, onData: () => void = () => undefined): Promise<{ status?: number; headers: IncomingHttpHeaders; body: string; complete: boolean }> {
   const server = httpServer(app);
   if (!server.listening) await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -30,7 +30,10 @@ async function rawGet(app: INestApplication, path: string, token: string): Promi
     const req = get({ host: '127.0.0.1', port, path, headers: { Authorization: `Bearer ${token}` } }, (res) => {
       let body = '';
       res.setEncoding('utf8');
-      res.on('data', (c: string) => (body += c));
+      res.on('data', (c: string) => {
+        body += c;
+        onData();
+      });
       const settle = () => resolve({ status: res.statusCode, headers: res.headers, body, complete: res.complete });
       res.on('end', settle);
       res.on('close', settle);
@@ -437,28 +440,24 @@ describe('Token-svc proxy (e2e)', () => {
      * ServerResponse in admin-token-svc.controller.spec.ts.
      */
     it('aborts the download (no 502 body appended) when the upstream stream fails mid-transfer', async () => {
+      let upstream: Readable | undefined;
       tokenSvcAdminNock()
         .get(`/v1/admin/organizations/${orgId}/exports/${exportId}.csv`)
         .reply(
           200,
           () => {
-            // Fail only once the stream is being read: a timer started here can fire on
-            // a busy machine before anyone listens for the error, which then goes uncaught.
-            let started = false;
-            const s: Readable = new Readable({
-              read() {
-                if (started) return;
-                started = true;
-                s.push('id,cost\n');
-                setTimeout(() => s.destroy(new Error('upstream blew up mid-transfer')), 50);
-              },
-            });
+            const s = new Readable({ read: () => undefined });
+            s.push('id,cost\n');
+            upstream = s;
             return s;
           },
           { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="export.csv"` },
         );
 
-      const outcome = await rawGet(app, `/admin/token-svc/orgs/${orgId}/exports/${exportId}.csv`, platformAdmin.accessToken);
+      // Fail once the first bytes have reached the client. A timer can fire on a busy
+      // machine before svc listens for the error, which then goes uncaught.
+      const failUpstream = () => upstream?.destroy(new Error('upstream blew up mid-transfer'));
+      const outcome = await rawGet(app, `/admin/token-svc/orgs/${orgId}/exports/${exportId}.csv`, platformAdmin.accessToken, failUpstream);
 
       expect(outcome.status).toBe(200);
       expect(outcome.headers['content-type']).toBe('text/csv; charset=utf-8');
