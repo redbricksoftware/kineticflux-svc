@@ -840,7 +840,7 @@ export class FlowService {
     if (invalidSchedules.length === 0) return;
     throw new UnprocessableEntityException({
       message: 'Flow graph invalid',
-      errors: invalidSchedules.map(({ vertexId, message }) => ({ code: 'INVALID_SCHEDULE', nodeId: vertexId, message })),
+      errors: invalidSchedules.map(({ vertexId, ...reason }) => ({ code: 'INVALID_SCHEDULE', nodeId: vertexId, ...reason })),
     });
   }
 

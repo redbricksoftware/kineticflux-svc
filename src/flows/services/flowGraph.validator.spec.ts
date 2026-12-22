@@ -390,6 +390,23 @@ describe('FlowGraphValidator — per-node component validation', () => {
       // provider itself must still be flagged
       expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'provider' });
     });
+
+    // The editor does not store a choice that was left at its default, and the run takes the default (svc-927-01).
+    it('goes by the default of the gating input when none is stored', async () => {
+      const inputs = GATED_MANIFEST.inputs.map((i) => (i.name === 'provider' ? { ...i, required: false, value: 'openai' } : i)) as ComponentManifestDTO['inputs'];
+      const sut = new FlowGraphValidator([{ ...GATED_MANIFEST, inputs: [...inputs, { type: InputTypeENUM.SECRET, name: 'key', displayName: 'Key', activeWhen: { provider: 'openai' } }] }]);
+      const g = emptyGraph();
+      g.nodes = [node('n', 'test.gated', { key: 'gone' })];
+      const errs = await sut.validate(g, ORG, buildEntityManager([]));
+      expect(errs).toHaveLength(3);
+      expect(errs).toEqual(
+        expect.arrayContaining([
+          { code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'openaiCredential' },
+          { code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'openaiOrganization' },
+          { code: 'SECRET_REF_NOT_FOUND', nodeId: 'n', inputName: 'key', secretRefId: 'gone' },
+        ]),
+      );
+    });
   });
 });
 

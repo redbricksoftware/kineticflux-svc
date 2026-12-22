@@ -924,10 +924,10 @@ describe('FlowService.publish', () => {
 
   it.each(VERSIONS)('refuses to publish %s with a schedule that cannot run, and names the step (svc-924-05)', async (_name, publishedVersionId) => {
     const { sut, triggerSync, events } = buildFor(publishedVersionId);
-    triggerSync.rebuildForFlow.mockResolvedValue({ secrets: [], events: [], invalidSchedules: [{ vertexId: 'v1', message: 'Invalid cron/timezone: no zone' }], switchedOff: [] });
+    triggerSync.rebuildForFlow.mockResolvedValue({ secrets: [], events: [], invalidSchedules: [{ vertexId: 'v1', message: 'no zone', zone: 'Mars' }], switchedOff: [] });
     await expect(sut.publish(ORG, FLOW_ID, ACTOR)).rejects.toMatchObject({
       status: 422,
-      response: { message: 'Flow graph invalid', errors: [{ code: 'INVALID_SCHEDULE', nodeId: 'v1', message: 'Invalid cron/timezone: no zone' }] },
+      response: { message: 'Flow graph invalid', errors: [{ code: 'INVALID_SCHEDULE', nodeId: 'v1', message: 'no zone', zone: 'Mars' }] },
     });
     expect(events.sendMessage).not.toHaveBeenCalled();
   });

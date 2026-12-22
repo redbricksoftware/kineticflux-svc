@@ -27,6 +27,7 @@ import { validateSync, type ValidationError as ClassValidationError } from 'clas
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
+import { activeWhenMatches } from './activeInputs.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
 
 /**
@@ -444,19 +445,7 @@ function detectCycles(graph: FlowGraph): ValidationError[] {
  * this helper diverges from those, save-time validation will reject values
  * that the load-options endpoint and runtime actually accept.
  */
-/**
- * Evaluates an `activeWhen` predicate against a node-data snapshot. Returns
- * true when no gate is declared (undefined activeWhen = always active) OR
- * when every (k,v) pair in the gate matches `data[k] === v`. Shared between
- * input-level activeWhen (gates visibility + required-ness) and
- * `LoadOptionsDeclaration.activeWhen` (gates the loadOptions HTTP fetch).
- */
-function activeWhenMatches(activeWhen: Record<string, string | number | boolean> | undefined, data: Record<string, unknown>): boolean {
-  if (!activeWhen) return true;
-  return Object.entries(activeWhen).every(([k, v]) => data[k] === v);
-}
-
-function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string, unknown>): readonly string[] | null {
+function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string, unknown>, inputs: readonly InputDefinitionDTO[]): readonly string[] | null {
   if (input.type !== InputTypeENUM.DROPDOWN) {
     // TAB has no optionsByDep / loadOptions today — fall through to options.
     return (input as { options: readonly string[] }).options;
@@ -464,7 +453,7 @@ function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string
   const dd = input;
 
   if (dd.loadOptions) {
-    if (activeWhenMatches(dd.loadOptions.activeWhen, data)) return null;
+    if (activeWhenMatches(dd.loadOptions.activeWhen, data, inputs)) return null;
   }
 
   if (dd.optionsByDep && dd.dependsOn && dd.dependsOn.length > 0) {
@@ -528,7 +517,7 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
     // can't have entered a value, and the runtime won't read it. Matches the
     // semantics of the canvas renderer and prevents stale values left over
     // from a prior `provider` selection from failing validation.
-    if (!activeWhenMatches(input.activeWhen, data)) continue;
+    if (!activeWhenMatches(input.activeWhen, data, manifest.inputs)) continue;
     const value = data[input.name];
     const isMissing = value === undefined || value === '';
     const isRequired = 'required' in input && input.required === true;
@@ -594,7 +583,7 @@ function validateInputCompleteness(node: FlowGraph['nodes'][number], manifest: C
         break;
       case InputTypeENUM.DROPDOWN:
       case InputTypeENUM.TAB: {
-        const allowed = effectiveDropdownAllowed(input, data);
+        const allowed = effectiveDropdownAllowed(input, data, manifest.inputs);
         if (allowed === null) break; // loadOptions active — any non-empty string acceptable
         if (!allowed.includes(value as string)) {
           errors.push({
@@ -824,7 +813,7 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
       // e.g. an `anthropicApiKey` value preserved in node.data after the user
       // switched provider to openai. The canvas hides the input, runtime won't
       // read it, and the SecretRef itself may have been deleted independently.
-      if (!activeWhenMatches(input.activeWhen, data)) continue;
+      if (!activeWhenMatches(input.activeWhen, data, manifest.inputs)) continue;
       const v = data[input.name];
       if (typeof v === 'string' && v.length > 0) {
         sites.push({ nodeId: node.id, inputName: input.name, secretRefId: v });
