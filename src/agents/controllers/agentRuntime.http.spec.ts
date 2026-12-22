@@ -61,7 +61,7 @@ describe('AgentRuntimeController over HTTP', () => {
     runtime.listAssignedRuns.mockReset().mockResolvedValue({ items: [] });
     runtime.getSnapshot.mockReset().mockResolvedValue({ flow: {} });
     runtime.claimStart.mockReset().mockResolvedValue(undefined);
-    runtime.heartbeat.mockReset().mockResolvedValue(undefined);
+    runtime.heartbeat.mockReset().mockResolvedValue({ cancelRequested: false });
     runtime.applyTerminal.mockReset().mockResolvedValue(undefined);
     runtime.budgetCheck.mockReset().mockResolvedValue({ canProceed: true });
     runtime.batchCreateArtifacts.mockReset().mockResolvedValue([{ runArtifactId: 'art-1' }]);
@@ -93,6 +93,14 @@ describe('AgentRuntimeController over HTTP', () => {
     expect((await post('heartbeat')).status).toBe(204);
     expect((await post('terminal', { status: 'SUCCEEDED' })).status).toBe(204);
     expect((await post('log', { entries: [{ vertexId: 'v1', level: 'info', message: 'hi' }] })).status).toBe(204);
+  });
+
+  // An agent from before 2026-12 takes the 200 as a failed beat and goes on. (svc-003-04)
+  it('heartbeat answers 200 { cancelRequested: true } once the user asked to cancel', async () => {
+    runtime.heartbeat.mockResolvedValue({ cancelRequested: true });
+    const res = await post('heartbeat');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ cancelRequested: true });
   });
 
   it('POST artifacts answers 201 with { artifacts }', async () => {

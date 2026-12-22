@@ -137,6 +137,7 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
       {} as unknown as ConnectorInstanceInternalService,
       {} as unknown as Redis,
       {} as unknown as PlatformSettingsService,
+      { get: () => Promise.resolve(null) } as unknown as Redis,
     );
     return { svc, emit };
   }

@@ -1,11 +1,13 @@
 import { getQueueToken } from '@nestjs/bullmq';
-import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM, Flow } from '@kineticflux/shared-dto';
 import type { Relation } from 'typeorm';
 import { Repository, UpdateResult } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { RUN_CANCEL_REQUEST_TTL_SECONDS, runCancelRequestKey } from '../../shared/runCancelRequest.js';
 import { RunsCancelService } from './runsCancel.service.js';
 
 function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
@@ -45,6 +47,7 @@ describe('RunsCancelService', () => {
     'runs-low': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-low' },
   };
   const events = { sendMessage: jest.fn() };
+  const sharedRedis = { set: jest.fn() };
 
   beforeEach(async () => {
     redisClient.publish.mockReset();
@@ -52,6 +55,7 @@ describe('RunsCancelService', () => {
     queues['runs-high'].remove.mockReset();
     queues['runs-low'].remove.mockReset();
     events.sendMessage.mockReset();
+    sharedRedis.set.mockReset().mockResolvedValue('OK');
 
     runsRepo = {
       update: jest.fn(() => Promise.resolve({ affected: 1 } as unknown as UpdateResult)) as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'update'>>['update'],
@@ -68,6 +72,7 @@ describe('RunsCancelService', () => {
         { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
+        { provide: SHARED_REDIS_CLIENT, useValue: sharedRedis },
       ],
     }).compile();
 
@@ -183,6 +188,53 @@ describe('RunsCancelService', () => {
     });
   });
 
+  // An agent only learns of a cancel from its heartbeat. (svc-003-04, D17)
+  describe('a run that an on-prem agent executes', () => {
+    const agentRun = (status: RunStatusENUM) => makeRun({ status, executionTargetAgentId: 'agent-1' });
+    const flagged = () => expect(sharedRedis.set).toHaveBeenCalledWith(runCancelRequestKey('fr-1'), '1', 'EX', RUN_CANCEL_REQUEST_TTL_SECONDS);
+
+    it('RUNNING: records the request for the next heartbeat and leaves the outcome to the agent', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.RUNNING));
+      runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
+      await expect(service.cancel('org-1', 'fr-1')).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.RUNNING });
+      flagged();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('RUNNING, then re-queued for a retry before the write: cancels the queued attempt', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.RUNNING));
+      await expect(service.cancel('org-1', 'fr-1')).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
+      expect(runsRepo.update.mock.calls[0][0]).toMatchObject({ status: RunStatusENUM.QUEUED });
+      expect(events.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUEUED: records the request BEFORE the write, so an agent that wins the race still learns of it', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.QUEUED));
+      await service.cancel('org-1', 'fr-1');
+      flagged();
+      expect(sharedRedis.set.mock.invocationCallOrder[0]).toBeLessThan(runsRepo.update.mock.invocationCallOrder[0]);
+    });
+
+    it('says so when the request could not be recorded, instead of reporting a cancel nobody will see', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.RUNNING));
+      runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
+      sharedRedis.set.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ServiceUnavailableException);
+    });
+
+    it('still cancels a QUEUED run when the request could not be recorded', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.QUEUED));
+      sharedRedis.set.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      await expect(service.cancel('org-1', 'fr-1')).resolves.toMatchObject({ status: RunStatusENUM.CANCELLED });
+    });
+  });
+
+  it('records nothing for a cloud run, whose worker listens on the channel', async () => {
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+    await service.cancel('org-1', 'fr-1');
+    expect(sharedRedis.set).not.toHaveBeenCalled();
+  });
+
   it('survives queue.remove rejecting (job already active, etc.)', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
     queues['runs-default'].remove.mockRejectedValueOnce(new Error('job is active'));
@@ -207,6 +259,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   };
 
   const events = { sendMessage: jest.fn() };
+  const sharedRedis = { set: jest.fn() };
   let runsRepo: { update: jest.Mock; findOne: jest.Mock };
   let runsReadRepo: Record<string, never>;
   let service: RunsCancelService;
@@ -217,6 +270,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
     lowClient.publish.mockReset();
     for (const q of Object.values(queues)) q.remove.mockReset();
     events.sendMessage.mockReset();
+    sharedRedis.set.mockReset().mockResolvedValue('OK');
 
     runsRepo = { update: jest.fn().mockResolvedValue({ affected: 0 }), findOne: jest.fn() };
     runsReadRepo = {};
@@ -230,6 +284,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
         { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
         { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
         { provide: KFEventEmitterV2, useValue: events },
+        { provide: SHARED_REDIS_CLIENT, useValue: sharedRedis },
       ],
     }).compile();
 

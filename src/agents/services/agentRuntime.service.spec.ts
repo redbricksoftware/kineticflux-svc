@@ -1,6 +1,6 @@
 // svc/src/agents/services/agentRuntime.service.spec.ts
 import { Test } from '@nestjs/testing';
-import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { FlowRun, Flow, FlowRunKindENUM, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
@@ -8,6 +8,8 @@ import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWind
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT, AGENT_ASSIGNED_RUNS_LIMIT } from './agentRuntime.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { runCancelRequestKey } from '../../shared/runCancelRequest.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
@@ -106,6 +108,8 @@ describe('AgentRuntimeService', () => {
   let artifactService: { createBatch: jest.Mock };
   let connectorCredentials: { resolveCredentialsEnvelopeForRun: jest.Mock };
   let streamRedis: { xadd: jest.Mock };
+  let sharedRedis: { get: jest.Mock };
+  const cancelledDto = { status: RunStatusENUM.CANCELLED } as RunTerminalDto;
   let platformSettings: { getInt: jest.Mock };
 
   beforeEach(async () => {
@@ -136,6 +140,7 @@ describe('AgentRuntimeService', () => {
     artifactService = { createBatch: jest.fn() };
     connectorCredentials = { resolveCredentialsEnvelopeForRun: jest.fn() };
     streamRedis = { xadd: jest.fn().mockResolvedValue('1234-0') };
+    sharedRedis = { get: jest.fn().mockResolvedValue(null) };
     platformSettings = { getInt: jest.fn().mockResolvedValue(SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT) };
 
     const module = await Test.createTestingModule({
@@ -153,6 +158,7 @@ describe('AgentRuntimeService', () => {
         { provide: RunArtifactService, useValue: artifactService },
         { provide: ConnectorInstanceInternalService, useValue: connectorCredentials },
         { provide: AGENT_STREAM_REDIS_CLIENT, useValue: streamRedis },
+        { provide: SHARED_REDIS_CLIENT, useValue: sharedRedis },
         { provide: PlatformSettingsService, useValue: platformSettings },
       ],
     }).compile();
@@ -518,7 +524,7 @@ describe('AgentRuntimeService', () => {
     it('bumps heartbeatAt via a writer compare-and-swap on status=RUNNING (affected>0 → success)', async () => {
       qbMock.execute.mockResolvedValue({ affected: 1 });
 
-      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toBeUndefined();
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toEqual({ cancelRequested: false });
 
       // F4: writer CAS (repo query builder), NOT a plain repo .update() and NOT
       // a prior replica read. The heartbeatAt value is the DB clock (() => now()),
@@ -849,14 +855,56 @@ describe('AgentRuntimeService', () => {
       expect(terminalSetPatch().result).toMatchObject({ _truncated: true, _reason: 'too_many_keys' });
     });
 
-    it('rejects CANCELLED — agents may not self-report cancellation (server-initiated only)', async () => {
+    it('refuses CANCELLED for a run nobody asked to cancel', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
-      const cancelledDto = { status: RunStatusENUM.CANCELLED } as RunTerminalDto;
 
-      await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ForbiddenException);
+      // 409, not 403: the runner takes a 403 here as a dead session and exits.
+      await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ConflictException);
       // No DB write must have occurred
       expect(dsManager.createQueryBuilder).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    // svc-003-04, D17
+    describe('when the user asked to cancel the run', () => {
+      beforeEach(() => {
+        sharedRedis.get.mockResolvedValue('1');
+        flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
+      });
+
+      it('records CANCELLED and emits run.cancelled', async () => {
+        await svc.applyTerminal('run-1', agentCtx, cancelledDto);
+        expect(sharedRedis.get).toHaveBeenCalledWith(runCancelRequestKey('run-1'));
+        expect(terminalSetPatch()).toMatchObject({ status: RunStatusENUM.CANCELLED });
+        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'run-1', status: RunStatusENUM.CANCELLED }));
+      });
+
+      it.each([RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT])('does not queue a retry after %s', async (status) => {
+        await svc.applyTerminal('run-1', agentCtx, { status } as RunTerminalDto);
+        expect(terminalSetPatch()).toMatchObject({ status });
+        expect(events.emit).not.toHaveBeenCalledWith('run.retrying', expect.anything());
+      });
+    });
+
+    it('answers a retryable 503 to CANCELLED while the request cannot be read', async () => {
+      sharedRedis.get.mockRejectedValue(new Error('ECONNREFUSED'));
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('still accepts an ordinary terminal while the request cannot be read', async () => {
+      sharedRedis.get.mockRejectedValue(new Error('ECONNREFUSED'));
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      await svc.applyTerminal('run-1', agentCtx, { status: RunStatusENUM.FAILED });
+      expect(terminalSetPatch()).toMatchObject({ status: RunStatusENUM.FAILED });
+    });
+
+    it('heartbeat reports the cancel request, and "none" when it cannot be read', async () => {
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toEqual({ cancelRequested: false });
+      sharedRedis.get.mockResolvedValueOnce('1');
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toEqual({ cancelRequested: true });
+      sharedRedis.get.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      await expect(svc.heartbeat('run-1', agentCtx)).resolves.toEqual({ cancelRequested: false });
     });
 
     it('is idempotent (no-op) when run is already CANCELLED — agent cannot overwrite server cancellation', async () => {

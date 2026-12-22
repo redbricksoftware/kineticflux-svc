@@ -1,5 +1,5 @@
 // svc/src/agents/services/agentRuntime.service.ts
-import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ConflictException, GoneException, UnprocessableEntityException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ConflictException, GoneException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, IsNull, LessThanOrEqual } from 'typeorm';
 import type { Redis } from 'ioredis';
@@ -27,6 +27,8 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { sliceToUpstreamCone } from '../../runs/upstreamCone.util.js';
+import { isRunCancelRequested } from '../../shared/runCancelRequest.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
@@ -102,21 +104,16 @@ const AGENT_BUDGET_ALLOW: CreditVerdictDTO = {
 
 // CANCELLED is included so an agent cannot overwrite a server-initiated
 // cancellation with SUCCEEDED/FAILED/TIMED_OUT. AGENT_REPORTABLE_TERMINAL_STATUSES
-// (below) is the orthogonal gate that prevents agents from actively self-reporting
-// CANCELLED; TERMINAL_STATUSES is the idempotent early-return guard.
+// (below) is the orthogonal gate that prevents agents from reporting a CANCELLED
+// nobody asked for; TERMINAL_STATUSES is the idempotent early-return guard.
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
 /**
  * Statuses an agent may self-report via the terminal endpoint.
  *
- * CANCELLED is explicitly excluded: cancellation is server-initiated (via the
- * admin or user surface) and is written by svc, not by the agent. An agent
- * reporting CANCELLED would mask the real outcome; the run state machine should
- * only move to CANCELLED through the authoritative cancel endpoint.
- *
- * Follow-up: tighten shared-dto RunTerminalDto.status @IsIn to exclude
- * CANCELLED at the DTO level in a coordinated release (the DTO is shared with
- * the worker runner, which also cannot self-report CANCELLED).
+ * CANCELLED is not one of them: an agent reporting it unasked would mask the real
+ * outcome. It is accepted only for a run whose cancel was requested through the
+ * cancel endpoint, which the agent learns from its heartbeat. (svc-003-04)
  */
 const AGENT_REPORTABLE_TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
 
@@ -156,6 +153,7 @@ export class AgentRuntimeService {
     private readonly connectorCredentials: ConnectorInstanceInternalService,
     @Inject(AGENT_STREAM_REDIS_CLIENT) private readonly streamRedis: Redis,
     private readonly platformSettings: PlatformSettingsService,
+    @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -465,7 +463,7 @@ export class AgentRuntimeService {
   // heartbeat
   // ---------------------------------------------------------------------------
 
-  async heartbeat(flowRunId: string, agentCtx: AgentContext): Promise<void> {
+  async heartbeat(flowRunId: string, agentCtx: AgentContext): Promise<{ cancelRequested: boolean }> {
     // F4 (SVC-BUG-001 CAS discipline): bump heartbeatAt with a compare-and-swap
     // on the WRITER guarded by `status = RUNNING`, and derive the liveness
     // decision from the write's affected-count — NOT from a prior read-replica
@@ -488,7 +486,7 @@ export class AgentRuntimeService {
       .execute();
 
     if (result.affected && result.affected > 0) {
-      return;
+      return { cancelRequested: await this.wasCancelRequested(flowRunId) };
     }
 
     // The CAS matched nothing: the run is not this agent's RUNNING run. Read on
@@ -510,6 +508,16 @@ export class AgentRuntimeService {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
     throw new GoneException(`FlowRun ${flowRunId} is no longer RUNNING (status: ${flowRun.status})`);
+  }
+
+  /** Unreadable counts as "no": the next heartbeat asks again, and a beat or a terminal must not fail over it. */
+  private async wasCancelRequested(flowRunId: string): Promise<boolean> {
+    try {
+      return await isRunCancelRequested(this.sharedRedis, flowRunId);
+    } catch (err) {
+      this.logger.warn(`cancel request of run ${flowRunId} could not be read: ${(err as Error).message}`);
+      return false;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -534,14 +542,23 @@ export class AgentRuntimeService {
       return;
     }
 
-    // Defense-in-depth: reject CANCELLED — server-initiated only. Even if
-    // shared-dto's @IsIn is ever relaxed, this service guard is the authoritative
-    // gate. See AGENT_REPORTABLE_TERMINAL_STATUSES comment for the follow-up.
-    if (!AGENT_REPORTABLE_TERMINAL_STATUSES.has(dto.status)) {
-      throw new ForbiddenException(`Agents may not self-report status '${dto.status}'. Only SUCCEEDED, FAILED, and TIMED_OUT are permitted.`);
+    if (dto.status === RunStatusENUM.CANCELLED) {
+      let requested: boolean;
+      try {
+        requested = await isRunCancelRequested(this.sharedRedis, flowRunId);
+      } catch (err) {
+        // The agent retries a 5xx, so the outcome is not lost.
+        this.logger.warn(`cancel request of run ${flowRunId} could not be read: ${(err as Error).message}`);
+        throw new ServiceUnavailableException('The cancel request could not be checked. Try again.');
+      }
+      // Not a 403: the runner takes that as a dead session, drains and exits.
+      if (!requested) throw new ConflictException(`Nobody asked to cancel run ${flowRunId}`);
+    } else if (!AGENT_REPORTABLE_TERMINAL_STATUSES.has(dto.status)) {
+      throw new ForbiddenException(`Agents may not report status '${dto.status}'.`);
     }
 
-    const shouldRetry = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && flowRun.attempt < flowRun.maxRetries;
+    // A run the user asked to stop is not started again. (svc-003-04)
+    const shouldRetry = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && flowRun.attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
 
     if (shouldRetry) {
       // Exponential backoff with jitter: min(baseDelaySec * 2^(attempt-1), ceiling) * (1 ± jitter)

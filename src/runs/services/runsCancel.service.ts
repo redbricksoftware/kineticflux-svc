@@ -1,11 +1,13 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { ConflictException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { requestRunCancel } from '../../shared/runCancelRequest.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
@@ -20,6 +22,7 @@ export class RunsCancelService {
     @InjectQueue('runs-high') private readonly highQueue: Queue,
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
+    @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
   ) {}
 
   async cancel(organizationId: string, flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
@@ -45,6 +48,21 @@ export class RunsCancelService {
     }
 
     const previousStatus = run.status;
+
+    // An on-prem agent hears of the cancel on its next heartbeat, from this
+    // record, not from the channel below. It is written before the QUEUED
+    // compare-and-swap so that an agent which claims the run first still learns
+    // of it. An agent older than 2026-12 does not act on it. (svc-003-04)
+    const onAgent = !!run.executionTargetAgentId;
+    let recordError: Error | null = null;
+    if (onAgent) {
+      try {
+        await requestRunCancel(this.sharedRedis, flowRunId);
+      } catch (err) {
+        recordError = err as Error;
+        this.log.error(`failed to record the cancel request for agent run=${flowRunId}: ${recordError.message}`);
+      }
+    }
 
     // Cover the RUNNING case: worker subscribes to this channel and aborts.
     // If the worker pod is already dead the publish is a no-op and the run
@@ -83,7 +101,8 @@ export class RunsCancelService {
 
     let nextStatus = previousStatus;
     let transitioned = false;
-    if (previousStatus === RunStatusENUM.QUEUED) {
+    // An agent run can go back to QUEUED for a retry while we are here.
+    if (previousStatus === RunStatusENUM.QUEUED || onAgent) {
       // Worker hasn't picked it up — write the terminal state ourselves, but
       // guard on status=QUEUED so we never clobber a row the worker advanced to
       // RUNNING between our read and this write (H2 TOCTOU). affected===0 means
@@ -98,7 +117,11 @@ export class RunsCancelService {
         nextStatus = RunStatusENUM.RUNNING;
       }
     }
-    // For RUNNING the worker writes CANCELLED on observing the abort.
+    // For RUNNING the worker writes CANCELLED on observing the abort, and an
+    // agent reports it after its next heartbeat.
+    if (recordError && !transitioned) {
+      throw new ServiceUnavailableException('The cancel request could not be recorded. Try again.');
+    }
 
     // Only emit run.cancelled when THIS service performed the QUEUED→CANCELLED
     // transition. For the RUNNING path (and the lost-race path above) the
