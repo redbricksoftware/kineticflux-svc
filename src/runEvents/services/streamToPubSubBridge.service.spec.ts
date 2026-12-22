@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './streamToPubSubBridge.service.js';
-import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
+import { SSE_BRIDGE_REDIS_CLIENT } from '../runEvents.constants.js';
 
 describe('StreamToPubSubBridge', () => {
   let bridge: StreamToPubSubBridge;
@@ -29,7 +29,7 @@ describe('StreamToPubSubBridge', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [StreamToPubSubBridge, { provide: STREAM_REDIS_CLIENT, useValue: streamRedis }, { provide: PUBLISH_REDIS_CLIENT, useValue: publishRedis }],
+      providers: [StreamToPubSubBridge, { provide: SSE_BRIDGE_REDIS_CLIENT, useValue: streamRedis }, { provide: PUBLISH_REDIS_CLIENT, useValue: publishRedis }],
     }).compile();
 
     bridge = module.get<StreamToPubSubBridge>(StreamToPubSubBridge);
