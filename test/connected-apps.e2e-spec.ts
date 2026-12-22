@@ -99,8 +99,8 @@ describe('connected apps (e2e, two servers on one database)', () => {
 
   const bearer = (u: BootstrappedUser): string => `Bearer ${u.accessToken}`;
 
-  /** The browser half of the flow: the user approves, and the client gets a code. */
-  async function approve(who: BootstrappedUser): Promise<{ code: string; verifier: string; autoApprovable: boolean }> {
+  /** The client sends the user to the consent page. */
+  async function askConsent(): Promise<{ ticket: string; verifier: string }> {
     const verifier = randomBytes(32).toString('base64url');
     const authorize = await request(httpServer(a))
       .get('/authorize')
@@ -115,9 +115,15 @@ describe('connected apps (e2e, two servers on one database)', () => {
         scope: 'mcp',
       })
       .expect(302);
-    const ticket = new URL(authorize.headers['location']).searchParams.get('ticket') as string;
+    return { ticket: new URL(authorize.headers['location']).searchParams.get('ticket') as string, verifier };
+  }
+  const approveTicket = (who: BootstrappedUser, ticket: string): request.Test => request(httpServer(a)).post(`/oauth/consent-requests/${ticket}/approve`).set('Authorization', bearer(who));
+
+  /** The browser half of the flow: the user approves, and the client gets a code. */
+  async function approve(who: BootstrappedUser): Promise<{ code: string; verifier: string; autoApprovable: boolean }> {
+    const { ticket, verifier } = await askConsent();
     const view = await request(httpServer(b)).get(`/oauth/consent-requests/${ticket}`).set('Authorization', bearer(who)).expect(200);
-    const approved = await request(httpServer(a)).post(`/oauth/consent-requests/${ticket}/approve`).set('Authorization', bearer(who)).expect(201);
+    const approved = await approveTicket(who, ticket).expect(201);
     const code = new URL(jsonBody<{ redirectTo: string }>(approved).redirectTo).searchParams.get('code') as string;
     return { code, verifier, autoApprovable: jsonBody<{ autoApprovable: boolean }>(view).autoApprovable };
   }
@@ -217,6 +223,42 @@ describe('connected apps (e2e, two servers on one database)', () => {
     await listTools(b, old.access).expect(401);
     await refresh(b, old.refresh).expect(400);
     await refresh(b, fresh.refresh).expect(200);
+  });
+
+  // svc-903-04
+  it('an approval that arrives while the revoke is still running does not revive the old access token', async () => {
+    const old = await connect(user);
+    const [app] = (await mine(user)).items;
+    const { ticket } = await askConsent();
+    const revoking = ds.createQueryRunner();
+    await revoking.startTransaction();
+    try {
+      await revoking.query(`UPDATE "oauth_consent_grants" SET "revokedAt" = now() WHERE "consentGrantId" = $1`, [app.consentGrantId]);
+      const approving = approveTicket(user, ticket).then((res) => res.status);
+      await new Promise((r) => setTimeout(r, 300));
+      await revoking.commitTransaction();
+      expect(await approving).toBe(201);
+    } finally {
+      if (revoking.isTransactionActive) await revoking.rollbackTransaction();
+      await revoking.release();
+    }
+    await listTools(b, old.access).expect(401);
+    expect((await mine(user)).items.map((i) => i.consentGrantId)).not.toContain(app.consentGrantId);
+  });
+
+  it('revoking and approving at the same moment always ends the old access token, and leaves no code without a consent', async () => {
+    for (let i = 0; i < 12; i++) {
+      const old = await connect(user);
+      const [app] = (await mine(user)).items;
+      const { ticket } = await askConsent();
+      const answers = await Promise.all([revokeMine(user, app.consentGrantId), approveTicket(user, ticket)]);
+      expect(answers.map((r) => r.status)).toEqual([204, 201]);
+      await listTools(b, old.access).expect(401);
+      const codes = await ds.getRepository(OAuthAuthorizationCode).countBy({ clientId, userId: user.user.userId });
+      const connected = (await mine(user)).total;
+      expect(codes).toBe(connected);
+      await ds.getRepository(OAuthAuthorizationCode).delete({ clientId, userId: user.user.userId });
+    }
   });
 
   it.each(['code exchange', 'refresh'])('a %s that is halfway when the revoke runs leaves no refresh token behind', async (grantType) => {
