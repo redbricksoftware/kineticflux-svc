@@ -67,7 +67,7 @@ describe('run_flow_by_id org tool', () => {
     });
     const result = await runFlowByIdTool.handler({ flowId: FLOW_ID, mode: 'test' }, ctx);
     expect(findOne).toHaveBeenCalledWith('org-1', FLOW_ID);
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1', flowId: FLOW_ID, mode: 'test' }));
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1', flowId: FLOW_ID, mode: 'test', autoRetry: false }));
     expect(result).toEqual({ flowRunId: 'run-1', status: RunStatusENUM.QUEUED });
   });
 

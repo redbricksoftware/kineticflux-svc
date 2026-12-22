@@ -16,6 +16,7 @@ import { RunEventsController } from './controllers/runEvents.controller.js';
 import { RunEventsConsumerService } from './services/runEventsConsumer.service.js';
 import { RunEventsService, IB_REDIS_CLIENT, STREAM_REDIS_CLIENT } from './services/runEvents.service.js';
 import { StreamToPubSubBridge, PUBLISH_REDIS_CLIENT } from './services/streamToPubSubBridge.service.js';
+import { RunFinishedEventController } from './eventControllers/runFinished.eventController.js';
 import { StepTraceFlushService } from './services/stepTraceFlush.service.js';
 import { UsageRetryProcessor } from './processors/usage-retry.processor.js';
 import { UsageRetryReconciler } from './services/usage-retry-reconciler.service.js';
@@ -30,6 +31,7 @@ const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_
     RunEventsConsumerService,
     StepTraceFlushService,
     StreamToPubSubBridge,
+    RunFinishedEventController,
     KFEventEmitterV2,
     UsageRetryProcessor,
     UsageRetryReconciler,

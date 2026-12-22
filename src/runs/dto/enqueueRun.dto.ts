@@ -34,7 +34,7 @@ export class EnqueueRunRequestDTO {
   timeoutSeconds?: number;
 
   @ApiPropertyOptional({
-    description: 'Maximum retry attempts including the first',
+    description: 'Maximum retry attempts including the first. Without it, a test run is not retried automatically: a failure is reported at once.',
     example: 3,
     type: Number,
   })

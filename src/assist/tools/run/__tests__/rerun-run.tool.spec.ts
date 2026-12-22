@@ -58,14 +58,14 @@ describe('rerun_run tool', () => {
     const ctx = buildCtx(rerun);
     const inputs = { key: 'value' };
     await rerunRunTool.handler({ flowRunId: VALID_UUID, inputs }, ctx);
-    expect(rerun).toHaveBeenCalledWith('org-abc', VALID_UUID, { inputs }, 'user-xyz');
+    expect(rerun).toHaveBeenCalledWith('org-abc', VALID_UUID, { inputs }, 'user-xyz', { autoRetry: false });
   });
 
   it('passes inputs as undefined when not provided', async () => {
     const rerun = jest.fn().mockResolvedValue({ flowRunId: 'new-run-id', status: RunStatusENUM.QUEUED });
     const ctx = buildCtx(rerun);
     await rerunRunTool.handler({ flowRunId: VALID_UUID }, ctx);
-    expect(rerun).toHaveBeenCalledWith('org-abc', VALID_UUID, { inputs: undefined }, 'user-xyz');
+    expect(rerun).toHaveBeenCalledWith('org-abc', VALID_UUID, { inputs: undefined }, 'user-xyz', { autoRetry: false });
   });
 
   it('returns flowRunId and status from the rerun result', async () => {
@@ -79,6 +79,6 @@ describe('rerun_run tool', () => {
     const rerun = jest.fn().mockResolvedValue({ flowRunId: 'r', status: RunStatusENUM.QUEUED });
     const ctx = buildCtx(rerun);
     await rerunRunTool.handler({ flowRunId: VALID_UUID }, ctx);
-    expect(rerun).toHaveBeenCalledWith('org-abc', VALID_UUID, expect.any(Object), 'user-xyz');
+    expect(rerun).toHaveBeenCalledWith('org-abc', VALID_UUID, expect.any(Object), 'user-xyz', { autoRetry: false });
   });
 });
