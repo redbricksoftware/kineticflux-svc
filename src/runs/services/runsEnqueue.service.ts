@@ -437,9 +437,10 @@ export class RunsEnqueueService {
     // over its saved settings. For a trigger that is how the payload arrives; for
     // any other step it would let a caller who may only run flows replace, say,
     // the URL a stored connection is sent to. Refused rather than dropped, so
-    // nobody believes the values were used.
+    // nobody believes the values were used. An ingress names the vertex that its
+    // stored trigger row belongs to, and that row takes FLOW_EDIT to create.
     const nodeById = new Map(version.data.nodes.map((n) => [n.id, n] as const));
-    const seededSteps = Object.keys(inputsForRun).filter((id) => nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
+    const seededSteps = Object.keys(inputsForRun).filter((id) => id !== input.triggerVertexId && nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
     if (seededSteps.length > 0) {
       throw new BadRequestException({
         code: 'RUN_INPUT_NOT_A_TRIGGER',

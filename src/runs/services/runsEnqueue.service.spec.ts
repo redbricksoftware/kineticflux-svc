@@ -451,6 +451,15 @@ describe('RunsEnqueueService', () => {
         await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, inputs: { v1: { body: 1 } } });
         expect(savedFlowRun().inputs).toEqual({ v1: { body: 1 } });
       });
+
+      it('takes the payload of an ingress for its own trigger vertex, and for no other', async () => {
+        const fromWebhook = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.WEBHOOK, triggerId: 'trigger-1' };
+        flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphWith('retired.trigger') }));
+
+        await service.enqueue({ ...fromWebhook, triggerVertexId: 'v1', inputs: { v1: { body: 1 } } });
+        expect(savedFlowRun().inputs).toEqual({ v1: { body: 1 } });
+        await expect(service.enqueue({ ...fromWebhook, triggerVertexId: 'other', inputs: { v1: { body: 1 } } })).rejects.toMatchObject({ response: { code: 'RUN_INPUT_NOT_A_TRIGGER' } });
+      });
     });
 
     // A flow may contain a FlowInputTrigger AND a webhook/queue trigger at the

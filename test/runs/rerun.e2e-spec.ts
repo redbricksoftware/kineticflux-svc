@@ -7,7 +7,7 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
 import { httpServer, jsonBody } from '../helpers/http.js';
-import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
+import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { bootstrapTestUser, deleteBootstrappedUser } from '../helpers/authBootstrap.js';
 
 /** The seed helper attaches a `data` graph to the returned Flow (no DB column). */
@@ -17,6 +17,9 @@ type SeededFlow = Flow & { data: FlowGraph };
 interface RunCreated {
   flowRunId: string;
 }
+
+/** `v1` is a trigger: run inputs are payloads for triggers, never settings for a step (svc-094-01). */
+const TRIGGER_GRAPH: FlowGraph = { ...EMPTY_FLOW_GRAPH, nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } }] };
 
 describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
   let app: INestApplication;
@@ -39,7 +42,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
   });
 
   it('creates a new FlowRun row with parentFlowRunId + MANUAL_RERUN', async () => {
-    const { org, flow } = await seedOrgAndFlow(ds);
+    const { org, flow } = await seedOrgAndFlow(ds, { flowGraph: TRIGGER_GRAPH });
     const repo = ds.getRepository(FlowRun);
     const parent = await repo.save(
       repo.create({
@@ -77,7 +80,7 @@ describe('POST /organizations/:orgId/runs/:flowRunId/rerun (e2e)', () => {
   });
 
   it('overrides inputs when body.inputs is provided', async () => {
-    const { org, flow } = await seedOrgAndFlow(ds);
+    const { org, flow } = await seedOrgAndFlow(ds, { flowGraph: TRIGGER_GRAPH });
     const repo = ds.getRepository(FlowRun);
     const parent = await repo.save(
       repo.create({
