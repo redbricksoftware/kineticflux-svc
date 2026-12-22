@@ -6,7 +6,7 @@
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
-import type { LlmProvider, LlmUsage } from '../../assist/llm/types.js';
+import { LlmResponseError, type LlmProvider, type LlmUsage } from '../../assist/llm/types.js';
 import { AssistConfigProServiceLLMProvider } from './assist-config-pro-service-llm.provider.js';
 import type { QuoteTextInput } from './pro-service-llm-provider.interface.js';
 
@@ -150,6 +150,14 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     resolvedOk('platform');
     await svc.generateQuoteText(input());
     expect((complete.mock.calls as unknown[][])[0][0]).toMatchObject({ effort: 'low', maxOutputTokens: 8192 });
+  });
+
+  it('meters a response it could not use', async () => {
+    resolvedOk('platform');
+    complete.mockRejectedValue(new LlmResponseError('no stop reason', usage()));
+
+    expect((await svc.generateQuoteText(input())).narrative).toContain('placeholder');
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
   });
 
   it('does NOT meter when the provider throws — nothing was spent', async () => {

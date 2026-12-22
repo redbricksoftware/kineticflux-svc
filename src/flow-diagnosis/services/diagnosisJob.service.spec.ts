@@ -11,7 +11,7 @@ import type { TokenSvcClientService } from '../../token-svc/services/token-svc-c
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { CreditHoldHeartbeat } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import type { LlmCompleteRequest, LlmCompleteResult, LlmProvider } from '../../assist/llm/types.js';
+import { LlmResponseError, type LlmCompleteRequest, type LlmCompleteResult, type LlmProvider } from '../../assist/llm/types.js';
 
 // ── ESM mock: the LLM provider factory. The job imports buildLlmProvider +
 //    apiKeyCredential from here; we hand back a fake provider so no real SDK
@@ -801,6 +801,15 @@ describe('DiagnosisJobService.run — failure paths (never throws)', () => {
     expect(failedCall(diagWrite)![1]).toMatchObject({ failReason: 'LLM_ERROR' });
     expect(events.emit).toHaveBeenCalledWith('diagnosis.failed', expect.objectContaining({ failReason: 'LLM_ERROR' }));
     expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+  });
+
+  it('a response it could not use → FAILED LLM_ERROR, and metered', async () => {
+    const { svc, diagWrite, tokenSvc } = build();
+    fakeComplete.mockRejectedValueOnce(new LlmResponseError('no stop reason', { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 }));
+    await svc.run(makeDiagnosis());
+    expect(failedCall(diagWrite)![1]).toMatchObject({ failReason: 'LLM_ERROR' });
+    expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ inputTokens: '100', outputTokens: '50' });
   });
 
   it('resolveForOrg REJECTING (transient DB/Vault infra error) → FAILED LLM_ERROR, no LLM call, no usage post', async () => {

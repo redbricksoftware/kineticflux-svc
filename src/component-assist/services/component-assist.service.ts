@@ -85,8 +85,6 @@ interface FlowGraphLike {
 const MAX_VALIDATION_RETRIES = 2;
 /** Covers the reasoning as well as the patch, which can carry a long prompt or code field. */
 const POPOVER_MAX_OUTPUT_TOKENS = 8192;
-/** Output per attempt assumed when sizing the credit hold. */
-const POPOVER_HOLD_OUTPUT_TOKENS = 4096;
 
 /**
  * The pre-authorisation one popover request holds while it runs, regardless of
@@ -276,11 +274,9 @@ export class ComponentAssistService {
     // `buildProvider` itself (the SSRF guard on an admin-supplied baseUrl) — so
     // everything downstream of the reserve, including `buildProvider`, lives
     // inside this try/finally, matching the panel's `runTurn` shape where the
-    // reserve and the rest of the turn share one try/finally. Unlike the panel
-    // turn (which leaves an aborted turn unmetered because a half-turn has no
-    // obvious idempotency key), this request's key is fixed before the first
-    // attempt and does not depend on how the request ended, so there is no
-    // reason to let a failed request's burn go unbilled.
+    // reserve and the rest of the turn share one try/finally. The idempotency
+    // key is fixed before the first attempt, so a failed request's burn is
+    // metered like any other.
     try {
       const provider = await this.buildProvider(resolved);
       // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,
@@ -492,9 +488,8 @@ export class ComponentAssistService {
    * Conservative pre-request cost estimate (integer cents), used to size the
    * popover's credit hold — mirrors `AssistService.estimateTurnCostCents`,
    * scaled down to this surface's much smaller call shape: at most
-   * MAX_VALIDATION_RETRIES real provider calls, each expected to stay under
-   * POPOVER_HOLD_OUTPUT_TOKENS (reasoning plus a small patch, well below the hard
-   * cap), with input bounded at ~4K tokens
+   * MAX_VALIDATION_RETRIES real provider calls, each up to its output cap, with
+   * input bounded at ~4K tokens
    * (system prompt + manifest schema + one user prompt — no conversation
    * history, unlike the panel).
    *
@@ -509,7 +504,7 @@ export class ComponentAssistService {
       recordPricingMiss(this.logger, 'component_assist_estimate', modelId);
       return '0';
     }
-    const PER_REQUEST_OUTPUT_TOKENS = MAX_VALIDATION_RETRIES * POPOVER_HOLD_OUTPUT_TOKENS;
+    const PER_REQUEST_OUTPUT_TOKENS = MAX_VALIDATION_RETRIES * POPOVER_MAX_OUTPUT_TOKENS;
     const PER_REQUEST_INPUT_TOKENS = MAX_VALIDATION_RETRIES * 4096;
     const { costUsd } = this.cost.calculate({
       modelId,

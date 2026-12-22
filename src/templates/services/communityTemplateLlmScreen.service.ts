@@ -6,7 +6,7 @@ import type { TemplateScanFinding } from '@kineticflux/shared-dto/templates/temp
 import { AssistProviderENUM } from '@kineticflux/shared-dto/enums/assistProvider.enum';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { apiKeyCredential, buildLlmProvider, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
-import type { LlmProvider, LlmToolCall, LlmUsage } from '../../assist/llm/types.js';
+import { LlmResponseError, type LlmProvider, type LlmToolCall, type LlmUsage } from '../../assist/llm/types.js';
 import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import { communityTemplateScreenUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
 
@@ -136,8 +136,8 @@ export class CommunityTemplateLlmScreen {
     // Captured the moment the provider returns, so the `finally` meters a call
     // whose verdict then failed to PARSE just as readily as a clean one — an
     // unparseable reply burned exactly the same tokens. Stays null when
-    // `complete` throws (timeout, transport, auth), where nothing was delivered
-    // and there is nothing to bill. Same idiom as the quote draft's meter.
+    // `complete` gets no response (timeout, transport, auth), where nothing was
+    // delivered and there is nothing to bill. Same idiom as the quote draft's meter.
     let usage: LlmUsage | null = null;
     try {
       const provider = await this.buildProvider(resolved);
@@ -161,6 +161,7 @@ export class CommunityTemplateLlmScreen {
       }
       return this.parseVerdict(result.toolCalls);
     } catch (err) {
+      if (err instanceof LlmResponseError) usage = err.usage;
       // Security review Fix 2 (Minor): this used to swallow every failure
       // silently — a persistent Assist key/endpoint breakage would route every
       // scan to PENDING_REVIEW with zero operational signal. Log the error

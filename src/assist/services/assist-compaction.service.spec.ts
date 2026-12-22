@@ -107,6 +107,16 @@ describe('AssistCompactionService.maybeCompact', () => {
     expect(h.convRepo.update).not.toHaveBeenCalled();
   });
 
+  it('reports the usage of a summary it could not use or could not save', async () => {
+    const spent = { inputTokens: 100, outputTokens: 20, cacheCreationTokens: 0, cacheReadTokens: 0 };
+    const unusable = build({}, () => Promise.resolve({ content: [], stop_reason: null, usage: { input_tokens: 100, output_tokens: 20 } }));
+    expect((await unusable.svc.maybeCompact(unusable.conv, gen(32), unusable.client, 'model-x', ORG, FLOW)).summaryUsage).toEqual(spent);
+
+    const unsaved = build();
+    unsaved.convRepo.update.mockRejectedValueOnce(new Error('db down'));
+    expect((await unsaved.svc.maybeCompact(unsaved.conv, gen(32), unsaved.client, 'model-x', ORG, FLOW)).summaryUsage).toEqual(spent);
+  });
+
   it('resolves the verbatim window from the summary pointer', async () => {
     const h = build({ summary: 'OLD', summarizedThroughMessageId: 'm1' });
     const window = gen(34); // after m1 → m2..m33 = 32 rows ≥ trigger

@@ -236,6 +236,29 @@ describe('AnthropicProvider — how a response ended', () => {
     expect(events.some((e) => e.type === 'usage')).toBe(true);
   });
 
+  it('streamTurn: a stream that fails half-way still reports the usage it saw, once', async () => {
+    const stream = () => ({
+      async *[Symbol.asyncIterator]() {
+        await Promise.resolve();
+        yield { type: 'message_start', message: { usage: { input_tokens: 40, output_tokens: 1, cache_read_input_tokens: 7 } } };
+        throw new Error('connection reset');
+      },
+    });
+    const events: LlmStreamEvent[] = [];
+    await expect(
+      (async () => {
+        for await (const ev of new AnthropicProvider({ messages: { stream } } as never).streamTurn(TURN, new AbortController().signal)) events.push(ev);
+      })(),
+    ).rejects.toThrow('connection reset');
+    expect(events.filter((e) => e.type === 'usage')).toMatchObject([{ usage: { inputTokens: 40, outputTokens: 1, cacheReadTokens: 7 } }]);
+  });
+
+  it.each([[null], ['pause_turn']])('complete: a response with stop reason %s is an error that carries its usage', async (stop_reason) => {
+    const create = jest.fn().mockResolvedValue({ content: [], stop_reason, usage: { input_tokens: 5, output_tokens: 2 } });
+    const failed = new AnthropicProvider({ messages: { create } } as never).complete({ modelId: 'm', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
+    await expect(failed).rejects.toMatchObject({ name: 'LlmResponseError', usage: { inputTokens: 5, outputTokens: 2 } });
+  });
+
   it('streamTurn: thinking and tool-argument events reach the consumer as activity, so a thinking model is not mistaken for a stalled one', async () => {
     const events = await collect(new AnthropicProvider(fakeStreamClient(toolMessage('tool_use'))).streamTurn(TURN, new AbortController().signal));
     expect(events[0]).toEqual({ type: 'activity' });

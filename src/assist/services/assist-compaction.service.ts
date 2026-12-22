@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import type { LlmProvider } from '../llm/types.js'; // the turn builds the provider
+import { LlmResponseError, type LlmProvider, type LlmUsage } from '../llm/types.js'; // the turn builds the provider
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
 import type { AssistMessageBlock } from '@kineticflux/shared-dto';
@@ -51,6 +51,10 @@ const ZERO_USAGE: CompactionUsage = { inputTokens: 0, outputTokens: 0, cacheCrea
 // fallback (the catch in maybeCompact). Providers also carry an SDK timeout on complete().
 const COMPACTION_SUMMARY_TIMEOUT_MS = 45_000;
 
+function countersOf({ inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens }: LlmUsage): CompactionUsage {
+  return { inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens };
+}
+
 @Injectable()
 export class AssistCompactionService {
   private readonly logger = new Logger(AssistCompactionService.name);
@@ -74,9 +78,11 @@ export class AssistCompactionService {
     if (toFold.length === 0) {
       return { summary: conv.summary ?? null, verbatimMessages: kept, summaryUsage: ZERO_USAGE };
     }
+    let spent: CompactionUsage = ZERO_USAGE;
     try {
       const transcript = serializeForSummary(toFold);
       const { summary, usage } = await this.summarize(provider, modelId, conv.summary ?? null, transcript);
+      spent = usage;
       if (!summary) {
         // Cut off, refused or empty. Leave summary and pointer alone, so the next
         // turn folds the same rows again. The tokens were spent, so report them.
@@ -86,8 +92,9 @@ export class AssistCompactionService {
       await this.convRepo.update({ id: conv.id, organizationId: orgId }, { summary, summarizedThroughMessageId: toFold[toFold.length - 1].id, summaryUpdatedAt: new Date() });
       return { summary, verbatimMessages: kept, summaryUsage: usage };
     } catch (e) {
+      if (e instanceof LlmResponseError) spent = countersOf(e.usage);
       this.logger.warn(`maybeCompact failed conv=${conv.id} flow=${flowId}: ${String(e)} — prior summary + safe slice this turn`);
-      return { summary: conv.summary ?? null, verbatimMessages: kept, summaryUsage: ZERO_USAGE };
+      return { summary: conv.summary ?? null, verbatimMessages: kept, summaryUsage: spent };
     }
   }
 
@@ -115,12 +122,7 @@ export class AssistCompactionService {
     );
     return {
       summary: res.stopReason === 'complete' ? res.text.trim() || null : null,
-      usage: {
-        inputTokens: res.usage.inputTokens,
-        outputTokens: res.usage.outputTokens,
-        cacheCreationTokens: res.usage.cacheCreationTokens,
-        cacheReadTokens: res.usage.cacheReadTokens,
-      },
+      usage: countersOf(res.usage),
     };
   }
 }

@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { AssistProviderENUM } from '@kineticflux/shared-dto';
-import type { LlmProvider, LlmUsage } from '../llm/types.js';
+import { LlmResponseError, type LlmProvider, type LlmUsage } from '../llm/types.js';
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -83,6 +83,7 @@ export class OrgConversationTitleService {
         params.sink.emit({ type: 'conversation-title', messageId: '', conversationId: params.conversationId, title });
       }
     } catch (e) {
+      if (e instanceof LlmResponseError) usage = e.usage;
       this.logger.warn(`title generation failed conversation=${params.conversationId}: ${(e as Error).message}`);
     }
     if (usage) await this.meterTitleSpend(params, usage);

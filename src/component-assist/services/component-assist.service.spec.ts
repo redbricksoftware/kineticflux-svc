@@ -961,6 +961,14 @@ describe('ComponentAssistService', () => {
     ]);
   });
 
+  it('sizes the credit hold for every attempt at its output cap', async () => {
+    const calculate = jest.fn().mockReturnValue({ costUsd: '0.01' });
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, okConfig, passingBudget, recorder, { isKnownModel: () => true, calculate } as unknown as CostCalculatorService, heartbeat);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(asyncIter([])) } } as never));
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+    expect(calculate).toHaveBeenCalledWith(expect.objectContaining({ outputTokens: 2 * 8192 }));
+  });
+
   // ── dead-hold branch of liveCreditHoldId ───────────────────────────────────
   //
   // If the credit-hold heartbeat was reaped mid-request (isAlive() === false),

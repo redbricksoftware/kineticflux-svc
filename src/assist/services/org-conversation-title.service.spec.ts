@@ -176,6 +176,13 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
     expect(h.sinkEvents).toHaveLength(1);
   });
 
+  it('meters a response it could not use', async () => {
+    const h = build(() => Promise.resolve({ content: [], stop_reason: null, usage: { input_tokens: 9, output_tokens: 1 } }));
+    await h.svc.generateAndPersist(args(h));
+    expect(h.recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect((h.recordAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ usage: { inputTokens: 9, outputTokens: 1 } });
+  });
+
   it('does not meter a call that never happened (provider threw)', async () => {
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     try {

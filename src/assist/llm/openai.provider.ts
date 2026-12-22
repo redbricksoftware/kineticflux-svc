@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type OpenAI from 'openai';
-import type { LlmProvider, LlmTurnRequest, LlmCompleteRequest, LlmCompleteResult, LlmStopReason, LlmStreamEvent, LlmToolCall } from './types.js';
+import { LlmResponseError, readStopReason, type LlmProvider, type LlmTurnRequest, type LlmCompleteRequest, type LlmCompleteResult, type LlmStopReason, type LlmStreamEvent, type LlmToolCall } from './types.js';
 import { openaiResponsesUsage } from './usage.js';
 import { toResponsesInput, toResponsesTools } from './openai-serialize.js';
 import { pairToolCalls } from './tool-pairing.js';
@@ -97,7 +97,8 @@ export class OpenAiProvider implements LlmProvider {
       }
     }
 
-    // A dropped connection can end the iterator quietly, with output missing.
+    // A dropped connection can end the iterator quietly, with output missing. OpenAI
+    // reports usage only on the final event, so for such a response there is none.
     if (!final) throw new Error('OpenAI Responses stream ended without a final event');
     const reason = toStopReason(final.incompleteReason, output);
     if (reason !== 'complete') {
@@ -128,10 +129,11 @@ export class OpenAiProvider implements LlmProvider {
       { signal, timeout: OPENAI_COMPLETE_TIMEOUT_MS },
     );
     const r = res as unknown as FinalResponse;
-    if (r.status === 'failed') throw new Error(`OpenAI Responses failed: ${r.error?.message ?? 'unknown'}`);
+    const spent = openaiResponsesUsage(r.usage);
+    if (r.status === 'failed') throw new LlmResponseError(`OpenAI Responses failed: ${r.error?.message ?? 'unknown'}`, spent);
     const output = r.output ?? [];
-    const stopReason = toStopReason(r.status === 'incomplete' ? (r.incomplete_details?.reason ?? 'unknown') : undefined, output);
-    return { text: r.output_text ?? '', usage: openaiResponsesUsage(r.usage), stopReason, toolCalls: stopReason === 'complete' ? this.toolCallsOf(output) : [] };
+    const stopReason = readStopReason(spent, () => toStopReason(r.status === 'incomplete' ? (r.incomplete_details?.reason ?? 'unknown') : undefined, output));
+    return { text: r.output_text ?? '', usage: spent, stopReason, toolCalls: stopReason === 'complete' ? this.toolCallsOf(output) : [] };
   }
 
   private toolCallsOf(output: OutputItem[]): LlmToolCall[] {

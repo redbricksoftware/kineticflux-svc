@@ -4022,9 +4022,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
 
 // ─── Turn metering + platform credit lifecycle ────────────────────────────────
 //
-// The turn's spend is posted to token-svc when the turn COMPLETES (natural
-// settle or a form-prompt suspend — both finalize a durable assistant message
-// whose id is the idempotency key). A platform-funded turn additionally settles
+// The turn's spend is posted to token-svc once, however the turn ends. The
+// assistant message's id is the idempotency key. A platform-funded turn additionally settles
 // its credit hold by naming it on that same POST, which token-svc consumes
 // inside the recording transaction.
 
@@ -4186,6 +4185,15 @@ describe('AssistService — turn usage metering (site A)', () => {
     expect(budgetGate.releaseCredits).toHaveBeenCalledWith('org-1', 'credit-res-1');
   });
 
+  it('sizes the credit hold for one response at the output cap and fifteen ordinary ones', async () => {
+    const { svc, budgetGate } = build({ source: 'platform' });
+    const calculate = jest.spyOn((svc as unknown as { cost: CostCalculatorService }).cost, 'calculate');
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+    expect(calculate.mock.calls[0][0]).toMatchObject({ inputTokens: 16 * 8192, outputTokens: 25_000 + 15 * 4096 });
+    expect(budgetGate.reserveCreditsForPlatformCost).toHaveBeenCalledTimes(1);
+  });
+
   it('heartbeats the credit hold for the life of the turn and stops it when the turn settles', async () => {
     const heartbeat = fakeCreditHeartbeat();
     const { svc } = build({ source: 'platform', heartbeat });
@@ -4277,22 +4285,85 @@ describe('AssistService — turn usage metering (site A)', () => {
     expect(recordAssistUsage).not.toHaveBeenCalled();
   });
 
-  it('does not meter an aborted turn (client disconnect mid-stream)', async () => {
+  // The provider bills every response it started, whatever became of the turn.
+  describe('a turn that does not end well', () => {
+    const goodRound = () =>
+      asyncIterable([
+        { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 100, output_tokens: 10 } },
+      ]);
+    const started = { type: 'message_start', message: { usage: { input_tokens: 30, output_tokens: 1 } } };
+    const bothRounds = { inputTokens: 130, outputTokens: 11, cacheCreationTokens: 0, cacheReadTokens: 0 };
+
+    async function run(h: ReturnType<typeof build>, sink = fakeSink()) {
+      await h.svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink).catch(() => undefined);
+      expect(h.recordAssistUsage).toHaveBeenCalledTimes(1);
+      const posted = firstCallArg(h.recordAssistUsage);
+      expect(posted).toMatchObject({ creditReservationId: 'credit-res-1' });
+      // Metered first: a hold released before the post could not be settled by it.
+      expect(h.recordAssistUsage.mock.invocationCallOrder[0]).toBeLessThan(h.budgetGate.releaseCredits.mock.invocationCallOrder[0]);
+      return posted['usage'];
+    }
+
+    it('meters every round when the last one has no stop reason', async () => {
+      const h = build({ source: 'platform' });
+      anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockReturnValueOnce(asyncIterable([started]));
+      expect(await run(h)).toEqual(bothRounds);
+    });
+
+    it('meters every round when the last one breaks off', async () => {
+      const h = build({ source: 'platform' });
+      anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockReturnValueOnce({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield started;
+          throw new Error('connection reset');
+        },
+      });
+      expect(await run(h)).toEqual(bothRounds);
+    });
+
+    it('meters every round when the client disconnects', async () => {
+      const h = build({ source: 'platform' });
+      const sink = fakeSink();
+      anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockReturnValueOnce(abortingStream(sink, started));
+      expect(await run(h, sink)).toEqual(bothRounds);
+    });
+
+    it('meters a disconnect in the first round, although no message is kept', async () => {
+      const h = build({ source: 'platform' });
+      const sink = fakeSink();
+      anthropicMock.messages.stream.mockReturnValueOnce(abortingStream(sink, started));
+      expect(await run(h, sink)).toMatchObject({ inputTokens: 30, outputTokens: 1 });
+      expect(repos.messages.some((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)).toBe(false);
+    });
+
+    it('meters every round when the last one stalls', async () => {
+      jest.useFakeTimers();
+      try {
+        const h = build({ source: 'platform' });
+        anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockImplementationOnce(stallingStream(started));
+        const usage = run(h);
+        await jest.advanceTimersByTimeAsync(STREAM_IDLE_TIMEOUT_MS + 10);
+        expect(await usage).toEqual(bothRounds);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('meters a turn whose message could not be saved', async () => {
+      const h = build({ source: 'platform' });
+      (repos.msg as unknown as { update: () => Promise<unknown> }).update = () => Promise.reject(new Error('db down'));
+      anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+      expect(await run(h)).toMatchObject({ inputTokens: 5, outputTokens: 2 });
+    });
+  });
+
+  it('posts nothing when the client is gone before the provider answered', async () => {
     const { svc, recordAssistUsage } = build({ source: 'org' });
     const sink = fakeSink();
-    // Closing the sink fires the turn's AbortController; the vendor stream then
-    // rejects, which is exactly the shape a client disconnect produces.
-    anthropicMock.messages.stream.mockImplementationOnce(() => ({
-      [Symbol.asyncIterator]: () => ({
-        next: () => {
-          sink.close();
-          return Promise.reject(new Error('aborted'));
-        },
-      }),
-    }));
-
+    anthropicMock.messages.stream.mockReturnValueOnce(abortingStream(sink));
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
-
     expect(recordAssistUsage).not.toHaveBeenCalled();
   });
 

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AssistProviderENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
-import type { LlmProvider, LlmUsage } from '../../assist/llm/types.js';
+import { LlmResponseError, type LlmProvider, type LlmUsage } from '../../assist/llm/types.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import { proServiceQuoteUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
@@ -111,10 +111,11 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
 
       return this.parseAndValidate(response.text);
     } catch (err) {
+      if (err instanceof LlmResponseError) usage = err.usage;
       this.logger.warn(`generateQuoteText: LLM call failed — returning canned fallback: ${(err as Error).message}`);
       return CANNED_FALLBACK;
     } finally {
-      // A throw out of `complete` leaves `usage` null and there is nothing to
+      // A call that got no response leaves `usage` null and there is nothing to
       // bill; every other exit burned real tokens and gets metered.
       if (usage) await this.meterQuoteSpend({ organizationId, flowId: input.flowId, requestId, resolved }, usage);
     }

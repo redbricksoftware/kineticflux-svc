@@ -273,6 +273,12 @@ describe('OpenAiProvider — reasoning models', () => {
     const create = jest.fn().mockResolvedValue({ status: 'failed', error: { message: 'boom' }, output: [] });
     await expect(new OpenAiProvider({ responses: { create } } as never).complete({ modelId: 'gpt-6-luna', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal)).rejects.toThrow(/boom/);
   });
+
+  it.each([{ status: 'failed', error: { message: 'boom' } }, { status: 'incomplete' }])('complete: an unusable response (%j) is an error that carries its usage', async (state) => {
+    const create = jest.fn().mockResolvedValue({ ...state, output: [], usage: { input_tokens: 5, output_tokens: 2 } });
+    const failed = new OpenAiProvider({ responses: { create } } as never).complete({ modelId: 'gpt-6-luna', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
+    await expect(failed).rejects.toMatchObject({ name: 'LlmResponseError', usage: { inputTokens: 5, outputTokens: 2 } });
+  });
 });
 
 describe('OpenAiProvider with a stored history that has broken tool calls', () => {

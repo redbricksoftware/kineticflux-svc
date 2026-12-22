@@ -5,7 +5,7 @@ import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, Ve
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { PostAdminUsageWithHoldsDTO } from '../../token-svc/dto/index.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
-import type { LlmCompleteResult, LlmProvider, LlmUsage } from '../../assist/llm/types.js';
+import { LlmResponseError, type LlmCompleteResult, type LlmProvider, type LlmUsage } from '../../assist/llm/types.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
@@ -234,6 +234,7 @@ export class DiagnosisJobService {
     } catch (err) {
       const reason: DiagnosisFailReason = controller.signal.aborted ? 'LLM_TIMEOUT' : 'LLM_ERROR';
       this.log.warn(`diagnosis ${diagnosisId}: LLM call failed (${reason}): ${err instanceof Error ? err.message : String(err)}`);
+      if (err instanceof LlmResponseError) await this.meterSpend(diagnosis, resolved, err.usage, this.safeCost(resolved.modelId, err.usage), holds, creditHold);
       await this.markFailed(diagnosis, reason);
       return;
     } finally {

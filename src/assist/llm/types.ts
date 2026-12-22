@@ -86,6 +86,7 @@ export type LlmStreamEvent =
   // Emitted only once the response is known to have ended normally: a call from a
   // refused or cut-off response must never run.
   | { type: 'tool-call'; id: string; name: string; input: unknown }
+  // Sent whenever the vendor reported usage, also when the stream then throws.
   | { type: 'usage'; usage: LlmUsage }
   | { type: 'stop'; reason: LlmStopReason; replay?: LlmReplay };
 
@@ -142,6 +143,30 @@ export interface LlmCompleteResult {
 export interface LlmProvider {
   streamTurn(req: LlmTurnRequest, signal: AbortSignal): AsyncIterable<LlmStreamEvent>;
   complete(req: LlmCompleteRequest, signal: AbortSignal): Promise<LlmCompleteResult>;
+}
+
+/**
+ * `complete` got a response it cannot use. The tokens are spent all the same, so
+ * a caller meters `usage` as it would for a good answer. (`streamTurn` reports
+ * usage as an event before it throws.)
+ */
+export class LlmResponseError extends Error {
+  constructor(
+    message: string,
+    readonly usage: LlmUsage,
+  ) {
+    super(message);
+    this.name = 'LlmResponseError';
+  }
+}
+
+/** For `complete`: a stop reason the adapter does not know fails, and the failure carries the usage. */
+export function readStopReason(usage: LlmUsage, read: () => LlmStopReason): LlmStopReason {
+  try {
+    return read();
+  } catch (e) {
+    throw new LlmResponseError((e as Error).message, usage);
+  }
 }
 
 export function emptyUsage(): LlmUsage {

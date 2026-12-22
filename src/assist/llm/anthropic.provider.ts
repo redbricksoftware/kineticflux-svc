@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type Anthropic from '@anthropic-ai/sdk';
-import type { LlmProvider, LlmTurnRequest, LlmCompleteRequest, LlmCompleteResult, LlmStreamEvent, LlmMessage, LlmStopReason, LlmToolCall, LlmToolDef } from './types.js';
+import { LlmResponseError, readStopReason, type LlmProvider, type LlmTurnRequest, type LlmCompleteRequest, type LlmCompleteResult, type LlmStreamEvent, type LlmMessage, type LlmStopReason, type LlmToolCall, type LlmToolDef } from './types.js';
 import { anthropicUsage } from './usage.js';
 import { pairToolCalls } from './tool-pairing.js';
 
@@ -90,39 +90,45 @@ export class AnthropicProvider implements LlmProvider {
     let usageAcc: AnthropicStreamUsage | undefined;
     let rawStopReason: string | null | undefined;
 
-    for await (const ev of stream as AsyncIterable<{ type: string; index?: number; [k: string]: unknown }>) {
-      // The API always sends an index; without one, a start opens the next block and anything else belongs to the last.
-      const index = ev.index ?? (ev.type === 'content_block_start' ? blocks.size : Math.max(0, blocks.size - 1));
-      if (ev.type === 'content_block_delta') {
-        const delta = ev.delta as { type: string; text?: string; partial_json?: string; thinking?: string; signature?: string };
-        const block = blocks.get(index);
-        if (delta.type === 'text_delta') {
-          const text = delta.text ?? '';
-          if (block) block.text = `${block.text ?? ''}${text}`;
-          else blocks.set(index, { type: 'text', text });
-          yield { type: 'text-delta', text };
-          continue;
+    try {
+      for await (const ev of stream as AsyncIterable<{ type: string; index?: number; [k: string]: unknown }>) {
+        // The API always sends an index; without one, a start opens the next block and anything else belongs to the last.
+        const index = ev.index ?? (ev.type === 'content_block_start' ? blocks.size : Math.max(0, blocks.size - 1));
+        if (ev.type === 'content_block_delta') {
+          const delta = ev.delta as { type: string; text?: string; partial_json?: string; thinking?: string; signature?: string };
+          const block = blocks.get(index);
+          if (delta.type === 'text_delta') {
+            const text = delta.text ?? '';
+            if (block) block.text = `${block.text ?? ''}${text}`;
+            else blocks.set(index, { type: 'text', text });
+            yield { type: 'text-delta', text };
+            continue;
+          }
+          if (delta.type === 'input_json_delta') partialJson.set(index, (partialJson.get(index) ?? '') + (delta.partial_json ?? ''));
+          else if (delta.type === 'thinking_delta' && block) block.thinking = `${block.thinking ?? ''}${delta.thinking ?? ''}`;
+          else if (delta.type === 'signature_delta' && block) block.signature = delta.signature;
+        } else if (ev.type === 'content_block_start') {
+          blocks.set(index, { ...(ev.content_block as WireBlock) });
+        } else if (ev.type === 'message_start') {
+          const u = (ev.message as { usage?: AnthropicStreamUsage } | undefined)?.usage;
+          if (u) usageAcc = { ...u };
+        } else if (ev.type === 'message_delta') {
+          const u = ev.usage as AnthropicStreamUsage | undefined;
+          if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
+          rawStopReason = (ev.delta as { stop_reason?: string | null } | undefined)?.stop_reason ?? rawStopReason;
+        } else if (ev.type === 'message_stop') {
+          // Real Anthropic streams never carry usage on message_stop (it arrives on
+          // message_start + message_delta, above). We still merge it if a proxy or
+          // fixture surfaces it here — the provider stays liberal in what it accepts.
+          const u = ev.usage as AnthropicStreamUsage | undefined;
+          if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
         }
-        if (delta.type === 'input_json_delta') partialJson.set(index, (partialJson.get(index) ?? '') + (delta.partial_json ?? ''));
-        else if (delta.type === 'thinking_delta' && block) block.thinking = `${block.thinking ?? ''}${delta.thinking ?? ''}`;
-        else if (delta.type === 'signature_delta' && block) block.signature = delta.signature;
-      } else if (ev.type === 'content_block_start') {
-        blocks.set(index, { ...(ev.content_block as WireBlock) });
-      } else if (ev.type === 'message_start') {
-        const u = (ev.message as { usage?: AnthropicStreamUsage } | undefined)?.usage;
-        if (u) usageAcc = { ...u };
-      } else if (ev.type === 'message_delta') {
-        const u = ev.usage as AnthropicStreamUsage | undefined;
-        if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
-        rawStopReason = (ev.delta as { stop_reason?: string | null } | undefined)?.stop_reason ?? rawStopReason;
-      } else if (ev.type === 'message_stop') {
-        // Real Anthropic streams never carry usage on message_stop (it arrives on
-        // message_start + message_delta, above). We still merge it if a proxy or
-        // fixture surfaces it here — the provider stays liberal in what it accepts.
-        const u = ev.usage as AnthropicStreamUsage | undefined;
-        if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
+        yield { type: 'activity' };
       }
-      yield { type: 'activity' };
+    } catch (e) {
+      // Aborted, stalled or dropped: what the vendor reported so far is spent.
+      if (usageAcc) yield { type: 'usage', usage: anthropicUsage(usageAcc) };
+      throw e;
     }
 
     // Before anything that can throw: a refused or cut-off response is billed too.
@@ -163,13 +169,14 @@ export class AnthropicProvider implements LlmProvider {
       { signal, timeout: ANTHROPIC_COMPLETE_TIMEOUT_MS },
     );
     const { content = [], stop_reason, usage } = res as unknown as { content?: WireBlock[]; stop_reason?: string | null; usage?: AnthropicStreamUsage };
-    if (!stop_reason) throw new Error('Anthropic response has no stop reason');
-    const stopReason = toStopReason(stop_reason);
+    const spent = anthropicUsage(usage);
+    if (!stop_reason) throw new LlmResponseError('Anthropic response has no stop reason', spent);
+    const stopReason = readStopReason(spent, () => toStopReason(stop_reason));
     const text = content
       .filter((b) => b.type === 'text')
       .map((b) => b.text ?? '')
       .join('');
-    return { text, usage: anthropicUsage(usage), stopReason, toolCalls: stopReason === 'complete' ? toolCallsOf(content) : [] };
+    return { text, usage: spent, stopReason, toolCalls: stopReason === 'complete' ? toolCallsOf(content) : [] };
   }
 
   private effortParam(effort: LlmTurnRequest['effort']): { output_config?: { effort: LlmTurnRequest['effort'] } } {

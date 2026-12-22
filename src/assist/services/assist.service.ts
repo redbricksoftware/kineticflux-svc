@@ -172,9 +172,10 @@ function buildFlowSaveRepairNote(e: unknown): string {
 const TURN_MAX_OUTPUT_TOKENS = 25_000;
 
 /**
- * Output tokens per request assumed when sizing the credit hold. An expected
- * upper range, not the cap above: a hold sized on the cap for all 16 iterations
- * would refuse organizations that can easily afford the turn.
+ * Output tokens assumed for all but one request when sizing the credit hold; the
+ * one is assumed to reach the cap above. An expected upper range: a hold sized on
+ * the cap for all 16 iterations would refuse organizations that can easily afford
+ * the turn.
  */
 const HOLD_OUTPUT_TOKENS_PER_REQUEST = 4096;
 
@@ -1226,17 +1227,7 @@ export class AssistService {
             } else {
               await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
             }
-            // ASMISC-2 / ASMISC-2-GAP2: the reserved-but-unused holds for this
-            // aborted turn are released by the enclosing finally (covers every
-            // terminal path, success included), so a client disconnect can't
-            // permanently shrink the org's remaining cap.
-            //
-            // KNOWN GAP: whatever tokens the completed iterations burned before
-            // the disconnect are NOT metered — an aborted turn posts nothing, so
-            // that spend goes unbilled. Diagnosis takes the same posture (only
-            // successful work is metered), and closing it needs a decision about
-            // what a half-turn's idempotency key is, not a patch here.
-            this.logger.log(`runTurn[${surface}]: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s); usage NOT metered`);
+            this.logger.log(`runTurn[${surface}]: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
             return;
           }
           // ASMISC-2 / ASMISC-2-GAP2: the enclosing finally releases both holds
@@ -1249,10 +1240,6 @@ export class AssistService {
           // That includes the flow: the conversation keeps the calls of the finished
           // iterations, so their edits have to be saved with it.
           // Best-effort: a finalize failure must not mask the original provider error.
-          //
-          // The token counts land on the assist_messages row, but — like the abort
-          // branch above — this path does NOT post them to token-svc, so the burn
-          // is recorded and not billed. Same accepted gap, same reason.
           try {
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
@@ -1350,21 +1337,6 @@ export class AssistService {
             // the resumed form-submission orphans its tool_result → permanent 400.
             await this.persistFlowSafely(onSuspendPersist, blocks, sink, assistantMsg.id);
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
-            // A suspend is COMPLETED work, not an interruption: the model ran,
-            // real tokens burned, and this assistant message is finalized and
-            // durable. The resumed turn writes a NEW message with its own id, so
-            // metering here cannot double-charge. Skipping it would leave every
-            // form-driven Assist turn unbilled.
-            await this.meterTurnSpend({
-              orgId,
-              surface,
-              conv,
-              flowId,
-              assistantMessageId: assistantMsg.id,
-              resolved,
-              holds,
-              usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
-            });
             return;
           }
           toolResults.push({ tool_use_id: tu.id, content: outcome.content, isError: outcome.isError });
@@ -1421,6 +1393,10 @@ export class AssistService {
         await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
       }
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+    } finally {
+      // The one place that meters, so every way out of the turn (settle, suspend,
+      // refusal, stream error, stall, disconnect, failed save) meters once. The
+      // totals hold what the vendor reported for each response, finished or not.
       await this.meterTurnSpend({
         orgId,
         surface,
@@ -1431,16 +1407,13 @@ export class AssistService {
         holds,
         usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
       });
-    } finally {
       // ASMISC-2-GAP2 + R4b: free the pre-turn holds now that the turn has
-      // reached a terminal state. On the success/suspend paths the spend was
-      // just metered, and naming the holds on that POST already consumed them
-      // inside token-svc's own transaction — these releases then answer `noop`,
-      // which is exactly why they can stay unconditional. On every other path
-      // (abort, stream error, budget block) nothing was consumed and this is
-      // what actually hands the capacity back; leaving a hold to its TTL
-      // double-counts the spend and causes false budget blocks for
-      // high-frequency Assist users.
+      // reached a terminal state. Naming the hold on the POST above already
+      // consumed it inside token-svc's own transaction, and the release then
+      // answers `noop`, which is exactly why it can stay unconditional. When
+      // nothing was metered (budget block, a failed post) this is what actually
+      // hands the capacity back; leaving a hold to its TTL double-counts the
+      // spend and causes false budget blocks for high-frequency Assist users.
       //
       // The heartbeat is stopped FIRST: a timer still extending a hold we are
       // about to release is pure load on token-svc, and `stop()` deliberately
@@ -1461,18 +1434,18 @@ export class AssistService {
   }
 
   /**
-   * Meter one completed turn's spend on token-svc, settling the platform holds
-   * against the charge in the same POST.
+   * Meter one turn's spend on token-svc, settling the platform holds against the
+   * charge in the same POST. Called once per turn, from runTurn's `finally`.
    *
-   * Called on the two terminal paths that finalize a durable assistant message
-   * with real token counts — natural settle and form-prompt suspend. NOT on
-   * abort or stream-error: those paths may also have burned tokens, but they are
-   * failed work, and diagnosis sets the precedent that only successful work is
-   * metered. That is a known, accepted under-billing (see the plan's residuals),
-   * not an oversight — revisit it with a decision, not a patch.
+   * It meters what the vendor reported. A response that broke off counts with
+   * what was known by then: Anthropic reports the input at the start, OpenAI
+   * reports nothing until the end.
    *
-   * `assistantMessageId` is the idempotency key: it is the durable PK of the row
-   * this spend produced, so a replay of the same turn can never double-charge.
+   * `assistantMessageId` is the idempotency key, so a replay of the same turn can
+   * never double-charge. The row itself may be gone (a turn that disconnected
+   * before it produced anything).
+   *
+   * Never rejects: a throw here would replace the turn's real outcome.
    */
   private async meterTurnSpend(params: {
     orgId: string;
@@ -1490,18 +1463,22 @@ export class AssistService {
     // the org's ledger for every blocked attempt.
     if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
 
-    await this.usageRecorder.recordAssistUsage({
-      organizationId: orgId,
-      eventName: 'assist_turn',
-      idempotencyKey: assistTurnUsageKey(assistantMessageId),
-      source: resolved.source,
-      provider: resolved.provider,
-      modelId: resolved.modelId,
-      usage,
-      occurredAt: new Date(),
-      creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
-      metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}) },
-    });
+    try {
+      await this.usageRecorder.recordAssistUsage({
+        organizationId: orgId,
+        eventName: 'assist_turn',
+        idempotencyKey: assistTurnUsageKey(assistantMessageId),
+        source: resolved.source,
+        provider: resolved.provider,
+        modelId: resolved.modelId,
+        usage,
+        occurredAt: new Date(),
+        creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
+        metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}) },
+      });
+    } catch (e) {
+      this.logger.warn(`runTurn[${surface}]: usage metering threw for message=${assistantMessageId}: ${(e as Error).message} — the turn stands, the spend is unbilled`);
+    }
   }
 
   /**
@@ -2267,9 +2244,9 @@ export class AssistService {
    * ASMISC-2 — conservative pre-turn cost estimate (integer cents), used to size
    * every turn's credit hold (every funding source, bryced ruling 2026-08-06)
    * after `BudgetGate.reserveCreditsForPlatformCost` converts it at the credit
-   * peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch iterations, each
-   * expected to stay under 4096 output tokens on average; we bound input per
-   * iteration at ~8K tokens (system prompt + history).
+   * peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch iterations: one is
+   * assumed to use the whole output cap, the others 4096 tokens on average; we
+   * bound input per iteration at ~8K tokens (system prompt + history).
    *
    * Over-estimating only reserves headroom for the length of the turn — it never
    * over-CHARGES, because the charge is a separate thing: token-svc prices the
@@ -2284,7 +2261,7 @@ export class AssistService {
       recordPricingMiss(this.logger, 'assist_turn_estimate', modelId);
       return '0';
     }
-    const PER_TURN_OUTPUT_TOKENS = MAX_DISPATCH_LOOPS * HOLD_OUTPUT_TOKENS_PER_REQUEST;
+    const PER_TURN_OUTPUT_TOKENS = TURN_MAX_OUTPUT_TOKENS + (MAX_DISPATCH_LOOPS - 1) * HOLD_OUTPUT_TOKENS_PER_REQUEST;
     const PER_TURN_INPUT_TOKENS = MAX_DISPATCH_LOOPS * 8192;
     const { costUsd } = this.cost.calculate({
       modelId,

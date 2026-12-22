@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import type { LlmCompleteRequest } from '../../assist/llm/types.js';
+import { LlmResponseError, type LlmCompleteRequest } from '../../assist/llm/types.js';
 import { CommunityTemplateLlmScreen } from './communityTemplateLlmScreen.service.js';
 
 const graph = { nodes: [], edges: [] };
@@ -355,6 +355,13 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     const res = await svc.screen(graph, meta, 'publisher-org-1');
 
     expect(res.outcome).toBe('FLAGGED'); // no tool call -> fail-closed
+    expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('meters a response it could not use, and stays fail-closed', async () => {
+    const complete = jest.fn().mockRejectedValue(new LlmResponseError('no stop reason', SCREEN_USAGE));
+    const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
+    expect((await svc.screen(graph, meta, 'publisher-org-1')).outcome).toBe('ERROR');
     expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
   });
 
