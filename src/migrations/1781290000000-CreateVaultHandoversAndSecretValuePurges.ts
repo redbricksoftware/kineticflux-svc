@@ -144,7 +144,11 @@ export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements Mi
     const [open] = (await queryRunner.query(`SELECT
         (SELECT count(*)::int FROM "organization_vaults" WHERE "pendingKekVersion" IS NOT NULL) AS "changes",
         (SELECT count(*)::int FROM "secret_value_purges") AS "values",
-        (SELECT count(*)::int FROM "organization_vault_kek_retirements" WHERE "checkedAt" IS NULL) AS "keys"`)) as Array<{ changes: number; values: number; keys: number }>;
+        (SELECT count(*)::int FROM "organization_vault_kek_retirements" k JOIN "organization_vaults" v ON v."organizationId" = k."organizationId" AND v."status" <> 'STRANDED' WHERE k."checkedAt" IS NULL) AS "keys"`)) as Array<{
+      changes: number;
+      values: number;
+      keys: number;
+    }>;
     if (open.changes > 0) throw new Error(`Not reverted: ${open.changes} organization vault(s) are in the middle of a key change, and their secrets would be lost. Complete or cancel it first.`);
     if (open.values > 0 || open.keys > 0) {
       throw new Error(`Not reverted: ${open.values} old secret value(s) and ${open.keys} old key version(s) still have to be destroyed. Let POST /organizations/:orgId/vault/destroy-old-data do it, or wait for the sweep.`);

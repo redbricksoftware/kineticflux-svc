@@ -24,6 +24,7 @@ import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secre
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec.js';
 import { VAULT_VERIFY_MAX_FAILURES } from './vaultUnlockAttemptTracker.service.js';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
 import { buildCanary } from '../utils/canary.util.js';
 import { aesGcmEncrypt, packAesGcm } from '../utils/aesGcm.util.js';
@@ -746,6 +747,26 @@ describe('OrgVaultService', () => {
       }
     });
 
+    it('names the secrets that Vault refuses to decrypt, and gives nothing up (svc-919-06, svc-925-01)', async () => {
+      const { canaryCiphertext, canaryExpected, kDerived: kOld } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      const vault = h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      const good = packAesGcm(aesGcmEncrypt(Buffer.alloc(32, 0x42), kOld));
+      for (const id of ['good', 'refused']) h.seedSecretRef(ORG_ID, { secretRefId: id, name: `the ${id} one`, migrationState: SecretRefMigrationStateENUM.PHASE2, kekVersion: 1, wrappedDek: `vault:v1:${id}` });
+      // The error of the real client.
+      const refusing = new VaultClient({ baseUrl: 'http://v', tokenProvider: { getToken: () => Promise.resolve('t'), forceRefresh: () => Promise.resolve('t'), stop: () => Promise.resolve() }, recordAccess: () => undefined });
+      const fetched = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: false, status: 400 } as Response);
+      h.vaultClient.transitDecrypt.mockImplementation((key, sealed, opts) => (sealed === 'vault:v1:refused' ? refusing.transitDecrypt(key, sealed, opts) : Promise.resolve(Buffer.from(good, 'utf8'))));
+      try {
+        await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).rejects.toMatchObject({
+          status: 422,
+          response: { code: 'SECRET_UNREADABLE', message: expect.stringContaining('"the refused one"') as unknown, secrets: [expect.objectContaining({ secretRefId: 'refused' })] },
+        });
+      } finally {
+        fetched.mockRestore();
+      }
+      expect(vault.kekVersion).toBe(1);
+    });
+
     // -----------------------------------------------------------------------
     // 6. PHASE1 refs NOT touched
     // -----------------------------------------------------------------------
@@ -860,6 +881,24 @@ describe('OrgVaultService', () => {
         expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
         expect(result).toMatchObject({ kekVersion: 2, generatedToken: RECORDED });
         expect(result.warning).toContain('NOT the one you sent');
+      });
+
+      it('the old token does not finish an interrupted recovery, unless it is sent with the new one (svc-925-02)', async () => {
+        const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+        const pendingCanaryCiphertext = buildCanary(deriveKDerived(NEW_TOKEN, ORG_ID), canaryExpected);
+        const vault = h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, pendingKekVersion: 2, pendingCanaryCiphertext });
+        setTransitVersion(2);
+        h.seedSecretRef(ORG_ID, { kekVersion: 2 });
+        h.handovers.find.mockResolvedValue({ toKekVersion: 2, fromCanaryCiphertext: canaryCiphertext, sealedToken: 't', sealedFromKey: 'k', completedAt: null, returnTo: 'shares:abc' });
+        h.handovers.openToken.mockResolvedValue(NEW_TOKEN);
+
+        const refused = { status: 409, response: { code: 'RECOVERY_IN_PROGRESS' } };
+        await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN }, USER_ID)).rejects.toMatchObject(refused);
+        await expect(h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN }, USER_ID)).rejects.toMatchObject(refused);
+        expect(vault).toMatchObject({ kekVersion: 1, pendingKekVersion: 2 });
+        expect(h.handovers.complete).not.toHaveBeenCalled();
+
+        await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).resolves.toMatchObject({ kekVersion: 2 });
       });
 
       it('refuses rather than guesses when nobody knows the token such a change has used', async () => {

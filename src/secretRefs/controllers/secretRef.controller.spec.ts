@@ -35,6 +35,7 @@ function build() {
     list: jest.fn().mockResolvedValue([]),
     create: jest.fn(),
     softDelete: jest.fn(),
+    setValue: jest.fn().mockResolvedValue({ secretRefId: SECRET_REF_ID }),
   };
 
   const dependencyGraph = {
@@ -145,6 +146,20 @@ describe('SecretRefController', () => {
       const out = await ctrl.dependents(ORG_A, SECRET_REF_ID);
 
       expect(out).toEqual([]);
+    });
+  });
+
+  describe('PUT /:secretRefId/value', () => {
+    const { SECRET_MANAGE, CONNECTOR_MANAGE } = PermissionENUM;
+    it.each([
+      ['without the right to manage connectors', false, [{ organizationId: ORG_A, permissions: [SECRET_MANAGE] }]],
+      ['with that right in another organization', false, [{ organizationId: ORG_B, permissions: [CONNECTOR_MANAGE] }]],
+      ['with that right', true, [{ organizationId: ORG_A, permissions: [SECRET_MANAGE, CONNECTOR_MANAGE] }]],
+      ['with that right everywhere', true, [{ organizationId: null, permissions: [CONNECTOR_MANAGE] }]],
+    ])('tells the service who is asking: %s', async (_label, mayManageConnectors, userPermissions) => {
+      const { ctrl, service } = build();
+      await ctrl.setValue(ORG_A, SECRET_REF_ID, { value: 'new' }, makeUser({ userPermissions }), MOCK_REQ);
+      expect(service.setValue).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, 'new', { userId: 'user-1', mayManageConnectors, ipAddress: '127.0.0.1' });
     });
   });
 });

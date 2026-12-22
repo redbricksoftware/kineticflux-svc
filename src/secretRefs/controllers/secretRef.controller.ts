@@ -110,7 +110,7 @@ export class SecretRefController {
     summary: 'Give a secret ref a new value',
     description:
       'Stores a new value under the same id and name, so everything that uses the secret goes on with it. Works without the old value: this repairs the secrets ' +
-      'that /vault/rotate and /vault/recover name in a 422 SECRET_UNREADABLE, also deleted ones that a flow still uses. The value is NEVER returned. Requires SECRET_MANAGE.',
+      'that /vault/rotate and /vault/recover name in a 422 SECRET_UNREADABLE, also deleted ones that a flow still uses. The value is NEVER returned. Requires SECRET_MANAGE, for the credentials of a connector instance (connector-instance:*) also CONNECTOR_MANAGE. The Assist key of a person can only be set by that person.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'secretRefId', type: String, format: 'uuid', description: 'Secret ref id.' })
@@ -119,8 +119,13 @@ export class SecretRefController {
   @ApiNotFoundResponse({ description: 'Secret ref not found in this organization.' })
   @ApiConflictResponse({ description: 'The vault is locked or stranded, or the secret has got another value at the same moment (SECRET_VALUE_SUPERSEDED).' })
   async setValue(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Body() body: SetSecretValueDTO, @CurrentUser() user: RequestUser, @Req() req: Request) {
-    const saved = await this.service.setValue(organizationId, secretRefId, body.value, user.sub, req.ip);
+    const saved = await this.service.setValue(organizationId, secretRefId, body.value, { userId: user.sub, mayManageConnectors: this.may(user, organizationId, PermissionENUM.CONNECTOR_MANAGE), ipAddress: req.ip });
     return { secretRefId: saved.secretRefId, name: saved.name, kind: saved.kind, isActive: saved.isActive };
+  }
+
+  /** For a right that depends on the secret, so that no guard can check it. */
+  private may(user: RequestUser, organizationId: string, permission: PermissionENUM): boolean {
+    return user.userPermissions?.some((entry) => (entry.organizationId === null || entry.organizationId === organizationId) && entry.permissions.includes(permission)) ?? false;
   }
 
   @Delete(':secretRefId')
@@ -157,8 +162,7 @@ export class SecretRefController {
     });
 
     if (inbound.length > 0) {
-      const hasAdminPermission = user.userPermissions?.some((entry) => (entry.organizationId === null || entry.organizationId === organizationId) && entry.permissions.includes(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN));
-      const canForce = force === 'true' && hasAdminPermission;
+      const canForce = force === 'true' && this.may(user, organizationId, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN);
       if (!canForce) {
         throw new ConflictException({
           code: 'DEPENDENT_FLOWS_EXIST',

@@ -51,6 +51,7 @@ describe('Assist secrets-from-form (e2e)', () => {
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
         writePolicy: jest.fn().mockResolvedValue(undefined),

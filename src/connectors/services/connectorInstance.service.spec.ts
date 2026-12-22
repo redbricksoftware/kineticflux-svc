@@ -527,6 +527,8 @@ const VAULT_REFUSALS: Array<[string, Error]> = [
   ['another 4xx', new VaultOperationError('Vault failed (400)', 400)],
   ['a login that is refused', new InternalServerErrorException('Vault AppRole login failed (403)')],
   ['a login that Vault cannot serve', new VaultUnavailableException('Vault AppRole login failed (503)', 503)],
+  // The value is there, but Vault does not know its key (svc-925-01).
+  ['404 to a use of the key', new VaultOperationError('Vault transitDecrypt failed (404)', 404, 'other')],
 ];
 const CREDENTIALS_503 = (code: string) => ({ status: 503, response: { code, message: expect.stringMatching(/nothing was saved.*try again/i) as string, retryAfterSeconds: expect.any(Number) as number } });
 

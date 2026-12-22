@@ -99,6 +99,7 @@ export type VaultClientMock = {
   transitConfigKey: jest.MockedFunction<VaultClient['transitConfigKey']>;
   kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
   kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
+  kvCurrentVersion: jest.MockedFunction<VaultClient['kvCurrentVersion']>;
   kvRollback: jest.MockedFunction<VaultClient['kvRollback']>;
   kvDestroyVersions: jest.MockedFunction<VaultClient['kvDestroyVersions']>;
   kvWriteCustomMetadata: jest.MockedFunction<VaultClient['kvWriteCustomMetadata']>;
@@ -135,6 +136,7 @@ function makeVaultClientMock(): VaultClientMock {
     transitConfigKey: jest.fn().mockResolvedValue(undefined),
     kvWriteVersion: jest.fn().mockResolvedValue({ version: 1 }),
     kvReadVersion: jest.fn().mockResolvedValue({ value: 'plaintext', version: 1 }),
+    kvCurrentVersion: jest.fn().mockResolvedValue(1),
     kvRollback: jest.fn().mockResolvedValue(undefined),
     kvDestroyVersions: jest.fn().mockResolvedValue(undefined),
     kvWriteCustomMetadata: jest.fn().mockResolvedValue(undefined),
@@ -297,7 +299,8 @@ function makeValuesMock() {
     reserve: jest.fn((orgId: string) => Promise.resolve(`orgs/${orgId}/new-${++n}`)),
     claim: jest.fn().mockResolvedValue(true),
     discard: jest.fn().mockResolvedValue(undefined),
-    purge: jest.fn().mockResolvedValue(true),
+    purge: jest.fn().mockResolvedValue('done'),
+    abandon: jest.fn().mockResolvedValue(undefined),
     allowMove: jest.fn().mockResolvedValue(undefined),
     stopKeeping: jest.fn().mockResolvedValue(undefined),
     sweep: jest.fn().mockResolvedValue(undefined),
@@ -369,6 +372,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   const em = {
     findOne: (e: unknown, options: never) => writers.get(e)!.findOne(options),
     count: (e: unknown, options: never) => writers.get(e)!.count(options),
+    find: (e: unknown, options: never) => writers.get(e)!.find(options),
     update: (e: unknown, where: never, changes: never) => writers.get(e)!.update(where, changes),
     delete: (e: unknown, where: never) => writers.get(e)!.delete(where),
     save: async (e: unknown, row: never) => (await writers.get(e)!.save(row)) ?? row,

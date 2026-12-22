@@ -89,6 +89,7 @@ type VaultClientMock = {
   kvWriteVersion: jest.MockedFunction<VaultClient['kvWriteVersion']>;
   kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
   kvRollback: jest.MockedFunction<VaultClient['kvRollback']>;
+  kvCurrentVersion: jest.MockedFunction<VaultClient['kvCurrentVersion']>;
 };
 
 function makeVaultMock(): VaultClientMock {
@@ -104,6 +105,7 @@ function makeVaultMock(): VaultClientMock {
     kvWriteVersion: jest.fn().mockResolvedValue({ version: 1 }),
     kvReadVersion: jest.fn().mockResolvedValue({ value: 'stub-ct', version: 1 }),
     kvRollback: jest.fn().mockResolvedValue(undefined),
+    kvCurrentVersion: jest.fn().mockResolvedValue(1),
   };
 }
 
@@ -124,7 +126,7 @@ interface Harness {
     secretAccessLogWrite: RepoMock<SecretAccessLog>;
   };
   vault: VaultClientMock;
-  values: { reserve: jest.Mock; claim: jest.Mock; discard: jest.Mock; purge: jest.Mock; allowMove: jest.Mock };
+  values: { reserve: jest.Mock; claim: jest.Mock; discard: jest.Mock; purge: jest.Mock; abandon: jest.Mock; allowMove: jest.Mock };
   dataSource: { query: jest.MockedFunction<DataSource['query']>; createQueryRunner: jest.Mock; transaction: jest.Mock };
   em: { findOne: jest.Mock; update: jest.Mock; save: jest.Mock; remove: jest.Mock };
   events: { sendMessage: jest.MockedFunction<KFEventEmitterV2['sendMessage']> };
@@ -181,7 +183,8 @@ async function createHarness(): Promise<Harness> {
     reserve: jest.fn((orgId: string) => Promise.resolve(`orgs/${orgId}/new-${++paths}`)),
     claim: jest.fn().mockResolvedValue(true),
     discard: jest.fn().mockResolvedValue(undefined),
-    purge: jest.fn().mockResolvedValue(true),
+    purge: jest.fn().mockResolvedValue('done'),
+    abandon: jest.fn().mockResolvedValue(undefined),
     allowMove: jest.fn().mockResolvedValue(undefined),
   };
 
@@ -2305,6 +2308,97 @@ describe('SecretRefService', () => {
       makeQb([]);
       const out = await h.service.listVariableNamesForFlow(ORG_ID, 'flow-1');
       expect(out).toEqual([]);
+    });
+  });
+
+  describe('a value that no secret gets is listed to be destroyed (svc-925-06)', () => {
+    beforeEach(() => {
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.put(ORG_ID, KEK_VERSION, Buffer.alloc(32, 0xab));
+    });
+    const abandoned = () => h.values.abandon.mock.calls.flatMap(([, paths]: unknown[]) => paths as string[]);
+    const path = (n: number) => `orgs/${ORG_ID}/new-${n}`;
+
+    it('because the path had been destroyed before the value was written', async () => {
+      h.values.claim.mockResolvedValueOnce(false);
+      const ref = await h.service.create(ORG_ID, BASE_DTO, USER_ID);
+      expect(ref.vaultPath).toBe(path(2));
+      expect(abandoned()).toEqual([path(1)]);
+    });
+
+    it('because the transaction failed', async () => {
+      h.dataSource.transaction.mockRejectedValueOnce(new Error('Postgres is down'));
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow('Postgres is down');
+      expect(abandoned()).toEqual([path(1)]);
+    });
+
+    it('because Vault did not answer to the write', async () => {
+      h.vault.kvWriteVersion.mockRejectedValueOnce(new Error('timed out'));
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow('timed out');
+      expect(abandoned()).toEqual([path(1)]);
+    });
+
+    it('a new value of a secret too', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(phase1Ref());
+      h.values.claim.mockResolvedValueOnce(false);
+      await expect(h.service.update(ORG_ID, 'ref-1', { value: 'new' }, USER_ID)).resolves.toMatchObject({ vaultPath: path(2) });
+      expect(abandoned()).toEqual([path(1)]);
+    });
+  });
+
+  const phase1Ref = (name = 'my-secret') => ({ secretRefId: 'ref-1', organizationId: ORG_ID, name, kind: SecretKindENUM.API_KEY, vaultPath: 'the-old-path', isActive: true, migrationState: SecretRefMigrationStateENUM.PHASE1 }) as unknown as SecretRef;
+
+  describe('an earlier version of svc has stored a new plaintext at the same path meanwhile (svc-925-07)', () => {
+    beforeEach(() => {
+      h.repos.secretRefWrite.findOne.mockImplementation(() => Promise.resolve(phase1Ref()));
+      const row = [{ valueVersion: 0, vaultPath: 'the-old-path', migrationState: SecretRefMigrationStateENUM.PHASE1 }];
+      h.dataSource.query.mockResolvedValue(row);
+      (h.em as unknown as { query: jest.Mock }).query.mockResolvedValue(row);
+    });
+
+    it('that value stays', async () => {
+      h.vault.kvCurrentVersion.mockResolvedValueOnce(1).mockResolvedValue(2);
+      await expect(h.service.update(ORG_ID, 'ref-1', { value: 'late' }, USER_ID)).rejects.toMatchObject({ status: 409, response: { code: 'SECRET_VALUE_SUPERSEDED' } });
+      expect(h.em.update).not.toHaveBeenCalled();
+    });
+
+    it('without one, the new value is stored', async () => {
+      await expect(h.service.update(ORG_ID, 'ref-1', { value: 'new' }, USER_ID)).resolves.toMatchObject({ vaultPath: `orgs/${ORG_ID}/new-1` });
+      expect(h.vault.kvCurrentVersion).toHaveBeenCalledWith('the-old-path');
+    });
+  });
+
+  describe('setValue: who may give a secret a new value', () => {
+    const caller = { userId: USER_ID, mayManageConnectors: false, ipAddress: '10.0.0.1' };
+    const named = (name: string) => h.repos.secretRefWrite.findOne.mockImplementation(() => Promise.resolve(phase1Ref(name)));
+
+    it('the credentials of a connector instance need the right to manage connectors', async () => {
+      named('connector-instance:Slack');
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).rejects.toMatchObject({ status: 403 });
+      expect(h.vault.write).not.toHaveBeenCalled();
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, mayManageConnectors: true })).resolves.toMatchObject({ secretRefId: 'ref-1' });
+    });
+
+    it('the Assist key of a person can only be set by that person', async () => {
+      named('__assist_user_key__1');
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', { ...caller, mayManageConnectors: true })).rejects.toMatchObject({ status: 403 });
+      expect(h.vault.write).not.toHaveBeenCalled();
+      h.dataSource.query.mockImplementation((sql: string) => Promise.resolve(sql.includes('assist_user_configs') ? [{}] : []));
+      await expect(h.service.setValue(ORG_ID, 'ref-1', 'new', caller)).resolves.toMatchObject({ secretRefId: 'ref-1' });
+      expect(h.dataSource.query).toHaveBeenCalledWith(expect.stringContaining('assist_user_configs'), ['ref-1', ORG_ID, USER_ID]);
+    });
+
+    it.each([false, true])('the audit says who did it, from where and what it was (encrypted: %s)', async (encrypted) => {
+      named('my-secret');
+      if (encrypted) {
+        h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault());
+        h.kDerivedCache.put(ORG_ID, KEK_VERSION, Buffer.alloc(32, 0xab));
+      }
+      await h.service.setValue(ORG_ID, 'ref-1', 'new', caller);
+      expect(h.repos.secretAccessLogWrite.save).toHaveBeenCalledTimes(1);
+      expect(h.repos.secretAccessLogWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({ actorId: USER_ID, ipAddress: '10.0.0.1', errorReason: 'value-set-by-person', secretRefId: 'ref-1', action: encrypted ? SecretAccessActionENUM.DEK_WRAP : SecretAccessActionENUM.WRITE, succeeded: true }),
+      );
     });
   });
 });

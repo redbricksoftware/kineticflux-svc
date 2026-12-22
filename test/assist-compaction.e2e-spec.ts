@@ -136,6 +136,7 @@ describe('Assist compaction (e2e) — auto-compaction fires on a long conversati
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         writePolicy: jest.fn().mockResolvedValue(undefined),
       })

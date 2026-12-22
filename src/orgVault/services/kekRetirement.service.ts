@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { VAULT_OLD_DATA_KEEP_MS } from '../../secretRefs/services/secretValuePurge.service.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 
 /**
  * Stops Transit from decrypting with the versions of an organization's KEK that
@@ -43,20 +43,24 @@ export class KekRetirementService {
     await em.query(`UPDATE "organization_vault_kek_retirements" SET "destroyAfter" = now() WHERE "organizationId" = $1 AND "destroyAfter" > now()`, [organizationId]);
   }
 
-  /** Do what is due, for one organization or for all. A failure is left to the next time. */
+  /**
+   * Do what is due, for one organization or for all. A failure is left to the next
+   * time and does not hold up the others (svc-925-04), whatever their number: they
+   * come in another order each time. The key of a STRANDED vault is gone already.
+   */
   async sweep(organizationId?: string): Promise<void> {
     const due: Array<{ organizationId: string }> = await this.dataSource.query(
-      `SELECT DISTINCT "organizationId" FROM "organization_vault_kek_retirements"
-        WHERE "destroyAfter" <= now() AND ("checkedAt" IS NULL OR "checkedAt" <= now() - interval '1 day') AND ($1::uuid IS NULL OR "organizationId" = $1) LIMIT 200`,
+      `SELECT k."organizationId" FROM "organization_vault_kek_retirements" k JOIN "organization_vaults" v ON v."organizationId" = k."organizationId" AND v."status" <> 'STRANDED'
+        WHERE k."destroyAfter" <= now() AND (k."checkedAt" IS NULL OR k."checkedAt" <= now() - interval '1 day') AND ($1::uuid IS NULL OR k."organizationId" = $1)
+        GROUP BY k."organizationId" ORDER BY random() LIMIT 200`,
       [organizationId ?? null],
     );
-    let failures = 0;
     for (const { organizationId } of due) {
       try {
         await this.retire(organizationId);
       } catch (err) {
         this.logger.warn(`could not retire the old KEK versions of org ${organizationId} (will be retried): ${err instanceof Error ? err.message : String(err)}`);
-        if (++failures === 5) return; // Vault or Postgres is down
+        if (err instanceof VaultUnavailableException) return;
       }
     }
   }

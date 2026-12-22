@@ -34,6 +34,7 @@ describe('connector instance lifecycle (e2e)', () => {
         write: (path: string, value: string) => (vaultIsDown ? Promise.reject(new Error('vault is down')) : Promise.resolve(void vault.set(path, value))),
         read: (path: string) => Promise.resolve(vault.get(path)),
         writePolicy: () => Promise.resolve(),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: (path: string) => Promise.resolve(void vault.delete(path)),
       })
       .compile();

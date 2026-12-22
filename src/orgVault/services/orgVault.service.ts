@@ -638,10 +638,7 @@ export class OrgVaultService {
       });
       const change = await this.beginKeyChange(orgVault, kOld, dto.newToken, 'token');
       try {
-        // The old token does not get the new one of a recovery (svc-921-03).
-        if (this.isOfOthers(change, 'token', dto.newToken)) {
-          throw new ConflictException({ code: 'RECOVERY_IN_PROGRESS', message: 'A recovery was interrupted. Repeat it with the recovery shares it was begun with; they get its new token.' });
-        }
+        this.assertNotOfOthers(change, 'token', dto.newToken);
         const rows = await this.shareRows(orgId);
         const newShares = await this.splitKey(change.kNew, rows);
 
@@ -783,6 +780,10 @@ export class OrgVaultService {
         : undefined;
       let newToken = dto.newToken ? this.verifyNewToken(orgVault, dto.newToken) : undefined;
       if (newToken === undefined && kOld) {
+        if (handover?.returnTo && handover.returnTo !== 'token') {
+          kOld.fill(0);
+          throw this.recoveryInProgress();
+        }
         newToken = handover && (await this.handovers.openToken(orgVault, handover, kOld));
         if (newToken === undefined) throw this.needsNewToken();
       }
@@ -1274,11 +1275,21 @@ export class OrgVaultService {
 
   /** False when the secret has got a new value or was deleted meanwhile: then there is nothing to do any more. */
   private async migrateOne(orgVault: OrganizationVault, ref: SecretRef, kDerived: Buffer, userId: string): Promise<boolean> {
+    const vaultPath = await this.values.reserve(ref.organizationId);
+    let migrated = false;
+    try {
+      migrated = await this.migrateTo(vaultPath, orgVault, ref, kDerived, userId);
+      return migrated;
+    } finally {
+      if (!migrated) await this.values.abandon(ref.organizationId, [vaultPath]);
+    }
+  }
+
+  private async migrateTo(vaultPath: string, orgVault: OrganizationVault, ref: SecretRef, kDerived: Buffer, userId: string): Promise<boolean> {
     const { organizationId, secretRefId, vaultPath: plaintextPath } = ref;
-    const { value } = await this.vaultClient.kvReadVersion(plaintextPath);
+    const { value, version } = await this.vaultClient.kvReadVersion(plaintextPath);
     const dek = crypto.randomBytes(32);
     let wrappedDek: string;
-    const vaultPath = await this.values.reserve(organizationId);
     try {
       wrappedDek = await sealUnderKey(this.vaultClient, orgVault.transitKeyName, dek, kDerived);
       await this.vaultClient.kvWriteVersion(vaultPath, encryptValue(value, dek));
@@ -1293,6 +1304,9 @@ export class OrgVaultService {
     } finally {
       opened.fill(0);
     }
+
+    // An earlier version of svc stores a new plaintext at the same path, and the database does not see it (svc-925-07).
+    if ((await this.vaultClient.kvCurrentVersion(plaintextPath)) !== version) throw new Error('the secret got a new value meanwhile');
 
     return this.dataSource.transaction(async (em) => {
       const now = await em.findOne(OrganizationVault, { where: { organizationId }, lock: { mode: 'pessimistic_read' } });
@@ -1713,9 +1727,18 @@ export class OrgVaultService {
     return recorded ? { newToken, kNew } : undefined;
   }
 
-  /** Whether the new token of a change is not for this caller: the shares have begun a recovery, and this is the old token (svc-921-03). */
-  private isOfOthers(change: KeyChange, caller: ReturnTo, sentToken: string | undefined): boolean {
-    return caller === 'token' && change.begunBy !== undefined && change.begunBy !== 'token' && change.newToken !== sentToken;
+  /**
+   * The shares have begun a recovery, and this is the old token. It does not get
+   * the new one (svc-921-03), and may not end the recovery without it either: the
+   * old token may have leaked, and ten minutes later nobody could return the new
+   * one to whoever has the shares (svc-925-02).
+   */
+  private assertNotOfOthers(change: KeyChange, caller: ReturnTo, sentToken: string | undefined): void {
+    if (caller === 'token' && change.begunBy !== undefined && change.begunBy !== 'token' && change.newToken !== sentToken) throw this.recoveryInProgress();
+  }
+
+  private recoveryInProgress(): ConflictException {
+    return new ConflictException({ code: 'RECOVERY_IN_PROGRESS', message: 'A recovery was interrupted. Repeat it with the recovery shares it was begun with; they get its new token.' });
   }
 
   /** What the caller of a key change does not have yet. Made before the change, so that nothing can fail after it. */
@@ -1834,11 +1857,7 @@ export class OrgVaultService {
   /** {@link completeKeyChange} for a caller who waits for the result, with what they have to save. */
   private async completeForCaller(change: KeyChange, userId: string, sentToken: string | undefined, { returnTo, ...opts }: { label: string; reason?: KeyChangeReason; returnTo: ReturnTo }) {
     try {
-      if (this.isOfOthers(change, returnTo, sentToken)) {
-        const warning = 'This has completed an interrupted recovery. The previous token and recovery shares are invalidated. Whoever began the recovery gets the new token by repeating it with the same recovery shares, within ten minutes.';
-        const toSave: { generatedToken?: string; newShares?: string[]; warning: string } = { warning };
-        return { toSave, rotatedAt: await this.completeKeyChange(change, userId, { ...opts, returnTo: change.begunBy }) };
-      }
+      this.assertNotOfOthers(change, returnTo, sentToken);
       const toSave = await this.secretsToSave(change.orgVault.organizationId, change.kNew, change.newToken, sentToken);
       return { toSave, rotatedAt: await this.completeKeyChange(change, userId, { ...opts, returnTo: toSave.generatedToken ? returnTo : undefined }) };
     } finally {

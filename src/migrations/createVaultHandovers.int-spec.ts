@@ -23,7 +23,7 @@ describe('CreateVaultHandoversAndSecretValuePurges1781290000000 (real Postgres)'
       .start();
     ds = await new DataSource({ type: 'postgres', host: container.getHost(), port: container.getMappedPort(5432), username: 'kf', password: 'kf', database: 'mig_test' }).initialize();
     await ds.query(`CREATE TABLE "organizations" ("organizationId" uuid PRIMARY KEY)`);
-    await ds.query(`CREATE TABLE "organization_vaults" ("organizationId" uuid, "kekVersion" int, "canaryCiphertext" text, "pendingKekVersion" int, "pendingCanaryCiphertext" text)`);
+    await ds.query(`CREATE TABLE "organization_vaults" ("organizationId" uuid, "kekVersion" int, "canaryCiphertext" text, "pendingKekVersion" int, "pendingCanaryCiphertext" text, "status" text NOT NULL DEFAULT 'ACTIVE')`);
     await ds.query(`CREATE TABLE "secret_refs" ("secretRefId" uuid DEFAULT gen_random_uuid(), "organizationId" uuid, "vaultPath" text, "wrappedDek" text, "kekVersion" int, "migrationState" text)`);
   });
   const clean = () => ds.query(`TRUNCATE "organizations", "organization_vaults", "secret_refs", "organization_vault_handovers", "organization_vault_kek_retirements", "secret_value_purges"`);

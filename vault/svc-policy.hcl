@@ -55,9 +55,15 @@ path "transit/decrypt/org-unseal-*" {
   capabilities = ["update"]
 }
 
-# One identity per organization, made when its vault is created.
+# One identity per organization, made when its vault is created. Only its name and
+# metadata: with "policies" or "id" svc could give any right to its own identity.
 path "identity/entity" {
   capabilities = ["create", "update"]
+  required_parameters = ["name"]
+  allowed_parameters = {
+    "name" = ["kf-org-*"]
+    "metadata" = []
+  }
 }
 path "identity/entity/name/kf-org-*" {
   capabilities = ["read"]

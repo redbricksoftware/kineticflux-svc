@@ -226,8 +226,11 @@ describe('AssistConfigService.resolveForOrg', () => {
 
   // Guard: a genuine Vault fault (outage/5xx) must NOT be masked as "not
   // configured" — only a 404 (missing value) degrades. This must stay green.
-  it('ORG_KEY: a non-404 Vault error (e.g. 503 outage) still propagates', async () => {
-    const secretRefResolve = jest.fn().mockRejectedValue(new VaultOperationError('Vault READ failed (503)', 503));
+  it.each([
+    ['a non-404 Vault error (e.g. 503 outage)', new VaultOperationError('Vault READ failed (503)', 503)],
+    ['a 404 that is not about the value (svc-925-01)', new VaultOperationError('Vault transitDecrypt failed (404)', 404, 'other')],
+  ])('ORG_KEY: %s still propagates', async (_label, err) => {
+    const secretRefResolve = jest.fn().mockRejectedValue(err);
     const svc = build({
       mode: AssistModeENUM.ORG_KEY,
       platform: null,

@@ -18,6 +18,11 @@ describe('requirePosIntEnv (SVC-BUG-208 fail-closed env parsing)', () => {
     expect(() => requirePosIntEnv('X', '', 6)).toThrow(/expected an integer/);
   });
 
+  it.each(['', ' ', '\t', 'none', '7 days'])('throws on %j also when 0 is allowed (svc-925-03)', (raw) => {
+    expect(() => requirePosIntEnv('VAULT_OLD_DATA_KEEP_MS', raw, 6, 0)).toThrow(/VAULT_OLD_DATA_KEEP_MS/);
+    expect(requirePosIntEnv('X', '0', 6, 0)).toBe(0);
+  });
+
   it('throws on zero (below the default min of 1)', () => {
     expect(() => requirePosIntEnv('X', '0', 6)).toThrow();
   });

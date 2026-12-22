@@ -35,8 +35,21 @@ describeVault('the Vault policy of svc', () => {
   });
 
   it('does not let svc give itself other rights', async () => {
-    await expect(client.writePolicy(SVC_ORG_VAULT_DECRYPT_POLICY, `${SVC_ORG_VAULT_DECRYPT_POLICY_BODY}path "*" { capabilities = ["sudo", "read"] }`)).rejects.toThrow(/403/);
-    await expect(client.writePolicy('svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY_BODY)).rejects.toThrow(/403/);
+    const token = await appRoleToken(['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]);
+    const write = async (name: string, policy: string) => (await fetch(`${process.env.VAULT_ADDR}/v1/sys/policies/acl/${name}`, { method: 'PUT', headers: { 'X-Vault-Token': token }, body: JSON.stringify({ policy }) })).status;
+    expect(await write(SVC_ORG_VAULT_DECRYPT_POLICY, SVC_ORG_VAULT_DECRYPT_POLICY_BODY)).toBe(204);
+    expect(await write(SVC_ORG_VAULT_DECRYPT_POLICY, `${SVC_ORG_VAULT_DECRYPT_POLICY_BODY}path "*" { capabilities = ["sudo", "read"] }`)).toBe(403);
+    expect(await write('svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY_BODY)).toBe(403);
+  });
+
+  it('lets svc make the identity of an organization, but not give it rights (svc-925-05)', async () => {
+    const orgId = randomUUID();
+    const { entityId } = await client.identityCreateEntity(`kf-org-${orgId}`, { org_id: orgId });
+    const token = await appRoleToken(['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]);
+    const write = async (body: unknown) => (await fetch(`${process.env.VAULT_ADDR}/v1/identity/entity`, { method: 'POST', headers: { 'X-Vault-Token': token }, body: JSON.stringify(body) })).status;
+    const name = `kf-org-${orgId}`;
+    expect(await write({ name, metadata: { org_id: orgId } })).toBeLessThan(300);
+    for (const body of [{ name, policies: [SVC_ORG_VAULT_DECRYPT_POLICY] }, { id: entityId, policies: ['svc-policy'] }, { id: entityId, name }, { name: 'another' }, { metadata: {} }]) expect(await write(body)).toBe(403);
   });
 
   it('decrypts with a child token, which needs svc-org-vault-decrypt on the AppRole too', async () => {

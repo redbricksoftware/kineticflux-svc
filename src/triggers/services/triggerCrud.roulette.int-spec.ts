@@ -34,11 +34,12 @@ import { randomUUID } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
-import { COMPONENT_NODE_TYPE, CreateSecretRefDTO, Flow, FlowVersion, Organization, SecretRef, SecretRefMigrationStateENUM, Trigger, TriggerKindENUM, User, type FlowGraph } from '@kineticflux/shared-dto';
+import { DataSource, Repository } from 'typeorm';
+import { COMPONENT_NODE_TYPE, Flow, FlowVersion, Organization, SecretRef, Trigger, TriggerKindENUM, User, type FlowGraph } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { TriggerSyncService } from './triggerSync.service.js';
 
@@ -59,29 +60,9 @@ let events: { sendMessage: jest.Mock; emit: jest.Mock };
 let crud: TriggerCrudService;
 let sync: TriggerSyncService;
 
-/**
- * SecretRefService.create → a REAL `secret_refs` INSERT, routed through the
- * caller's `em` exactly as the production implementation does
- * (`em ? em.save(SecretRef, …) : this.repo.save(…)`), with Vault skipped.
- *
- * That branch IS the fix under test: drop the `em` and the row commits on its
- * own connection and survives the rollback. Replicating the branch rather than
- * hard-coding `em.save` is what keeps the rollback assertions honest.
- */
-const realSecretRefService = {
-  create: async (organizationId: string, dto: CreateSecretRefDTO, _actorUserId: string, _ipAddress?: string, em?: EntityManager): Promise<SecretRef> => {
-    const payload = {
-      organizationId,
-      name: dto.name,
-      kind: dto.kind,
-      vaultPath: `orgs/${organizationId}/int-spec-${randomUUID()}`,
-      migrationState: SecretRefMigrationStateENUM.PHASE1,
-      isActive: true,
-    };
-    return em ? em.save(SecretRef, payload) : secretRefRepo.save(payload);
-  },
-  softDelete: () => Promise.resolve({ hardDeleted: false }),
-} as unknown as SecretRefService;
+/** The service that the application has, on this database and the Vault of the tier. */
+let pod: VaultPod;
+let realSecretRefService: SecretRefService;
 
 const webhookGraph = (vertexIds: string[]): FlowGraph => ({
   nodes: vertexIds.map((id) => ({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } })),
@@ -116,6 +97,8 @@ beforeAll(async () => {
   }).compile();
 
   ds = moduleRef.get(DataSource);
+  pod = await startVaultPod();
+  realSecretRefService = pod.secrets;
   orgRepo = moduleRef.get(getRepositoryToken(Organization));
   userRepo = moduleRef.get(getRepositoryToken(User));
   flowRepo = moduleRef.get(getRepositoryToken(Flow));
@@ -163,6 +146,7 @@ afterAll(async () => {
     await ds.query(`DELETE FROM "users" WHERE "userId" = $1`, [userId]).catch(() => undefined);
     await ds.query(`DELETE FROM "organizations" WHERE "organizationId" = $1`, [orgId]).catch(() => undefined);
   }
+  await pod?.close();
   await moduleRef?.close();
 });
 

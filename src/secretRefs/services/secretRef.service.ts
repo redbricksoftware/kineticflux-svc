@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
@@ -17,6 +17,7 @@ import { VaultLockService } from '../../orgVault/services/vaultLock.service.js';
 import { currentVaultRunId } from '../../orgVault/vaultRunContext.js';
 import { decryptToken, decryptValue, encryptValue, openUnderKey, removeTransitLayer, sealUnderKey, isSameValue, isSameVault } from '../../orgVault/utils/envelope.util.js';
 import { SecretValuePurgeService } from './secretValuePurge.service.js';
+import { ASSIST_USER_KEY_PREFIX, INSTANCE_SECRET_REF_PREFIX } from '../secretRefNames.js';
 
 export interface UpdateSecretRefPayload {
   name?: string;
@@ -252,37 +253,48 @@ export class SecretRefService {
   async transactionWithNewSecrets<T>(organizationId: string, wanted: Record<string, CreateSecretRefDTO>, actorUserId: string, body: (em: EntityManager, secrets: NewSecrets) => Promise<T>, ipAddress?: string): Promise<T> {
     const wantedNow = new Map(Object.entries(wanted));
     const prepared = new Map<string, PreparedSecret>();
-    for (let attempt = 0; attempt < MAX_ATTEMPTS;) {
-      for (const [key, dto] of wantedNow) if (!prepared.has(key)) prepared.set(key, await this.prepare(organizationId, dto, actorUserId, ipAddress));
-      const created: string[] = [];
-      const secretsOf = (em: EntityManager): NewSecrets => ({
-        require: (more) => {
-          const missing = Object.entries(more).filter(([key]) => !wantedNow.has(key));
-          if (missing.length > 0) throw new MoreSecretsWanted(missing);
-        },
-        create: async (key) => {
-          const secret = prepared.get(key);
-          if (!secret) throw new Error(`secret "${key}" was not required before it was created`);
-          const ref = await this.insertPrepared(em, organizationId, secret, actorUserId);
-          created.push(ref.secretRefId);
-          return { ref, value: secret.dto.value };
-        },
-      });
-      try {
-        const result = await this.dataSource.transaction((em) => body(em, secretsOf(em)));
-        // secretrefser-1-3: consumers run synchronously on connections of their own, so only after the commit.
-        for (const secretRefId of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
-        return result;
-      } catch (err) {
-        if (err instanceof MoreSecretsWanted) {
-          for (const [key, dto] of err.missing) wantedNow.set(key, dto);
-        } else if (err instanceof PreparedForAnotherVault) {
-          prepared.clear();
-          attempt++;
-        } else rethrowSecretRefNameCollision(err);
+    const unused = new Set<string>();
+    try {
+      for (let attempt = 0; attempt < MAX_ATTEMPTS;) {
+        for (const [key, dto] of wantedNow) {
+          if (prepared.has(key)) continue;
+          const secret = await this.prepare(organizationId, dto, actorUserId, ipAddress);
+          prepared.set(key, secret);
+          unused.add(secret.vaultPath);
+        }
+        const created: SecretRef[] = [];
+        const secretsOf = (em: EntityManager): NewSecrets => ({
+          require: (more) => {
+            const missing = Object.entries(more).filter(([key]) => !wantedNow.has(key));
+            if (missing.length > 0) throw new MoreSecretsWanted(missing);
+          },
+          create: async (key) => {
+            const secret = prepared.get(key);
+            if (!secret) throw new Error(`secret "${key}" was not required before it was created`);
+            const ref = await this.insertPrepared(em, organizationId, secret, actorUserId);
+            created.push(ref);
+            return { ref, value: secret.dto.value };
+          },
+        });
+        try {
+          const result = await this.dataSource.transaction((em) => body(em, secretsOf(em)));
+          // secretrefser-1-3: consumers run synchronously on connections of their own, so only after the commit.
+          for (const { vaultPath } of created) unused.delete(vaultPath);
+          for (const { secretRefId } of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+          return result;
+        } catch (err) {
+          if (err instanceof MoreSecretsWanted) {
+            for (const [key, dto] of err.missing) wantedNow.set(key, dto);
+          } else if (err instanceof PreparedForAnotherVault) {
+            prepared.clear();
+            attempt++;
+          } else rethrowSecretRefNameCollision(err);
+        }
       }
+      throw this.keepsChanging();
+    } finally {
+      await this.values.abandon(organizationId, [...unused]);
     }
-    throw this.keepsChanging();
   }
 
   private assertNotStranded(orgVault: OrganizationVault | null): void {
@@ -347,12 +359,23 @@ export class SecretRefService {
       if (orgVault?.status === OrgVaultStatusENUM.LOCKED) throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
       const encrypted = orgVault?.status === OrgVaultStatusENUM.ACTIVE ? await this.encrypt(orgVault, dto.value) : null;
       if (encrypted === undefined) continue;
-      const vaultPath = await this.values.reserve(organizationId);
-      if (encrypted) await this.vault.kvWriteVersion(vaultPath, encrypted.stored);
-      else await this.vault.write(vaultPath, dto.value, { organizationId, secretRefId, actorType: SecretAccessActorTypeENUM.USER, actorId: actorUserId, source: SecretAccessSourceENUM.SVC, ipAddress });
+      const vaultPath = await this.store(organizationId, secretRefId, dto.value, encrypted, actorUserId, ipAddress);
       return { secretRefId, dto, orgVault, encrypted, vaultPath };
     }
     throw this.keepsChanging();
+  }
+
+  /** Write a value to a new path. Unless a secret gets it then, the caller must {@link SecretValuePurgeService.abandon} it. */
+  private async store(organizationId: string, secretRefId: string, value: string, encrypted: { stored: string } | null | undefined, actorUserId: string, ipAddress?: string): Promise<string> {
+    const vaultPath = await this.values.reserve(organizationId);
+    try {
+      if (encrypted) await this.vault.kvWriteVersion(vaultPath, encrypted.stored);
+      else await this.vault.write(vaultPath, value, { organizationId, secretRefId, actorType: SecretAccessActorTypeENUM.USER, actorId: actorUserId, source: SecretAccessSourceENUM.SVC, ipAddress });
+    } catch (err) {
+      await this.values.abandon(organizationId, [vaultPath]); // it may have been written all the same
+      throw err;
+    }
+    return vaultPath;
   }
 
   /** The row, its audit entry and the claim on its path. */
@@ -445,9 +468,22 @@ export class SecretRefService {
    * one that cannot be decrypted any more, which stops a key change (ruling
    * D53, svc-919-06), so nothing of the old value is needed. That can also be a
    * deleted one that a flow still uses; it stays deleted.
+   *
+   * The right to manage secrets is not enough for the credentials of a connector
+   * instance, which `caller` must be allowed to manage too, nor for the Assist key
+   * of somebody else, who would then work with a key of the caller.
    */
-  async setValue(organizationId: string, secretRefId: string, value: string, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
-    const saved = await this.replaceValue(organizationId, secretRefId, { value }, actorUserId, ipAddress, true);
+  async setValue(organizationId: string, secretRefId: string, value: string, caller: { userId: string; mayManageConnectors: boolean; ipAddress?: string }): Promise<SecretRef> {
+    const ref = await this.repo.findOne({ where: { secretRefId, organizationId } });
+    if (!ref) throw new NotFoundException('SecretRef not found');
+    if (ref.name.startsWith(INSTANCE_SECRET_REF_PREFIX) && !caller.mayManageConnectors) {
+      throw new ForbiddenException('These are the credentials of a connector instance: changing them also requires CONNECTOR_MANAGE');
+    }
+    if (ref.name.startsWith(ASSIST_USER_KEY_PREFIX)) {
+      const own: unknown[] = await this.dataSource.query(`SELECT 1 FROM "assist_user_configs" WHERE "apiKeySecretRefId" = $1 AND "organizationId" = $2 AND "userId" = $3`, [secretRefId, organizationId, caller.userId]);
+      if (own.length === 0) throw new ForbiddenException('This is the Assist key of another person: only they can change it');
+    }
+    const saved = await this.replaceValue(organizationId, secretRefId, { value }, caller.userId, caller.ipAddress, true);
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
     await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
     return saved;
@@ -468,17 +504,26 @@ export class SecretRefService {
     return ref;
   }
 
-  /** How many values the secret has had. In a transaction that holds the row it cannot change any more. */
-  private async valueVersion(m: Pick<EntityManager, 'query'>, organizationId: string, secretRefId: string): Promise<number | undefined> {
-    const rows: Array<{ valueVersion: number }> = await m.query(`SELECT "valueVersion" FROM "secret_refs" WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
-    return rows[0]?.valueVersion;
+  /** How many values the secret has had, and where the one of now is. In a transaction that holds the row it cannot change any more. */
+  private async valueState(m: Pick<EntityManager, 'query'>, organizationId: string, secretRefId: string): Promise<{ valueVersion: number; vaultPath: string; migrationState: SecretRefMigrationStateENUM } | undefined> {
+    const rows: Array<{ valueVersion: number; vaultPath: string; migrationState: SecretRefMigrationStateENUM }> = await m.query(`SELECT "valueVersion", "vaultPath", "migrationState" FROM "secret_refs" WHERE "secretRefId" = $1 AND "organizationId" = $2`, [
+      secretRefId,
+      organizationId,
+    ]);
+    return rows[0];
   }
 
-  private async replaceValue(organizationId: string, secretRefId: string, { value, name, replaces }: UpdateSecretRefPayload & { value: string }, actorUserId: string, ipAddress?: string, evenDeleted = false): Promise<SecretRef> {
-    const which = { secretRefId, organizationId, ...(evenDeleted ? {} : { isActive: true }) };
+  private async replaceValue(organizationId: string, secretRefId: string, { value, name, replaces }: UpdateSecretRefPayload & { value: string }, actorUserId: string, ipAddress?: string, setByPerson = false): Promise<SecretRef> {
+    // setValue also repairs deleted ones.
+    const which = { secretRefId, organizationId, ...(setByPerson ? {} : { isActive: true }) };
     // Once, not at every attempt: whatever makes this start again, a value that
     // was stored since then is newer. And before anything else is read.
-    const version = await this.valueVersion(this.dataSource, organizationId, secretRefId);
+    const start = await this.valueState(this.dataSource, organizationId, secretRefId);
+    // An earlier version of svc stores a new plaintext at the path the secret has.
+    // The database does not see that, but Vault counts it (svc-925-07).
+    const plaintextPath = start?.migrationState === SecretRefMigrationStateENUM.PHASE1 ? start.vaultPath : undefined;
+    const plaintextVersion = async () => (plaintextPath === undefined ? undefined : this.vault.kvCurrentVersion(plaintextPath));
+    const plaintextAtStart = await plaintextVersion();
     if (replaces !== undefined) {
       const ref = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
       if (!ref) throw new NotFoundException('SecretRef not found');
@@ -502,33 +547,39 @@ export class SecretRefService {
       const encrypted = encryptWith && (await this.encrypt(encryptWith, value));
       if (encryptWith && !encrypted) continue;
 
-      const vaultPath = await this.values.reserve(organizationId);
-      if (encrypted) await this.vault.kvWriteVersion(vaultPath, encrypted.stored);
-      else await this.vault.write(vaultPath, value, { organizationId, secretRefId, actorType: SecretAccessActorTypeENUM.USER, actorId: actorUserId, source: SecretAccessSourceENUM.SVC, ipAddress });
-
-      const moved = await this.dataSource.transaction(async (m) => {
-        if (!(await this.vaultUnchanged(m, orgVault, organizationId))) return undefined;
-        const ref = await this.lockRef(m, which);
-        // Migrated meanwhile: it must not become plaintext again.
-        if (!encrypted && isPhase2Ref(ref)) return undefined;
-        if ((await this.valueVersion(m, organizationId, secretRefId)) !== version) return 'superseded';
-        if (!(await this.values.claim(m, organizationId, vaultPath))) return undefined;
-        const left = ref.vaultPath;
-        const leavesPlaintext = !isPhase2Ref(ref);
-        await this.values.allowMove(m, organizationId);
-        const changes = {
-          vaultPath,
-          ...(name === undefined ? {} : { name }),
-          ...(encrypted ? { wrappedDek: encrypted.wrappedDek, kekVersion: encrypted.kekVersion, migrationState: SecretRefMigrationStateENUM.PHASE2 } : { migrationState: SecretRefMigrationStateENUM.PHASE1 }),
-        };
-        // `pendingKvDestroyVersion` is about the path the ref leaves, which is destroyed as a whole.
-        await m.update(SecretRef, { secretRefId, organizationId }, { ...changes, pendingKvDestroyVersion: () => 'NULL' });
-        await m.query(`UPDATE "secret_refs" SET "valueVersion" = "valueVersion" + 1 WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
-        await this.values.discard(m, organizationId, left, leavesPlaintext);
-        // F7: the audit row describes a re-wrap that landed, so it commits with it.
-        if (encrypted) await m.save(SecretAccessLog, this.dekWrapAudit(organizationId, secretRefId, actorUserId));
-        return { ref: Object.assign(ref, changes, { pendingKvDestroyVersion: undefined }) };
-      });
+      const vaultPath = await this.store(organizationId, secretRefId, value, encrypted, actorUserId, ipAddress);
+      let moved: { ref: SecretRef } | 'superseded' | undefined;
+      try {
+        const plaintextNow = await plaintextVersion();
+        moved = await this.dataSource.transaction(async (m) => {
+          if (!(await this.vaultUnchanged(m, orgVault, organizationId))) return undefined;
+          const ref = await this.lockRef(m, which);
+          // Migrated meanwhile: it must not become plaintext again.
+          if (!encrypted && isPhase2Ref(ref)) return undefined;
+          if ((await this.valueState(m, organizationId, secretRefId))?.valueVersion !== start?.valueVersion) return 'superseded';
+          if (ref.vaultPath === plaintextPath && plaintextNow !== plaintextAtStart) return 'superseded';
+          if (!(await this.values.claim(m, organizationId, vaultPath))) return undefined;
+          const left = ref.vaultPath;
+          const leavesPlaintext = !isPhase2Ref(ref);
+          await this.values.allowMove(m, organizationId);
+          const changes = {
+            vaultPath,
+            ...(name === undefined ? {} : { name }),
+            ...(encrypted ? { wrappedDek: encrypted.wrappedDek, kekVersion: encrypted.kekVersion, migrationState: SecretRefMigrationStateENUM.PHASE2 } : { migrationState: SecretRefMigrationStateENUM.PHASE1 }),
+          };
+          // `pendingKvDestroyVersion` is about the path the ref leaves, which is destroyed as a whole.
+          await m.update(SecretRef, { secretRefId, organizationId }, { ...changes, pendingKvDestroyVersion: () => 'NULL' });
+          await m.query(`UPDATE "secret_refs" SET "valueVersion" = "valueVersion" + 1 WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
+          await this.values.discard(m, organizationId, left, leavesPlaintext);
+          // F7: the audit row describes a re-wrap that landed, so it commits with it.
+          const audit = this.dekWrapAudit(organizationId, secretRefId, actorUserId);
+          if (setByPerson) await m.save(SecretAccessLog, { ...audit, action: encrypted ? audit.action : SecretAccessActionENUM.WRITE, ipAddress, errorReason: 'value-set-by-person' });
+          else if (encrypted) await m.save(SecretAccessLog, audit);
+          return { ref: Object.assign(ref, changes, { pendingKvDestroyVersion: undefined }) };
+        });
+      } finally {
+        if (typeof moved !== 'object') await this.values.abandon(organizationId, [vaultPath]);
+      }
       if (moved === 'superseded') {
         await this.values.purge(organizationId, vaultPath);
         throw new SecretValueSupersededException(secretRefId);

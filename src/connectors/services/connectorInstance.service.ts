@@ -22,7 +22,8 @@ import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
+import { INSTANCE_SECRET_REF_PREFIX } from '../../secretRefs/secretRefNames.js';
+import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
@@ -82,7 +83,6 @@ const REVOCABLE_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(REVOCAT
  * the secrets UI, may be referenced by things we cannot see, and is never ours
  * to rename or destroy.
  */
-const INSTANCE_SECRET_REF_PREFIX = 'connector-instance:';
 
 /**
  * Metadata as given, but with the account id that svc itself recorded. A client can send any
@@ -631,7 +631,7 @@ export class ConnectorInstanceService {
             // Vault 404 = secret missing (e.g. dev-vault reset). Treat the stored
             // vault as empty so the caller's patch can fully repopulate the secret
             // instead of blocking the re-save with an opaque 500.
-            if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+            if (isVaultValueMissing(err)) {
               this.logger.warn(`update: Vault 404 on credsJsonPatch path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
               existingVaultJson = {};
             } else {
@@ -704,7 +704,7 @@ export class ConnectorInstanceService {
         } catch (err) {
           // Vault 404 = secret missing. Treat stored vault as empty so the
           // caller can re-save credentials without an opaque 500 blocking them.
-          if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+          if (isVaultValueMissing(err)) {
             this.logger.warn(`update: Vault 404 on credsJson path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
             existingEnvelope = {};
           } else {
@@ -1309,7 +1309,7 @@ export class ConnectorInstanceService {
         // wrote the DB row before the Vault write completed). Surface this as a
         // 404 NotFoundException so the caller gets a meaningful error instead of
         // an opaque 500. Any other Vault fault is a genuine error and must propagate.
-        if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+        if (isVaultValueMissing(err)) {
           throw new NotFoundException(`Stored credentials for connector instance ${connectorInstanceId} are missing from Vault — re-configure the connector to restore the secret.`);
         }
         throw err;
@@ -1615,7 +1615,7 @@ export class ConnectorInstanceService {
     } catch (err) {
       this.logger.warn(`update: could not read the credentials of instance ${instance.connectorInstanceId} to check its authType: ${(err as Error).message}`);
       // A missing secret is an answer, not a failed read: retrying would not help.
-      const missing = err instanceof NotFoundException || (err instanceof VaultOperationError && err.vaultStatus === 404);
+      const missing = err instanceof NotFoundException || isVaultValueMissing(err);
       return { authType: current, unreadable: missing ? undefined : (err as Error) };
     }
   }
@@ -1647,7 +1647,7 @@ export class ConnectorInstanceService {
     try {
       return await this.secretRefService.resolve(organizationId, secretRefId);
     } catch (err) {
-      if (err instanceof VaultOperationError && err.vaultStatus === 404) throw err;
+      if (isVaultValueMissing(err)) throw err;
       if (err instanceof HttpException && err.getStatus() < 500) throw err;
       this.logger.warn(`update: could not read the stored credentials in ${secretRefId}: ${(err as Error).message}`);
       throw credentialsUnreadable(err as Error);

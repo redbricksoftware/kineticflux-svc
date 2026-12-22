@@ -78,6 +78,7 @@ describe('Dependency Graph E2E — delete secret-ref blocked, force=true admin s
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
         // and rethrows on failure — the mock must be present.

@@ -109,6 +109,7 @@ describe('OAuth connections of two accounts with the same label (e2e)', () => {
         write: (path: string, value: string) => Promise.resolve(void vault.set(path, value)),
         read: (path: string) => Promise.resolve(vault.get(path)),
         writePolicy: () => Promise.resolve(),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: (path: string) => Promise.resolve(void vault.delete(path)),
       })
       .compile();

@@ -3,7 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
-import { VaultClient } from './vault.client.js';
+import { VaultClient, VaultUnavailableException } from './vault.client.js';
 
 /** How long a reserved path may stay unused. Long enough for any write to have claimed it. Not needed for safety, see {@link SecretValuePurgeService}. */
 const UNUSED_AFTER = '10 minutes';
@@ -68,6 +68,25 @@ export class SecretValuePurgeService {
   }
 
   /**
+   * Nothing will use the values that were written to these reserved paths. Usually
+   * they are still listed. But if the writer was held up for longer than
+   * {@link UNUSED_AFTER}, the entry is gone and the value came after, so that
+   * nobody else knows of it (svc-925-06). Never throws. Also right when a secret
+   * does use one of them, because the answer to a commit was lost: purge looks.
+   */
+  async abandon(organizationId: string, vaultPaths: string[]): Promise<void> {
+    if (vaultPaths.length === 0) return;
+    try {
+      await this.dataSource.query(`INSERT INTO "secret_value_purges" ("vaultPath", "organizationId", "wasInUse", "destroyAfter") SELECT p, $1, false, now() + interval '${UNUSED_AFTER}' FROM unnest($2::text[]) p ON CONFLICT DO NOTHING`, [
+        organizationId,
+        vaultPaths,
+      ]);
+    } catch (err) {
+      this.logger.warn(`could not list unused secret values of org ${organizationId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
    * Before a secret is moved to another path in this transaction. The database
    * refuses that from anybody who does not say so (svc-921-01): see the migration
    * that creates the list.
@@ -77,16 +96,15 @@ export class SecretValuePurgeService {
   }
 
   async discard(em: EntityManager, organizationId: string, vaultPath: string, plaintext: boolean): Promise<void> {
-    await em.query(`INSERT INTO "secret_value_purges" ("vaultPath", "organizationId", "plaintext", "destroyAfter") VALUES ($1, $2, $3, now() + $4 * interval '1 millisecond') ON CONFLICT DO NOTHING`, [
-      vaultPath,
-      organizationId,
-      plaintext,
-      VAULT_OLD_DATA_KEEP_MS,
-    ]);
+    await em.query(
+      `INSERT INTO "secret_value_purges" ("vaultPath", "organizationId", "plaintext", "destroyAfter") VALUES ($1, $2, $3, now() + $4 * interval '1 millisecond')
+       ON CONFLICT ("vaultPath") DO UPDATE SET "wasInUse" = true, "plaintext" = EXCLUDED."plaintext", "destroyAfter" = EXCLUDED."destroyAfter"`,
+      [vaultPath, organizationId, plaintext, VAULT_OLD_DATA_KEEP_MS],
+    );
   }
 
   /** Destroy the value at a listed path now, all versions of it. A failure is left to {@link sweep}. */
-  async purge(organizationId: string, vaultPath: string): Promise<boolean> {
+  async purge(organizationId: string, vaultPath: string): Promise<'done' | 'failed' | 'vault is down'> {
     try {
       await this.dataSource.transaction(async (em) => {
         const entry: unknown[] = await em.query(`SELECT 1 FROM "secret_value_purges" WHERE "vaultPath" = $1 AND "organizationId" = $2 FOR UPDATE SKIP LOCKED`, [vaultPath, organizationId]);
@@ -95,10 +113,10 @@ export class SecretValuePurgeService {
         if (inUse.length === 0) await this.vault.kvDeleteMetadata(vaultPath, { organizationId, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: 'secret-value-purge', source: SecretAccessSourceENUM.SVC });
         await em.query(`DELETE FROM "secret_value_purges" WHERE "vaultPath" = $1 AND "organizationId" = $2`, [vaultPath, organizationId]);
       });
-      return true;
+      return 'done';
     } catch (err) {
       this.logger.warn(`could not destroy an unused secret value of org ${organizationId} (will be retried): ${err instanceof Error ? err.message : String(err)}`);
-      return false;
+      return err instanceof VaultUnavailableException ? 'vault is down' : 'failed';
     }
   }
 
@@ -115,16 +133,15 @@ export class SecretValuePurgeService {
     await em.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() WHERE "organizationId" = $1 AND "wasInUse" AND "destroyAfter" > now()`, [organizationId]);
   }
 
-  /** Destroy what is due, of one organization or of all, until `deadline` at the latest. */
+  /** Destroy what is due, of one organization or of all, until `deadline` at the latest. What fails does not hold up the rest (svc-925-04). */
   async sweep(organizationId?: string, deadline = Infinity): Promise<void> {
     const due: Array<{ organizationId: string; vaultPath: string }> = await this.dataSource.query(
-      `SELECT "organizationId", "vaultPath" FROM "secret_value_purges" WHERE "destroyAfter" <= now() AND ($1::uuid IS NULL OR "organizationId" = $1) ORDER BY "destroyAfter" LIMIT 500`,
+      `SELECT "organizationId", "vaultPath" FROM "secret_value_purges" WHERE "destroyAfter" <= now() AND ($1::uuid IS NULL OR "organizationId" = $1) ORDER BY random() LIMIT 500`,
       [organizationId ?? null],
     );
-    let failures = 0;
     for (const { organizationId, vaultPath } of due) {
       if (Date.now() > deadline) return;
-      if (!(await this.purge(organizationId, vaultPath)) && ++failures === 5) return; // Vault or Postgres is down: next time
+      if ((await this.purge(organizationId, vaultPath)) === 'vault is down') return;
     }
   }
 }

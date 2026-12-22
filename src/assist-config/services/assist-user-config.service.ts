@@ -6,7 +6,8 @@ import { AssistModeENUM, AssistProviderENUM, Organization, SecretKindENUM, Secre
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
-import { VaultOperationError } from '../../secretRefs/services/vault.client.js';
+import { ASSIST_USER_KEY_PREFIX } from '../../secretRefs/secretRefNames.js';
+import { isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
 import { AssistModelRegistryService, assertKeyForProviderChange } from './assist-model-registry.service.js';
@@ -79,7 +80,7 @@ export class AssistUserConfigService {
       try {
         apiKey = await this.readUserKey(cfg, orgId);
       } catch (err) {
-        if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+        if (isVaultValueMissing(err)) {
           this.logger.warn(`resolveForUser: user BYO key secret missing in Vault (SecretRef ${cfg.apiKeySecretRefId} row exists but no value) for org=${orgId} user=${userId} — falling back to org config`);
           apiKey = null;
         } else {
@@ -177,7 +178,7 @@ export class AssistUserConfigService {
         // SecretRefService.create() which handles both the Vault write and the
         // row INSERT (Phase-aware), OUTSIDE this method's transaction below.
         // Active secret names are unique per org, so each gets its own.
-        const created = await this.secretRefService.create(orgId, { name: `__assist_user_key__${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: body.apiKey }, userId);
+        const created = await this.secretRefService.create(orgId, { name: `${ASSIST_USER_KEY_PREFIX}${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: body.apiKey }, userId);
         apiKeySecretRefId = created.secretRefId;
       }
       writtenSecretRefId = apiKeySecretRefId;
