@@ -407,6 +407,26 @@ describe('ZendeskEventsTriggerController', () => {
       jest.useRealTimers();
     });
 
+    it.each([
+      ['comment.created', 'ticket.comment_added', 1],
+      ['comment.created', 'ticket.status_changed', 0],
+      ['ticket.updated', 'ticket.status_changed', 1],
+      ['ticket.updated', 'ticket.comment_added', 1],
+      ['ticket.updated', 'ticket.created', 0],
+      ['ticket.updated', 'user.created', 0],
+    ])('a flow saved with the former name %s: %s starts %i run(s)', async (saved, sent, expected) => {
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      const timestamp = new Date().toISOString();
+      const body = ticketEventBody(sent);
+      for (const config of [{ eventTypes: [saved] }, { eventTypes: [], eventType: saved }]) {
+        claims.clear();
+        runs.enqueue.mockClear();
+        triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger', ...config } }));
+        await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(timestamp, body), timestamp);
+        expect(runs.enqueue).toHaveBeenCalledTimes(expected);
+      }
+    });
+
     it('honors a LEGACY single eventType alongside an empty eventTypes array (web 6d12c010 shape)', async () => {
       // `{ eventTypes: [], eventType: 'ticket.created' }` is exactly what the
       // interim single-value UI produces. The author narrowed to ticket.created,

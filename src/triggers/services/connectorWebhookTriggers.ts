@@ -633,6 +633,16 @@ export function toSessionKeyStrategy(raw: unknown): SessionKeyStrategyENUM | nul
 }
 
 /**
+ * Names that the Zendesk trigger offered up to version 2, but that Zendesk never sends. A
+ * saved trigger keeps them until its flow is saved again. Same meaning as in the runner's
+ * `zendesk-events.trigger.ts`.
+ */
+const FORMER_ZENDESK_EVENT_TYPES: Record<string, (sent: string) => boolean> = {
+  'comment.created': (sent) => sent === 'ticket.comment_added',
+  'ticket.updated': (sent) => sent.startsWith('ticket.') && sent !== 'ticket.created',
+};
+
+/**
  * Does a delivery's resolved event type pass this trigger's event filter?
  *
  * ONE PLACE, because the vendor ingress controllers (GitHub, Zendesk) and the
@@ -666,11 +676,14 @@ export function toSessionKeyStrategy(raw: unknown): SessionKeyStrategyENUM | nul
  * never be used to decide whether a request is authentic.
  */
 export function matchesEventTypeFilter(config: Record<string, unknown> | null | undefined, payloadEventType: string): boolean {
+  const former = config?.['componentId'] === 'zendesk.zendesk_events_trigger' ? FORMER_ZENDESK_EVENT_TYPES : {};
+  const matches = (selected: string): boolean => (Object.hasOwn(former, selected) ? former[selected](payloadEventType) : selected === payloadEventType);
+
   const selected = normalizeEventTypes(config?.[EVENT_TYPES_KEY]);
-  if (selected.length > 0) return selected.includes(payloadEventType);
+  if (selected.length > 0) return selected.some(matches);
 
   const legacy = normalizeEventType(config?.[EVENT_TYPE_KEY]);
-  if (legacy !== null) return legacy === payloadEventType;
+  if (legacy !== null) return matches(legacy);
 
   // No filter authored at all → accept every verified delivery.
   return true;
