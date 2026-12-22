@@ -5,6 +5,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { AssistAvailabilityViewDTO } from '../dto/assist-availability.dto.js';
 import { AssistModelRegistryEntryDTO } from '../dto/assist-model-registry-entry.dto.js';
 import { AssistModelRegistryService, type AssistModelEntry } from '../services/assist-model-registry.service.js';
 import { AssistUserConfigService } from '../services/assist-user-config.service.js';
@@ -12,7 +13,7 @@ import { AssistUserConfigService } from '../services/assist-user-config.service.
 @ApiTags('Assist Config — User')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
-@ApiForbiddenResponse({ description: 'Authenticated but lacks FLOW_EDIT in this org.' })
+@ApiForbiddenResponse({ description: 'Authenticated but lacks FLOW_EDIT (for the availability: FLOW_READ) in this org.' })
 @Controller('organizations/:orgId/assist-config/me')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class AssistUserConfigController {
@@ -31,6 +32,18 @@ export class AssistUserConfigController {
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
   listModels(): AssistModelEntry[] {
     return this.models.list();
+  }
+
+  @ApiOperation({
+    summary: 'Whether Assist can be used here.',
+    description: 'Tells every member whether Assist is available to him and why not. It names no provider, model or key; the org config itself stays with those who may configure it.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: AssistAvailabilityViewDTO })
+  @Get('availability')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  async availability(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): Promise<AssistAvailabilityViewDTO> {
+    return this.svc.getAvailability(orgId, user.sub);
   }
 
   @ApiOperation({
