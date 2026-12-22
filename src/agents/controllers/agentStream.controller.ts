@@ -1,5 +1,5 @@
 // svc/src/agents/controllers/agentStream.controller.ts
-import { Controller, Get, Logger, Req, Res } from '@nestjs/common';
+import { Controller, Get, Logger, Req, Res, UnauthorizedException } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -70,7 +70,15 @@ export class AgentStreamController {
     let agentCtx: AgentContext;
     try {
       agentCtx = await this.auth.verifyBearer(token, sourceIp);
-    } catch {
+    } catch (err) {
+      // The agent takes a 401 as a revoked token, drains and exits, so only a
+      // real rejection may say so. Anything else (a database fault during the
+      // lookup) is retryable. (runner-004-02)
+      if (!(err instanceof UnauthorizedException)) {
+        this.logger.error(`agent stream: bearer could not be verified: ${(err as Error).message}`);
+        res.status(503).json({ message: 'authentication is temporarily unavailable' });
+        return;
+      }
       res.status(401).json({ message: 'invalid bearer' });
       return;
     }

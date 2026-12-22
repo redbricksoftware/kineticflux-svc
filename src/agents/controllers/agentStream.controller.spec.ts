@@ -1,4 +1,5 @@
 // svc/src/agents/controllers/agentStream.controller.spec.ts
+import { UnauthorizedException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import type { Request, Response } from 'express';
@@ -210,8 +211,21 @@ describe('AgentStreamController', () => {
     expect(res.flushHeaders).not.toHaveBeenCalled();
   });
 
+  it('answers 503, not 401, when the bearer could not be checked (runner-004-02)', async () => {
+    // The agent treats a 401 as a revoked token, drains and exits. A database
+    // blip during verification must not do that to every reconnecting agent.
+    auth.verifyBearer.mockRejectedValueOnce(new Error('Connection terminated unexpectedly'));
+    const res = fakeResponse();
+
+    await ctrl.stream(fakeRequest() as unknown as Request, res as unknown as Response);
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.flushHeaders).not.toHaveBeenCalled();
+    expect(dispatcher.registerConnection).not.toHaveBeenCalled();
+  });
+
   it('returns 401 without flushing headers when verifyBearer rejects', async () => {
-    auth.verifyBearer.mockRejectedValueOnce(new Error('bad token'));
+    auth.verifyBearer.mockRejectedValueOnce(new UnauthorizedException('invalid token'));
     const res = fakeResponse();
     const req = fakeRequest();
 
