@@ -1,4 +1,4 @@
-import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger, PayloadTooLargeException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { STATUS_CODES } from 'node:http';
 import { isKFError } from '@kineticflux/shared-dto/errors/kf-error';
@@ -9,6 +9,10 @@ import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailabl
 // which is a plain number and not the enum type.
 const SERVICE_UNAVAILABLE: number = HttpStatus.SERVICE_UNAVAILABLE;
 const TOO_MANY_REQUESTS: number = HttpStatus.TOO_MANY_REQUESTS;
+
+function isBodyTooLarge(err: unknown): boolean {
+  return err instanceof Error && (err as { type?: unknown }).type === 'entity.too.large';
+}
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
@@ -58,7 +62,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     return value;
   }
 
-  catch(exception: unknown, host: ArgumentsHost): void {
+  catch(thrown: unknown, host: ArgumentsHost): void {
+    // body-parser rejects an over-limit body with its own error type, before any
+    // controller runs. As an unknown error it became a 500, which clients retry
+    // with the same body; a 413 tells them to send less. (runner-001-02, svc-003-07)
+    const exception = isBodyTooLarge(thrown) ? new PayloadTooLargeException('Request body is too large.') : thrown;
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
