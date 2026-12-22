@@ -562,6 +562,17 @@ export class CredentialValidationService {
         code: 'GENERIC_HTTP_AUTHTYPE_NOT_SUPPORTED',
       });
     }
+    // The DTO of NONE has no decorators, and class-validator refuses such a class.
+    if (authType === ConnectorAuthTypeENUM.NONE) {
+      const extra = Object.keys(credsJson);
+      if (extra.length > 0) {
+        throw new BadRequestException({
+          message: 'Invalid generic_http credentials',
+          errors: extra.map((property) => ({ property, constraints: { whitelistValidation: `property ${property} should not exist` } })),
+        });
+      }
+      return;
+    }
     await throwInvalid(DtoClass);
   }
 

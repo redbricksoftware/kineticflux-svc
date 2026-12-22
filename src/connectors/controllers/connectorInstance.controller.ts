@@ -262,7 +262,7 @@ export class ConnectorInstanceController {
     description:
       'Hard-deletes the ConnectorInstance after verifying it is not referenced by any active flow (graph-based dependency check). ' +
       'If dependent flows exist, returns 409 DEPENDENT_FLOWS_EXIST with vertex-level detail. ' +
-      'Pass ?force=true with ORG_DEPENDENCY_GRAPH_ADMIN permission to bypass the graph guard. ' +
+      'Pass ?force=true with ORG_DEPENDENCY_GRAPH_ADMIN permission to bypass the graph guard; an instance that a published flow version uses is refused all the same (409 CONNECTOR_INSTANCE_IN_USE). ' +
       'Emits connectorInstance.deleted. Requires CONNECTOR_MANAGE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
@@ -293,8 +293,8 @@ export class ConnectorInstanceController {
           })),
         });
       }
-      // Force-delete path: graph guard cleared by admin. Pass bypassUsageCheck=true
-      // because the graph-based check is more authoritative than the junction-table check.
+      // Force-delete path: the admin accepts that drafts break. The service still
+      // refuses while a published version uses the instance.
       await this.instanceService.delete(organizationId, connectorInstanceId, user.sub, true);
     } else {
       await this.instanceService.delete(organizationId, connectorInstanceId, user.sub);
