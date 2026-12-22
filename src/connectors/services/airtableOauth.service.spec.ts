@@ -153,6 +153,21 @@ describe('AirtableOauthService', () => {
       expect(redis.get).toHaveBeenCalled();
     });
 
+    it('svc-032-01: authenticates the token request with HTTP Basic, as Airtable requires for a client with a secret', async () => {
+      const { svc } = build();
+      const state = new URL(await svc.buildAuthorizeUrl(ORG, USER)).searchParams.get('state')!;
+      stubFetch({ ok: true, status: 200, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt' }) });
+
+      await svc.completeCallback('auth-code', state);
+
+      const [url, init] = (global.fetch as unknown as jest.Mock).mock.calls[0] as [string, { headers: Record<string, string>; body: string }];
+      expect(url).toBe('https://airtable.com/oauth2/v1/token');
+      const basic = Buffer.from(`${process.env.AIRTABLE_OAUTH_CLIENT_ID}:${process.env.AIRTABLE_OAUTH_CLIENT_SECRET}`).toString('base64');
+      expect(init.headers.Authorization).toBe(`Basic ${basic}`);
+      const body = new URLSearchParams(init.body);
+      expect([...body.keys()].sort()).toEqual(['code', 'code_verifier', 'grant_type', 'redirect_uri']);
+    });
+
     it('deletes the verifier (single-use) after a successful exchange', async () => {
       const { svc, redis, store } = build();
 

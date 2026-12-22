@@ -8,6 +8,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
 interface LinearOAuthTokenResponse {
@@ -25,11 +26,11 @@ interface LinearOAuthTokenResponse {
  *
  * Key differences from Notion OAuth:
  *
- * - Token exchange uses client_id + client_secret in the form body (NOT
- *   Basic auth). Linear does not use HTTP Basic auth for token exchange.
+ * - Token exchange uses client_id + client_secret in the form body.
  * - Scopes are comma-separated (NOT space-separated).
- * - HAS refresh tokens — access tokens expire (~10 min). Both tokens are
- *   stored in the Vault envelope: { accessToken, refreshToken }.
+ * - HAS refresh tokens — access tokens live 24 hours. Both tokens and the expiry are
+ *   stored in the Vault envelope; refreshedAccessToken renews them in svc.
+ *   https://linear.app/developers/oauth-2-0-authentication
  * - Single global API domain (api.linear.app) — no subdomain needed.
  * - After token exchange, call LinearClient.organization to get the
  *   workspace name for the instance label.
@@ -144,7 +145,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
     // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
-    // workspace; both tokens are stored so the runner can refresh on expiry.
+    // workspace; both tokens are stored so svc can renew the access token.
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
@@ -152,7 +153,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
         userId: payload.userId,
         connectorId: connector.connectorId,
         secretName: `Linear OAuth — ${workspaceName}`,
-        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
+        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Date.now() + oauthExpiresInSec('linear', tokens.expires_in) * 1000 }),
         instanceName: `Linear — ${workspaceName}`,
         authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2,
         metadata: { workspaceName },
@@ -169,9 +170,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
    * Exchange an authorization code for an access token using Linear's
    * token endpoint.
    *
-   * IMPORTANT: Linear requires the client credentials in the request body
-   * (client_id and client_secret as form fields), NOT in an HTTP Basic auth
-   * header. This is the key difference from Notion.
+   * The client credentials go in the request body (Linear accepts HTTP Basic too).
    */
   private async exchangeCode(code: string): Promise<LinearOAuthTokenResponse> {
     const clientId = this.envOr('LINEAR_OAUTH_CLIENT_ID')!;

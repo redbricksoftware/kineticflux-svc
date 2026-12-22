@@ -65,6 +65,7 @@ import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
+import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 
@@ -113,6 +114,7 @@ const UNREACHED_COLLABORATOR_TOKENS = [
   YotpoTokenService,
   GustoTokenService,
   SquareTokenService,
+  OauthRefreshTokenService,
   ConnectorRefreshLeaseService,
 ];
 
@@ -140,11 +142,7 @@ describe('ConnectorInstanceInternalService.resolveCredentialsEnvelopeForRun — 
   let genericHttpConnectorId: string;
 
   beforeAll(async () => {
-    const providers: Provider[] = [
-      ConnectorInstanceInternalService,
-      { provide: CredentialSsrfGuardService, useValue: ssrfGuardStub },
-      ...UNREACHED_COLLABORATOR_TOKENS.map((token) => ({ provide: token, useValue: {} })),
-    ];
+    const providers: Provider[] = [ConnectorInstanceInternalService, { provide: CredentialSsrfGuardService, useValue: ssrfGuardStub }, ...UNREACHED_COLLABORATOR_TOKENS.map((token) => ({ provide: token, useValue: {} }))];
 
     moduleRef = await Test.createTestingModule({
       imports: [

@@ -25,6 +25,7 @@ import type { ZohoTokenService } from '../../services/zohoToken.service.js';
 import type { YotpoTokenService } from '../../services/yotpoToken.service.js';
 import type { GustoTokenService } from '../../services/gustoToken.service.js';
 import type { SquareTokenService } from '../../services/squareToken.service.js';
+import type { OauthRefreshTokenService } from '../../services/oauthRefreshToken.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from './envelope.js';
 
 /**
@@ -59,6 +60,7 @@ export interface MaterialiserDeps {
   readonly yotpoToken: YotpoTokenService;
   readonly gustoToken: GustoTokenService;
   readonly squareToken: SquareTokenService;
+  readonly oauthRefreshToken: OauthRefreshTokenService;
 }
 
 export interface MaterialiseContext {

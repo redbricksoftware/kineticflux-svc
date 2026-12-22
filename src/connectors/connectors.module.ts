@@ -85,6 +85,7 @@ import { GustoOauthService } from './services/gustoOauth.service.js';
 import { GustoTokenService } from './services/gustoToken.service.js';
 import { SquareOauthService } from './services/squareOauth.service.js';
 import { SquareTokenService } from './services/squareToken.service.js';
+import { OauthRefreshTokenService } from './services/oauthRefreshToken.service.js';
 import { MondayOauthService } from './services/mondayOauth.service.js';
 import { MondayTokenService } from './services/mondayToken.service.js';
 import { AdpProxyService } from './internal/adpProxy.service.js';
@@ -173,6 +174,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     GustoTokenService,
     SquareOauthService,
     SquareTokenService,
+    OauthRefreshTokenService,
     MondayOauthService,
     MondayTokenService,
     OneloginTokenService,
@@ -227,6 +229,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     GustoTokenService,
     SquareOauthService,
     SquareTokenService,
+    OauthRefreshTokenService,
     MondayOauthService,
     MondayTokenService,
     OneloginTokenService,

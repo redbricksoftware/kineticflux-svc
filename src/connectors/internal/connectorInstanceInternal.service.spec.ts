@@ -30,6 +30,7 @@ import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
+import type { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import type { Redis } from 'ioredis';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
@@ -347,6 +348,7 @@ function build(
   const gustoToken = { refresh: gustoRefreshFn } as unknown as GustoTokenService;
   const squareRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-square-token', refreshToken: 'rotated-square-rt', expiresInSec: 2_592_000 });
   const squareToken = { refresh: squareRefreshFn } as unknown as SquareTokenService;
+  const oauthRefreshToken = { refresh: jest.fn().mockResolvedValue({ accessToken: 'fresh-oauth-token', refreshToken: 'rotated-oauth-rt', expiresInSec: 3600 }) } as unknown as OauthRefreshTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
   // RES-SVC-12r: the bootstrap lookup now takes a primary fallback. Both stubs
   // stay empty here for the same reason flowRunRead always has — these tests
@@ -397,6 +399,7 @@ function build(
     yotpoToken,
     gustoToken,
     squareToken,
+    oauthRefreshToken,
     flowRunRead,
     flowRunPrimary,
     ssrfGuard,

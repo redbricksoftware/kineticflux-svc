@@ -28,6 +28,7 @@ import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
+import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { SUPPORTED_AUTH_TYPES, type ResolvedConnectorCredentialsEnvelope } from './credentials/envelope.js';
 import { readMetadataString } from './credentials/helpers.js';
 import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
@@ -114,6 +115,7 @@ export class ConnectorInstanceInternalService {
     private readonly yotpoToken: YotpoTokenService,
     private readonly gustoToken: GustoTokenService,
     private readonly squareToken: SquareTokenService,
+    private readonly oauthRefreshToken: OauthRefreshTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
     // RES-SVC-12r: primary fallback for a replica miss on the bootstrap lookup.
@@ -151,6 +153,7 @@ export class ConnectorInstanceInternalService {
       yotpoToken,
       gustoToken,
       squareToken,
+      oauthRefreshToken,
     };
   }
 

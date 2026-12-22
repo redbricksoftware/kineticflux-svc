@@ -1,0 +1,71 @@
+import { BadRequestException } from '@nestjs/common';
+import { isTransientMintError } from '../internal/mintErrorClassifier.js';
+import { OauthRefreshTokenService, oauthExpiresInSec } from './oauthRefreshToken.service.js';
+
+const OPTS = { clientId: 'client-id', clientSecret: 'client-secret-value', refreshToken: 'old-refresh-value' };
+
+function answer(status: number, body: unknown): Response {
+  return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+}
+
+describe('OauthRefreshTokenService', () => {
+  const service = new OauthRefreshTokenService();
+  let fetchSpy: jest.SpyInstance<Promise<Response>, Parameters<typeof fetch>>;
+
+  beforeEach(() => {
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(answer(200, { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 100 }));
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  function sent() {
+    const [url, init] = fetchSpy.mock.calls[0];
+    return { url, headers: init!.headers as Record<string, string>, body: Object.fromEntries(new URLSearchParams(init!.body as string)) };
+  }
+
+  it('Airtable: HTTP Basic client authentication, and no secret in the body', async () => {
+    await expect(service.refresh('airtable', OPTS)).resolves.toEqual({ accessToken: 'new-access', refreshToken: 'new-refresh', expiresInSec: 100 });
+    const { url, headers, body } = sent();
+    expect(url).toBe('https://airtable.com/oauth2/v1/token');
+    expect(headers.Authorization).toBe(`Basic ${Buffer.from('client-id:client-secret-value').toString('base64')}`);
+    expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value' });
+  });
+
+  it('Linear: client credentials in the body', async () => {
+    await service.refresh('linear', OPTS);
+    const { url, headers, body } = sent();
+    expect(url).toBe('https://api.linear.app/oauth/token');
+    expect(headers.Authorization).toBeUndefined();
+    expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value', client_id: 'client-id', client_secret: 'client-secret-value' });
+  });
+
+  it('uses the documented lifetime when the answer has none', () => {
+    expect(oauthExpiresInSec('airtable', undefined)).toBe(3600);
+    expect(oauthExpiresInSec('linear', undefined)).toBe(86_400);
+    expect(oauthExpiresInSec('linear', 5)).toBe(5);
+  });
+
+  it.each([409, 429, 500, 503])('HTTP %i is worth another try', async (status) => {
+    fetchSpy.mockResolvedValue(answer(status, '<html>busy</html>'));
+    const err: unknown = await service.refresh('airtable', OPTS).catch((e: unknown) => e);
+    expect(isTransientMintError(err)).toBe(true);
+  });
+
+  it('a network error is worth another try', async () => {
+    fetchSpy.mockRejectedValue(new TypeError('fetch failed'));
+    expect(isTransientMintError(await service.refresh('airtable', OPTS).catch((e: unknown) => e))).toBe(true);
+  });
+
+  it.each([400, 401])('HTTP %i asks for a reconnect and repeats nothing the vendor said', async (status) => {
+    fetchSpy.mockResolvedValue(answer(status, { error: 'invalid_grant', error_description: `token ${OPTS.refreshToken} is revoked` }));
+    const err = (await service.refresh('airtable', OPTS).catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(isTransientMintError(err)).toBe(false);
+    expect(err.message).toMatch(/reconnect/);
+    expect(err.message).not.toContain(OPTS.refreshToken);
+  });
+
+  it('refuses an answer without a new refresh token: the old one is spent', async () => {
+    fetchSpy.mockResolvedValue(answer(200, { access_token: 'new-access' }));
+    await expect(service.refresh('linear', OPTS)).rejects.toThrow(/reconnect/);
+  });
+});

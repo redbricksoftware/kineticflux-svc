@@ -8,6 +8,8 @@ import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { ZendeskOauthService } from '../../src/connectors/services/zendeskOauth.service.js';
 import { SlackOauthService } from '../../src/connectors/services/slackOauth.service.js';
 import { ConnectorInstanceInternalService } from '../../src/connectors/internal/connectorInstanceInternal.service.js';
+import { AirtableOauthService } from '../../src/connectors/services/airtableOauth.service.js';
+import { LinearOauthService } from '../../src/connectors/services/linearOauth.service.js';
 import { IntercomOauthService } from '../../src/connectors/services/intercomOauth.service.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 
@@ -60,6 +62,14 @@ const OAUTH_ENV: Record<string, string> = {
   ZENDESK_OAUTH_CLIENT_SECRET: 'zendesk-client-secret',
   ZENDESK_OAUTH_STATE_SECRET: 'z'.repeat(64),
   ZENDESK_OAUTH_REDIRECT_URI: 'https://kineticflux.test/connectors/zendesk/oauth/callback',
+  AIRTABLE_OAUTH_CLIENT_ID: 'airtable-client-id',
+  AIRTABLE_OAUTH_CLIENT_SECRET: 'airtable-client-secret',
+  AIRTABLE_OAUTH_STATE_SECRET: 'a'.repeat(64),
+  AIRTABLE_OAUTH_REDIRECT_URI: 'https://kineticflux.test/connectors/airtable/oauth/callback',
+  LINEAR_OAUTH_CLIENT_ID: 'linear-client-id',
+  LINEAR_OAUTH_CLIENT_SECRET: 'linear-client-secret',
+  LINEAR_OAUTH_STATE_SECRET: 'l'.repeat(64),
+  LINEAR_OAUTH_REDIRECT_URI: 'https://kineticflux.test/connectors/linear/oauth/callback',
   SLACK_CLIENT_ID: 'slack-client-id',
   SLACK_CLIENT_SECRET: 'slack-client-secret',
   SLACK_OAUTH_STATE_SECRET: 's'.repeat(64),
@@ -215,5 +225,38 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     await instances.delete({ connectorInstanceId: second.connectorInstanceId, organizationId: orgId });
     const third = await connect('xoxb-3');
     expect(await resolved(third)).toMatchObject({ creds: { botToken: 'xoxb-3' } });
+  });
+
+  it.each([
+    ['svc-032-02: Airtable', AirtableOauthService, 'https://airtable.com/oauth2/v1/token'],
+    ['svc-038-03: Linear', LinearOauthService, 'https://api.linear.app/oauth/token'],
+  ] as const)('%s: a run gets a working token after the first one expired, again and again', async (_name, Service, tokenUrl) => {
+    const orgId = fixture.org.organizationId;
+    let minted = 0;
+    const redeemed: (string | null)[] = [];
+    jest.spyOn(global, 'fetch').mockImplementation((input, init) => {
+      if (input !== tokenUrl) return Promise.reject(new Error('no network in this test'));
+      const body = new URLSearchParams(init!.body as string);
+      redeemed.push(body.get('refresh_token'));
+      minted += 1;
+      return Promise.resolve(new Response(JSON.stringify({ access_token: `access-${minted}`, refresh_token: `refresh-${minted}`, expires_in: 3600 })));
+    });
+    const svc = app.get<AirtableOauthService | LinearOauthService>(Service);
+    const state = new URL(await svc.buildAuthorizeUrl(orgId, randomUUID())).searchParams.get('state')!;
+    const { connectorInstanceId } = await svc.completeCallback('code', state);
+    const instance = await ds.getRepository(ConnectorInstance).findOneByOrFail({ connectorInstanceId, organizationId: orgId });
+
+    const start = Date.now();
+    const clock = jest.spyOn(Date, 'now');
+    for (const [afterMinutes, token] of [
+      [0, 'access-1'],
+      [61, 'access-2'],
+      [62, 'access-2'],
+      [130, 'access-3'],
+    ] as const) {
+      clock.mockReturnValue(start + afterMinutes * 60_000);
+      expect((await resolved(instance)).creds).toEqual({ accessToken: token });
+    }
+    expect(redeemed).toEqual([null, 'refresh-1', 'refresh-2']);
   });
 });
