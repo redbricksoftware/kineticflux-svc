@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { getDataSourceToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { Connector, ConnectorInstance, OrganizationVault, OrgVaultStatusENUM, SecretKindENUM, SecretRef, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
@@ -94,5 +95,13 @@ describe('Locking a vault while streams run (e2e, two servers)', () => {
     await vaults.unlock(locked.org.organizationId);
     await reconcile();
     expect([[...open.a].sort(), [...open.b].sort()]).toEqual([all, all]);
+  });
+
+  it('are found on the primary: a replica that lags does not know of a lock yet', async () => {
+    const replicas = [a, b].map((app) => jest.spyOn(app.get<DataSource>(getDataSourceToken('read')).getRepository(Trigger), 'createQueryBuilder'));
+    const primaries = [a, b].map((app) => jest.spyOn(app.get(DataSource).getRepository(Trigger), 'createQueryBuilder'));
+    await reconcile();
+    for (const primary of primaries) expect(primary).toHaveBeenCalled();
+    for (const replica of replicas) expect(replica).not.toHaveBeenCalled();
   });
 });

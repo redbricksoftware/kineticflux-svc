@@ -1,3 +1,4 @@
+import { Controller, Get, Injectable, Post } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -16,7 +17,7 @@ import { SchedulePollerService } from '../src/triggers/services/schedulePoller.s
 import { TriggerPollScheduler } from '../src/triggers/services/triggerPollScheduler.service.js';
 import { TriggerStreamRuntime } from '../src/triggers/services/triggerStreamRuntime.service.js';
 import { signHmacSha256 } from '@kineticflux/runner';
-import { collectRoutes } from '../test-support/routeTable.js';
+import { collectRoutes, isGiven, type RouteEntry } from '../test-support/routeTable.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
@@ -127,7 +128,22 @@ describe('a suspended organization (e2e)', () => {
   };
   /** These answer 200 with a reason per run. */
   const STARTS_MANY = ['/organizations/:orgId/runs/rerun-bulk', '/organizations/:orgId/runs/flows/:flowId/rerun-failed'];
+  /** Called by machines, or a tool among others: all of them start a run through RunsEnqueueService, which refuses. */
+  const STARTS_FOR_OTHERS = ['/organizations/:orgId/assist/messages', '/organizations/:orgId/mcp/:slug', '/triggers/github/events/:triggerId', '/triggers/slack/events/:triggerId', '/triggers/zendesk/events/:triggerId', '/webhooks/:flowId/:triggerId'];
   const STARTS_NONE = [
+    'DELETE /organizations/:orgId/assist/conversations/:conversationId',
+    'DELETE /organizations/:orgId/flows/:flowId/ephemeral',
+    'GET /organizations/:orgId/assist/conversations',
+    'GET /organizations/:orgId/assist/conversations/:conversationId',
+    'GET /organizations/:orgId/flows/:flowId/assist/conversation',
+    'GET /organizations/:orgId/flows/:flowId/assist/undo',
+    'GET /organizations/:orgId/mcp/:slug', // opens the answer stream; a tool call is a POST
+    'GET /organizations/:orgId/runs',
+    'GET /organizations/:orgId/runs/:flowRunId',
+    'GET /organizations/:orgId/runs/:flowRunId/chain',
+    'GET /organizations/:orgId/runs/flow-filter-options',
+    'GET /webhooks/:flowId/:triggerId', // a vendor's verification handshake
+    '/admin/pro-service-quotes/settings/test-webhook',
     '/admin/metering/dropped-usage/:id/replay',
     '/admin/organizations/:orgId/flows/:flowId/restore',
     '/admin/token-svc/orgs/:id/billing-export/run',
@@ -160,17 +176,51 @@ describe('a suspended organization (e2e)', () => {
     '/organizations/:orgId/runs/:flowRunId/cancel',
   ];
   /**
-   * Every write under a flow or a run, whatever it is called, and anything named
-   * like a start. `/agent` and `/internal` are machines working on runs that exist.
+   * Every route, a GET too, whose controller is given RunsEnqueueService, which is
+   * where runs are created. And by name, should one go round that service: every
+   * write under a flow or a run, and anything called like a start (a connector's
+   * `/oauth/start` begins a sign-in). `/agent` and `/internal` are machines working
+   * on runs that exist.
    */
-  const mayStartARun = ({ method, path }: { method: string; path: string }): boolean =>
-    ['POST', 'PUT', 'PATCH', 'ALL'].includes(method) && !/^\/(agent|internal)\//.test(path) && /\/(flows|runs?|rerun[^/]*|test-run|execut[^/]*|invoke|launch|fire|replay|retry)(\/|$)/.test(path);
+  const mayStartARun = ({ method, path, controller }: RouteEntry): boolean => {
+    if (/^\/(agent|internal)\//.test(path)) return false;
+    if (isGiven(controller, RunsEnqueueService)) return true;
+    const write = !['GET', 'HEAD', 'OPTIONS', 'DELETE'].includes(method);
+    return (write && /\/(flows|runs?)(\/|$)/.test(path)) || (/\/(rerun[^/]*|test|test-[^/]*|execut[^/]*|start|run|trigger|invoke|launch|fire|replay|retry)(\/|$)/.test(path) && !path.endsWith('/oauth/start'));
+  };
+  const nameOf = ({ method, path }: RouteEntry): string => (['GET', 'DELETE'].includes(method) ? `${method} ${path}` : path);
 
   it('knows every route that could start a run', async () => {
-    const found = new Set((await collectRoutes(AppModule)).filter(mayStartARun).map((r) => r.path));
-    const known = [...Object.keys(STARTS), ...STARTS_MANY, ...STARTS_NONE];
+    const found = new Set((await collectRoutes(AppModule)).filter(mayStartARun).map(nameOf));
+    const known = [...Object.keys(STARTS), ...STARTS_MANY, ...STARTS_FOR_OTHERS, ...STARTS_NONE];
     expect([...found].sort()).toEqual([...known].sort());
-    for (const path of ['/flows/:id/execute', '/organizations/:orgId/flows/:flowId/go', '/organizations/:orgId/templates/:id/launch']) expect(mayStartARun({ method: 'POST', path })).toBe(true);
+  });
+
+  it('would find a start by any name, a GET too, even two services away from the queue', async () => {
+    @Injectable()
+    class Helper {
+      constructor(readonly runs: RunsEnqueueService) {}
+    }
+    @Controller()
+    class Hidden {
+      constructor(readonly helper: Helper) {}
+      @Get('surprise/:id')
+      surprise(): void {}
+      @Post('chat/:id')
+      chat(): void {}
+    }
+    @Controller()
+    class ByName {
+      @Get(['flows/:id/run', 'templates/:id/launch'])
+      get(): void {}
+      @Post(['triggers/:id/test', 'chat/:id/start', 'flows/:id/execute', 'organizations/:orgId/flows/:flowId/go'])
+      post(): void {}
+    }
+    class HiddenModule {}
+    Reflect.defineMetadata('controllers', [Hidden, ByName], HiddenModule);
+    const hidden = await collectRoutes(HiddenModule);
+    expect(hidden).toHaveLength(8);
+    expect(hidden.filter((r) => !mayStartARun(r)).map(nameOf)).toEqual([]);
   });
 
   it.each(Object.keys(STARTS))('POST %s is refused with a clear message', async (route) => {

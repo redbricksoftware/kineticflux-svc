@@ -1,7 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import request from 'supertest';
 import { Organization, PermissionENUM, PlatformAuditLog, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
@@ -120,6 +120,65 @@ describe('The last administrator of an organization (e2e)', () => {
     expect(refused.body).toMatchObject({ code: 'LAST_ADMINISTRATOR', organizationIds: [other] });
     await ds.getRepository(Organization).softDelete({ organizationId: other });
     await attempt('account closed', last, staff).expect(200);
+  });
+
+  /** Until another query waits for a lock that this transaction holds; false if none ever does. */
+  const somebodyWaitsFor = async (em: EntityManager): Promise<boolean> => {
+    const [{ pid }] = await em.query<Array<{ pid: number }>>('SELECT pg_backend_pid() AS pid');
+    for (let i = 0; i < 40; i++) {
+      const waiting = await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`, [pid]);
+      if (waiting.length > 0) return true;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return false;
+  };
+  const isFree = async (organizationId: string): Promise<boolean> => (await ds.query<unknown[]>(`SELECT 1 FROM "organizations" WHERE "organizationId" = $1 FOR NO KEY UPDATE SKIP LOCKED`, [organizationId])).length === 1;
+  /** Close the account while another transaction holds what `hold` took; look at the locks; let go. */
+  async function closeWhileHeld(target: BootstrappedUser, hold: (em: EntityManager) => Promise<unknown>, look: () => Promise<void>): Promise<request.Response> {
+    let closing!: Promise<request.Response>;
+    await ds.transaction(async (em) => {
+      await hold(em);
+      closing = attempt('account closed', target, staff).then((r) => r);
+      expect(await somebodyWaitsFor(em)).toBe(true);
+      await look();
+    });
+    return closing;
+  }
+
+  it('an account being closed waits for a membership that is being given to it, and then counts it', async () => {
+    const appointed = await person(RoleENUM.ADMIN);
+    await person(RoleENUM.OWNER);
+    const other = await newOrg();
+    const { roleId } = await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId: appointed.roleMembershipId, organizationId: orgId });
+    // The only administrator of the other organization, from the moment this commits.
+    const give = (em: EntityManager): Promise<unknown> => em.save(RoleMembership, em.create(RoleMembership, { userId: appointed.user.userId, organizationId: other, roleId, isActive: true }));
+    const refused = await closeWhileHeld(appointed, give, () => Promise.resolve());
+    expect([refused.status, refused.body]).toEqual([409, expect.objectContaining({ code: 'LAST_ADMINISTRATOR', organizationIds: [other] })]);
+    expect(await administrators(other)).toBe(1);
+  });
+
+  it('locks the user first, and then the organizations in the order of their id, so that two changes cannot block each other for ever', async () => {
+    const target = await person(RoleENUM.ADMIN);
+    await person(RoleENUM.OWNER);
+    const { roleId } = await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId: target.roleMembershipId, organizationId: orgId });
+    const ids = [orgId, await newOrg(), await newOrg()].sort();
+    for (const organizationId of ids.filter((id) => id !== orgId)) {
+      await ds.getRepository(RoleMembership).save({ userId: target.user.userId, organizationId, roleId, isActive: true });
+      await person(RoleENUM.OWNER, organizationId);
+    }
+    // The order in the table is the opposite one.
+    for (const organizationId of [...ids].reverse()) await ds.query(`UPDATE "organizations" SET "name" = "name" || '.' WHERE "organizationId" = $1`, [organizationId]);
+    const free = async (): Promise<boolean[]> => [await isFree(ids[0]), await isFree(ids[1]), await isFree(ids[2])];
+
+    const user = (em: EntityManager): Promise<unknown> => em.query(`SELECT 1 FROM "users" WHERE "userId" = $1 FOR UPDATE`, [target.user.userId]);
+    const first = await closeWhileHeld(target, user, async () => expect(await free()).toEqual([true, true, true]));
+    expect(first.status).toBe(200);
+    await ds.getRepository(User).update({ userId: target.user.userId }, { isAccountActive: true });
+
+    // Held in the middle: the first is locked already, the last one not yet.
+    const middle = (em: EntityManager): Promise<unknown> => em.query(`SELECT 1 FROM "organizations" WHERE "organizationId" = $1 FOR NO KEY UPDATE`, [ids[1]]);
+    const second = await closeWhileHeld(target, middle, async () => expect(await free()).toEqual([false, false, true]));
+    expect(second.status).toBe(200);
   });
 
   it.each(WAYS.flatMap((a) => WAYS.map((b) => [a, b] as const)))('of two at once, one %s and one %s, one stays', async (a, b) => {
