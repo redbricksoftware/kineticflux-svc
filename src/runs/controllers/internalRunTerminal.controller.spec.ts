@@ -96,7 +96,7 @@ describe('InternalRunTerminalController', () => {
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.completed', expect.any(Object));
   });
 
-  it.each(['worker_lost', 'AgentExecutionMisroute', 'OrganizationNotFound'])('leaves run-finished to svc when the runner ended the run with %s', async (errorType) => {
+  it.each(['worker_lost', 'enqueue_lost', 'AgentExecutionMisroute', 'OrganizationNotFound'])('leaves run-finished to svc when the runner ended the run with %s', async (errorType) => {
     qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, { ...body('FAILED'), errorType });
     expect(emitter.sendMessage).toHaveBeenCalledTimes(1);

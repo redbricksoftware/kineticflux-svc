@@ -569,11 +569,15 @@ export class AgentRuntimeService {
     // An agent that does not say so is too old to know: its run is not repeated.
     // (svc-003-05)
     const mayRepeat = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && dto.retryable === true && flowRun.autoRetry;
-    const shouldRetry = mayRepeat && flowRun.attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
+    //
+    // The attempt that is reporting. svc's own read is only a guess at it.
+    const attempt = dto.attempt ?? flowRun.attempt;
+    const expectedWorkerId = `agent:${agentCtx.agentId}`;
+    const shouldRetry = mayRepeat && attempt < flowRun.maxRetries && !(await this.wasCancelRequested(flowRunId));
 
     if (shouldRetry) {
       // Exponential backoff with jitter: min(baseDelaySec * 2^(attempt-1), ceiling) * (1 ± jitter)
-      const baseDelay = RETRY_BASE_DELAY_S * Math.pow(2, flowRun.attempt - 1);
+      const baseDelay = RETRY_BASE_DELAY_S * Math.pow(2, attempt - 1);
       const cappedDelay = Math.min(baseDelay, RETRY_CEILING_S);
       const jitter = cappedDelay * RETRY_JITTER_RATIO * (Math.random() * 2 - 1);
       const delaySeconds = Math.max(0, Math.round(cappedDelay + jitter));
@@ -595,13 +599,12 @@ export class AgentRuntimeService {
       // post-first-requeue row, or a newer RUNNING attempt whose number differs)
       // affects 0 rows and returns success WITHOUT re-emitting run.retrying or
       // re-releasing the slot.
-      const expectedWorkerId = `agent:${agentCtx.agentId}`;
       const retryResult = await this.ds.manager
         .createQueryBuilder()
         .update(FlowRun)
         .set({
           status: RunStatusENUM.QUEUED,
-          attempt: flowRun.attempt + 1,
+          attempt: attempt + 1,
           retryAvailableAt,
           workerId: null,
           startedAt: null,
@@ -611,7 +614,7 @@ export class AgentRuntimeService {
           flowRunId,
           orgId: agentCtx.organizationId,
           running: RunStatusENUM.RUNNING,
-          expectedAttempt: flowRun.attempt,
+          expectedAttempt: attempt,
           expectedWorkerId,
         })
         .execute();
@@ -660,6 +663,11 @@ export class AgentRuntimeService {
     // status compare-and-swap — same pattern as claimStart's conditional
     // `status = QUEUED` UPDATE — so the transition is atomic against the
     // PRIMARY's current status, not just the replica snapshot we read above.
+    //
+    // RUNNING on this agent, not merely "not terminal": a report that the agent sends
+    // again finds the run QUEUED for the next attempt, and must not end it. When the next
+    // attempt runs already, only the attempt number tells them apart. An old agent does
+    // not send it, and our own read may lag, so then it is not compared.
     const terminalResult = await this.ds.manager
       .createQueryBuilder()
       .update(FlowRun)
@@ -669,10 +677,12 @@ export class AgentRuntimeService {
         result: normalizedResult,
         error: normalizedError,
       })
-      .where('"flowRunId" = :flowRunId AND "organizationId" = :orgId AND status NOT IN (:...terminal)', {
+      .where(`"flowRunId" = :flowRunId AND "organizationId" = :orgId AND status = :running AND "workerId" = :expectedWorkerId${dto.attempt === undefined ? '' : ' AND attempt = :expectedAttempt'}`, {
         flowRunId,
         orgId: agentCtx.organizationId,
-        terminal: [...TERMINAL_STATUSES],
+        running: RunStatusENUM.RUNNING,
+        expectedWorkerId,
+        expectedAttempt: dto.attempt,
       })
       .execute();
 

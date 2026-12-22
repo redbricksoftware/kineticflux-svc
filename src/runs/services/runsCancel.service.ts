@@ -64,15 +64,15 @@ export class RunsCancelService {
     // that an executor which claims the run first still learns of it.
     //  - An on-prem agent reads this record on its next heartbeat. One older than
     //    2026-12 does not act on it. (svc-003-04)
-    //  - A cloud worker subscribes to the run's channel and aborts. If its pod is
-    //    already dead the publish reaches nobody and the run stays RUNNING until
-    //    RunsReconcilerService fails it after the heartbeat threshold (~5 min).
-    //    That window is known and accepted.
+    //  - A cloud worker subscribes to the run's channel, then reads the record, and
+    //    aborts on either. So the record comes first: a worker that subscribes after
+    //    the publish finds it. If the pod is already dead, the run stays RUNNING until
+    //    the reaper ends or requeues it; the worker that takes it then finds the record.
     const onAgent = !!run.executionTargetAgentId;
     let tellError: Error | null = null;
     try {
       if (onAgent) await requestRunCancel(this.sharedRedis, flowRunId);
-      else await withDeadline(this.publishCancel(run), QUEUE_COMMAND_TIMEOUT_MS, 'cancel publish');
+      else await withDeadline(this.tellWorker(run), QUEUE_COMMAND_TIMEOUT_MS, 'cancel request');
     } catch (err) {
       tellError = err as Error;
       this.log.error(`failed to pass on the cancel request for run=${flowRunId}: ${tellError.message}`);
@@ -133,6 +133,16 @@ export class RunsCancelService {
     }
 
     return { flowRunId, status: nextStatus };
+  }
+
+  /** Both are needed for certainty, and one is better than none: a failure is thrown at the end. */
+  private async tellWorker(run: FlowRun): Promise<void> {
+    const recorded = await requestRunCancel(this.sharedRedis, run.flowRunId).then(
+      () => null,
+      (err: Error) => err,
+    );
+    await this.publishCancel(run);
+    if (recorded) throw recorded;
   }
 
   /**

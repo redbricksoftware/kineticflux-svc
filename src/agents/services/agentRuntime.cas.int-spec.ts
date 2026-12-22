@@ -203,6 +203,40 @@ describe('AgentRuntimeService CAS (real Postgres)', () => {
     }
   });
 
+  // The agent sends a report again when the answer to it was lost.
+  describe('a report that arrives twice', () => {
+    const reports: AgentRunTerminalDto[] = [failed, { ...failed, retryable: false }, { status: RunStatusENUM.TIMED_OUT, retryable: true }, { status: RunStatusENUM.SUCCEEDED, result: {} }];
+
+    it.each(reports)('does not end the run that waits for its last attempt: %j', async (report) => {
+      const seed = await seedRun({ status: RunStatusENUM.QUEUED, attempt: 2, maxRetries: 2, workerId: null });
+      try {
+        const { svc, emit } = makeSvc();
+        await svc.applyTerminal(seed.flowRunId, agentCtx(seed.orgId), report);
+        await svc.applyTerminal(seed.flowRunId, agentCtx(seed.orgId), { ...report, attempt: 1 });
+        expect(await reload(seed)).toMatchObject({ status: RunStatusENUM.QUEUED, attempt: 2, finishedAt: null });
+        expect(emit).not.toHaveBeenCalled();
+      } finally {
+        await teardown(seed);
+      }
+    });
+
+    it.each(reports)('neither ends nor requeues the next attempt, which runs already: %j', async (report) => {
+      for (const maxRetries of [2, 3]) {
+        const seed = await seedRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries, workerId: WORKER_ID, startedAt: new Date(), heartbeatAt: new Date() });
+        try {
+          const { svc, emit } = makeSvc();
+          await svc.applyTerminal(seed.flowRunId, agentCtx(seed.orgId), { ...report, attempt: 1 });
+          expect(await reload(seed)).toMatchObject({ status: RunStatusENUM.RUNNING, attempt: 2, workerId: WORKER_ID });
+          expect(emit).not.toHaveBeenCalled();
+          await svc.applyTerminal(seed.flowRunId, agentCtx(seed.orgId), { status: RunStatusENUM.SUCCEEDED, attempt: 2 });
+          expect((await reload(seed)).status).toBe(RunStatusENUM.SUCCEEDED);
+        } finally {
+          await teardown(seed);
+        }
+      }
+    });
+  });
+
   // -------------------------------------------------------------------------
   // F4 — heartbeat writer CAS
   // -------------------------------------------------------------------------

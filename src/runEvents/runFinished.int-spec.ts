@@ -64,8 +64,9 @@ function openView(flowRunId: string): { ended: Promise<string>; close: () => voi
   return { ended: view.then(() => body), close: () => res.emit('close') };
 }
 
-it.each([
+it.each<[string, string, { errorType?: string | null }, string]>([
   ['its worker was lost', 'run.failed', { errorType: 'worker_lost' }, 'FAILED'],
+  ['its job was lost', 'run.failed', { errorType: 'enqueue_lost' }, 'FAILED'],
   ['it was cancelled while it waited', 'run.cancelled', { errorType: null }, 'CANCELLED'],
   ['an on-prem agent finished it', 'run.completed', {}, 'SUCCEEDED'],
   ['an on-prem agent ran out of time', 'run.timed_out', {}, 'TIMED_OUT'],
@@ -74,7 +75,7 @@ it.each([
   async (_name, event, payload, status) => {
     const flowRunId = `run-${event}`;
     const { ended } = openView(flowRunId);
-    await app.get(KFEventEmitterV2).sendMessage(event, { flowRunId, organizationId: 'org-1', flowId: 'flow-1', ...payload });
+    await app.get(KFEventEmitterV2).sendMessage(event, { flowRunId, organizationId: 'org-1', flowId: 'flow-1', ...payload, ...(event === 'run.failed' && workerSentRunFinished(payload.errorType) ? { runFinishedSent: true } : {}) });
     const body = await ended;
     expect(body).toContain('event: run-finished');
     expect(body).toContain(`"status":"${status}"`);
