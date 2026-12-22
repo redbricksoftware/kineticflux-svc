@@ -105,8 +105,19 @@ describe('MembershipService', () => {
     const roleReadRepo = repoStub<Role>(roles);
     const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
     const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
-    return { sut, membershipRepo, userRepo, events };
+    return { sut, membershipRepo, membershipReadRepo, userRepo, events };
   }
+
+  it('list sorts by a unique column last, or a member of the same name is on two pages or on none (svc-911-04)', async () => {
+    const { sut, membershipReadRepo } = build();
+    const sorts: string[] = [];
+    const qb: Record<string, unknown> = { getManyAndCount: () => Promise.resolve([[], 0]) };
+    for (const method of ['innerJoinAndSelect', 'where', 'andWhere', 'skip', 'take']) qb[method] = () => qb;
+    for (const method of ['orderBy', 'addOrderBy']) qb[method] = (column: string) => (sorts.push(column), qb);
+    Object.assign(membershipReadRepo, { createQueryBuilder: () => qb });
+    await sut.list('org-A');
+    expect(sorts).toEqual(['m.isActive', 'u.name', 'm.roleMembershipId']);
+  });
 
   it('create rejects platform-scoped role with 400', async () => {
     const { sut } = build();
