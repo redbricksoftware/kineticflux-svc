@@ -256,7 +256,16 @@ describe('runDeterministicScan', () => {
     it.each(['source', 'sourceHandle', 'target', 'targetHandle'])('does not hide a secret in its %s', async (part) => {
       const parts: Record<string, string> = { source: A, sourceHandle: 'output', target: B, targetHandle: 'input', [part]: SECRET };
       const findings = await scan({ ...parts, id: `xy-edge__${parts.source}${parts.sourceHandle}-${parts.target}${parts.targetHandle}` });
-      expect(findings.map((f) => [f.code, f.field])).toEqual([['secret_shaped_value', part]]);
+      expect(findings.map((f) => [f.code, f.field])).toContainEqual(['secret_shaped_value', part]);
+    });
+
+    it.each([
+      ['source', 'sourceHandle'],
+      ['target', 'targetHandle'],
+    ])('does not hide a secret split between its %s and its %s', async (node, handle) => {
+      const parts: Record<string, string> = { source: A, sourceHandle: 'output', target: B, targetHandle: 'input', [node]: SECRET.slice(0, SECRET.length / 2), [handle]: SECRET.slice(SECRET.length / 2) };
+      const findings = await scan({ ...parts, id: `xy-edge__${parts.source}${parts.sourceHandle}-${parts.target}${parts.targetHandle}` });
+      expect(findings).toContainEqual(expect.objectContaining({ code: 'secret_shaped_value', field: 'id' }));
     });
 
     it('does not hide a secret in the data of the edge', async () => {
