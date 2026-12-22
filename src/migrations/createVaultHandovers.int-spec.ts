@@ -88,7 +88,8 @@ describe('CreateVaultHandoversAndSecretValuePurges1781290000000 (real Postgres)'
     await expect(inTransaction('down')).rejects.toThrow(/0 old secret value\(s\) and 1 old key version\(s\)/);
     expect(await kept()).toEqual([{ n: 'organization_vault_handovers' }]);
 
-    await ds.query(`UPDATE "organization_vault_kek_retirements" SET "checkedAt" = now()`);
+    // The old keys of a STRANDED vault are gone with its key, and nobody will ever check them.
+    await ds.query(`UPDATE "organization_vaults" SET "status" = 'STRANDED'`);
     await inTransaction('down');
     expect(await kept()).toEqual([{ n: null }]);
     await inTransaction('up'); // afterEach takes it back
