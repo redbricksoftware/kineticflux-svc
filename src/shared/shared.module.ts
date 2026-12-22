@@ -1,12 +1,12 @@
 import { type BeforeApplicationShutdown, Global, Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
-import { Redis } from 'ioredis';
+import type { Redis, RedisOptions } from 'ioredis';
 import { SHARED_REDIS_CLIENT, SHARED_REDIS_COMMAND_TIMEOUT_MS } from './shared.constants.js';
 import { RedisLeaderLockService } from './redisLeaderLock.js';
 import { ThrottlerRedisStorage } from './throttlerRedisStorage.js';
 import { FANOUT_PUBLISH_REDIS_CLIENT, FANOUT_SUBSCRIBE_REDIS_CLIENT, fanoutRedisUrl } from './eventing/fanout.constants.js';
 import { RedisFanoutBus } from './eventing/redisFanoutBus.service.js';
 import { SseSlotAccountingService } from './sse/sseSlotAccounting.service.js';
-import { defaultRedisUrl, makeRedisClient } from './redisClientFactory.js';
+import { defaultRedisUrl, makeRedisClient, WITHOUT_COMMAND_TIMEOUT } from './redisClientFactory.js';
 import { forceDisconnectClient, isRedisReady } from './redisShutdownGuard.js';
 import { ShutdownCoordinator } from './shutdownCoordinator.js';
 import { HttpDrainGuard } from './httpDrainGuard.js';
@@ -36,10 +36,8 @@ import { HttpDrainGuard } from './httpDrainGuard.js';
  * publisher and subscriber on different instances would fail silently.
  * `RedisFanoutBus.onApplicationShutdown` closes them.
  */
-function makeFanoutClient(label: string): Redis {
-  // NO commandTimeout: the subscribe-side client sits in subscribe mode, where a
-  // deadline would cut a call that is behaving correctly.
-  return makeRedisClient(label, fanoutRedisUrl(), { maxRetriesPerRequest: null, lazyConnect: false });
+function makeFanoutClient(label: string, options: Pick<RedisOptions, 'commandTimeout'> = {}): Redis {
+  return makeRedisClient(label, fanoutRedisUrl(), { ...options, maxRetriesPerRequest: null, lazyConnect: false });
 }
 
 /**
@@ -95,7 +93,7 @@ class SharedRedisShutdown implements BeforeApplicationShutdown, OnApplicationShu
       // Subscribe-mode client: cannot issue any other command, so it can never
       // be SHARED_REDIS_CLIENT. One per pod, multiplexed by RedisFanoutBus.
       provide: FANOUT_SUBSCRIBE_REDIS_CLIENT,
-      useFactory: (): Redis => makeFanoutClient('FANOUT_SUBSCRIBE_REDIS_CLIENT'),
+      useFactory: (): Redis => makeFanoutClient('FANOUT_SUBSCRIBE_REDIS_CLIENT', WITHOUT_COMMAND_TIMEOUT),
     },
     RedisFanoutBus,
     RedisLeaderLockService,

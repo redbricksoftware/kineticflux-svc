@@ -1,6 +1,6 @@
 import { Provider } from '@nestjs/common';
 import type { Redis } from 'ioredis';
-import { makeRedisClient, streamRedisUrl } from '../../shared/redisClientFactory.js';
+import { makeRedisClient, streamRedisUrl, WITHOUT_COMMAND_TIMEOUT } from '../../shared/redisClientFactory.js';
 
 /**
  * Subscribe-mode Redis for the {@link RunTerminalWaiter} hybrid sync bridge —
@@ -50,6 +50,7 @@ export const runSubscribeRedisProvider: Provider = {
   useFactory: (): RunSubscribeRedisFactory => {
     return () =>
       makeRedisClient('RUN_SUBSCRIBE_REDIS', streamRedisUrl(), {
+        ...WITHOUT_COMMAND_TIMEOUT,
         maxRetriesPerRequest: null,
         lazyConnect: false,
       });

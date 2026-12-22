@@ -59,7 +59,6 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
         vertexId: true,
         organizationId: true,
         costMicros: true,
-        eventSeq: true,
         modelSlug: true,
         providerSlug: true,
         inputTokens: true,
@@ -123,6 +122,10 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
         this.logger.warn(`UsageRetryReconciler skipping orphan flowRunId=${row.flowRunId} vertexId=${row.vertexId}: missing model/provider`);
         continue;
       }
+      // The sequence it was billed under. `eventSeq` is only the order of the events, and
+      // the last one may have carried no usage (runner-185-01).
+      const billedSeq = row.appliedEventSeqs.at(-1);
+      if (billedSeq === undefined) continue;
       try {
         const body = {
           orgId: row.organizationId,
@@ -164,7 +167,7 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
           // only shape a single-eventSeq row can take), so replay identity for
           // previously-parked rows is unchanged — but the grammar now lives in
           // exactly one place.
-          idempotencyKey: usageIdempotencyKey(row.flowRunId, row.vertexId, String(row.eventSeq)),
+          idempotencyKey: usageIdempotencyKey(row.flowRunId, row.vertexId, billedSeq),
           metadata: { flowRunId: row.flowRunId, vertexId: row.vertexId },
         };
         const jobData: UsageRetryJobData = {
@@ -173,10 +176,10 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
           orgId: row.organizationId,
           flowRunId: row.flowRunId,
           vertexId: row.vertexId,
-          // eventSeq is a Postgres bigint; TypeORM hydrates it as a string. Pass
+          // It is a Postgres bigint; TypeORM hydrates it as a string. Pass
           // it through verbatim — a Number() coercion would lose precision above
           // 2^53 and break the downstream backfill UPDATE (P0.3).
-          eventSeq: String(row.eventSeq),
+          eventSeq: billedSeq,
         };
         await this.usageRetryQueue.add('usage-retry', jobData, {
           delay: 5_000,

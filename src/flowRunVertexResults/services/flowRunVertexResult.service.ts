@@ -289,6 +289,11 @@ export interface UsageResultInput {
    * inferring it from a null modelSlug (ROULETTE-2B-FU(e)).
    */
   recordCount: number;
+  /**
+   * What `appliedEventSeqs` counts the event by. The same for an event that is in the
+   * stream twice, unlike `eventSeq`, which is the order. Left out: `eventSeq`.
+   */
+  billingSeq?: string;
 }
 
 /**
@@ -700,7 +705,7 @@ export class FlowRunVertexResultService {
    * Transactional upsert that additionally writes token/cost columns and
    * rolls up onto `flow_runs.totalCostMicros` in the same transaction.
    *
-   * appliedEventSeqs guards against double-counting the same eventSeq:
+   * appliedEventSeqs guards against double-counting the same event (its billingSeq):
    * - Step 0: pg_advisory_xact_lock on the upsert key (SVC-BUG-032) — the only
    *   thing that serializes two writers when the row does NOT exist yet. See
    *   {@link VERTEX_ROW_ADVISORY_LOCK_SQL} for why a unique index can't do this
@@ -731,7 +736,7 @@ export class FlowRunVertexResultService {
   async upsertWithCost(input: VertexResultUpsertInput & { usage?: UsageResultInput }): Promise<void> {
     const usage = input.usage;
     const costMicros = usage?.costMicros ?? 0n;
-    const eventSeqText = input.eventSeq; // text — cast to ::bigint at every SQL site
+    const appliedSeqText = usage?.billingSeq ?? input.eventSeq; // text — cast to ::bigint at every SQL site
 
     // Capture values needed for post-commit emission. We thread them out via
     // the transaction's return type so TypeScript's flow analysis tracks the
@@ -766,7 +771,7 @@ export class FlowRunVertexResultService {
          WHERE "flowRunId" = $2 AND "vertexId" = $3
            AND ("loopIterationPath" = $4 OR ($4::text IS NULL AND "loopIterationPath" IS NULL))
          FOR UPDATE`,
-        [eventSeqText, input.flowRunId, input.vertexId, input.loopIterationPath],
+        [appliedSeqText, input.flowRunId, input.vertexId, input.loopIterationPath],
       );
       const rowExists = existingRows.length > 0;
       const seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
@@ -807,9 +812,9 @@ export class FlowRunVertexResultService {
         usage?.modelSlug ?? null,
         usage?.providerSlug ?? null,
         usage?.usageOccurredAt ?? null,
-        // $27: text copy of eventSeq for appliedEventSeqs array ops
+        // $27: what appliedEventSeqs counts the event by, see UsageResultInput.billingSeq
         // (kept separate from $17 to avoid Postgres bigint/text inference conflict)
-        eventSeqText,
+        appliedSeqText,
         // $28: componentVersion from the frozen flow snapshot
         input.componentVersion,
         // $29: SEC-B-01 masking signal — appended at the END so every

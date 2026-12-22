@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
+import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
@@ -418,6 +419,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
       try {
         const eventSeq = parseEventSeqFromStreamId(id);
+        const billingSeq = billingSeqOf(fields) ?? eventSeq;
         // Branch on whether the event carries LLM usage data. Supported on every
         // event that ends a vertex (METERED_EVENT_TYPES; spec §6.4 + 42-F1). `usage` is a LIST — one record per distinct billable
         // provider/model call on the vertex (e.g. RAG: an embedding model then a
@@ -437,9 +439,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
           if (orgId) {
             const perRecord: UsageResultInput[] = [];
             for (let i = 0; i < usageRecords.length; i++) {
-              perRecord.push(await this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, eventSeq, i, orgId, event.ts));
+              perRecord.push(await this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, billingSeq, i, orgId, event.ts));
             }
-            usageResult = aggregateUsageResults(perRecord);
+            usageResult = { ...aggregateUsageResults(perRecord), billingSeq };
           } else {
             this.meterOrgUnresolved('llm', event.runId, eventType, usageRecords.length);
           }
@@ -682,7 +684,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    *
    * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.5-6.6
    */
-  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, eventSeq: string, recordIndex: number, orgId: string, eventTs: string): Promise<UsageResultInput> {
+  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, billingSeq: string, recordIndex: number, orgId: string, eventTs: string): Promise<UsageResultInput> {
     const pricing = this.pricingCache.lookup(wire.model);
     if (!pricing) {
       this.logger.warn(`No pricing for model=${wire.model} provider=${wire.provider}; costMicros=0`);
@@ -694,7 +696,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     // records ≥1 (e.g. RAG's chat call after the embed call) append the index.
     // Shared derivation (ROULETTE-2B-FU(a)) — every other path that can submit
     // or trace this record derives its key from the same helper.
-    const idempotencyKey = usageIdempotencyKey(runId, vertexId, eventSeq, recordIndex);
+    const idempotencyKey = usageIdempotencyKey(runId, vertexId, billingSeq, recordIndex);
 
     const billing = resolveBillingIdentity(wire);
     if (billing.degraded) {
@@ -753,7 +755,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
         this.meteringEventsCounter.add(1, { status: 'failed', type: 'llm', org_id: orgId });
         this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
-        await this.enqueueRetry('llm', usageBody, runId, vertexId, eventSeqToken(eventSeq, recordIndex));
+        await this.enqueueRetry('llm', usageBody, runId, vertexId, eventSeqToken(billingSeq, recordIndex));
       }
     }
 
@@ -878,9 +880,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    * AFTER the XADD but BEFORE the XACK left the entry on the PEL while a DLQ record
    * already existed. The next reaper sweep re-claimed it (still over budget) and
    * dead-lettered it AGAIN: a duplicate DLQ record. A manual replay re-injects a
-   * DLQ record onto the run-events stream, where it earns a FRESH stream id and
-   * therefore a fresh usage idempotency key (the consumer derives the key from the
-   * live stream id, not from `origStreamId`), so the duplicate bills the usage
+   * DLQ record onto the run-events stream, where it earns a FRESH stream id. The
+   * usage of an event without an `id` field is billed by that stream id (see
+   * `billingSeqOf`), not by `origStreamId`, so the duplicate bills the usage
    * twice. Wrapping both in MULTI means Redis applies them together or not at all:
    * a partial failure leaves the entry pending for one clean retry instead of
    * minting a duplicate. `origStreamId` is still stamped for traceability.
@@ -925,6 +927,25 @@ export function parseEventSeqFromStreamId(id: string): string {
   const ms = id.slice(0, dash);
   const seq = id.slice(dash + 1);
   return (BigInt(ms) * EVENT_SEQ_MS_MULTIPLIER + BigInt(seq)).toString();
+}
+
+/**
+ * The number an event's usage is billed and counted under, made from the `id` the runner
+ * gave the event. The stream id cannot be it: the runner writes an event again when the
+ * connection is lost before the answer, and the second entry has another (runner-185-01).
+ *
+ * A bigint, because it takes the place of the stream sequence in `appliedEventSeqs` and
+ * in the idempotency key. With bit 62 set it is above every sequence of a stream entry.
+ * Null for an entry of a runner that gives no id: that one is billed by its stream id.
+ */
+function billingSeqOf(fields: string[]): string | null {
+  const at = fields.findIndex((f, i) => i % 2 === 0 && f === 'id');
+  if (at === -1) return null;
+  const hash = createHash('sha256')
+    .update(fields[at + 1])
+    .digest()
+    .readBigUInt64BE();
+  return (BigInt.asUintN(62, hash) + 2n ** 62n).toString();
 }
 
 /**
