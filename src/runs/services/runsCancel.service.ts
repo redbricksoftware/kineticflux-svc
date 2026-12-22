@@ -8,7 +8,7 @@ import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { requestRunCancel } from '../../shared/runCancelRequest.js';
 import { withDeadline } from '../../shared/withDeadline.js';
-import type { CancelledRun } from './runsOfDeletedFlows.js';
+import { claimAnnouncements, type CancelledRun } from './runsOfDeletedFlows.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
@@ -122,18 +122,24 @@ export class RunsCancelService {
   }
 
   /**
-   * What follows when others have cancelled QUEUED runs in the database: their jobs
-   * go, and the platform learns of the end of each. Nothing here is needed for the
-   * runs not to start, since a worker drops the job of a cancelled run.
+   * What follows when `cancelWaitingRunsOfDeletedFlows` has cancelled runs: their jobs
+   * go, and the platform learns of the end of each, once, also when a sweep is at it at
+   * the same time. Nothing here is needed for the runs not to start, since a worker
+   * drops the job of a cancelled run. What fails is left to the next sweep.
    */
   async announceCancelled(runs: CancelledRun[]): Promise<void> {
     for (let i = 0; i < runs.length; i += ANNOUNCE_AT_ONCE) {
-      await Promise.all(
-        runs.slice(i, i + ANNOUNCE_AT_ONCE).map(async (run) => {
-          await this.removeJob(run.flowRunId);
-          await this.emitCancelled(run).catch((err: Error) => this.log.warn(`run.cancelled of ${run.flowRunId} was not sent: ${err.message}`));
-        }),
-      );
+      const batch = runs.slice(i, i + ANNOUNCE_AT_ONCE);
+      await Promise.all(batch.map((run) => this.removeJob(run.flowRunId)));
+      try {
+        await this.runsRepo.manager.transaction(async (em) => {
+          for (const run of await claimAnnouncements(em, batch)) {
+            await this.emitCancelled(run).catch((err: Error) => this.log.warn(`run.cancelled of ${run.flowRunId} was not sent: ${err.message}`));
+          }
+        });
+      } catch (err) {
+        this.log.warn(`run.cancelled of ${batch.length} run(s) is left to the next sweep: ${(err as Error).message}`);
+      }
     }
   }
 

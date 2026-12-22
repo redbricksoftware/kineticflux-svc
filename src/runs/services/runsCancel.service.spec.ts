@@ -211,12 +211,20 @@ describe('RunsCancelService', () => {
     });
     queues['runs-high'].remove.mockRejectedValueOnce(new Error('no answer'));
     events.sendMessage.mockRejectedValueOnce(new Error('no listener'));
+    const query = jest.fn((_sql: string, [ids]: [string[]]) => Promise.resolve(ids.map((flowRunId) => ({ flowRunId }))));
+    Object.assign(runsRepo, { manager: { transaction: (work: (em: unknown) => Promise<void>) => work({ query }) } });
     await service.announceCancelled(runs);
     expect(events.sendMessage).toHaveBeenCalledTimes(120);
     expect(events.sendMessage).toHaveBeenLastCalledWith('run.cancelled', { ...runs[119], errorType: null, errorMessage: null });
     expect(queues['runs-low'].remove).toHaveBeenCalledTimes(120);
     expect(most).toBeGreaterThan(10);
     expect(most).toBeLessThanOrEqual(50);
+  });
+
+  it('does not throw when the database is away, and announces nothing: the next sweep does (svc-927-02)', async () => {
+    Object.assign(runsRepo, { manager: { transaction: () => Promise.reject(new Error('connection lost')) } });
+    await service.announceCancelled([{ flowRunId: 'fr-1', organizationId: 'org-1', flowId: 'flow-1', flowName: null }]);
+    expect(events.sendMessage).not.toHaveBeenCalled();
   });
 
   // An agent only learns of a cancel from its heartbeat. (svc-003-04, D17)

@@ -277,7 +277,7 @@ describe('RunsReconcilerService', () => {
   describe('reconcileStaleQueuedRuns', () => {
     it('first cancels the waiting runs of deleted flows, on the primary, so that none is put back (svc-924-01)', async () => {
       const cancelled = [{ flowRunId: 'fr-1', organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone' }];
-      runsRepo.manager.query.mockResolvedValueOnce(cancelled);
+      runsRepo.manager.query.mockResolvedValueOnce(cancelled).mockResolvedValueOnce(cancelled);
       queryBuilder.getMany.mockResolvedValueOnce([]);
       await service.reconcileStaleQueuedRuns();
       expect(runsRepo.manager.query).toHaveBeenCalledWith(expect.stringContaining(`f."deletedDate" IS NOT NULL AND r."status" = 'QUEUED'`), []);

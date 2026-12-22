@@ -95,6 +95,7 @@ import { AddOrganizationsStaffSuspendedAt1781260000000 } from './1781260000000-A
 import { AddFlowRunsUnwrittenNonce1781280000000 } from './1781280000000-AddFlowRunsUnwrittenNonce.js';
 import { AddTriggersDisabledReason1781300000000 } from './1781300000000-AddTriggersDisabledReason.js';
 import { TrackEveryConnectorInput1781310000000 } from './1781310000000-TrackEveryConnectorInput.js';
+import { CreatePendingRunCancelEvents1781320000000 } from './1781320000000-CreatePendingRunCancelEvents.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -200,4 +201,5 @@ export const MIGRATIONS = [
   AddFlowRunsUnwrittenNonce1781280000000,
   AddTriggersDisabledReason1781300000000,
   TrackEveryConnectorInput1781310000000,
+  CreatePendingRunCancelEvents1781320000000,
 ];
