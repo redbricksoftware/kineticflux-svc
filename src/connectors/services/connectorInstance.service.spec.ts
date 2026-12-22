@@ -149,6 +149,7 @@ const { CredentialSsrfGuardService, parseHostPort, parseMongoConnectionHosts } =
 const { ConnectorRegistryService } = await import('./connectorRegistry.service.js');
 const { CredentialValidationService } = await import('./credentialValidation.service.js');
 const { snowflakeEntries } = await import('../internal/credentials/vendors/snowflake.credentials.js');
+const { githubEntries } = await import('../internal/credentials/vendors/github.credentials.js');
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const S3_CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
@@ -259,6 +260,14 @@ function buildSnowflakeConnector(): Connector {
   const seed = KNOWN_CONNECTORS.find((c) => c.vendor === 'snowflake');
   if (!seed) throw new Error('snowflake is not in the seed catalog');
   return buildConnector({ ...seed, connectorId: SNOWFLAKE_CONNECTOR_ID });
+}
+
+const GITHUB_CONNECTOR_ID = '617b0000-1111-4222-8333-444444444444';
+/** Built from the seed row, like buildSnowflakeConnector. */
+function buildGithubConnector(): Connector {
+  const seed = KNOWN_CONNECTORS.find((c) => c.vendor === 'github');
+  if (!seed) throw new Error('github is not in the seed catalog');
+  return buildConnector({ ...seed, connectorId: GITHUB_CONNECTOR_ID });
 }
 
 const POSTGRES_CONNECTOR_ID = 'pgpgpgpg-pppp-pppp-pppp-pppppppppppp';
@@ -532,7 +541,7 @@ describe('ConnectorInstanceService', () => {
   });
 
   // ─── Auth mode picked in the credential form (shared-dto-005-02) ──────────
-  describe('snowflake — authMode decides the stored authType', () => {
+  describe('authMode, authType and the credentials agree (snowflake, github)', () => {
     const AT = ConnectorAuthTypeENUM;
     const COMMON = { account: 'myorg-myaccount', username: 'svc_user', database: 'DB', warehouse: 'WH', schema: 'PUBLIC' };
     const PASSWORD_CREDS = { ...COMMON, authMode: 'password', password: 'test-password' };
@@ -542,8 +551,8 @@ describe('ConnectorInstanceService', () => {
     async function materialiseSaved(instanceWrite: MockRepo<ConnectorInstance>, secretRefService: { create: jest.Mock }, connectorRegistry: unknown): Promise<Record<string, unknown>> {
       const saved = callArg<ConnectorInstance>(instanceWrite.save);
       const vault = JSON.parse(callArg<{ value: string }>(secretRefService.create, 1).value) as Record<string, unknown>;
-      const entry = snowflakeEntries.find((e) => e.authType === saved.authType);
-      if (!entry) throw new Error(`no snowflake materialiser for ${saved.authType}`);
+      const entry = [...snowflakeEntries, ...githubEntries].find((e) => e.authType === saved.authType);
+      if (!entry) throw new Error(`no materialiser for ${saved.authType}`);
       const ctx = { connectorInstanceId: INSTANCE_ID, instance: saved, parsed: vault, deps: { connectorRegistry } };
       const envelope = await entry.materialise(ctx as unknown as Parameters<(typeof snowflakeEntries)[number]['materialise']>[0]);
       return (envelope as unknown as { creds: Record<string, unknown> }).creds;
@@ -570,14 +579,120 @@ describe('ConnectorInstanceService', () => {
     it.each([
       ['credsJsonPatch', { credsJsonPatch: { authMode: 'password', password: 'test-password' } }],
       ['credsJson', { credsJson: PASSWORD_CREDS }],
-      ['credsJson with the catalog default authType', { credsJson: PASSWORD_CREDS, authType: AT.SNOWFLAKE_KEYPAIR }],
+      ['credsJson with the matching authType', { credsJson: PASSWORD_CREDS, authType: AT.SNOWFLAKE_PASSWORD }],
+      ['an explicit authType without an authMode', { credsJson: { password: 'test-password' }, authType: AT.SNOWFLAKE_PASSWORD }],
     ])('update: switching to password mode by %s switches the authType', async (_label, dto) => {
       const { svc, instanceWrite, secretRefService, connectorRegistry } = build([keypairInstance()], [buildSnowflakeConnector()]);
       secretRefService.resolve.mockResolvedValue(JSON.stringify({ privateKey: PRIVATE_KEY }));
       await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
 
       expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_PASSWORD);
+      expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toMatchObject({ authMode: 'password' });
       expect(await materialiseSaved(instanceWrite, secretRefService, connectorRegistry)).toMatchObject({ password: 'test-password' });
+    });
+
+    it.each([
+      ['authType against authMode', { authType: AT.SNOWFLAKE_KEYPAIR, credsJson: PASSWORD_CREDS }],
+      ['authType against the credentials', { authType: AT.SNOWFLAKE_PASSWORD, credsJson: { privateKey: PRIVATE_KEY } }],
+      ['authType without the credentials it needs', { authType: AT.SNOWFLAKE_PASSWORD, credsJson: { warehouse: 'WH2' } }],
+      ['authMode against the credentials', { credsJson: { authMode: 'keypair', password: 'test-password' } }],
+      ['the stored mode against the credentials (credsJson)', { credsJson: { password: 'test-password' } }],
+      ['the stored mode against the credentials (credsJsonPatch)', { credsJsonPatch: { password: 'test-password' } }],
+      ['an unknown authMode', { credsJson: { ...PASSWORD_CREDS, authMode: 'oauth' } }],
+    ])('update: refuses %s and saves nothing', async (_label, dto) => {
+      const { svc, instanceWrite, secretRefService } = build([keypairInstance()], [buildSnowflakeConnector()]);
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ privateKey: PRIVATE_KEY }));
+
+      await expect(svc.update(ORG_A, INSTANCE_ID, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+      expect(secretRefService.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a non-default authType against authMode', { authType: AT.SNOWFLAKE_PASSWORD, credsJson: { ...COMMON, authMode: 'keypair', privateKey: PRIVATE_KEY } }],
+      ['authMode against the credentials', { authType: AT.SNOWFLAKE_PASSWORD, credsJson: { ...PASSWORD_CREDS, privateKey: PRIVATE_KEY } }],
+    ])('create: refuses %s', async (_label, body) => {
+      const { svc, instanceWrite } = build([], [buildSnowflakeConnector()]);
+      await expect(svc.create(ORG_A, { connectorId: SNOWFLAKE_CONNECTOR_ID, name: 'Warehouse', environment: ConnectorEnvironmentENUM.PRODUCTION, ...body }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    describe('a save without credentials repairs a wrong stored authType', () => {
+      const wrongRow = (metadata: Record<string, unknown> = { ...COMMON, authMode: 'password' }) => buildInstance({ connectorId: SNOWFLAKE_CONNECTOR_ID, name: 'Warehouse', authType: AT.SNOWFLAKE_KEYPAIR, metadata });
+
+      it.each([
+        ['name', { name: 'Renamed' }],
+        ['warehouse', { credsJsonPatch: { warehouse: 'WH2' } }],
+        ['a patch that changes nothing', { credsJsonPatch: { warehouse: 'WH' } }],
+        ['name, with the stored authType sent back', { name: 'Renamed', authType: AT.SNOWFLAKE_KEYPAIR }],
+        ['name, with the right authType', { name: 'Renamed', authType: AT.SNOWFLAKE_PASSWORD }],
+      ])('%s', async (_label, dto) => {
+        const { svc, instanceWrite, secretRefService } = build([wrongRow()], [buildSnowflakeConnector()]);
+        secretRefService.resolve.mockResolvedValue(JSON.stringify({ password: 'test-password' }));
+        await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR);
+
+        expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_PASSWORD);
+        expect(secretRefService.create).not.toHaveBeenCalled();
+      });
+
+      it('also when authMode is not stored and only one kind of credential is', async () => {
+        const { svc, instanceWrite, secretRefService } = build([wrongRow(COMMON)], [buildSnowflakeConnector()]);
+        secretRefService.resolve.mockResolvedValue(JSON.stringify({ password: 'test-password' }));
+        await svc.update(ORG_A, INSTANCE_ID, { name: 'Renamed' }, ACTOR);
+        expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_PASSWORD);
+      });
+
+      it.each([
+        ['authMode names credentials that are not stored', { ...COMMON, authMode: 'password' }, { privateKey: PRIVATE_KEY }],
+        ['authMode is not stored and both kinds of credential are', COMMON, { privateKey: PRIVATE_KEY, password: 'test-password' }],
+      ])('leaves the authType alone when %s', async (_label, metadata, vault) => {
+        const { svc, instanceWrite, secretRefService } = build([wrongRow(metadata)], [buildSnowflakeConnector()]);
+        secretRefService.resolve.mockResolvedValue(JSON.stringify(vault));
+        await svc.update(ORG_A, INSTANCE_ID, { name: 'Renamed' }, ACTOR);
+        expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.SNOWFLAKE_KEYPAIR);
+      });
+
+      it('still saves when Vault cannot be read', async () => {
+        const { svc, instanceWrite, secretRefService } = build([wrongRow()], [buildSnowflakeConnector()]);
+        secretRefService.resolve.mockRejectedValue(new Error('vault is sealed'));
+        await svc.update(ORG_A, INSTANCE_ID, { name: 'Renamed' }, ACTOR);
+        expect(callArg<ConnectorInstance>(instanceWrite.save)).toMatchObject({ name: 'Renamed', authType: AT.SNOWFLAKE_KEYPAIR });
+      });
+
+      it('reads no secret for a row whose authMode and authType agree', async () => {
+        const { svc, secretRefService } = build([keypairInstance()], [buildSnowflakeConnector()]);
+        await svc.update(ORG_A, INSTANCE_ID, { name: 'Renamed' }, ACTOR);
+        expect(secretRefService.resolve).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('github', () => {
+      const GITHUB_KEY = `-----BEGIN RSA PRIVATE KEY-----\n${'A'.repeat(120)}\n-----END RSA PRIVATE KEY-----`;
+      const APP_IDS = { appId: '123456', installationId: '7890123' };
+
+      it('create: GitHub App credentials work at run time although the form sends the catalog default authType', async () => {
+        const { svc, instanceWrite, secretRefService, connectorRegistry } = build([], [buildGithubConnector()]);
+        await svc.create(ORG_A, { connectorId: GITHUB_CONNECTOR_ID, name: 'GitHub', environment: ConnectorEnvironmentENUM.PRODUCTION, authType: AT.GITHUB_PAT, credsJson: { authMode: 'app', ...APP_IDS, privateKey: GITHUB_KEY } }, ACTOR);
+
+        expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.GITHUB_APP);
+        expect(await materialiseSaved(instanceWrite, secretRefService, connectorRegistry)).toEqual({ ...APP_IDS, privateKey: GITHUB_KEY });
+      });
+
+      it('create: a personal access token stays GITHUB_PAT', async () => {
+        const { svc, instanceWrite, secretRefService, connectorRegistry } = build([], [buildGithubConnector()]);
+        await svc.create(ORG_A, { connectorId: GITHUB_CONNECTOR_ID, name: 'GitHub', environment: ConnectorEnvironmentENUM.PRODUCTION, authType: AT.GITHUB_PAT, credsJson: { authMode: 'pat', token: 'test-token-0123456789' } }, ACTOR);
+
+        expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.GITHUB_PAT);
+        expect(await materialiseSaved(instanceWrite, secretRefService, connectorRegistry)).toEqual({ token: 'test-token-0123456789' });
+      });
+
+      it('update: a rename repairs App credentials stored as GITHUB_PAT', async () => {
+        const broken = buildInstance({ connectorId: GITHUB_CONNECTOR_ID, name: 'GitHub', authType: AT.GITHUB_PAT, metadata: { authMode: 'app', ...APP_IDS } });
+        const { svc, instanceWrite, secretRefService } = build([broken], [buildGithubConnector()]);
+        secretRefService.resolve.mockResolvedValue(JSON.stringify({ privateKey: GITHUB_KEY }));
+        await svc.update(ORG_A, INSTANCE_ID, { name: 'Renamed' }, ACTOR);
+        expect(callArg<ConnectorInstance>(instanceWrite.save).authType).toBe(AT.GITHUB_APP);
+      });
     });
 
     it('update: rotating only the password repairs a row saved with the wrong authType', async () => {
