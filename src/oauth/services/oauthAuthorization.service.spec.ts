@@ -172,38 +172,26 @@ function makeCodeRepo(store: Map<string, OAuthAuthorizationCode>) {
 
 /**
  * Map-backed fake for the consent-grant repository keyed by the
- * (userId,clientId,mcpServerId) unique triple. `upsert` models the atomic
- * `INSERT … ON CONFLICT (triple) DO UPDATE`: on conflict it merges over the
- * existing row (preserving its consentGrantId — so the "updated, not
- * re-inserted" assertion is meaningful) and applies the new scopes/grantedAt/
- * revokedAt from the payload; otherwise it inserts a fresh row. `findOne`
- * returns the single triple row. (A shared-map fake cannot surface the real
- * unique-constraint race two concurrent INSERTs would hit — Task 13 e2e
- * exercises true concurrency; here we assert the ON-CONFLICT update semantics.)
+ * (userId,clientId,mcpServerId) unique triple. `query` models the two raw
+ * statements: recording a consent (a standing one keeps its id, a revoked one is
+ * replaced) and reading the one in force. The real SQL and its locking run in
+ * connected-apps.e2e-spec.
  */
-function makeGrantRepo(store: Map<string, OAuthConsentGrant>) {
+function makeGrantRepo(store: Map<string, OAuthConsentGrant>, codes: ReturnType<typeof makeCodeRepo>) {
   const key = (userId: string, clientId: string, mcpServerId: string) => `${userId}|${clientId}|${mcpServerId}`;
-  return {
-    upsert: jest.fn((row: Partial<OAuthConsentGrant>, _opts: { conflictPaths: string[] }) => {
-      const k = key(row.userId!, row.clientId!, row.mcpServerId!);
+  const em = {
+    query: (_sql: string, [userId, clientId, mcpServerId, organizationId, scopes]: string[]) => {
+      const k = key(userId, clientId, mcpServerId);
       const existing = store.get(k);
-      const merged = {
-        ...(existing ?? {}),
-        ...row,
-        consentGrantId: existing?.consentGrantId ?? `cg-${store.size + 1}`,
-        revokedAt: row.revokedAt ?? null,
-        createdAt: existing?.createdAt ?? new Date(),
-      } as OAuthConsentGrant;
-      store.set(k, merged);
-      return Promise.resolve({ identifiers: [{ consentGrantId: merged.consentGrantId }], generatedMaps: [], raw: [] });
-    }),
-    // The one DELETE: a revoked consent makes room for a new one with its own id.
-    delete: jest.fn((where: { userId: string; clientId: string; mcpServerId: string }) => {
-      const k = key(where.userId, where.clientId, where.mcpServerId);
-      if (store.get(k)?.revokedAt) store.delete(k);
-      return Promise.resolve({ raw: [] });
-    }),
-    // The one raw query: the consent in force, `FOR SHARE` (its locking is proven in connected-apps.e2e-spec).
+      const consentGrantId = existing && !existing.revokedAt ? existing.consentGrantId : `cg-${store.size + 1}`;
+      store.set(k, { consentGrantId, userId, clientId, mcpServerId, organizationId, scopes: JSON.parse(scopes) as string[], grantedAt: new Date(), revokedAt: null, createdAt: existing?.createdAt ?? new Date() } as OAuthConsentGrant);
+      return Promise.resolve([]);
+    },
+    save: (_entity: unknown, row: Partial<OAuthAuthorizationCode>) => codes.save(row),
+  };
+  return {
+    manager: { transaction: (run: (m: typeof em) => unknown) => run(em) },
+    // The consent in force, `FOR SHARE`.
     query: jest.fn((_sql: string, [userId, clientId, mcpServerId, organizationId]: string[]) => {
       const row = store.get(key(userId, clientId, mcpServerId));
       return Promise.resolve(row && !row.revokedAt && row.organizationId === organizationId ? [{ consentGrantId: row.consentGrantId }] : []);
@@ -233,7 +221,7 @@ describe('OAuthAuthorizationService', () => {
 
     const pendingRepo = makePendingRepo(pendingStore);
     const codeRepo = makeCodeRepo(codeStore);
-    const grantRepo = makeGrantRepo(grantStore);
+    const grantRepo = makeGrantRepo(grantStore, codeRepo);
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -636,7 +624,7 @@ describe('OAuthAuthorizationService', () => {
           { provide: getRepositoryToken(OAuthPendingAuthorization, 'read'), useValue: makePendingRepo(localPendingStore) },
           { provide: getRepositoryToken(OAuthAuthorizationCode), useValue: writeCodeRepo },
           { provide: getRepositoryToken(OAuthAuthorizationCode, 'read'), useValue: laggingReadCodeRepo },
-          { provide: getRepositoryToken(OAuthConsentGrant), useValue: makeGrantRepo(localGrantStore) },
+          { provide: getRepositoryToken(OAuthConsentGrant), useValue: makeGrantRepo(localGrantStore, writeCodeRepo) },
           { provide: McpServerLookupService, useValue: { resolveResource } },
           { provide: 'MembershipService', useValue: { isMember } },
           { provide: OauthAuditService, useValue: audit },
@@ -655,7 +643,7 @@ describe('OAuthAuthorizationService', () => {
 
       // Sanity: the lagging read repo genuinely does not have the row (the
       // bug this regression test guards against would 500/InvalidGrantError here).
-      await expect(laggingReadCodeRepo.findOne({ where: { codeSha256: sha256Hex(code), clientId: CLIENT_ID } } as never)).resolves.toBeNull();
+      await expect(laggingReadCodeRepo.findOne({ where: { codeSha256: sha256Hex(code), clientId: CLIENT_ID } })).resolves.toBeNull();
 
       await expect(localService.challengeForCode(code, CLIENT_ID)).resolves.toBe(CHALLENGE);
     });

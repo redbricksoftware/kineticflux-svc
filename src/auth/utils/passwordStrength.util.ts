@@ -19,7 +19,10 @@ const zxcvbnInstance = new ZxcvbnFactory({
 export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MIN_ZXCVBN_SCORE = 3;
 
-const ERROR_MESSAGE = 'Password must be at least 12 characters and not easily guessable (zxcvbn score >= 3). Try a longer passphrase of unrelated words.';
+const TOO_WEAK = {
+  code: 'PASSWORD_TOO_WEAK',
+  message: 'Password must be at least 12 characters and not easily guessable (zxcvbn score >= 3). Try a longer passphrase of unrelated words.',
+};
 
 /**
  * Asserts that `password` meets the account password policy (audit svc-findings
@@ -37,12 +40,12 @@ const ERROR_MESSAGE = 'Password must be at least 12 characters and not easily gu
  */
 export function assertPasswordStrength(password: string, userInputs: string[] = []): void {
   if (password.length < PASSWORD_MIN_LENGTH) {
-    throw new BadRequestException(ERROR_MESSAGE);
+    throw new BadRequestException(TOO_WEAK);
   }
 
   const sanitizedInputs = userInputs.filter((v): v is string => typeof v === 'string' && v.length > 0);
   const result = zxcvbnInstance.check(password, sanitizedInputs);
   if (result.score < PASSWORD_MIN_ZXCVBN_SCORE) {
-    throw new BadRequestException(ERROR_MESSAGE);
+    throw new BadRequestException(TOO_WEAK);
   }
 }

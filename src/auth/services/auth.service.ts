@@ -16,6 +16,7 @@ import {
   UserSummaryDTO,
 } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
+import { isUUID } from 'class-validator';
 import { createHash, randomUUID } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
@@ -23,6 +24,7 @@ import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy.j
 import { REFRESH_TOKEN_SECRET_INJECT } from '../strategies/refreshToken.strategy.js';
 import { MailService } from '../../mail/mail.service.js';
 import { UserService } from './user.service.js';
+import { newPasswordLinkCode, type PasswordLinkCode, passwordLinkUrl } from '../utils/passwordLink.util.js';
 import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
 
 export const JWT_ACCESS_EXPIRES_IN_INJECT = 'JWT_ACCESS_EXPIRES_IN_INJECT';
@@ -174,10 +176,12 @@ export class AuthService {
     plaintext: string;
   } {
     const idx = token.indexOf('.');
-    if (idx < 1 || idx === token.length - 1) {
+    const userId = token.slice(0, Math.max(idx, 0));
+    // Postgres answers an id that is not a UUID with an error, not with "no such user".
+    if (!isUUID(userId) || idx === token.length - 1) {
       throw new BadRequestException();
     }
-    return { userId: token.slice(0, idx), plaintext: token.slice(idx + 1) };
+    return { userId, plaintext: token.slice(idx + 1) };
   }
 
   async requestPasswordReset(dto: PasswordResetRequestDTO): Promise<void> {
@@ -195,30 +199,22 @@ export class AuthService {
       return;
     }
 
-    const plaintext = randomUUID();
-    const passwordResetCodeHash = await bcrypt.hash(plaintext, REFRESH_BCRYPT_ROUNDS);
-    const passwordResetCodeExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
+    const code = await newPasswordLinkCode(PASSWORD_RESET_TTL_MS);
 
     // Fire-and-forget: persist the reset token then send the email out of the
     // request path. Awaiting these would add the DB-write + SMTP latency only on
     // the known-user branch and reintroduce the timing oracle. Failures are
     // logged with identifiers only (PATTERN-NOLOG-SECRET — never the token).
-    void this.dispatchPasswordResetEmail(user.userId, user.emailOrUserName, passwordResetCodeHash, passwordResetCodeExpiresAt, plaintext);
+    void this.dispatchPasswordResetEmail(user.userId, user.emailOrUserName, code);
   }
 
-  private async dispatchPasswordResetEmail(userId: string, emailOrUserName: string, passwordResetCodeHash: string, passwordResetCodeExpiresAt: Date, plaintext: string): Promise<void> {
+  private async dispatchPasswordResetEmail(userId: string, emailOrUserName: string, code: PasswordLinkCode): Promise<void> {
     try {
-      await this.userRepo.update(
-        { userId },
-        {
-          passwordResetCodeHash,
-          passwordResetCodeExpiresAt,
-        },
-      );
+      await this.userRepo.update({ userId }, code.stored);
       await this.mailer.send({
         to: emailOrUserName,
         subject: 'Reset your Kinetic Flux password',
-        body: `Click to reset your password: ${this.webBaseUrl}/reset?token=${userId}.${plaintext}\n\n` + `This link expires in 1 hour. If you didn't request this, ignore this email.`,
+        body: `Click to reset your password: ${passwordLinkUrl(this.webBaseUrl, userId, code)}\n\n` + `This link expires in 1 hour. If you didn't request this, ignore this email.`,
       });
     } catch (err) {
       // Identifiers only — never the reset token or hash.
@@ -241,16 +237,20 @@ export class AuthService {
 
     assertPasswordStrength(dto.newPassword, [user.emailOrUserName, user.name]);
     const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
-    await this.userRepo.update(
-      { userId },
+    // The code is part of the condition, so of two requests that use it at once
+    // only one sets the password.
+    const { affected } = await this.userRepo.update(
+      { userId, passwordResetCodeHash: user.passwordResetCodeHash },
       {
         hashedPassword,
+        userVerified: true, // the link went to this address
         tokenVersion: user.tokenVersion + 1,
         passwordResetCodeHash: null,
         passwordResetCodeExpiresAt: null,
         mustChangePassword: false,
       },
     );
+    if (affected !== 1) throw new BadRequestException();
     await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
   }
 

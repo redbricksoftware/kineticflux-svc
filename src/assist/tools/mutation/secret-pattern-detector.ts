@@ -88,7 +88,7 @@ export function isSensitiveKey(key: string): boolean {
   //   4. digit→letter boundary:   token2      → token_2  (maps to segment 'token')
   const normalised = key
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2') // one capital, not a run: a run is tried again from each of its letters
     .replace(/([a-zA-Z])(\d)/g, '$1_$2')
     .replace(/(\d)([a-zA-Z])/g, '$1_$2')
     .toLowerCase();
@@ -219,7 +219,14 @@ const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
  *  secret core is tested in isolation and the punctuation is re-attached verbatim
  *  (`Bearer aB3xK9qLmZ2p.` → `Bearer [REDACTED].`). Deliberately EXCLUDES secret-body
  *  chars (`+ / = _ ~ -`) so a token legitimately ending in one is not truncated. */
-const BEARER_TRAILING_PUNCT_RX = /["'.,;:!?)\]}]+$/;
+const BEARER_TRAILING_PUNCT = `"'.,;:!?)]}`;
+
+/** Split off the longest end of `text` made of `chars`. A regex anchored at `$` takes quadratic time on runs that are not at the end. */
+function splitTrailing(text: string, chars: string): [core: string, trailing: string] {
+  let end = text.length;
+  while (end > 0 && chars.includes(text[end - 1])) end--;
+  return [text.slice(0, end), text.slice(end)];
+}
 
 // Lower-bar thresholds for a token seen in an explicit Bearer/Authorization context.
 const BEARER_TOKEN_MIN_LENGTH = 8; // below this, treat as noise (`Bearer v2`), never a token
@@ -278,9 +285,7 @@ function looksLikeBearerToken(token: string): boolean {
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
   const bearerScrubbed = text.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
-    const trailing = BEARER_TRAILING_PUNCT_RX.exec(token);
-    const suffix = trailing ? trailing[0] : '';
-    const core = suffix ? token.slice(0, token.length - suffix.length) : token;
+    const [core, suffix] = splitTrailing(token, BEARER_TRAILING_PUNCT);
     return looksLikeBearerToken(core) ? prefix + SECRET_REDACTION_SENTINEL + suffix : match;
   });
   return bearerScrubbed.replace(SECRET_CANDIDATE_RX, (candidate) => {
@@ -288,11 +293,8 @@ export function redactSecretsFromText(text: string): string {
     // A trailing `.`/`-`/`~` is ambiguous — sentence punctuation vs. body char.
     // Peel it off and re-test the core so e.g. "…was sk_live_abc." (period-glued,
     // end of sentence) still redacts, re-attaching the stripped punctuation.
-    const trailing = /[.~-]+$/.exec(candidate);
-    if (trailing) {
-      const core = candidate.slice(0, candidate.length - trailing[0].length);
-      if (looksLikeSecret(core)) return SECRET_REDACTION_SENTINEL + trailing[0];
-    }
+    const [core, trailing] = splitTrailing(candidate, '.~-');
+    if (trailing && looksLikeSecret(core)) return SECRET_REDACTION_SENTINEL + trailing;
     return candidate;
   });
 }

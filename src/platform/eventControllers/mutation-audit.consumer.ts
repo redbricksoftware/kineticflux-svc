@@ -1443,6 +1443,20 @@ export class MutationAuditConsumer {
     });
   }
 
+  @OnEvent('user.set_password_link.sent')
+  async onUserSetPasswordLinkSent(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actorStrict(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'user.set_password_link.sent',
+      targetOrgId: null,
+      targetResourceType: 'user',
+      targetResourceId: asStringOrNull(p['userId']),
+      metadata: { setPasswordLinkSent: p['setPasswordLinkSent'] ?? null },
+    });
+  }
+
   @OnEvent('user.updated')
   async onUserUpdated(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actorStrict(p);

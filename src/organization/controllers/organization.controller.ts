@@ -118,13 +118,14 @@ export class OrganizationController {
   @RequirePermissions(PermissionENUM.ORGANIZATION_UPDATE)
   @ApiOperation({
     summary: 'Update an organization',
-    description: 'Updates display name, slug, or active state. Requires ORGANIZATION_UPDATE scoped to the orgId.',
+    description:
+      'Updates display name, slug, or active state. Requires ORGANIZATION_UPDATE scoped to the orgId. An organization may suspend itself (isActive=false) and undo that; a suspension made by platform staff is lifted by staff only (403 SUSPENDED_BY_STAFF).',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
   @ApiOkResponse({ type: Organization, description: 'The updated organization.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
-  @ApiForbiddenResponse({ description: 'Caller lacks ORGANIZATION_UPDATE in this org.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks ORGANIZATION_UPDATE in this org, or staff suspended it and the caller is not staff.' })
   @ApiNotFoundResponse({ description: 'No organization with the given ID.' })
   @ApiConflictResponse({ description: 'New slug already in use.' })
   update(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: UpdateOrganizationDTO): Promise<Organization> {
