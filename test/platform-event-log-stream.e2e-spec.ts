@@ -19,7 +19,7 @@
  *  - The listener is registered with { async: true } so we must wait for the
  *    async DB write to complete before asserting the SSE chunk. 500ms drain
  *    window is generous enough for a local Postgres round-trip.
- *  - app.listen(0) binds to an ephemeral port; (server.address()).port reads it.
+ *  - app.listen(0, '127.0.0.1') binds to an ephemeral port; (server.address()).port reads it.
  */
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -53,7 +53,7 @@ describe('Platform event-log SSE (e2e)', () => {
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
 
     // Bind to an ephemeral port so we can read it after listen().
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
 
     ds = mod.get(DataSource);
     jwt = mod.get(JwtService);
