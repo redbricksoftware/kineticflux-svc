@@ -242,6 +242,17 @@ describe('CommunityTemplateReviewService', () => {
       expect(addSelectCalls.some((c) => typeof c[0] === 'function' && c[1] === 'openReportOrgCount')).toBe(true);
     });
 
+    it('svc-904-01: returns a bounded copy of a verdict that was stored before the bounds', async () => {
+      const verdict = { scannerVersion: 1, scannedAt: '2026-01-01T00:00:00.000Z', findings: Array.from({ length: 1_000 }, () => ({ code: 'pii_email', nodeId: 'n1', field: 'k'.repeat(10_000), detail: 'x' })), llm: 'CLEAN' as const };
+      const t = makeTemplate({ scanVerdict: verdict, pendingScanVerdict: verdict });
+      const qb = makeQueueQb([t], [{ orgName: 'Acme', openReportOrgCount: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      const [row] = await service.listQueue();
+      expect(JSON.stringify(row).length).toBeLessThan(100_000);
+      expect(row.scanVerdict?.findings.at(-1)?.code).toBe('findings_truncated');
+      expect(row.pendingScanVerdict?.findings.at(-1)?.code).toBe('findings_truncated');
+    });
+
     it('maps raw org name + openReportOrgCount onto the admin row DTO (scanVerdict + publisher identity included)', async () => {
       const t = makeTemplate({ scanVerdict: { scannerVersion: 1, scannedAt: '2026-01-01T00:00:00.000Z', findings: [], llm: 'CLEAN' } });
       const qb = makeQueueQb([t], [{ orgName: 'Acme Rockets', openReportOrgCount: '2' }]);
