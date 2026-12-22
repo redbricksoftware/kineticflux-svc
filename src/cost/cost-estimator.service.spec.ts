@@ -422,9 +422,8 @@ describe('CostEstimatorService — Loop body multiplication', () => {
    * A flow: [loop] --item--> [apiCall] (body) --> [loopEnd].
    *
    * Mirrors what the canvas actually persists: the body hangs off the Loop's
-   * `item` handle and terminates at the paired LoopEnd. Body membership is
-   * `forward(item) ∩ backward(loopEnd)` — the same rule the engine applies in
-   * `Graph.subGraphFrom` — so a fixture without the `item` handle or without a
+   * `item` handle and terminates at the paired LoopEnd. Body membership follows
+   * `loopBodies` of shared-dto, the rule of the engine, so a fixture without the `item` handle or without a
    * path into LoopEnd describes a graph that could not run.
    */
   function loopFlow(loopEndId = 'loopEnd'): FlowGraph {
@@ -540,21 +539,33 @@ describe('CostEstimatorService — Loop body multiplication', () => {
     expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'summary')!.expectedUsd)).toBeCloseTo(0.001, 6);
   });
 
-  it('does NOT multiply a post-loop vertex that a BODY vertex feeds past LoopEnd', () => {
+  it('multiplies a side branch of the body, and not a step that also follows the loop', () => {
     const svcL = makeLoopSvc();
     const flowData = loopFlow();
-    flowData.nodes.push({ id: 'after', position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } });
-    // `after` is forward-reachable from the body but has no path INTO LoopEnd,
-    // so the engine leaves it in the parent graph: it runs once, not per item.
-    flowData.edges.push({ id: 'e3', source: 'body', target: 'after', sourceHandle: 'result', targetHandle: 'input' });
+    // The engine runs `side` once per item, although it has no path into LoopEnd.
+    // `after` has to wait for the end of the loop.
+    for (const id of ['side', 'after']) {
+      flowData.nodes.push({ id, position: { x: 0, y: 0 }, data: { componentId: 'core.apiCall' } });
+      flowData.edges.push({ id: `body-${id}`, source: 'body', target: id, sourceHandle: 'result', targetHandle: 'input' });
+    }
+    flowData.edges.push({ id: 'done', source: 'loop', target: 'after', sourceHandle: 'done', targetHandle: 'other' });
 
     const r = svcL.estimate({
       flowData,
       sampleSizesByVertexId: {},
       sampleArrayLengthsByLoopVertexId: { loop: 100 },
     });
-    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'body')!.expectedUsd)).toBeCloseTo(0.1, 6);
-    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'after')!.expectedUsd)).toBeCloseTo(0.001, 6);
+    const cost = Object.fromEntries(r.perVertex.map((v) => [v.vertexId, parseFloat(v.expectedUsd)]));
+    expect(cost).toMatchObject({ body: 0.1, side: 0.1, after: 0.001 });
+  });
+
+  it('warns and multiplies nothing when the body has no path into LoopEnd: that loop cannot run', () => {
+    const svcL = makeLoopSvc();
+    const flowData = loopFlow();
+    flowData.edges.pop();
+    const r = svcL.estimate({ flowData, sampleSizesByVertexId: {}, sampleArrayLengthsByLoopVertexId: { loop: 100 } });
+    expect(parseFloat(r.perVertex.find((v) => v.vertexId === 'body')!.expectedUsd)).toBeCloseTo(0.001, 6);
+    expect(r.warnings).toContainEqual(expect.stringContaining('no body sub-graph found'));
   });
 
   it('warns and multiplies nothing when no body is wired from the `item` handle', () => {

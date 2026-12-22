@@ -1750,6 +1750,19 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     expect(loopErrs).toEqual([]);
   });
 
+  it('$loop.item in a side branch of the body, such as an error handler -> no error; in a step after the loop -> an error', async () => {
+    const g = singleLoopGraph({ strInput: 'x' });
+    for (const [id, source, sourceHandle] of [
+      ['side', 'bodyVertex', 'result'],
+      ['after', 'loopNode', 'done'],
+    ]) {
+      g.nodes.push({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.body-component', strInput: '{{$loop.item}}' } });
+      g.edges.push({ id, source, target: id, sourceHandle, targetHandle: 'strInput' });
+    }
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([{ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: 'after', inputName: 'strInput' }]);
+  });
+
   it('$loop.item outside loop body -> TEMPLATE_LOOP_REF_OUTSIDE_BODY', async () => {
     // A lone vertex with no Loop in the graph
     const g: FlowGraph = {

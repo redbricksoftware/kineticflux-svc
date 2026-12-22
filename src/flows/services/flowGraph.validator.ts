@@ -17,6 +17,7 @@ import {
   VERTEX_SAMPLE_OUTPUTS_KEY,
 } from '@kineticflux/shared-dto';
 import { findDeadSteps } from '@kineticflux/shared-dto/flow-graph/deadSteps';
+import { loopBodies } from '@kineticflux/shared-dto/flow-graph/loopBody';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { RESERVED_NOW_REF } from '@kineticflux/shared-dto/template-expressions/date-presets';
@@ -176,51 +177,15 @@ export class FlowGraphValidator {
       }
     }
 
-    // Build backward adjacency map: target → [sources] (for loop body membership)
-    const backwardAdj = new Map<string, string[]>();
-    for (const e of graph.edges) {
-      const list = backwardAdj.get(e.target) ?? [];
-      list.push(e.source);
-      backwardAdj.set(e.target, list);
-    }
-
-    // Pre-compute loop nesting depth for each vertex.
-    // A vertex is inside a Loop's body if it is reachable forward from the Loop
-    // AND backward from the paired LoopEnd vertex. Each Loop that contains a
-    // vertex contributes +1 to that vertex's nesting depth.
+    // Pre-compute loop nesting depth for each vertex: each Loop whose body contains
+    // the vertex contributes +1.
     const loopNestingDepth = new Map<string, number>();
-    for (const node of graph.nodes) {
-      const data = node.data as Record<string, unknown>;
-      if (data.componentId !== 'core.loop') continue;
-      const endVertexId = typeof data.endVertexId === 'string' ? data.endVertexId : null;
-      if (!endVertexId) continue;
-
-      // BFS forward from Loop node
-      const fwdVisited = new Set<string>();
-      const fwdQueue = [node.id];
-      while (fwdQueue.length > 0) {
-        const cur = fwdQueue.shift()!;
-        if (fwdVisited.has(cur)) continue;
-        fwdVisited.add(cur);
-        for (const next of forwardAdj.get(cur) ?? []) fwdQueue.push(next);
-      }
-
-      // BFS backward from paired LoopEnd node
-      const bwdVisited = new Set<string>();
-      const bwdQueue = [endVertexId];
-      while (bwdQueue.length > 0) {
-        const cur = bwdQueue.shift()!;
-        if (bwdVisited.has(cur)) continue;
-        bwdVisited.add(cur);
-        for (const next of backwardAdj.get(cur) ?? []) bwdQueue.push(next);
-      }
-
-      // Vertices in both sets (excluding the Loop and LoopEnd nodes themselves) are body members
-      for (const id of fwdVisited) {
-        if (bwdVisited.has(id) && id !== node.id && id !== endVertexId) {
-          loopNestingDepth.set(id, (loopNestingDepth.get(id) ?? 0) + 1);
-        }
-      }
+    const loops = graph.nodes.flatMap(({ id, data }) => (data.componentId === 'core.loop' && typeof data.endVertexId === 'string' && data.endVertexId ? [{ loopId: id, endId: data.endVertexId }] : []));
+    for (const { steps } of loopBodies(
+      loops,
+      graph.edges.map((e) => ({ from: e.source, output: e.sourceHandle ?? '', to: e.target })),
+    ).values()) {
+      for (const id of steps) loopNestingDepth.set(id, (loopNestingDepth.get(id) ?? 0) + 1);
     }
 
     // BFS reachability: can we reach `targetId` from `startId` following edges forward?
