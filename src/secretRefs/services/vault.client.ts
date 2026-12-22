@@ -1,5 +1,6 @@
 import { Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { pathSegment } from '../../shared/http/pathSegment.js';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
 /**
@@ -197,7 +198,7 @@ export class VaultClient {
           // path structure; OWASP A05). The path layout is internal. (F5-FU2)
           throw new InternalServerErrorException('Invalid Vault path — empty segment');
         }
-        return encodeURIComponent(seg);
+        return this.encodeSegment(seg);
       })
       .join('/');
   }
@@ -211,6 +212,8 @@ export class VaultClient {
     if (name.includes('/')) {
       throw new InternalServerErrorException(`Invalid Vault key name "${name}" — must not contain '/'`);
     }
+    // The URL parser would resolve it, also when it is encoded.
+    if (/^\.{1,2}$/.test(name)) throw new InternalServerErrorException('Invalid Vault path — dot segment');
     return encodeURIComponent(name);
   }
 
@@ -671,7 +674,7 @@ export class VaultClient {
    */
   async writePolicy(name: string, policyBody: string): Promise<void> {
     const res = await this.serviceTokenFetch(
-      `${this.deps.baseUrl}/v1/sys/policies/acl/${encodeURIComponent(name)}`,
+      `${this.deps.baseUrl}/v1/sys/policies/acl/${pathSegment('policy name', name)}`,
       (token) => ({
         method: 'PUT',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },

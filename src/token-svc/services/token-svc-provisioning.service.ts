@@ -1,3 +1,4 @@
+import { pathSegment } from '../../shared/http/pathSegment.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
@@ -136,7 +137,7 @@ export class TokenSvcProvisioningService {
       }
 
       // Step 2: register webhook endpoints and signing secrets.
-      const webhookRes = await fetch(`${baseUrl}/v1/admin/organizations/${orgId}/webhooks`, {
+      const webhookRes = await fetch(`${baseUrl}/v1/admin/organizations/${pathSegment('orgId', orgId)}/webhooks`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({

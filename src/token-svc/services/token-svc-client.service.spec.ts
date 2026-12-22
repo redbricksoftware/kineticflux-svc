@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException, ForbiddenException, GatewayTimeoutException, HttpException, InternalServerErrorException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, BadGatewayException, ForbiddenException, GatewayTimeoutException, HttpException, InternalServerErrorException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import type { AxiosInstance } from 'axios';
 import nock from 'nock';
 import * as http from 'node:http';
@@ -214,6 +214,15 @@ describe('TokenSvcClientService', () => {
 
       expect(capturedPath).toBe('/v1/tier-routing/..%2Fadmin%2Fcredit%2Fpeg/resolve');
       expect(capturedPath).not.toContain('/admin/credit/peg');
+    });
+
+    // Encoding leaves a value of only dots as it is, so it has to be refused (svc-920-01).
+    it.each(['..', '.', '%2e%2E', ' ', ''])('refuses the path segment "%s" and sends nothing', async (value) => {
+      const scope = nock(baseUrl).get(/.*/).reply(200, {}).post(/.*/).reply(200, {});
+      await expect(svc.resolveTierRouting(value)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.creditCheck(value)).rejects.toBeInstanceOf(BadRequestException);
+      expect(scope.pendingMocks()).toHaveLength(2);
+      nock.cleanAll();
     });
 
     it('percent-encodes a ../-bearing orgId on a POST route (creditCheck)', async () => {
