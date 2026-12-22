@@ -61,7 +61,7 @@ import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js
 const fakeComplete = jestEsm.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
 const buildLlmProviderMock = jest.fn(() => Promise.resolve({ complete: fakeComplete } as unknown as LlmProvider));
 const apiKeyCredentialMock = jest.fn((apiKey: string, baseUrl: string | null) => ({ kind: 'api_key' as const, apiKey, baseUrl }));
-jestEsm.unstable_mockModule('../src/assist/llm/provider.factory.js', () => ({ buildLlmProvider: buildLlmProviderMock, apiKeyCredential: apiKeyCredentialMock }));
+jestEsm.unstable_mockModule('../src/assist/llm/provider.factory.js', () => ({ buildLlmProvider: buildLlmProviderMock, apiKeyCredential: apiKeyCredentialMock, METERED_LLM_MAX_RETRIES: 0 }));
 
 // Everything under src/ that transitively imports provider.factory.js (directly
 // or via AppModule's full graph) MUST be dynamically imported AFTER the mock
