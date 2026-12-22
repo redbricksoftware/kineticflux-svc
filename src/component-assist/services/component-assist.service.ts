@@ -7,7 +7,8 @@ import type { LlmProvider, LlmMessage, LlmReplay, LlmStopReason, LlmToolCall, Ll
 import { emptyUsage } from '../../assist/llm/types.js';
 import { unreportedUsageOf } from '../../assist/llm/usage.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
-import { redactSecretsDeep, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { hideSecretsInField } from '../../assist/tools/mutation/config-secrets.js';
+import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
 import { componentAssistUsageKey } from '../../assist/usage/assistUsageIdempotencyKey.js';
@@ -102,11 +103,21 @@ interface PopoverSpendHolds {
 /**
  * Whether a field of the step holds a secret is what the manifest says, not its name: the `key` of
  * an S3 object or a `pageToken` is none. What looks like a credential, and what stands under such a
- * name inside a value, is hidden in every field.
+ * name inside a value, is hidden in every field; an ordinary identifier is not, however random it looks.
  */
 function redactProposedPatch(patch: Record<string, unknown>, inputs: readonly { name: string; type: unknown }[]): Record<string, unknown> {
-  const secret = new Set(inputs.filter((i) => i.type === InputTypeENUM.SECRET).map((i) => i.name));
-  return Object.fromEntries(Object.entries(patch).map(([name, value]) => [name, secret.has(name) ? SECRET_REDACTION_SENTINEL : redactSecretsDeep(value)]));
+  const secret = new Set(inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name));
+  return Object.fromEntries(
+    Object.entries(patch).map(([name, value]) => [
+      name,
+      secret.has(name)
+        ? SECRET_REDACTION_SENTINEL
+        : hideSecretsInField(
+            inputs.find((i) => i.name === name),
+            value,
+          ).hidden,
+    ]),
+  );
 }
 
 @Injectable()

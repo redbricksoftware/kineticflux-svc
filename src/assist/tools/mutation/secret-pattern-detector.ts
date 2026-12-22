@@ -9,7 +9,6 @@ const PATTERNS: RegExp[] = [
   /^pk_(test|live)_[A-Za-z0-9]{16,}$/, // publishable key (still secret-shaped)
   // --- Bearer / JWT ---
   /^Bearer\s+\S{8,}$/i,
-  /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/, // JWT three-part
   // --- Slack ---
   /^xox[baprs]-[A-Za-z0-9-]{10,}$/,
   // --- GitHub ---
@@ -33,11 +32,37 @@ const PATTERNS: RegExp[] = [
   // heuristic (>=32 chars, charset incl. `-`/`_`) is the backstop for either shape.
   /^sk-[A-Za-z0-9]{32,}$/, // legacy OpenAI secret key
   /^sk-proj-[A-Za-z0-9_-]{20,}$/, // OpenAI project key (allows `-`/`_`, floor-quantified)
+  /^sk-(?:svcacct|admin|or-v1)-[A-Za-z0-9_-]{20,}$/, // OpenAI service account and admin keys, OpenRouter
+  // --- Further vendors whose credentials have a prefix of their own ---
+  /^(?:rk_(?:test|live)_|whsec_)[A-Za-z0-9+/=]{16,}$/, // Stripe restricted key and webhook secret
+  /^xapp-[A-Za-z0-9-]{10,}$/, // Slack app token
+  /^gh[ousr]_[A-Za-z0-9]{36,}$/, // GitHub OAuth, user, server and refresh tokens
+  /^gl(?:pat|dt|rt|cbt)-[A-Za-z0-9_.-]{20,}$/, // GitLab
+  /^ASIA[A-Z0-9]{16}$/, // temporary AWS access key ID
+  /^ya29\.[A-Za-z0-9_-]{20,}$/, // Google OAuth access token
+  /^GOCSPX-[A-Za-z0-9_-]{20,}$/, // Google OAuth client secret
+  /^SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}$/, // SendGrid
+  /^shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}$/, // Shopify
+  /^ATATT3x[A-Za-z0-9_=.-]{20,}$/, // Atlassian
+  /^lin_(?:api|oauth)_[A-Za-z0-9]{32,}$/, // Linear
+  /^(?:ntn|secret)_[A-Za-z0-9]{40,}$/, // Notion
+  /^pat-(?:na|eu|ap)\d-[a-f0-9-]{36}$/, // HubSpot
+  /^pat[A-Za-z0-9]{14}\.[a-f0-9]{64}$/, // Airtable
+  /^(?:gsk_|hf_|r8_|npm_|dop_v1_|glsa_|xkeysib-|NRAK-|PMAK-|pplx-|dapi)[A-Za-z0-9_-]{24,}$/, // Groq, Hugging Face, Replicate, npm, DigitalOcean, Grafana, Brevo, New Relic, Postman, Perplexity, Databricks
+  /^[A-Za-z0-9_~.-]{3}8Q~[A-Za-z0-9_~.-]{31,34}$/, // Azure client secret
   // Note: generic 32+ char hex strings are intentionally omitted here — they
   // produce too many false positives (all-same-char hex values like 'A'.repeat(32)
   // are valid hex but clearly not secrets). High-entropy hex secrets are caught by
   // the Shannon-entropy heuristic below (which requires >3.5 bits/char).
 ];
+
+/** Three long parts with dots between. A JWT, but also a table (`warehouse.customers.addresses`) or a host. */
+const THREE_PARTS = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
+
+/** Whether the whole text has a form that only credentials have. */
+export function hasSecretForm(text: string): boolean {
+  return PATTERNS.some((rx) => rx.test(text)) || (text.startsWith('eyJ') && THREE_PARTS.test(text));
+}
 
 /**
  * Sensitive word segments. A property key is considered sensitive when any of
@@ -180,7 +205,7 @@ export function secretKind(value: string): 'pattern' | 'entropy' | null {
   // it BEFORE the entropy check so a long reference name is not mistaken for a raw
   // secret by deepScanForSecret (which would reject the blessed { variableName } form).
   if (VARIABLE_REFERENCE_NAME.test(trimmed)) return null;
-  if (PATTERNS.some((rx) => rx.test(trimmed))) return 'pattern';
+  if (THREE_PARTS.test(trimmed) || PATTERNS.some((rx) => rx.test(trimmed))) return 'pattern';
   // High-entropy fallback: flag long, charset-narrow, high-entropy strings.
   if (trimmed.length >= ENTROPY_MIN_LENGTH && ENTROPY_CHARSET_RX.test(trimmed) && shannonEntropy(trimmed) >= ENTROPY_THRESHOLD) {
     return 'entropy';
@@ -246,7 +271,7 @@ const BEARER_TOKEN_LONG_LENGTH = 20; // an opaque run this long is token-shaped 
  * `credentials`/`token`/`internationalization` all stay intact; a short pure-alphabetic
  * word of any case (`Authorization`, `Bearer`) also stays intact (no digits, < 20 chars).
  */
-function looksLikeBearerToken(token: string): boolean {
+export function looksLikeBearerToken(token: string): boolean {
   if (token.length < BEARER_TOKEN_MIN_LENGTH) return false;
   // A plain lowercase dictionary-style word is never a credential, at any length.
   if (/^[a-z]+$/.test(token)) return false;

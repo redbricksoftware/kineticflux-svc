@@ -289,12 +289,14 @@ describe('ComponentAssistService', () => {
       { name: 'key', type: InputTypeENUM.STRING },
       { name: 'pageToken', type: InputTypeENUM.STRING },
       { name: 'note', type: InputTypeENUM.STRING },
+      { name: 'spreadsheetId', type: InputTypeENUM.STRING },
       { name: 'headers', type: InputTypeENUM.DATA },
       { name: 'signing', type: InputTypeENUM.SECRET },
     ];
     const components = { listManifests: () => [{ ...enabledManifest, inputs }] };
     const svc = new ComponentAssistService(new AssistStreamService(), flows, components, ai, okConfig, passingBudget, recorder, cost, heartbeat);
-    const patch = { key: 'exports/report.csv', pageToken: 'p2', note: 'AKIAIOSFODNN7EXAMPLE', headers: { Accept: 'text/csv', authorization: 'x' }, signing: 'hunter2' };
+    const spreadsheetId = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+    const patch = { key: 'invoices/2026/quarterly-report-archive', pageToken: 'p2', spreadsheetId, note: 'AKIAIOSFODNN7EXAMPLE', headers: { Accept: 'text/csv', authorization: 'x' }, signing: 'hunter2' };
     const input = { patch, rationale: 'r' };
     svc.setProviderForTest(new AnthropicProvider({ messages: { stream: () => asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input } }]) } } as never));
 
@@ -303,7 +305,7 @@ describe('ComponentAssistService', () => {
 
     const hidden = SECRET_REDACTION_SENTINEL;
     expect(sink.events.find((e) => e.type === 'tool-result')).toMatchObject({
-      result: { patch: { key: 'exports/report.csv', pageToken: 'p2', note: hidden, headers: { Accept: 'text/csv', authorization: hidden }, signing: hidden } },
+      result: { patch: { key: 'invoices/2026/quarterly-report-archive', pageToken: 'p2', spreadsheetId, note: hidden, headers: { Accept: 'text/csv', authorization: hidden }, signing: hidden } },
     });
   });
 

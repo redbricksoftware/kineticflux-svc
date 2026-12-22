@@ -37,6 +37,7 @@ import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
+import { hideSecretsInToolArgs } from '../tools/mutation/config-secrets.js';
 import { looksLikeSecret, redactSecretsDeep, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
@@ -1246,7 +1247,7 @@ export class AssistService {
                 // secret-shaped string in a tool argument. Scrub those leaves before
                 // the value reaches the browser SSE channel; the REAL `input` stays
                 // in toolUsesThisLoop for dispatch.
-                this.stream.emitToolCall(sink, assistantMsg.id, ev.id, ev.name as AssistToolNameENUM, redactSecretsDeep(ev.input));
+                this.stream.emitToolCall(sink, assistantMsg.id, ev.id, ev.name as AssistToolNameENUM, hideSecretsInToolArgs(ev.name, ev.input, workingFlowData, this.componentsService));
               } else if (ev.type === 'usage') {
                 reported = ev.usage;
                 totalInputTokens += ev.usage.inputTokens;
@@ -1336,7 +1337,7 @@ export class AssistService {
             // Persist a redacted copy of the args (P0.1) so a raw secret-shaped
             // value can never land in the conversation DB. Dispatch below still
             // uses the real `tu.input`.
-            args: redactSecretsDeep(tu.input),
+            args: hideSecretsInToolArgs(tu.name, tu.input, workingFlowData, this.componentsService),
           });
         }
 

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AssistToolNameENUM, FlowNode, PermissionENUM, createDefaultDataMapperConfig, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition } from '../types.js';
+import { hideSecretsInField, holdsSentinel, isCredentialName } from './config-secrets.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
@@ -41,15 +42,24 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: async (args, ctx) => {
-    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string }> }).listManifests();
-    if (!manifests.find((m) => m.componentId === args.componentId)) {
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string; inputs?: Array<{ name: string; type: unknown }> }> }).listManifests();
+    const manifest = manifests.find((m) => m.componentId === args.componentId);
+    if (!manifest) {
       throw new Error(unknownComponentError(args.componentId, manifests));
     }
     // svc-06-F1: scan initialConfig for secret-shaped values before spreading
     // them onto node.data — matches the defense-in-depth guard applied by
     // create/update_connector_instance (deepScanForSecret) and set_field_value
     // (looksLikeSecret). The model must use request_user_input for secrets.
-    if (args.initialConfig !== undefined && deepScanForSecret(args.initialConfig)) {
+    // A field that the manifest declares as an ordinary one is judged as such: see config-secrets.ts.
+    const isSecret = ([name, value]: [string, unknown]): boolean => {
+      const input = manifest.inputs?.find((i) => i.name === name);
+      return input && !isCredentialName(name) ? hideSecretsInField(input, value).found : deepScanForSecret({ [name]: value });
+    };
+    if (holdsSentinel(args.initialConfig)) {
+      throw new Error('initialConfig contains "[REDACTED]", which stands for a value that is hidden from you. Leave that field out, or ask the user for the value.');
+    }
+    if (Object.entries(args.initialConfig ?? {}).some(isSecret)) {
       throw new Error('initialConfig contains a secret-shaped value. Use request_user_input to obtain secrets from the user instead of placing them directly in the flow graph.');
     }
     const id = uuidv7();

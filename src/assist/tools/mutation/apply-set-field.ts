@@ -2,7 +2,8 @@ import { Logger } from '@nestjs/common';
 import { DataMapperConfigDTO, FlowNode, type InputDefinitionDTO, InputTypeENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
-import { deepScanForSecret } from './secret-pattern-detector.js';
+import { hideSecretsInField, holdsSentinel } from './config-secrets.js';
+import { deepScanForSecret, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
 import { effectiveDropdownAllowed } from '../../../flows/services/inputAvailability.js';
 import type { AssistToolWorkingFlowData } from '../types.js';
 
@@ -203,17 +204,6 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
  * mismatch. Mutates `workingFlowData` in place.
  */
 export function applySetField(workingFlowData: AssistToolWorkingFlowData, components: unknown, args: { vertexId: string; fieldName: string; value: unknown }): { applied: true } {
-  // SVC-SEC-152: scan the WHOLE value (not just a top-level string). set_field_value's
-  // union accepts objects/arrays (DATA / TABLE / DATA_MAPPER_CONFIG payloads pass
-  // reconcileToManifest untouched), so a nested secret — e.g. a header map
-  // { Authorization: 'Bearer xoxb-…' } on a DATA field — used to land on node.data and
-  // persist to flow_versions jsonb unscanned. deepScanForSecret walks nested objects/
-  // arrays and checks both secret-shaped values and sensitive key names (mechanical
-  // parity with add_node's initialConfig scan). On a bare string it is equivalent to the
-  // prior looksLikeSecret check. Shared by set_field_value, generate_flow, propose_flow_fix.
-  if (deepScanForSecret(args.value)) {
-    throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
-  }
   const node = workingFlowData.nodes.find((n: FlowNode) => n.id === args.vertexId);
   if (!node) throw new Error(`vertex not found: ${args.vertexId}`);
   const data = node.data as Record<string, unknown>;
@@ -228,6 +218,15 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
       return dn ? `${i.name} ("${dn}")` : i.name;
     });
     throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputs.join(', ')}`);
+  }
+  // SVC-SEC-152: the whole value, because the secret can stand inside an object or a list, e.g. in a
+  // header map. Before the type check, whose message repeats the value.
+  const isSecretInput = inputDef.type === InputTypeENUM.SECRET || inputDef.type === InputTypeENUM.SECRET_FILE;
+  if (isSecretInput ? deepScanForSecret(args.value) : hideSecretsInField(inputDef, args.value).found) {
+    throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
+  }
+  if (holdsSentinel(args.value)) {
+    throw new Error(`${SECRET_REDACTION_SENTINEL} stands for a value that is hidden from you. Leave the field as it is, or ask the user for the value.`);
   }
   const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value, data);
   // DATA_MAPPER_CONFIG: validate the full config shape now (not just at end-of-turn

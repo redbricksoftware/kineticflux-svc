@@ -438,6 +438,23 @@ describe('Assist autonomous-fix loop (e2e)', () => {
     expect(runs[0].flowVersionId).toBe(runs[1].flowVersionId); // the second run found nothing new to save
   });
 
+  it('the user reads and confirms a value that only looks random, and it is what the flow gets (svc-016-02)', async () => {
+    const { orgId, flowId, token } = await seedScenario(ds, jwt, seededOrgs, seededUsers);
+    const sheet = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
+    const send = (body: object) => request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send(body);
+    anthropic.enqueue([toolUse('toolu_gen', 'add_node', { componentId: 'google.gsheets_get_values', position: { x: 300, y: 0 }, initialConfig: { range: 'A1:B2' } }), stop()], [textDelta('Added.'), stop()]);
+    const added = await send({ text: 'read a spreadsheet' });
+    const vertexId = (extractToolResult(added.text, 'toolu_gen') as { vertexId: string }).vertexId;
+
+    anthropic.enqueue([toolUse('toolu_fix', 'propose_flow_fix', { rationale: 'the sheet you named', changes: [{ kind: 'set_field', vertexId, fieldName: 'spreadsheetId', value: sheet }] }), stop()]);
+    const asked = await send({ text: `use ${sheet}` });
+    expect(extractConfirmationRequired(asked.text)).toMatchObject({ summary: { detail: expect.stringContaining(`to "${sheet}"`) as string } });
+
+    anthropic.enqueue([textDelta('Done.'), stop()]);
+    await send({ formSubmission: { callId: 'toolu_fix', values: { __confirmation: true, confirmed: true } } });
+    expect(readVertexField(await readDraftGraph(ds, flowId, orgId), vertexId, 'spreadsheetId')).toBe(sheet);
+  });
+
   // ─── Case 4: Undo anchors to pre-loop graph ────────────────────────────────
 
   describe('Case 4: undo anchors to the pre-loop graph after an auto-apply turn', () => {
