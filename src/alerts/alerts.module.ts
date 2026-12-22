@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Alert } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
@@ -13,7 +12,7 @@ import { RateLimitAlertSubscriberService } from './services/rateLimitAlert.subsc
 const ENTITIES = [Alert];
 
 @Module({
-  imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   providers: [KFEventEmitterV2, AlertService, AlertsQueryService, AlertsRetentionService, RunStatusAlertConsumer, RateLimitAlertSubscriberService],
   // Exported so future producers (connectors, rate-limit, ops) can inject AlertService;
   // AlertsQueryService is exported for read-side reuse (e.g. dashboard "Recent alerts").

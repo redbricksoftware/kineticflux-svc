@@ -61,7 +61,7 @@ import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js
 const fakeComplete = jestEsm.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
 const buildLlmProviderMock = jest.fn(() => Promise.resolve({ complete: fakeComplete } as unknown as LlmProvider));
 const apiKeyCredentialMock = jest.fn((apiKey: string, baseUrl: string | null) => ({ kind: 'api_key' as const, apiKey, baseUrl }));
-jestEsm.unstable_mockModule('../src/assist/llm/provider.factory.js', () => ({ buildLlmProvider: buildLlmProviderMock, apiKeyCredential: apiKeyCredentialMock }));
+jestEsm.unstable_mockModule('../src/assist/llm/provider.factory.js', () => ({ buildLlmProvider: buildLlmProviderMock, apiKeyCredential: apiKeyCredentialMock, METERED_LLM_MAX_RETRIES: 0 }));
 
 // Everything under src/ that transitively imports provider.factory.js (directly
 // or via AppModule's full graph) MUST be dynamically imported AFTER the mock
@@ -184,6 +184,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
     fakeComplete.mockResolvedValue({
       text: DIAGNOSIS_TEXT,
       usage: { inputTokens: 800, outputTokens: 200, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 },
+      stopReason: 'complete',
       toolCalls: [],
     });
 
@@ -193,7 +194,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
         resolveForOrg: jest.fn().mockResolvedValue({
           status: 'OK',
           provider: AssistProviderENUM.ANTHROPIC,
-          modelId: 'claude-sonnet-4-6',
+          modelId: 'claude-sonnet-5-6',
           apiKey: 'sk-ant-e2e-test',
           baseUrl: null,
           source: 'org',
@@ -289,7 +290,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
     expect(done!.status).toBe(FlowDiagnosisStatusENUM.COMPLETED);
     expect(done!.summary).toBeTruthy();
     expect(done!.markdown).toBe(DIAGNOSIS_TEXT);
-    expect(done!.model).toBe('claude-sonnet-4-6');
+    expect(done!.model).toBe('claude-sonnet-5-6');
 
     expect(recordUsageSpy).toHaveBeenCalledWith(
       expect.objectContaining({

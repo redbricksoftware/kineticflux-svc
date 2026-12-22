@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ScheduleModule } from '@nestjs/schedule';
 import { Category, Flow, FlowRun, FlowVersion, Template, TemplateRating, TemplateReport } from '@kineticflux/shared-dto';
 import { AssistConfigModule } from '../assist-config/assist-config.module.js';
 import { AssistUsageModule } from '../assist/usage/assistUsage.module.js';
@@ -43,7 +42,7 @@ const ENTITIES = [Template, TemplateReport, TemplateRating, Category, Flow, Flow
   // module, so that edge would be a cycle. The recorder was extracted into its
   // own TokenSvcModule-only module for exactly this reason; see
   // ../assist/usage/assistUsage.module.ts.
-  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule, BudgetModule, AssistConfigModule, ComponentsModule, AssistUsageModule],
+  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), AuthModule, RunsModule, BudgetModule, AssistConfigModule, ComponentsModule, AssistUsageModule],
   controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController, TemplateTestRunController, CommunityTemplateController, CommunityTemplateAdminController],
   providers: [
     TemplateService,

@@ -48,6 +48,11 @@ export function toResponsesInput(messages: LlmMessage[]): unknown[] {
       if (text) input.push({ role: 'user', content: text });
       continue;
     }
+    // Same-turn replay: the vendor's own output items, reasoning included.
+    if (m.replay?.vendor === 'openai') {
+      input.push(...m.replay.items);
+      continue;
+    }
     // assistant: emit the text as a message item (when present), then each tool_use
     // as a function_call item.
     const text = m.content
@@ -66,5 +71,5 @@ export function toResponsesInput(messages: LlmMessage[]): unknown[] {
 
 /** Neutral tool defs → Responses function tools (flat: name/parameters at top level). */
 export function toResponsesTools(tools: LlmToolDef[]): unknown[] {
-  return tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parametersJsonSchema, strict: false }));
+  return tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parametersJsonSchema, strict: t.strict === true }));
 }

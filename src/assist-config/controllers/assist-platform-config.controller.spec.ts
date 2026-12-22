@@ -16,15 +16,15 @@ describe('AssistPlatformConfigController', () => {
   });
 
   it('GET returns the view DTO and never echoes the API key', async () => {
-    svc.getPlatformConfigView.mockResolvedValue({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' });
+    svc.getPlatformConfigView.mockResolvedValue({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' });
     const result = await ctrl.get();
-    expect(result).toEqual({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' });
+    expect(result).toEqual({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' });
     expect(JSON.stringify(result)).not.toContain('apiKey');
   });
 
   it('PATCH forwards user.sub and flattened platform permissions to service', async () => {
     svc.updatePlatformConfig.mockResolvedValue(undefined);
-    svc.getPlatformConfigView.mockResolvedValue({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' });
+    svc.getPlatformConfigView.mockResolvedValue({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' });
     const user: RequestUser = {
       sub: 'user-1',
       username: 'test@example.com',
@@ -38,7 +38,7 @@ describe('AssistPlatformConfigController', () => {
 
   it('PATCH only flattens platform-scoped (organizationId === null) permissions', async () => {
     svc.updatePlatformConfig.mockResolvedValue(undefined);
-    svc.getPlatformConfigView.mockResolvedValue({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' });
+    svc.getPlatformConfigView.mockResolvedValue({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' });
     const user: RequestUser = {
       sub: 'user-2',
       username: 'test2@example.com',
@@ -49,13 +49,13 @@ describe('AssistPlatformConfigController', () => {
       ],
       mustChangePassword: false,
     };
-    await ctrl.patch(user, { modelId: 'claude-sonnet-4-6' });
-    expect(svc.updatePlatformConfig).toHaveBeenCalledWith('user-2', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { modelId: 'claude-sonnet-4-6' });
+    await ctrl.patch(user, { modelId: 'claude-sonnet-5-6' });
+    expect(svc.updatePlatformConfig).toHaveBeenCalledWith('user-2', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { modelId: 'claude-sonnet-5-6' });
   });
 
   it('PATCH returns the view DTO after update', async () => {
     svc.updatePlatformConfig.mockResolvedValue(undefined);
-    const view = { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' };
+    const view = { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' };
     svc.getPlatformConfigView.mockResolvedValue(view);
     const user: RequestUser = {
       sub: 'user-1',
@@ -69,9 +69,9 @@ describe('AssistPlatformConfigController', () => {
   });
 
   it('GET /models returns the registry list', async () => {
-    models.list.mockReturnValue([{ id: 'claude-opus-4-7', label: 'Claude Opus 4.7', inputPricePerMTok: '5.000000', outputPricePerMTok: '25.000000' }]);
+    models.list.mockReturnValue([{ id: 'claude-opus-5-6', label: 'Claude Opus 5.6', inputPricePerMTok: '5.000000', outputPricePerMTok: '25.000000' }]);
     const result = await ctrl.listModels();
     expect(result).toHaveLength(1);
-    expect(result[0].id).toBe('claude-opus-4-7');
+    expect(result[0].id).toBe('claude-opus-5-6');
   });
 });

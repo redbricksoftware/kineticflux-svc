@@ -33,8 +33,8 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
           {
             id: 'm1',
             llmId: 'llm1',
-            slug: 'claude-opus-4-7',
-            displayName: 'Claude Opus 4.7',
+            slug: 'claude-opus-5-6',
+            displayName: 'Claude Opus 5.6',
             isActive: true,
             retiredAt: null,
             currentPrice: {
@@ -58,7 +58,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
     // Zero-valued cache fields → undefined on the parsed ModelPricing (the
     // ?? fallback in CostCalculator handles it as base-rate billing).
     expect(snap.modelsBySlug).toEqual({
-      'claude-opus-4-7': { inputPerMtok: 5, outputPerMtok: 25 },
+      'claude-opus-5-6': { inputPerMtok: 5, outputPerMtok: 25 },
     });
   });
 
@@ -68,7 +68,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
       '/v1/catalog/models?llm=anthropic': {
         items: [
           {
-            slug: 'claude-sonnet-4-6',
+            slug: 'claude-sonnet-5-6',
             isActive: true,
             currentPrice: {
               inputMicroCentsPerToken: '300',
@@ -85,7 +85,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
     const client = new TokenSvcClient({ baseUrl: 'http://token-svc:3001', orgKey: 'k', adminKey: '', timeoutMs: 5000 });
     const snap = await client.fetchCatalogSnapshot();
 
-    expect(snap.modelsBySlug['claude-sonnet-4-6']).toEqual({
+    expect(snap.modelsBySlug['claude-sonnet-5-6']).toEqual({
       inputPerMtok: 3,
       outputPerMtok: 15,
       cacheCreationPerMtok: 3.75,
@@ -99,7 +99,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
       '/v1/catalog/models?llm=openai': {
         items: [
           {
-            slug: 'gpt-5',
+            slug: 'gpt-6.2-sol',
             isActive: true,
             currentPrice: {
               inputMicroCentsPerToken: '125',
@@ -116,12 +116,12 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
     const client = new TokenSvcClient({ baseUrl: 'http://token-svc:3001', orgKey: 'k', adminKey: '', timeoutMs: 5000 });
     const snap = await client.fetchCatalogSnapshot();
 
-    expect(snap.modelsBySlug['gpt-5']).toEqual({
+    expect(snap.modelsBySlug['gpt-6.2-sol']).toEqual({
       inputPerMtok: 1.25,
       outputPerMtok: 10,
       cacheReadPerMtok: 0.13,
     });
-    expect(snap.modelsBySlug['gpt-5'].cacheCreationPerMtok).toBeUndefined();
+    expect(snap.modelsBySlug['gpt-6.2-sol'].cacheCreationPerMtok).toBeUndefined();
   });
 
   it('skips inactive models and models with no currentPrice', async () => {
@@ -140,7 +140,7 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
             currentPrice: null,
           },
           {
-            slug: 'claude-haiku-4-5',
+            slug: 'claude-haiku-5-5',
             isActive: true,
             currentPrice: { inputMicroCentsPerToken: '100', outputMicroCentsPerToken: '500', cacheWriteMicroCentsPerToken: '0', cacheReadMicroCentsPerToken: '0' },
           },
@@ -152,8 +152,8 @@ describe('TokenSvcClient.fetchCatalogSnapshot', () => {
     const client = new TokenSvcClient({ baseUrl: 'http://token-svc:3001', orgKey: 'k', adminKey: '', timeoutMs: 5000 });
     const snap = await client.fetchCatalogSnapshot();
 
-    expect(Object.keys(snap.modelsBySlug)).toEqual(['claude-haiku-4-5']);
-    expect(snap.modelsBySlug['claude-haiku-4-5']).toEqual({ inputPerMtok: 1, outputPerMtok: 5 });
+    expect(Object.keys(snap.modelsBySlug)).toEqual(['claude-haiku-5-5']);
+    expect(snap.modelsBySlug['claude-haiku-5-5']).toEqual({ inputPerMtok: 1, outputPerMtok: 5 });
   });
 
   it('throws when token-svc returns non-2xx', async () => {

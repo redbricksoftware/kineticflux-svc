@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
+import { randomUUID } from 'node:crypto';
 import { AssistModeENUM, AssistProviderENUM, Organization, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
@@ -8,9 +9,12 @@ import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
-import { AssistModelRegistryService } from './assist-model-registry.service.js';
+import { AssistModelRegistryService, assertKeyForProviderChange } from './assist-model-registry.service.js';
+import { assertStillPreparedAgainst, deleteReplacedSecret, deleteUnusedSecret, type ProviderKey } from './assist-key-switch.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
+
+const providerKey = (row: AssistUserConfig | null): ProviderKey | null => row && { provider: row.provider, secret: row.apiKeySecretRefId };
 
 @Injectable()
 export class AssistUserConfigService {
@@ -139,9 +143,11 @@ export class AssistUserConfigService {
     // the catalog check would otherwise reject every Ollama user-config save —
     // matching the keyless-Ollama carve-out below (`provider` is the effective
     // provider = body.provider ?? existing?.provider, computed above).
-    if (body.modelId && provider !== AssistProviderENUM.OLLAMA) {
-      this.modelRegistry.assertKnown(body.modelId);
+    // A provider change re-checks the saved model, which belongs to the old one.
+    if ((body.modelId || provider !== existing?.provider) && provider !== AssistProviderENUM.OLLAMA) {
+      this.modelRegistry.assertKnown(provider, modelId);
     }
+    assertKeyForProviderChange(existing && { provider: existing.provider, hasKey: Boolean(existing.apiKeySecretRefId) }, provider, body.apiKey);
 
     // SVC-SEC-095: reject a private/blocked-host BYO baseUrl at WRITE time (defense in
     // depth on top of the provider.factory build-time pin, SVC-SEC-048), BEFORE any
@@ -154,11 +160,13 @@ export class AssistUserConfigService {
 
     // Determine new apiKeySecretRefId. We only write/update the vault key when
     // body.apiKey is supplied AND provider is not Ollama (Ollama is keyless).
+    // See assist-key-switch.ts for why the steps are in this order.
     let apiKeySecretRefId = existing?.apiKeySecretRefId ?? null;
+    let writtenSecretRefId: string | null = null;
 
     if (body.apiKey && provider !== AssistProviderENUM.OLLAMA) {
-      // Look up existing SecretRef (org-scoped) if we have an existing ref id.
-      const existingSecretRef = existing?.apiKeySecretRefId ? await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId: orgId } }) : null;
+      // Only a key for the same provider may replace the value of the existing secret.
+      const existingSecretRef = existing?.apiKeySecretRefId && provider === existing.provider ? await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId: orgId } }) : null;
 
       if (existingSecretRef) {
         // Rotate: Phase-aware value update — W0.12 fix. Routes through
@@ -170,31 +178,36 @@ export class AssistUserConfigService {
         // New key: Phase-aware create — W0.12 fix. Routes through
         // SecretRefService.create() which handles both the Vault write and the
         // row INSERT (Phase-aware), OUTSIDE this method's transaction below.
-        const created = await this.secretRefService.create(orgId, { name: '__assist_user_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey }, userId);
+        // Active secret names are unique per org, so each gets its own.
+        const created = await this.secretRefService.create(orgId, { name: `__assist_user_key__${randomUUID()}`, kind: SecretKindENUM.API_KEY, value: body.apiKey }, userId);
         apiKeySecretRefId = created.secretRefId;
       }
+      writtenSecretRefId = apiKeySecretRefId;
     }
 
-    const pendingExisting = existing;
-
-    await this.dataSource.transaction(async (em) => {
-      // The SecretRef row (when a key was supplied) is already persisted by
-      // secretRefService.create()/update() ABOVE — outside this transaction —
-      // so there is nothing to insert here. A prior
-      // `if (secretRefIsNew) em.save(SecretRef, ...)` branch here was unreachable
-      // dead code (secretRefIsNew was a const initialized false and never
-      // reassigned) and its comment described a replica-lag insert that create()
-      // no longer defers to the tx; both were removed (mirrors dee8c1ea).
-      await em.save(AssistUserConfig, {
-        ...(pendingExisting ?? {}),
-        organizationId: orgId,
-        userId,
-        provider,
-        modelId,
-        apiKeySecretRefId,
-        baseUrl: body.baseUrl !== undefined ? body.baseUrl : (pendingExisting?.baseUrl ?? null),
-      } as AssistUserConfig);
-    });
+    const deleteSecret = (secretRefId: string) => this.secretRefService.softDelete(orgId, secretRefId, userId);
+    try {
+      await this.dataSource.transaction(async (em) => {
+        const current = await em.findOne(AssistUserConfig, { where: { organizationId: orgId, userId }, lock: { mode: 'pessimistic_write' } });
+        assertStillPreparedAgainst(providerKey(existing), providerKey(current));
+        // The SecretRef row (when a key was supplied) is already persisted by
+        // secretRefService.create()/update() ABOVE — outside this transaction —
+        // so there is nothing to insert here.
+        await em.save(AssistUserConfig, {
+          ...(current ?? {}),
+          organizationId: orgId,
+          userId,
+          provider,
+          modelId: body.modelId ?? current?.modelId ?? modelId,
+          apiKeySecretRefId,
+          baseUrl: body.baseUrl !== undefined ? body.baseUrl : (current?.baseUrl ?? null),
+        } as AssistUserConfig);
+      });
+    } catch (err) {
+      await deleteUnusedSecret(this.logger, writtenSecretRefId, async () => (await this.repo.findOne({ where: { organizationId: orgId, userId } }))?.apiKeySecretRefId, deleteSecret);
+      throw err;
+    }
+    await deleteReplacedSecret(this.logger, existing?.apiKeySecretRefId ?? null, apiKeySecretRefId, deleteSecret);
 
     this.events.emit(ASSIST_CONFIG_EVENTS.USER_CONFIG_UPDATED, { organizationId: orgId, userId, provider, modelId, rotatedKey: Boolean(body.apiKey) });
 

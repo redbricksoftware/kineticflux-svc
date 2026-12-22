@@ -90,7 +90,7 @@ describe('Assist publish + trigger tools (e2e)', () => {
         resolveForOrg: jest.fn().mockResolvedValue({
           status: 'OK',
           provider: 'ANTHROPIC',
-          modelId: 'claude-opus-4-7',
+          modelId: 'claude-opus-5-6',
           apiKey: 'sk-test',
           baseUrl: null,
         }),
@@ -151,7 +151,7 @@ describe('Assist publish + trigger tools (e2e)', () => {
       // to workingFlowData. At end-of-turn, persistWorkingFlow calls
       // FlowService.updateData → TriggerSyncService.rebuildForFlow which
       // inserts a Trigger row for the new webhook vertex.
-      anthropic.enqueue([toolUse('toolu_addtrigger_01', 'add_trigger', { componentId: WEBHOOK_ID }), textDelta('Added a webhook trigger.'), stop(80, 8)]);
+      anthropic.enqueue([toolUse('toolu_addtrigger_01', 'add_trigger', { componentId: WEBHOOK_ID }), stop()], [textDelta('Added a webhook trigger.'), stop(80, 8)]);
 
       const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'make this a webhook flow' });
 

@@ -340,7 +340,6 @@ describe('Community Templates (e2e)', () => {
       await app?.close();
       return;
     }
-    await ds.getRepository(Template).delete({ templateId: platformTemplateId });
     for (const flowId of extraFlowIds) {
       await ds
         .getRepository(Flow)
@@ -366,9 +365,13 @@ describe('Community Templates (e2e)', () => {
     // afterward — not an error, just redundant.
     // deleteSeededOrg cascades templates/reports/ratings owned by each org
     // (Template.organizationId is ON DELETE CASCADE — see template.entity.ts).
-    await deleteSeededOrg(ds, orgA.org.organizationId);
+    // Org B goes first: its flows from scenario 9 refer to org A's template and to
+    // the platform template, and a template in use cannot be deleted. Should this
+    // fail, `app` stays open and its timers break the files that run next.
     await deleteSeededOrg(ds, orgB.org.organizationId);
+    await deleteSeededOrg(ds, orgA.org.organizationId);
     await deleteSeededOrg(ds, orgC.org.organizationId);
+    await ds.getRepository(Template).delete({ templateId: platformTemplateId });
     await deleteBootstrappedUser(ds, publisherA);
     await deleteBootstrappedUser(ds, reviewAdmin);
     await deleteBootstrappedUser(ds, memberA);

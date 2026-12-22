@@ -96,6 +96,7 @@ const FLOW_DATA_MISSING_TRIGGER_VERTEX = {
 function buildOrg(overrides: Partial<Organization> = {}): Organization {
   return {
     organizationId: ORG_ID,
+    isActive: true,
     runsPriorityTier: RunPriorityTierENUM.DEFAULT,
     ...overrides,
   } as unknown as Organization;
@@ -236,15 +237,6 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'VAULT_LOCKED' });
-  });
-
-  it('returns OVER_BUDGET when budgetGate.assertCreditsAvailable rejects', async () => {
-    budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(new Error('Credit balance exhausted'));
-    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
-
-    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-    expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
   });
 
   it('returns ORG_NOT_FOUND when the org is missing', async () => {
@@ -398,23 +390,23 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     }
   });
 
-  // FLUX-UX-1 C3: the retired cents gate skipped a non-cost-incurring flow; the
-  // credit gate does not, because flow-compute is billable on every tick.
-  it('DOES call budgetGate for a non-cost-incurring flow — flow-compute is billable', async () => {
-    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion() }); // PLAIN_FLOW_DATA has no LLM node
-
-    await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
-
-    expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
-  });
-
-  it('calls budgetGate for a cost-incurring flow on the fire path', async () => {
+  // svc-115-02: the credit check is a network call and this method runs inside the
+  // poller's claim transaction. The poller asks creditBlockReason beforehand.
+  it('does not check credits, not even for a cost-incurring flow', async () => {
     const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
 
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result.fire).toBe(true);
-    expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID, 'deny');
+    expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+  });
+
+  it('returns ORG_SUSPENDED for an inactive organization (D11: block runs only)', async () => {
+    const em = buildEmMock({ org: buildOrg({ isActive: false }), flow: buildFlow(), version: buildVersion() });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'ORG_SUSPENDED' });
   });
 
   it('includes scheduledFor and timezone in the inputs payload', async () => {

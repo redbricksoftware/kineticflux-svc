@@ -78,8 +78,8 @@ describe('statementTimeoutMs', () => {
 
 describe('pgSessionExtra', () => {
   it('emits the libpq startup option pg forwards verbatim', () => {
-    expect(pgSessionExtra(undefined)).toEqual({ options: '-c statement_timeout=30000' });
-    expect(pgSessionExtra('7500')).toEqual({ options: '-c statement_timeout=7500' });
+    expect(pgSessionExtra(undefined)).toEqual({ options: '-c statement_timeout=30000 -c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3' });
+    expect(pgSessionExtra('7500')).toEqual({ options: '-c statement_timeout=7500 -c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3' });
   });
 
   it('omits the key entirely when disabled, so no startup payload is sent at all', () => {

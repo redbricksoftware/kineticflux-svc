@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowRunVertexResult, FlowSecretBinding, FlowVersion, RoleMembership, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
@@ -21,7 +20,7 @@ import { LastRunOutputService } from './services/last-run-output.service.js';
 const ENTITIES = [Flow, FlowSecretBinding, FlowVersion, RoleMembership, SecretRef, FlowRun, FlowRunVertexResult];
 
 @Module({
-  imports: [AuthModule, ComponentsModule, ArtifactsModule, TriggersModule, TiersModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, ComponentsModule, ArtifactsModule, TriggersModule, TiersModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowController, FlowVersionController, LastRunOutputController],
   providers: [FlowService, FlowVersionService, FlowLockService, FlowGraphValidator, KFEventEmitterV2, FlowRetentionService, LastRunOutputService],
   exports: [FlowService, FlowVersionService],

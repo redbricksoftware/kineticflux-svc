@@ -7,6 +7,7 @@ import { Flow, Organization, Trigger, TriggerKindENUM, RunTriggerENUM } from '@k
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestMessage } from './triggerMessageIngest.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { withTimeout } from '../../shared/withTimeout.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
 /**
@@ -39,6 +40,8 @@ const RESTART_BACKOFF_BASE_MS = 5_000;
 const RESTART_BACKOFF_CAP_MS = 300_000;
 /** A session healthy this long resets its crash-backoff counter. */
 const RESTART_HEALTHY_RESET_MS = 600_000;
+/** How long one reconcile waits for a vendor to start or stop a session. */
+const VENDOR_CALL_WAIT_MS = 15_000;
 
 interface DesiredTrigger {
   triggerId: string;
@@ -145,7 +148,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       for (const [triggerId, managed] of [...this.sessions]) {
         const want = desired.get(triggerId);
         if (!want || want.configHash !== managed.configHash) {
-          await this.stopSession(triggerId);
+          await this.boundVendorCall(this.stopSession(triggerId), triggerId, 'stop');
         }
       }
 
@@ -153,7 +156,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       for (const [triggerId, want] of desired) {
         if (this.shuttingDown) return;
         if (this.sessions.has(triggerId) || this.pendingRestarts.has(triggerId)) continue;
-        await this.startSession(want);
+        await this.boundVendorCall(this.startSession(want), triggerId, 'start');
       }
     } finally {
       this.reconciling = false;
@@ -162,6 +165,15 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
         void this.reconcile().catch((err: unknown) => this.logger.error('Queued stream reconcile failed', { err }));
       }
     }
+  }
+
+  /**
+   * One customer's broker must not hold up everybody's reconcile. The call goes on
+   * by itself: a session that is still starting is in `sessions`, so it is neither
+   * started twice nor forgotten.
+   */
+  private async boundVendorCall(call: Promise<void>, triggerId: string, what: 'start' | 'stop'): Promise<void> {
+    await withTimeout(call, VENDOR_CALL_WAIT_MS, () => this.logger.warn(`Stream session ${what} takes long, not waiting for it`, { triggerId }));
   }
 
   private async loadDesired(): Promise<Map<string, DesiredTrigger>> {
@@ -249,6 +261,8 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
       this.watchSession(t.triggerId, managed, session);
       this.logger.log('Stream session started', { triggerId: t.triggerId, key: `${vendor}.${componentName}` });
     } catch (err) {
+      // Stopped, and perhaps replaced, while it was starting.
+      if (this.sessions.get(t.triggerId) !== managed) return;
       this.sessions.delete(t.triggerId);
       this.logger.error('Stream session failed to start', { err, triggerId: t.triggerId });
       this.scheduleRestart(t.triggerId, managed);

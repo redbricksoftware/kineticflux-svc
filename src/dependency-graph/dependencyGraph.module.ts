@@ -1,6 +1,5 @@
 import { Module, Provider } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ScheduleModule } from '@nestjs/schedule';
 import { ConnectorInstance, Flow, FlowDependencyEdge, FlowSecretBinding, FlowVersion, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
@@ -17,7 +16,7 @@ const ENTITIES = [FlowDependencyEdge, Flow, FlowVersion, FlowSecretBinding, Orga
 // The `as Provider` casts on the EDGE_EXTRACTOR aliases work around NestJS's
 // ExistingProvider type omitting `multi`; runtime supports it, types don't yet.
 @Module({
-  imports: [AuthModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [DependencyGraphRESTController],
   providers: [
     DependencyGraphService,

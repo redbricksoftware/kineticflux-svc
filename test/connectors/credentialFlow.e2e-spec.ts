@@ -83,7 +83,7 @@ class StubVerifiedConnectorRegistryService extends ConnectorRegistryService {
  *   7. PATCH rename (no rotation), PATCH non-secret field (fast-path, no rotation),
  *      PATCH certificatePem (rotate path — new SecretRef, old soft-deleted)
  *
- * The svc app is started with `app.listen(0)` so the spawned worker child can
+ * The svc app is started with `app.listen(0, '127.0.0.1')` so the spawned worker child can
  * fetch `/internal/connector-instances/:id/resolved-credentials` over HTTP.
  */
 describe('Credential lifecycle e2e — ADP create → test → save → assign → run → rotate', () => {
@@ -125,7 +125,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     await app.init();
     // Expose the internal endpoints over HTTP so the spawned worker can
     // resolve credentials. supertest doesn't need this; the worker child does.
-    await app.listen(0);
+    await app.listen(0, '127.0.0.1');
     const port = (httpServer(app).address() as AddressInfo).port;
     svcUrl = `http://127.0.0.1:${port}`;
     process.env.SVC_INTERNAL_URL = svcUrl;

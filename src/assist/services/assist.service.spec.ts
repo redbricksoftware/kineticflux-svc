@@ -269,9 +269,9 @@ function firstCallArg(mock: jest.Mock): Record<string, unknown> {
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
-    'claude-opus-4-7': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
-    'claude-sonnet-4-6': { inputPerMtok: 3.0, outputPerMtok: 15.0 },
-    'claude-haiku-4-5': { inputPerMtok: 1.0, outputPerMtok: 5.0 },
+    'claude-opus-5-6': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
+    'claude-sonnet-5-6': { inputPerMtok: 3.0, outputPerMtok: 15.0 },
+    'claude-haiku-5-5': { inputPerMtok: 1.0, outputPerMtok: 5.0 },
   };
   return {
     lookup: jest.fn((id: string) => table[id] ?? null),
@@ -413,7 +413,7 @@ function fakeUserResolver(result: ResolvedAssistConfig): AssistUserConfigService
 const defaultOkResult: ResolvedAssistConfig = {
   status: 'OK',
   provider: AssistProviderENUM.ANTHROPIC,
-  modelId: 'claude-opus-4-7',
+  modelId: 'claude-opus-5-6',
   apiKey: 'sk-ant-test',
   baseUrl: null,
   source: 'org',
@@ -964,7 +964,7 @@ describe('AssistService — sendUserMessage', () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hi there!' } },
-        { type: 'message_stop', usage: { input_tokens: 100, output_tokens: 5, cache_creation_input_tokens: 12, cache_read_input_tokens: 80 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 100, output_tokens: 5, cache_creation_input_tokens: 12, cache_read_input_tokens: 80 } },
       ]),
     );
     const sink = fakeSink();
@@ -981,13 +981,110 @@ describe('AssistService — sendUserMessage', () => {
     expect(maybeCompact).toHaveBeenCalledTimes(1);
   });
 
+  // The model can stop for a reason that is not "I am done". Its answer is then
+  // cut off, withheld or malformed, and nothing it asked for may run.
+  describe('a response that did not end normally', () => {
+    const categoriesCall = (id: string) => [
+      { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id, name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+      { type: 'content_block_stop', index: 1 },
+    ];
+    const end = (stop_reason: string) => ({ type: 'message_delta', delta: { stop_reason }, usage: { input_tokens: 100, output_tokens: 7 } });
+    const text = (t: string) => ({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } });
+    const assistantRow = () => repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)!;
+
+    it.each([
+      ['max_tokens', 'llm_max_tokens'],
+      ['refusal', 'llm_refusal'],
+      ['schema_enforcement_failed', 'llm_schema_enforcement_failed'],
+    ])('%s: runs no tool, tells the user, records usage and closes the turn', async (stopReason, code) => {
+      anthropicMock.messages.stream.mockReturnValueOnce(asyncIterable([text('Let me '), ...categoriesCall('tu-1'), end(stopReason)]));
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+      expect(sink.events.some((e) => e.type === 'tool-call' || e.type === 'tool-result')).toBe(false);
+      expect(sink.events.find((e) => e.type === 'error')).toMatchObject({ code });
+      expect(sink.events.at(-1)?.type).toBe('done');
+      expect(assistantRow()).toMatchObject({ inputTokens: 100, outputTokens: 7 });
+      expect((assistantRow().blocks as Array<{ kind: string }>).at(-1)).toMatchObject({ kind: 'error', code });
+    });
+
+    it('keeps the text of a cut-off answer but not of a refused one', async () => {
+      const kinds: string[][] = [];
+      for (const stopReason of ['max_tokens', 'refusal']) {
+        repos.messages.length = 0;
+        anthropicMock.messages.stream.mockReturnValueOnce(asyncIterable([text('partial'), end(stopReason)]));
+        await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+        kinds.push((assistantRow().blocks as Array<{ kind: string }>).map((b) => b.kind));
+      }
+      expect(kinds).toEqual([['text', 'error'], ['error']]);
+    });
+  });
+
+  it('sends the model its own reasoning back within the turn, and neither stores nor streams it', async () => {
+    anthropicMock.messages.stream
+      .mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig-secret' } },
+          { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu-1', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+          { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 1, output_tokens: 1 } },
+        ]),
+      )
+      .mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done.' } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } },
+        ]),
+      );
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+
+    const [first, second] = (anthropicMock.messages.stream.mock.calls as unknown as Array<[{ max_tokens: number; output_config: unknown; messages: Array<{ role: string; content: unknown[] }> }]>).map((c) => c[0]);
+    expect(first).toMatchObject({ max_tokens: 25_000, output_config: { effort: 'medium' } });
+    expect(second.messages.at(-2)).toEqual({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '', signature: 'sig-secret' },
+        { type: 'tool_use', id: 'tu-1', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} },
+      ],
+    });
+    expect(JSON.stringify(repos.messages)).not.toContain('sig-secret');
+    expect(JSON.stringify(sink.events)).not.toContain('sig-secret');
+  });
+
+  it('does not mistake a model that is thinking for a stalled stream', async () => {
+    jest.useFakeTimers();
+    try {
+      const gap = Math.floor(STREAM_IDLE_TIMEOUT_MS * 0.75);
+      const wait = () => new Promise<void>((r) => setTimeout(r, gap));
+      anthropicMock.messages.stream.mockReturnValueOnce({
+        async *[Symbol.asyncIterator]() {
+          for (let i = 0; i < 3; i++) {
+            await wait();
+            yield { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '' } };
+          }
+          yield { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'ok' } };
+          yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } };
+        },
+      });
+      const sink = fakeSink();
+      const turn = svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+      await jest.advanceTimersByTimeAsync(gap * 3 + 10);
+      await turn;
+      expect(sink.events.at(-1)?.type).toBe('done');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   // T2: undo snapshot captured on every normal-completion turn (the no-mutation
   // case is a no-op inside captureIfChanged, but the call itself always fires).
   it('T2: captureIfChanged called once on the normal-completion path', async () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done!' } },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 3 } },
       ]),
     );
     const sink = fakeSink();
@@ -1044,7 +1141,7 @@ describe('AssistService — sendUserMessage', () => {
           await Promise.resolve();
           yield { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-gap', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } };
           yield { type: 'content_block_stop', index: 0 };
-          yield { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } };
+          yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } };
           sink.close();
         },
       })
@@ -1053,7 +1150,7 @@ describe('AssistService — sendUserMessage', () => {
       .mockReturnValueOnce(
         asyncIterable([
           { type: 'content_block_delta', delta: { type: 'text_delta', text: 'should never run' } },
-          { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } },
         ]),
       );
 
@@ -1121,7 +1218,7 @@ describe('AssistService — sendUserMessage', () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: `The token is ${secret} keep it safe.` } },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
       ]),
     );
     const sink = fakeSink();
@@ -1158,7 +1255,7 @@ describe('AssistService — sendUserMessage', () => {
         { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: fullJson.slice(0, half) } },
         { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: fullJson.slice(half) } },
         { type: 'content_block_stop', index: 0 },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 40 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 40 } },
       ]),
     );
     const sink = fakeSink();
@@ -1184,7 +1281,7 @@ describe('AssistService — sendUserMessage', () => {
             input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
           },
         },
-        { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
       ]),
     );
     const flowsService = {
@@ -1266,7 +1363,7 @@ describe('AssistService — sendUserMessage', () => {
             input: { fields: [{ name: 'targetPath', label: 'Target path', kind: 'text', required: true }] },
           },
         },
-        { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
       ]),
     );
     const persistError = new UnprocessableEntityException({
@@ -1360,13 +1457,13 @@ describe('AssistService — sendUserMessage', () => {
           content_block: { type: 'tool_use', id: callId, name: AssistToolNameENUM.SET_FIELD_VALUE, input: { vertexId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', fieldName: 'url', value: 'https://example.com' } },
         },
         { type: 'content_block_stop', index: 0 },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
       ]);
     }
     function textOnlyStream(text: string) {
       return asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text } },
-        { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 3 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 3 } },
       ]);
     }
     function buildSvc2(updateData: jest.Mock) {
@@ -1511,6 +1608,54 @@ describe('AssistService — sendUserMessage', () => {
       expect(persistedBlocks.filter((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toHaveLength(1);
       expect(sink.events.at(-1)?.type).toBe('done');
     });
+
+    // The conversation keeps the calls of finished rounds, so the flow must too.
+    describe('a later round fails', () => {
+      const cutOff = asyncIterable([{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Now I will' } }]);
+      const savedUrl = (updateData: jest.Mock) => ((updateData.mock.calls.at(-1) as unknown[])[2] as { nodes: Array<{ data: { url?: string } }> }).nodes[0].data.url;
+
+      it.each([
+        ['the stream ends without a stop reason', () => cutOff],
+        ['the provider returns an error', (sink: ReturnType<typeof fakeSink>) => (void sink, { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('overloaded')) }) })],
+        ['the client disconnects', (sink: ReturnType<typeof fakeSink>) => abortingStream(sink)],
+      ])('saves the edits of the finished rounds when %s', async (_name, failingRound) => {
+        const updateData = jest.fn().mockResolvedValue([]);
+        const svc2 = buildSvc2(updateData);
+        const sink = fakeSink();
+        spyBuildClient(svc2, { messages: { stream: jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(failingRound(sink)) } });
+
+        await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, sink).catch(() => undefined);
+
+        expect(updateData).toHaveBeenCalledTimes(1);
+        expect(savedUrl(updateData)).toBe('https://example.com');
+      });
+
+      it('tries once more to save when the round that was to repair the flow fails', async () => {
+        const invalid = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', componentId: 'http.request' }] });
+        const updateData = jest.fn().mockRejectedValueOnce(invalid).mockResolvedValueOnce([]);
+        const svc2 = buildSvc2(updateData);
+        const stream = jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(textOnlyStream('Done.')).mockReturnValueOnce(setFieldValueStream('tu-2')).mockReturnValueOnce(cutOff);
+        spyBuildClient(svc2, { messages: { stream } });
+
+        await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink()).catch(() => undefined);
+
+        expect(stream).toHaveBeenCalledTimes(4);
+        expect(updateData).toHaveBeenCalledTimes(2);
+      });
+
+      it('tries once more to save when the round that was to repair the flow is refused', async () => {
+        const invalid = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', componentId: 'http.request' }] });
+        const updateData = jest.fn().mockRejectedValueOnce(invalid).mockResolvedValueOnce([]);
+        const svc2 = buildSvc2(updateData);
+        const refused = asyncIterable([{ type: 'message_delta', delta: { stop_reason: 'refusal' }, usage: { input_tokens: 5, output_tokens: 1 } }]);
+        const stream = jest.fn().mockReturnValueOnce(setFieldValueStream('tu-1')).mockReturnValueOnce(textOnlyStream('Done.')).mockReturnValueOnce(setFieldValueStream('tu-2')).mockReturnValueOnce(refused);
+        spyBuildClient(svc2, { messages: { stream } });
+
+        await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, fakeSink());
+
+        expect(updateData).toHaveBeenCalledTimes(2);
+      });
+    });
   });
 
   // ---- FLOWIO-TYPES-FU (e): confirm-resume 422 repair note ----
@@ -1576,13 +1721,13 @@ describe('AssistService — sendUserMessage', () => {
           content_block: { type: 'tool_use', id: callId, name: AssistToolNameENUM.SET_FIELD_VALUE, input: { vertexId: 'v1', fieldName: 'url', value: 'https://example.com' } },
         },
         { type: 'content_block_stop', index: 0 },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
       ]);
     }
     function textOnlyStream(text: string) {
       return asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text } },
-        { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 3 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 3 } },
       ]);
     }
     type StreamMsg = { role: string; content: unknown };
@@ -1845,7 +1990,7 @@ describe('AssistService — sendUserMessage', () => {
             input: { fields: [{ name: 'webhookUrl', label: 'Webhook URL', kind: 'text', required: true }] },
           },
         },
-        { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
       ]),
     );
     const flowsService = {
@@ -1932,7 +2077,7 @@ describe('AssistService — sendUserMessage', () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'The flow looks good.' } },
-        { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 4 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 4 } },
       ]),
     );
     const flowsService = {
@@ -2004,7 +2149,7 @@ describe('AssistService — sendUserMessage', () => {
             input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
           },
         },
-        { type: 'message_stop', usage: { input_tokens: 200, output_tokens: 50, cache_creation_input_tokens: 25, cache_read_input_tokens: 0 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 200, output_tokens: 50, cache_creation_input_tokens: 25, cache_read_input_tokens: 0 } },
       ]),
     );
     const sink = fakeSink();
@@ -2032,7 +2177,7 @@ describe('AssistService — sendUserMessage', () => {
             input: { vendor: 'adp', fields: [{ name: 'clientId', label: 'Client ID', kind: 'secret', required: true }] },
           },
         },
-        { type: 'message_stop', usage: { input_tokens: 200, output_tokens: 50, cache_creation_input_tokens: 25, cache_read_input_tokens: 0 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 200, output_tokens: 50, cache_creation_input_tokens: 25, cache_read_input_tokens: 0 } },
       ]),
     );
     const sink = fakeSink();
@@ -2061,7 +2206,7 @@ describe('AssistService — sendUserMessage', () => {
               input: { fields: [{ name: 'label', label: 'Label', kind: 'text', required: false }] },
             },
           },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
         ]),
       );
       const sink1 = fakeSink();
@@ -2071,7 +2216,7 @@ describe('AssistService — sendUserMessage', () => {
       anthropicMock.messages.stream.mockReturnValueOnce(
         asyncIterable([
           { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 3 } },
         ]),
       );
       const sink2 = fakeSink();
@@ -2092,7 +2237,7 @@ describe('AssistService — sendUserMessage', () => {
               input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
             },
           },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
         ]),
       );
       const sink1 = fakeSink();
@@ -2102,7 +2247,7 @@ describe('AssistService — sendUserMessage', () => {
       anthropicMock.messages.stream.mockReturnValueOnce(
         asyncIterable([
           { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 3 } },
         ]),
       );
       const sink2 = fakeSink();
@@ -2124,7 +2269,7 @@ describe('AssistService — sendUserMessage', () => {
             type: 'content_block_start',
             content_block: { type: 'tool_use', id: 'tu-echo-1', name: AssistToolNameENUM.REQUEST_USER_INPUT, input: { fields: [{ name: 'label', label: 'Label', kind: 'text', required: false }] } },
           },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
         ]),
       );
       const sink1 = fakeSink();
@@ -2134,7 +2279,7 @@ describe('AssistService — sendUserMessage', () => {
       anthropicMock.messages.stream.mockReturnValueOnce(
         asyncIterable([
           { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 3 } },
         ]),
       );
       const sink2 = fakeSink();
@@ -2162,7 +2307,7 @@ describe('AssistService — sendUserMessage', () => {
               input: { fields: [{ name: 'channel', label: 'Channel', kind: 'text', required: true }] },
             },
           },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
         ]),
       );
       const sink1 = fakeSink();
@@ -2172,7 +2317,7 @@ describe('AssistService — sendUserMessage', () => {
       anthropicMock.messages.stream.mockReturnValueOnce(
         asyncIterable([
           { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 3 } },
         ]),
       );
       const sink2 = fakeSink();
@@ -2198,7 +2343,7 @@ describe('AssistService — sendUserMessage', () => {
               input: { fields: [{ name: 'pin', label: 'PIN', kind: 'secret', required: true }] },
             },
           },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
         ]),
       );
       const sink1 = fakeSink();
@@ -2208,7 +2353,7 @@ describe('AssistService — sendUserMessage', () => {
       anthropicMock.messages.stream.mockReturnValueOnce(
         asyncIterable([
           { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
-          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 3 } },
         ]),
       );
       const sink2 = fakeSink();
@@ -2234,7 +2379,7 @@ describe('AssistService — sendUserMessage', () => {
             },
           },
           { type: 'content_block_stop', index: 0 },
-          { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
         ]),
       );
       // The create_connector_instance handler rejects the raw secret (a
@@ -2243,7 +2388,7 @@ describe('AssistService — sendUserMessage', () => {
       anthropicMock.messages.stream.mockReturnValueOnce(
         asyncIterable([
           { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Let me collect that securely.' } },
-          { type: 'message_stop', usage: { input_tokens: 3, output_tokens: 2 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 3, output_tokens: 2 } },
         ]),
       );
       const sink = fakeSink();
@@ -2288,14 +2433,14 @@ describe('AssistService — sendUserMessage', () => {
             },
           },
           { type: 'content_block_stop', index: 0 },
-          { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
         ]),
       );
       // Handler throws on the key-based secret detection; second turn provides final text.
       anthropicMock.messages.stream.mockReturnValueOnce(
         asyncIterable([
           { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Let me collect those securely.' } },
-          { type: 'message_stop', usage: { input_tokens: 3, output_tokens: 2 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 3, output_tokens: 2 } },
         ]),
       );
 
@@ -2337,7 +2482,7 @@ describe('AssistService — sendUserMessage', () => {
             input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
           },
         },
-        { type: 'message_stop', usage: { input_tokens: 100, output_tokens: 10 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 100, output_tokens: 10 } },
       ]),
     );
     const sink1 = fakeSink();
@@ -2349,7 +2494,7 @@ describe('AssistService — sendUserMessage', () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Got it!' } },
-        { type: 'message_stop', usage: { input_tokens: 150, output_tokens: 5 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 150, output_tokens: 5 } },
       ]),
     );
     const sink2 = fakeSink();
@@ -2401,7 +2546,7 @@ describe('AssistService — sendUserMessage', () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
       ]),
     );
     const msg = repos.msg as unknown as {
@@ -2437,7 +2582,7 @@ describe('AssistService — sendUserMessage', () => {
           input: {},
         },
       },
-      { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
     // Mock 16 iterations all returning a tool call (B1: raised from 12 to 16)
     for (let i = 0; i < 16; i++) {
@@ -2460,7 +2605,7 @@ describe('AssistService — sendUserMessage', () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'No cache here.' } },
-        { type: 'message_stop', usage: { input_tokens: 50, output_tokens: 10 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 50, output_tokens: 10 } },
       ]),
     );
     const sink = fakeSink();
@@ -2542,13 +2687,13 @@ describe('AssistService — sendUserMessage', () => {
           streamFrom([
             { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-b1', name: toolName, input } },
             { type: 'content_block_stop', index: 0 },
-            { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+            { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } },
           ]),
         )
         .mockReturnValueOnce(
           streamFrom([
             { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
-            { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+            { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } },
           ]),
         );
     }
@@ -2608,7 +2753,7 @@ describe('AssistService — sendUserMessage', () => {
     function textOnlyStream(text: string, usage = { input_tokens: 10, output_tokens: 5 }) {
       return asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text } },
-        { type: 'message_stop', usage },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage },
       ]);
     }
     type StreamMsg = { role: string; content: unknown };
@@ -2675,7 +2820,7 @@ describe('AssistService — sendUserMessage', () => {
               input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
             },
           },
-          { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 5 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 5 } },
         ]),
       );
       const sink = fakeSink();
@@ -2870,13 +3015,13 @@ describe('AssistService — outputSchema dispatch validation', () => {
                   input: {},
                 },
               },
-              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
             ]),
           )
           .mockReturnValueOnce(
             asyncIterable([
               { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
-              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 2 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 2 } },
             ]),
           ),
       },
@@ -3010,13 +3155,13 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
                 },
               },
               { type: 'content_block_stop', index: 0 },
-              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
             ]),
           )
           .mockReturnValueOnce(
             asyncIterable([
               { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
-              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
             ]),
           ),
       },
@@ -3169,13 +3314,13 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
                 content_block: { type: 'tool_use', id: 'tu-schema-1', name: AssistToolNameENUM.GET_CREDENTIAL_SCHEMA, input: { vendor: 'generic_http' } },
               },
               { type: 'content_block_stop', index: 0 },
-              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
             ]),
           )
           .mockReturnValueOnce(
             asyncIterable([
               { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
-              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
             ]),
           ),
       },
@@ -3268,13 +3413,13 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
                 },
               },
               { type: 'content_block_stop', index: 0 },
-              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
             ]),
           )
           .mockReturnValueOnce(
             asyncIterable([
               { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
-              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
             ]),
           ),
       },
@@ -3386,19 +3531,19 @@ describe('AssistService — config resolver gates', () => {
   });
 
   it('uses the resolved modelId on the Anthropic stream call', async () => {
-    service.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test', baseUrl: null, source: 'org' }));
-    const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
+    service.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-5-6', apiKey: 'sk-ant-test', baseUrl: null, source: 'org' }));
+    const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 0, output_tokens: 0 } }]));
     const mockAnthropicInstance = { messages: { stream: streamSpy } };
     spyBuildClient(service, mockAnthropicInstance);
     const sink: SseSink = { emit: jest.fn(), close: jest.fn() };
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
-    expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }), expect.objectContaining({ timeout: 90_000 }));
+    expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-5-6' }), expect.objectContaining({ timeout: 90_000 }));
   });
 
   it('does not log apiKey length — only logs apiKeyPresent boolean (L6 security fix)', async () => {
     // SECURITY (audit L6): verify the log line never emits key-length metadata.
-    service.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-test-key', baseUrl: null, source: 'org' }));
-    const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
+    service.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-ant-test-key', baseUrl: null, source: 'org' }));
+    const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 0, output_tokens: 0 } }]));
     spyBuildClient(service, { messages: { stream: streamSpy } });
     const logSpy = jest.spyOn((service as unknown as { logger: { log: jest.Mock } }).logger, 'log');
     const sink: SseSink = { emit: jest.fn(), close: jest.fn() };
@@ -3442,7 +3587,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
   function trivialStream() {
     return asyncIterable([
       { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
-      { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
     ]);
   }
 
@@ -3466,7 +3611,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     assertCreditsAvailable?: jest.Mock;
   }
 
-  function platformResolver(modelId = 'claude-opus-4-7'): AssistUserConfigService {
+  function platformResolver(modelId = 'claude-opus-5-6'): AssistUserConfigService {
     return fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId, apiKey: 'sk-plat-test', baseUrl: null, source: 'platform' });
   }
 
@@ -3617,7 +3762,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     // falls back to it).
     const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_reserve')) };
     const svc = buildSvc(budgetGate, {
-      resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-byo-test', baseUrl: null, source: 'org' }),
+      resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-byo-test', baseUrl: null, source: 'org' }),
     });
     const sink = fakeSink();
 
@@ -3649,7 +3794,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
           { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't-1', name: 'set_field_value', input: {} } },
           { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{}' } },
           { type: 'content_block_stop', index: 0 },
-          { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
         ]),
       )
       .mockReturnValueOnce(trivialStream());
@@ -3691,6 +3836,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
           { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{}' } },
           { type: 'content_block_stop', index: 0 },
           { type: 'message_start', message: { usage: { input_tokens: 7, output_tokens: 3 } } },
+          { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
           { type: 'message_stop' },
         ]),
       )
@@ -3746,7 +3892,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
             input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
           },
         },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
       ]),
     );
     const sink = fakeSink();
@@ -3787,7 +3933,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const budgetGate = { reserveCreditsForPlatformCost, releaseCredits, assertCreditsAvailable };
-    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey, baseUrl: null, source }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
 
@@ -3809,7 +3955,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: null });
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const budgetGate = { reserveCreditsForPlatformCost, assertCreditsAvailable, releaseCredits: jest.fn().mockResolvedValue(undefined) };
-    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
 
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, fakeSink());
@@ -3836,7 +3982,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       }),
     );
     const budgetGate = { reserveCreditsForPlatformCost };
-    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey, baseUrl: null, source }) });
     const sink = fakeSink();
 
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo no credits' }, sink);
@@ -3862,7 +4008,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
 
     // buildSvc re-seeds repos + the anthropic mock, so the second arm starts clean.
     const byoHold = jest.fn().mockResolvedValue({ reservationId: 'cr-byo' });
-    const byoSvc = buildSvc({ reserveCreditsForPlatformCost: byoHold }, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
+    const byoSvc = buildSvc({ reserveCreditsForPlatformCost: byoHold }, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     await byoSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, fakeSink());
 
@@ -3876,9 +4022,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
 
 // ─── Turn metering + platform credit lifecycle ────────────────────────────────
 //
-// The turn's spend is posted to token-svc when the turn COMPLETES (natural
-// settle or a form-prompt suspend — both finalize a durable assistant message
-// whose id is the idempotency key). A platform-funded turn additionally settles
+// The turn's spend is posted to token-svc once, however the turn ends. The
+// assistant message's id is the idempotency key. A platform-funded turn additionally settles
 // its credit hold by naming it on that same POST, which token-svc consumes
 // inside the recording transaction.
 
@@ -3899,7 +4044,7 @@ describe('AssistService — turn usage metering (site A)', () => {
   function usageStream() {
     return asyncIterable([
       { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
-      { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2, cache_creation_input_tokens: 3, cache_read_input_tokens: 7 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2, cache_creation_input_tokens: 3, cache_read_input_tokens: 7 } },
     ]);
   }
 
@@ -3952,7 +4097,7 @@ describe('AssistService — turn usage metering (site A)', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-test', baseUrl: null, source: opts.source ?? 'platform' }),
+      fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-5-6', apiKey: 'sk-test', baseUrl: null, source: opts.source ?? 'platform' }),
       {} as unknown as ConnectorRegistryServiceP,
       budgetGate as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
@@ -3990,7 +4135,7 @@ describe('AssistService — turn usage metering (site A)', () => {
       idempotencyKey: assistantMsg?.id,
       source: 'org',
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
       usage: { inputTokens: 5, outputTokens: 2, cacheCreationTokens: 3, cacheReadTokens: 7 },
     });
   });
@@ -4038,6 +4183,15 @@ describe('AssistService — turn usage metering (site A)', () => {
     // `noop` for a hold its usage transaction already consumed, so this cannot
     // double-free — and it is what frees a hold whose POST failed.
     expect(budgetGate.releaseCredits).toHaveBeenCalledWith('org-1', 'credit-res-1');
+  });
+
+  it('sizes the credit hold for one response at the output cap and fifteen ordinary ones', async () => {
+    const { svc, budgetGate } = build({ source: 'platform' });
+    const calculate = jest.spyOn((svc as unknown as { cost: CostCalculatorService }).cost, 'calculate');
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+    expect(calculate.mock.calls[0][0]).toMatchObject({ inputTokens: 16 * 8192, outputTokens: 25_000 + 15 * 4096 });
+    expect(budgetGate.reserveCreditsForPlatformCost).toHaveBeenCalledTimes(1);
   });
 
   it('heartbeats the credit hold for the life of the turn and stops it when the turn settles', async () => {
@@ -4096,7 +4250,7 @@ describe('AssistService — turn usage metering (site A)', () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
         { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: AssistToolNameENUM.REQUEST_USER_INPUT, input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] } } },
-        { type: 'message_stop', usage: { input_tokens: 11, output_tokens: 4 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 11, output_tokens: 4 } },
       ]),
     );
 
@@ -4131,22 +4285,85 @@ describe('AssistService — turn usage metering (site A)', () => {
     expect(recordAssistUsage).not.toHaveBeenCalled();
   });
 
-  it('does not meter an aborted turn (client disconnect mid-stream)', async () => {
+  // The provider bills every response it started, whatever became of the turn.
+  describe('a turn that does not end well', () => {
+    const goodRound = () =>
+      asyncIterable([
+        { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 100, output_tokens: 10 } },
+      ]);
+    const started = { type: 'message_start', message: { usage: { input_tokens: 30, output_tokens: 1 } } };
+    const bothRounds = { inputTokens: 130, outputTokens: 11, cacheCreationTokens: 0, cacheReadTokens: 0 };
+
+    async function run(h: ReturnType<typeof build>, sink = fakeSink()) {
+      await h.svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink).catch(() => undefined);
+      expect(h.recordAssistUsage).toHaveBeenCalledTimes(1);
+      const posted = firstCallArg(h.recordAssistUsage);
+      expect(posted).toMatchObject({ creditReservationId: 'credit-res-1' });
+      // Metered first: a hold released before the post could not be settled by it.
+      expect(h.recordAssistUsage.mock.invocationCallOrder[0]).toBeLessThan(h.budgetGate.releaseCredits.mock.invocationCallOrder[0]);
+      return posted['usage'];
+    }
+
+    it('meters every round when the last one has no stop reason', async () => {
+      const h = build({ source: 'platform' });
+      anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockReturnValueOnce(asyncIterable([started]));
+      expect(await run(h)).toEqual(bothRounds);
+    });
+
+    it('meters every round when the last one breaks off', async () => {
+      const h = build({ source: 'platform' });
+      anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockReturnValueOnce({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield started;
+          throw new Error('connection reset');
+        },
+      });
+      expect(await run(h)).toEqual(bothRounds);
+    });
+
+    it('meters every round when the client disconnects', async () => {
+      const h = build({ source: 'platform' });
+      const sink = fakeSink();
+      anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockReturnValueOnce(abortingStream(sink, started));
+      expect(await run(h, sink)).toEqual(bothRounds);
+    });
+
+    it('meters a disconnect in the first round, although no message is kept', async () => {
+      const h = build({ source: 'platform' });
+      const sink = fakeSink();
+      anthropicMock.messages.stream.mockReturnValueOnce(abortingStream(sink, started));
+      expect(await run(h, sink)).toMatchObject({ inputTokens: 30, outputTokens: 1 });
+      expect(repos.messages.some((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)).toBe(false);
+    });
+
+    it('meters every round when the last one stalls', async () => {
+      jest.useFakeTimers();
+      try {
+        const h = build({ source: 'platform' });
+        anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockImplementationOnce(stallingStream(started));
+        const usage = run(h);
+        await jest.advanceTimersByTimeAsync(STREAM_IDLE_TIMEOUT_MS + 10);
+        expect(await usage).toEqual(bothRounds);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('meters a turn whose message could not be saved', async () => {
+      const h = build({ source: 'platform' });
+      (repos.msg as unknown as { update: () => Promise<unknown> }).update = () => Promise.reject(new Error('db down'));
+      anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+      expect(await run(h)).toMatchObject({ inputTokens: 5, outputTokens: 2 });
+    });
+  });
+
+  it('posts nothing when the client is gone before the provider answered', async () => {
     const { svc, recordAssistUsage } = build({ source: 'org' });
     const sink = fakeSink();
-    // Closing the sink fires the turn's AbortController; the vendor stream then
-    // rejects, which is exactly the shape a client disconnect produces.
-    anthropicMock.messages.stream.mockImplementationOnce(() => ({
-      [Symbol.asyncIterator]: () => ({
-        next: () => {
-          sink.close();
-          return Promise.reject(new Error('aborted'));
-        },
-      }),
-    }));
-
+    anthropicMock.messages.stream.mockReturnValueOnce(abortingStream(sink));
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
-
     expect(recordAssistUsage).not.toHaveBeenCalled();
   });
 
@@ -4298,6 +4515,24 @@ describe('AssistService — toNeutralMessages (ASMISC-14)', () => {
     expect(toolResult?.toolUseId).toBe('tu-1');
   });
 
+  it('pairs a submitted form with its own call when the form was called between other tools', () => {
+    const form = { title: 't', description: 'd', submitLabel: 's', fields: [] };
+    const rows = [
+      {
+        role: AssistMessageRoleENUM.ASSISTANT,
+        blocks: [
+          { kind: 'tool-call', callId: 'before', toolName: 'list_components', args: {} },
+          { kind: 'tool-call', callId: 'form-call', toolName: 'request_user_input', args: {} },
+          { kind: 'tool-call', callId: 'after', toolName: 'list_components', args: {} },
+          { kind: 'tool-result', callId: 'before', result: [] },
+          { kind: 'form-prompt', callId: 'form-uuid', form },
+        ],
+      },
+      { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'form-submission', callId: 'form-uuid', values: { a: '1' } }] },
+    ] as unknown as AssistMessage[];
+    expect(toMessages(rows).at(-1)).toEqual({ role: 'user', content: [{ kind: 'tool_result', toolUseId: 'form-call', content: '{"a":"1"}' }] });
+  });
+
   it('replays a failed tool-result with isError:true and a success without it', () => {
     const rows = [
       { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c-fail', result: { error: { code: 'tool_error', message: 'boom' } }, isError: true }] },
@@ -4411,14 +4646,14 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
               { type: 'content_block_stop', index: 0 },
               { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu-perm-b', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
               { type: 'content_block_stop', index: 1 },
-              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
             ]),
           )
           // Second iteration: final text so the loop terminates
           .mockReturnValueOnce(
             asyncIterable([
               { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
-              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
             ]),
           ),
       },
@@ -4521,7 +4756,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
   function makeFinalStream() {
     return asyncIterable([
       { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
-      { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
     ]);
   }
 
@@ -4538,7 +4773,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
             asyncIterable([
               { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-denied', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
               { type: 'content_block_stop', index: 0 },
-              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
             ]),
           )
           // Second iteration: LLM sees the permission-denied result and responds
@@ -4581,7 +4816,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
             asyncIterable([
               { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-allowed', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
               { type: 'content_block_stop', index: 0 },
-              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
             ]),
           )
           .mockReturnValueOnce(makeFinalStream()),
@@ -4763,13 +4998,13 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     return asyncIterable([
       { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: callId, name: AssistToolNameENUM.RUN_FLOW, input: { mode } } },
       { type: 'content_block_stop', index: 0 },
-      { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
   }
   function finalTextStream(text = 'done') {
     return asyncIterable([
       { type: 'content_block_delta', delta: { type: 'text_delta', text } },
-      { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 2 } },
     ]);
   }
   function recordingSink() {
@@ -4829,6 +5064,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-red', name: AssistToolNameENUM.RUN_FLOW, input: { mode: 'prod', extId: secret } } },
       { type: 'content_block_stop', index: 0 },
       { type: 'message_start', message: { usage: { input_tokens: 3, output_tokens: 1 } } },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
       { type: 'message_stop' },
     ]);
     const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(turn1).mockReturnValueOnce(finalTextStream('ack')) } };
@@ -5127,7 +5363,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       return asyncIterable([
         { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: callId, name: AssistToolNameENUM.RUN_FLOW, input: { mode: 'test' } } },
         { type: 'content_block_stop', index: 0 },
-        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
       ]);
     }
     const anthropicB1 = {
@@ -5146,7 +5382,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
             // orthogonal to what this test asserts.
             asyncIterable([
               { type: 'content_block_delta', delta: { type: 'text_delta', text: "I have reached the test-run limit. Let me know how you'd like to proceed." } },
-              { type: 'message_stop', usage: { input_tokens: 15, output_tokens: 10 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 15, output_tokens: 10 } },
             ]),
           ),
       },
@@ -5349,7 +5585,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
         },
       },
       { type: 'content_block_stop', index: 0 },
-      { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
   }
 
@@ -5388,7 +5624,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
           .mockReturnValueOnce(
             asyncIterable([
               { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Fix applied.' } },
-              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 3 } },
+              { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 5, output_tokens: 3 } },
             ]),
           ),
       },
@@ -5499,7 +5735,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
         },
       },
       { type: 'content_block_stop', index: 0 },
-      { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
     const anthropicBypass = { messages: { stream: jest.fn().mockReturnValueOnce(connFixStream) } };
     spyBuildClient(localSvc, anthropicBypass);
@@ -5630,7 +5866,7 @@ describe('AssistService — org surface (O4)', () => {
     function textStream() {
       return asyncIterable([
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Here are your flows.' } },
-        { type: 'message_stop', usage: { input_tokens: 20, output_tokens: 6 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 20, output_tokens: 6 } },
       ]);
     }
 

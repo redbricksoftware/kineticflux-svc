@@ -20,15 +20,15 @@ describe('PricingCacheService', () => {
 
   it('on boot, populates from token-svc and serves lookups against the live snapshot', async () => {
     const client = makeClient({
-      'claude-opus-4-7': { inputPerMtok: 99, outputPerMtok: 99 },
+      'claude-opus-5-6': { inputPerMtok: 99, outputPerMtok: 99 },
     });
     const cache = new PricingCacheService(client, { ttlMs: 60_000 });
     await cache.onModuleInit();
 
-    expect(cache.lookup('claude-opus-4-7')).toEqual({ inputPerMtok: 99, outputPerMtok: 99 });
-    expect(cache.isKnown('claude-opus-4-7')).toBe(true);
+    expect(cache.lookup('claude-opus-5-6')).toEqual({ inputPerMtok: 99, outputPerMtok: 99 });
+    expect(cache.isKnown('claude-opus-5-6')).toBe(true);
     expect(cache.lookup('claude-foo')).toBeNull();
-    expect(cache.list()).toEqual([{ id: 'claude-opus-4-7', inputPerMtok: 99, outputPerMtok: 99 }]);
+    expect(cache.list()).toEqual([{ id: 'claude-opus-5-6', inputPerMtok: 99, outputPerMtok: 99 }]);
 
     cache.onModuleDestroy();
   });
@@ -38,8 +38,8 @@ describe('PricingCacheService', () => {
     const cache = new PricingCacheService(client, { ttlMs: 60_000 });
     await cache.onModuleInit();
 
-    expect(cache.lookup('claude-opus-4-8')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-8']);
-    expect(cache.isKnown('claude-haiku-4-5')).toBe(true);
+    expect(cache.lookup('claude-opus-5-6')).toEqual(BOOTSTRAP_PRICING['claude-opus-5-6']);
+    expect(cache.isKnown('claude-haiku-5-5')).toBe(true);
 
     cache.onModuleDestroy();
   });
@@ -130,8 +130,8 @@ describe('PricingCacheService', () => {
 
     // Previously the boot path skipped BOOTSTRAP entirely for an empty 200,
     // leaving lookup() null for every model.
-    expect(cache.lookup('claude-opus-4-8')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-8']);
-    expect(cache.isKnown('claude-haiku-4-5')).toBe(true);
+    expect(cache.lookup('claude-opus-5-6')).toEqual(BOOTSTRAP_PRICING['claude-opus-5-6']);
+    expect(cache.isKnown('claude-haiku-5-5')).toBe(true);
 
     cache.onModuleDestroy();
   });
@@ -164,7 +164,7 @@ describe('PricingCacheService', () => {
     await cache.onModuleInit();
 
     expect(fetch).not.toHaveBeenCalled();
-    expect(cache.lookup('claude-opus-4-8')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-8']);
+    expect(cache.lookup('claude-opus-5-6')).toEqual(BOOTSTRAP_PRICING['claude-opus-5-6']);
 
     await jest.advanceTimersByTimeAsync(5000);
     expect(fetch).not.toHaveBeenCalled(); // no periodic ticks

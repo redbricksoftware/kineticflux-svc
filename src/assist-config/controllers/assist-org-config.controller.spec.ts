@@ -16,9 +16,9 @@ describe('AssistOrgConfigController', () => {
   });
 
   it('GET returns view DTO without API key fields', async () => {
-    svc.getOrgConfigView.mockResolvedValue({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: null });
+    svc.getOrgConfigView.mockResolvedValue({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', hasApiKey: true, updatedAt: null });
     const result = await ctrl.get('org-1');
-    expect(result).toEqual({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: null });
+    expect(result).toEqual({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', hasApiKey: true, updatedAt: null });
     expect(JSON.stringify(result)).not.toContain('apiKey');
   });
 
@@ -61,7 +61,7 @@ describe('AssistOrgConfigController', () => {
   // /admin/assist-config/models (which 403s for non-platform-admins and left the
   // org "use our own key" model dropdown empty).
   it('GET models returns the curated registry list', async () => {
-    const entries = [{ id: 'claude-opus-4-7', label: 'Claude Opus 4.7', inputPricePerMTok: '15.000000', outputPricePerMTok: '75.000000' }];
+    const entries = [{ id: 'claude-opus-5-6', label: 'Claude Opus 5.6', inputPricePerMTok: '15.000000', outputPricePerMTok: '75.000000' }];
     models.list.mockReturnValue(entries);
     const result = await ctrl.listModels();
     expect(models.list).toHaveBeenCalled();

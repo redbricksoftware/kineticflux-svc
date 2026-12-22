@@ -27,9 +27,9 @@ describe('buildDiagnosisMessages', () => {
     expect(DIAGNOSIS_PROMPT_V1).toContain('## Suggested fix');
   });
 
-  it('pins maxOutputTokens to 1500', () => {
-    expect(DIAGNOSIS_MAX_OUTPUT_TOKENS).toBe(1500);
-    expect(buildDiagnosisMessages(makeContext(), true).maxOutputTokens).toBe(1500);
+  it('leaves room for reasoning beside the diagnosis', () => {
+    expect(DIAGNOSIS_MAX_OUTPUT_TOKENS).toBe(8192);
+    expect(buildDiagnosisMessages(makeContext(), true).maxOutputTokens).toBe(8192);
   });
 
   it('returns a system {text, cacheable} carrying the three headings', () => {

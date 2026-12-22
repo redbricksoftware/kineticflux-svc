@@ -95,6 +95,13 @@ export function statementTimeoutMs(raw: string | undefined, fallback: number = D
 }
 
 /**
+ * The server notices within a minute that this client is gone, instead of after
+ * its default of about two hours. Until then the session of a lost connection
+ * keeps its row locks, and the schedule poller skips a trigger that is locked.
+ */
+const SERVER_KEEPALIVE = '-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3';
+
+/**
  * Spreadable fragment for a DataSource's `extra` block, carrying the `options`
  * startup parameter `pg` forwards verbatim in the connection packet
  * (`pg/lib/connection-parameters.js:151`; TypeORM merges `extra` into the pool
@@ -106,7 +113,7 @@ export function statementTimeoutMs(raw: string | undefined, fallback: number = D
  */
 export function pgSessionExtra(raw: string | undefined): { options?: string } {
   const ms = statementTimeoutMs(raw);
-  return ms > 0 ? { options: `-c statement_timeout=${ms}` } : {};
+  return ms > 0 ? { options: `-c statement_timeout=${ms} ${SERVER_KEEPALIVE}` } : {};
 }
 
 /**

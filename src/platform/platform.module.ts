@@ -1,6 +1,5 @@
 import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowVersion, ImpersonationElevation, ImpersonationSession, Organization, PlatformAuditLog, PlatformEventLog, RoleMembership, Trigger, User } from '@kineticflux/shared-dto';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
@@ -54,7 +53,7 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
 const READ_ONLY_ENTITIES = [...ENTITIES, Trigger, McpServer, McpServerFlow];
 
 @Module({
-  imports: [AuthModule, ComponentDriftModule, ComponentsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(READ_ONLY_ENTITIES, 'read')],
+  imports: [AuthModule, ComponentDriftModule, ComponentsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(READ_ONLY_ENTITIES, 'read')],
   providers: [
     PlatformAdminGuard,
     PlatformAuditLogService,
