@@ -8,6 +8,7 @@ import {
   Flow,
   FlowVersion,
   type FlowGraph,
+  type FlowGraphWarning,
   FlowRowDTO,
   FlowSecretBinding,
   InputTypeENUM,
@@ -40,6 +41,8 @@ export interface PublishResult {
   publishedVersionId: string;
   publishedVersionNumber: number;
   publishedAt: Date;
+  /** Mistakes in the published graph that did not stop it from being published. */
+  warnings: FlowGraphWarning[];
 }
 
 export interface RevertResult {
@@ -707,6 +710,7 @@ export class FlowService {
             publishedVersionId: flow.publishedVersionId,
             publishedVersionNumber: version?.versionNumber ?? 0,
             publishedAt: version?.publishedAt ?? new Date(),
+            warnings: version ? this.validator.findWarnings(version.data) : [],
           },
           events: [] as PendingEmit[],
         };
@@ -762,6 +766,7 @@ export class FlowService {
           publishedVersionId: flow.draftVersionId,
           publishedVersionNumber: version?.versionNumber ?? 0,
           publishedAt: now,
+          warnings: this.validator.findWarnings(draftVersion.data),
         },
         events: pending,
       };
