@@ -1,3 +1,4 @@
+import type { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { BadRequestException, ConflictException, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { QueryFailedError } from 'typeorm';
 import type { Repository, DataSource, EntityManager } from 'typeorm';
@@ -511,7 +512,8 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // services are needed here (live verification runs at Test-Connection).
   const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth);
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource);
+  const rotatedSecrets = { newest: (_secretRefId: string, stored: string) => Promise.resolve(stored) } as unknown as RotatedSecretStore;
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource, rotatedSecrets);
   return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };
 }
 
