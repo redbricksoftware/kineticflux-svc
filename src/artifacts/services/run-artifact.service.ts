@@ -8,8 +8,10 @@ import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto
 import type { ArtifactSubstitutionDTO } from '@kineticflux/shared-dto/run-artifact/dto/reconcile-artifacts.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
-import { SignedUrlService, type S3CredsCache } from './signed-url.service.js';
+import { CONNECTOR_HOST_NOT_ALLOWED } from '../../connectors/services/credentialSsrfGuard.service.js';
+import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
+import { classifyPublicUrl } from '../../shared/network/classifyPublicUrl.js';
+import { S3DeleteTimeoutError, SignedUrlService, type S3CredsCache } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_METADATA_KIND } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -31,6 +33,10 @@ const MAX_LIST_FOR_RUN = 200;
 // consecutive all-fail batches turns that into a fast, loud no-op; the next
 // scheduled sweep retries (and succeeds once the creds are fixed).
 const MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES = 3;
+// The sweep deletes one object at a time, so each custom endpoint that does not
+// answer costs a whole delete timeout. After this many in one org, the rest of
+// that org's custom endpoints wait for the next sweep.
+const MAX_DEAD_S3_ENDPOINTS_PER_ORG = 3;
 
 /**
  * svc-30-F3: serializes every writer of an internal (svc-side) artifact for one
@@ -167,7 +173,6 @@ export class RunArtifactService {
     private readonly flowRunWrite: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
     private readonly signedUrl: SignedUrlService,
-    private readonly ssrfGuard: CredentialSsrfGuardService,
   ) {}
 
   /**
@@ -374,14 +379,24 @@ export class RunArtifactService {
    * `destinationRef` is free-form JSON from the runner or a tenant's own agent,
    * and svc later sends DeleteObject to its `endpoint`. Refuse one that points
    * at a private, loopback or metadata address. SignedUrlService checks again
-   * before it connects. (svc-006-02)
+   * before it connects.
+   *
+   * A name that cannot be resolved right now is stored: the bytes are already in
+   * S3, this row is the only pointer to them, and the runner does not send the
+   * record a second time. (svc-006-02)
    */
   private async assertS3EndpointsAllowed(records: CreateRunArtifactDTO[]): Promise<void> {
     const endpoints = new Set<unknown>(records.filter((r) => r.destinationKind === DestinationKindENUM.S3).map((r) => (r.destinationRef as { endpoint?: unknown } | undefined)?.endpoint ?? undefined));
     for (const endpoint of endpoints) {
       if (endpoint === undefined) continue;
       if (typeof endpoint !== 'string') throw new BadRequestException('destinationRef.endpoint must be a string');
-      await this.ssrfGuard.enforceUrlSsrfGuard(endpoint, 'endpoint', 'S3');
+      // Local S3 stand-ins (LocalStack, MinIO) are fine on a developer's machine.
+      if (!endpoint || !isDeployedEnv()) continue;
+      const target = await classifyPublicUrl(endpoint);
+      if (target === 'blocked') {
+        throw new BadRequestException({ code: CONNECTOR_HOST_NOT_ALLOWED, message: 'destinationRef.endpoint must be a public http(s) URL' });
+      }
+      if (target === 'unresolvable') this.logger.warn('createBatch: an S3 endpoint could not be resolved; stored, to be checked before each use');
     }
   }
 
@@ -611,6 +626,8 @@ export class RunArtifactService {
     // orgs' connector instances — amortizes the DB + Vault resolve across
     // the whole run, not just within a single 500-row page.
     const credsCache: S3CredsCache = new Map();
+    // Custom endpoints that did not answer in this sweep, by org.
+    const deadEndpoints = new Map<string, Set<string>>();
     do {
       const s3Page = await this.fetchSweepPage({
         kind: DestinationKindENUM.S3,
@@ -622,7 +639,12 @@ export class RunArtifactService {
 
       let deletedInPage = 0;
       for (const { row: artifact } of s3Page) {
+        const endpoint = (artifact.destinationRef as { endpoint?: string } | null)?.endpoint;
+        const dead = deadEndpoints.get(artifact.organizationId);
         try {
+          if (endpoint && dead && (dead.has(endpoint) || dead.size >= MAX_DEAD_S3_ENDPOINTS_PER_ORG)) {
+            throw new Error('skipped, S3 endpoints of this organization did not answer earlier in this sweep');
+          }
           const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact, credsCache);
           if (result === 'creds_failed' || result === 'connector_gone') {
             this.logger.warn(`sweep: ${result} for artifact ${artifact.runArtifactId} — leaving row in place`);
@@ -635,6 +657,7 @@ export class RunArtifactService {
           }
           // deleted or not_found — both mean the bytes are gone (or never were)
         } catch (err) {
+          if (endpoint && err instanceof S3DeleteTimeoutError) deadEndpoints.set(artifact.organizationId, (dead ?? new Set<string>()).add(endpoint));
           this.logger.warn(`sweep: S3 delete failed for artifact ${artifact.runArtifactId}: ${(err as Error).message} — leaving row in place`);
           this.events.emit('artifact.sweep_failed', {
             runArtifactId: artifact.runArtifactId,

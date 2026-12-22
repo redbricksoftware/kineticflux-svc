@@ -26,7 +26,6 @@ import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard, MissingOrgFilterError } from '../../assist/guards/missing-org-filter.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService } from './signed-url.service.js';
-import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
 import { RunArtifactService } from './run-artifact.service.js';
 
 describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F1)', () => {
@@ -74,14 +73,7 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
     deleteObject = jest.fn().mockResolvedValue('deleted');
     // Same repository instance for the read and write slots: this suite has no
     // replica, and the point under test is the SQL, not the routing.
-    service = new RunArtifactService(
-      artifactRepo,
-      artifactRepo,
-      runRepo,
-      { emit: (name: string, payload: Record<string, unknown>) => emitted.push({ name, payload }) } as unknown as KFEventEmitterV2,
-      { deleteObject } as unknown as SignedUrlService,
-      new CredentialSsrfGuardService(),
-    );
+    service = new RunArtifactService(artifactRepo, artifactRepo, runRepo, { emit: (name: string, payload: Record<string, unknown>) => emitted.push({ name, payload }) } as unknown as KFEventEmitterV2, { deleteObject } as unknown as SignedUrlService);
   });
 
   afterAll(async () => {

@@ -32,6 +32,13 @@ import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
  */
 const MAX_SIGNED_URL_TTL_SECONDS = 15 * 60; // 15 minutes
 
+/**
+ * Whole budget of one DeleteObject, retries included. Smithy's `requestTimeout`
+ * (AWS_CLIENT_BOUNDS) only logs a warning when it passes, so a server that accepts
+ * and never answers needs a limit that aborts.
+ */
+const S3_DELETE_TIMEOUT_MS = 20_000;
+
 export interface S3ClientContext {
   s3: S3Client;
   bucket: string;
@@ -63,6 +70,14 @@ type S3ResolutionFailure = 'connector_gone' | 'creds_failed';
  */
 export type S3CredsCache = Map<string, S3Creds | S3ResolutionFailure>;
 
+/** The S3 endpoint did not answer a delete in time. The object may still exist. */
+export class S3DeleteTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`The S3 endpoint did not answer within ${timeoutMs} ms`);
+    this.name = 'S3DeleteTimeoutError';
+  }
+}
+
 @Injectable()
 export class SignedUrlService implements OnModuleDestroy {
   private readonly logger = new Logger(SignedUrlService.name);
@@ -77,6 +92,9 @@ export class SignedUrlService implements OnModuleDestroy {
    * Key format: `<region>|<endpoint>|<accessKeyId>` (endpoint empty-string when absent).
    */
   private readonly s3ClientCache = new Map<string, S3Client>();
+
+  /** A field so that a spec can shorten it. */
+  private deleteTimeoutMs = S3_DELETE_TIMEOUT_MS;
 
   constructor(
     @InjectRepository(ConnectorInstance, 'read')
@@ -154,8 +172,9 @@ export class SignedUrlService implements OnModuleDestroy {
     // (svc-006-02, svc-007-01)
     await this.ssrfGuard.enforceUrlSsrfGuard((artifact.destinationRef as { endpoint?: unknown }).endpoint, 'endpoint', 'S3');
 
+    const abortSignal = AbortSignal.timeout(this.deleteTimeoutMs);
     try {
-      await ctx.s3.send(new DeleteObjectCommand({ Bucket: ctx.bucket, Key: ctx.bucketKey }));
+      await ctx.s3.send(new DeleteObjectCommand({ Bucket: ctx.bucket, Key: ctx.bucketKey }), { abortSignal });
       return 'deleted';
     } catch (err) {
       const code = (err as { name?: string }).name;
@@ -164,8 +183,9 @@ export class SignedUrlService implements OnModuleDestroy {
       if (code === 'NoSuchKey' || code === 'NotFound') {
         return 'not_found';
       }
-      this.logger.warn(`DeleteObject failed for artifact ${artifact.runArtifactId}: ${(err as Error).message}`);
-      throw err;
+      const failure = abortSignal.aborted ? new S3DeleteTimeoutError(this.deleteTimeoutMs) : (err as Error);
+      this.logger.warn(`DeleteObject failed for artifact ${artifact.runArtifactId}: ${failure.message}`);
+      throw failure;
     }
   }
 
@@ -181,6 +201,13 @@ export class SignedUrlService implements OnModuleDestroy {
     const { bucketKey, bucket, region } = ref;
     if (!bucketKey || !bucket || !region) {
       this.logger.warn(`run_artifact ${artifact.runArtifactId} missing bucket/region/bucketKey in destinationRef`);
+      return 'creds_failed';
+    }
+    // A stored row can hold any JSON here, and the SDK also takes an endpoint object,
+    // which the guard and the client cache key cannot read. Never legitimate, so not
+    // tied to the environment. Absent means AWS itself. (svc-007-01)
+    if (ref.endpoint !== undefined && ref.endpoint !== null && typeof ref.endpoint !== 'string') {
+      this.logger.warn(`run_artifact ${artifact.runArtifactId} has an endpoint that is not a string`);
       return 'creds_failed';
     }
 

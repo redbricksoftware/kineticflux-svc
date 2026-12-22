@@ -1,12 +1,12 @@
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from 'node:net';
 import type { Repository } from 'typeorm';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { SignedUrlService } from './signed-url.service.js';
+import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
 
 /**
  * svc-006-02 / svc-007-01. Real AWS SDK, real guard, real socket: the endpoint
@@ -45,7 +45,7 @@ describe('SignedUrlService — endpoint SSRF', () => {
     await new Promise((r) => server.close(r));
   });
 
-  const artifact = (endpoint: string) =>
+  const artifact = (endpoint: unknown) =>
     ({
       runArtifactId: 'a-1',
       organizationId: 'org-1',
@@ -57,6 +57,51 @@ describe('SignedUrlService — endpoint SSRF', () => {
     process.env.NODE_ENV = 'production';
     await expect(service.deleteObject('org-1', artifact(`http://${host}:${port}`))).rejects.toMatchObject({ response: { code: 'CONNECTOR_HOST_NOT_ALLOWED' } });
     expect(hits).toEqual([]);
+  });
+
+  // The AWS SDK also takes an endpoint as an object. Rows stored before the check
+  // on createBatch may hold one. (svc-007-01)
+  it.each<[string, () => unknown]>([
+    ['a parsed endpoint', () => ({ protocol: 'http:', hostname: '127.0.0.1', port, path: '/' })],
+    ['{ url }', () => ({ url: `http://127.0.0.1:${port}` })],
+    ['{ url } with a parsed url', () => ({ url: { protocol: 'http:', hostname: '127.0.0.1', port, path: '/' } })],
+    ['an array', () => [`http://127.0.0.1:${port}`]],
+    ['a number', () => 2130706433],
+  ])('sends nothing to an endpoint that is not a string: %s', async (_name, build) => {
+    for (const env of ['production', 'test']) {
+      process.env.NODE_ENV = env;
+      await expect(service.deleteObject('org-1', artifact(build()))).resolves.toBe('creds_failed');
+      await expect(service.mint('org-1', artifact(build()))).resolves.toBeNull();
+    }
+    expect(hits).toEqual([]);
+  });
+
+  describe('a server that accepts and never answers', () => {
+    let deaf: NetServer;
+    let sockets: Socket[];
+    beforeEach(async () => {
+      sockets = [];
+      deaf = createNetServer((socket) => {
+        sockets.push(socket);
+        socket.on('error', () => undefined);
+        socket.resume();
+      });
+      await new Promise<void>((r) => deaf.listen(0, '127.0.0.1', r));
+    });
+    afterEach(async () => {
+      for (const s of sockets) s.destroy();
+      await new Promise((r) => deaf.close(r));
+    });
+
+    it('aborts the request at the time limit, retries included, and closes the socket', async () => {
+      service['deleteTimeoutMs'] = 300;
+      const started = Date.now();
+      await expect(service.deleteObject('org-1', artifact(`http://localhost:${(deaf.address() as AddressInfo).port}`))).rejects.toBeInstanceOf(S3DeleteTimeoutError);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(sockets).toHaveLength(1);
+      expect(sockets[0].closed).toBe(true);
+    }, 5_000);
   });
 
   it('refuses at connect time when the name turns private after the check (DNS rebinding)', async () => {

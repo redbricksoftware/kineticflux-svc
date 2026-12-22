@@ -8,8 +8,7 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { SignedUrlService } from './signed-url.service.js';
-import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
+import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 import { internalArtifactLockKey, RunArtifactService, SWEEP_CROSS_ORG_COMMENT } from './run-artifact.service.js';
 import { CROSS_ORG_MARKER_RX, ORG_PREDICATE_RX } from '../../assist/guards/missing-org-filter.guard.js';
@@ -167,7 +166,6 @@ describe('RunArtifactService', () => {
         { provide: getRepositoryToken(FlowRun), useValue: flowRunWriteRepo },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: SignedUrlService, useValue: signedUrlService },
-        CredentialSsrfGuardService,
       ],
     }).compile();
 
@@ -245,6 +243,15 @@ describe('RunArtifactService', () => {
         writeRepo.find.mockResolvedValue([]);
         await expect(service.createBatch(ORG_A, RUN_ID, [withEndpoint({ hostname: '127.0.0.1' })])).rejects.toBeInstanceOf(BadRequestException);
         expect(writeRepo.save).not.toHaveBeenCalled();
+      });
+
+      // The bytes are already in S3 and this row is the only pointer to them. The
+      // name is checked again before every use.
+      it('stores the row when the name cannot be resolved right now', async () => {
+        process.env.NODE_ENV = 'production';
+        writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([savedForDto()]);
+        await service.createBatch(ORG_A, RUN_ID, [withEndpoint('https://s3.does-not-exist.invalid')]);
+        expect(writeRepo.save).toHaveBeenCalledTimes(1);
       });
 
       it('stores a public endpoint', async () => {
@@ -996,6 +1003,28 @@ describe('RunArtifactService', () => {
       expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
       expect(events.emit).toHaveBeenCalledWith('artifact.expired', expect.any(Object));
       expect(result.deletedCount).toBe(1);
+    });
+
+    it('asks an endpoint that did not answer only once per sweep, and keeps its rows', async () => {
+      const row = (id: string, organizationId: string, endpoint?: string) => makeArtifact({ runArtifactId: id, organizationId, expiresAt: new Date(Date.now() - 1000), destinationRef: { bucket: 'b', bucketKey: id, region: 'us-east-1', endpoint } });
+      const dead = 'https://dead.example.com';
+      queuePages(DestinationKindENUM.S3, [[row('a1', ORG_A, dead), row('a2', ORG_A, dead), row('a3', ORG_A, 'https://live.example.com'), row('b1', ORG_B, dead), row('a4', ORG_A)]]);
+      signedUrlService.deleteObject.mockImplementation((_org: string, r: RunArtifact) => ((r.destinationRef as { endpoint?: string }).endpoint === dead ? Promise.reject(new S3DeleteTimeoutError(20_000)) : Promise.resolve('deleted')));
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      await service.sweepExpired();
+
+      expect((signedUrlService.deleteObject.mock.calls as Array<[string, RunArtifact]>).map(([, r]) => r.runArtifactId)).toEqual(['a1', 'a3', 'b1', 'a4']);
+      expect(writeRepo.delete.mock.calls.map(([c]) => (c as { runArtifactId: string }).runArtifactId)).toEqual(['a3', 'a4']);
+      expect(events.emit).toHaveBeenCalledWith('artifact.sweep_failed', expect.objectContaining({ runArtifactId: 'a2', reason: 'delete_error' }));
+    });
+
+    it('stops asking the custom endpoints of an org after three of them did not answer', async () => {
+      const rows = Array.from({ length: 6 }, (_, i) => makeArtifact({ runArtifactId: `r${i}`, expiresAt: new Date(Date.now() - 1000), destinationRef: { bucket: 'b', bucketKey: 'k', region: 'us-east-1', endpoint: `https://dead${i}.example.com` } }));
+      queuePages(DestinationKindENUM.S3, [rows]);
+      signedUrlService.deleteObject.mockRejectedValue(new S3DeleteTimeoutError(20_000));
+      await service.sweepExpired();
+      expect(signedUrlService.deleteObject).toHaveBeenCalledTimes(3);
     });
 
     it.each(['creds_failed', 'connector_gone'])('leaves S3 row in place on %s, emits sweep_failed', async (outcome) => {
