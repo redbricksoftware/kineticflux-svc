@@ -134,7 +134,8 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
       .post(`/organizations/${seeded.orgs[0].organizationId}/flows`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .set('X-Impersonation-Elevate', '1')
-      .set('X-Impersonation-Reason', 'creating PoC flow for ticket SUP-9002')
+      // base64, as web sends it (impersonationReasonTransport.ts)
+      .set('X-Impersonation-Reason', Buffer.from('creating PoC flow for ticket SUP-9002').toString('base64'))
       .send({ name: 'elevated-write flow' })
       .expect(201);
 
