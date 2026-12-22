@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AssistConversationDTO, ListOrgAssistConversationsResponseDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -105,7 +105,7 @@ export class OrgAssistController {
   })
   @ApiBadRequestResponse({ description: 'Body validation failed (e.g., neither or both of text/formSubmission supplied, or formSubmission supplied without conversationId).' })
   @ApiNotFoundResponse({ description: "conversationId does not resolve to one of the caller's own, non-deleted ORG conversations." })
-  async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Req() req: Request, @Res() res: Response): Promise<void> {
+  async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Res() res: Response): Promise<void> {
     const turnId = randomUUID().replaceAll('-', '').slice(0, 8);
     this.logger.log(`[${turnId}] messages: start orgId=${orgId} user=${user.sub} kind=${body.text ? 'text' : body.formSubmission ? 'formSubmission' : 'unknown'}`);
     // Validate BEFORE any SSE header is sent: once res.flushHeaders() commits
@@ -124,8 +124,11 @@ export class OrgAssistController {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
+    // The client went away before the turn began.
+    if (res.destroyed) return;
     const sink = createSseSink(res);
-    req.on('close', () => sink.close());
+    // On the response: the request emits its 'close' as soon as its body is read, before this handler runs.
+    res.on('close', () => sink.close());
     try {
       await this.assist.sendOrgUserMessage(orgId, user.sub, body, sink);
       this.logger.log(`[${turnId}] messages: end ok`);

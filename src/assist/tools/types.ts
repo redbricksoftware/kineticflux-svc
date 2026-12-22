@@ -44,6 +44,8 @@ export interface AssistToolContext {
    */
   workingFlowData?: AssistToolWorkingFlowData;
   emit(event: AssistStreamEvent): void;
+  /** Aborted when the user has stopped the turn. For a tool that only waits: one that writes always finishes. */
+  signal?: AbortSignal;
   services: AssistToolServices;
   /**
    * The org-RESOLVED autonomy caps for this turn (LOW-3): the per-org

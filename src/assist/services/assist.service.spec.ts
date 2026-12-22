@@ -1163,6 +1163,41 @@ describe('AssistService — sendUserMessage', () => {
     expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
   });
 
+  it('Stop lets the tool that is running finish, and does not start the next one', async () => {
+    const sink = fakeSink();
+    const tool = (name: AssistToolNameENUM) => realAssistTools.find((t) => t.name === name)!;
+    let finished = false;
+    const first = jest.spyOn(tool(AssistToolNameENUM.LIST_CATEGORIES), 'handler').mockImplementation(async () => {
+      sink.close();
+      await Promise.resolve();
+      finished = true;
+      return { categories: [] };
+    });
+    const second = jest.spyOn(tool(AssistToolNameENUM.SEARCH_COMPONENTS), 'handler');
+    try {
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-1', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+          { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu-2', name: AssistToolNameENUM.SEARCH_COMPONENTS, input: {} } },
+          { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { input_tokens: 10, output_tokens: 5 } },
+        ]),
+      );
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+      expect(second).not.toHaveBeenCalled();
+    } finally {
+      first.mockRestore();
+      second.mockRestore();
+    }
+
+    expect(finished).toBe(true);
+    expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+    const saved = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)?.blocks as Array<Record<string, unknown>>;
+    expect(saved.filter((b) => b['kind'] === 'tool-result')).toEqual([
+      expect.objectContaining({ callId: 'tu-1' }),
+      { kind: 'tool-result', callId: 'tu-2', result: { error: { code: 'turn_stopped', message: expect.stringContaining('was not run') as string } }, isError: true },
+    ]);
+  });
+
   /**
    * RW-SVC. TURN_BUDGET_MS bounds a turn that is PROGRESSING. A provider that
    * stalls without closing leaves the `for await` suspended with no wakeup, so
@@ -4332,6 +4367,30 @@ describe('AssistService — turn usage metering (site A)', () => {
       const sink = fakeSink();
       anthropicMock.messages.stream.mockReturnValueOnce(goodRound()).mockReturnValueOnce(abortingStream(sink, started));
       expect(await run(h, sink)).toEqual(bothRounds);
+    });
+
+    // Anthropic reports the output at the end, OpenAI reports nothing before the end.
+    it('estimates what the vendor had not reported when the user stops a response', async () => {
+      const seen = { type: 'content_block_delta', delta: { type: 'text_delta', text: 'x'.repeat(400) } };
+      const stoppedAfter = async (...events: unknown[]) => {
+        const h = build({ source: 'platform' });
+        const sink = fakeSink();
+        anthropicMock.messages.stream.mockReturnValueOnce({
+          async *[Symbol.asyncIterator]() {
+            for (const ev of events) yield await Promise.resolve(ev);
+            sink.close();
+            throw new Error('Request was aborted.');
+          },
+        });
+        const used = await run(h, sink);
+        expect(firstCallArg(h.recordAssistUsage)['metadata']).toMatchObject({ usageEstimated: true });
+        return used as { inputTokens: number; outputTokens: number; cacheReadTokens: number };
+      };
+
+      expect(await stoppedAfter(started, seen)).toEqual({ inputTokens: 30, outputTokens: 100, cacheCreationTokens: 0, cacheReadTokens: 0 });
+      const unknownInput = await stoppedAfter(seen);
+      expect(unknownInput).toMatchObject({ inputTokens: 0, outputTokens: 100 });
+      expect(unknownInput.cacheReadTokens).toBeGreaterThan(1000); // the system prompt and the tools
     });
 
     it('meters a disconnect in the first round, although no message is kept', async () => {

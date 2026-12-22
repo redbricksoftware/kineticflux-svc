@@ -4,6 +4,8 @@ import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../llm/provider.factory.js';
 import { stopReasonError } from '../llm/stop-reason-message.js';
+import { emptyUsage } from '../llm/types.js';
+import { unreportedUsageOf } from '../llm/usage.js';
 import type { LlmProvider, LlmMessage, LlmBlock, LlmReplay, LlmStopReason, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
@@ -304,6 +306,8 @@ interface DispatchContext {
   history: AssistMessage[];
   /** Per-org autonomy-cap overrides for this turn (loaded once per turn). */
   autonomyOverrides: AssistAutonomyOverrides;
+  /** Aborted when the client is gone (Stop, or the page was left). */
+  stopped: AbortSignal;
 }
 
 // Outcome of dispatching a single tool call.
@@ -910,6 +914,7 @@ export class AssistService {
     let totalCacheReadTokens = 0;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
+    let usageEstimated = false;
 
     const holds: TurnSpendHolds = { creditReservationId: null, creditHold: null };
 
@@ -1011,8 +1016,9 @@ export class AssistService {
       // an over-budget org never pays a summary-call cost. maybeCompact's flowId
       // arg is purely diagnostic (a log line); the ORG surface passes conv.id so
       // the log still ties to a concrete entity.
-      const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, provider, resolved.modelId, orgId, flowId ?? conv.id);
-      allMsgs = verbatimMessages;
+      // Not for a client that is gone: the loop below ends such a turn before its first request.
+      const compaction = abortCtrl.signal.aborted ? null : await this.assistCompaction.maybeCompact(conv, allMsgs, provider, resolved.modelId, orgId, flowId ?? conv.id);
+      allMsgs = compaction?.verbatimMessages ?? allMsgs;
 
       // Seed the token totals with the compaction summary call's usage so both
       // the finalizeAssistantMessage cost/usage event AND the token-svc usage
@@ -1023,13 +1029,15 @@ export class AssistService {
       // All FOUR counters, not just input/output: the summarizer sees the same
       // cached system prompt the dispatch loop does, and dropping its cache
       // counters under-reported every compacting turn's spend.
-      totalInputTokens = summaryUsage.inputTokens;
-      totalOutputTokens = summaryUsage.outputTokens;
-      totalCacheCreationTokens = summaryUsage.cacheCreationTokens;
-      totalCacheReadTokens = summaryUsage.cacheReadTokens;
+      if (compaction) {
+        totalInputTokens = compaction.summaryUsage.inputTokens;
+        totalOutputTokens = compaction.summaryUsage.outputTokens;
+        totalCacheCreationTokens = compaction.summaryUsage.cacheCreationTokens;
+        totalCacheReadTokens = compaction.summaryUsage.cacheReadTokens;
+      }
 
       // Build the system prompt AFTER compaction so the summary is available.
-      const systemPrompt = buildSystemPromptFor(priorSummary ?? undefined);
+      const systemPrompt = buildSystemPromptFor(compaction?.summary ?? undefined);
 
       // Tool dispatch loop
       let pendingMessages: LlmMessage[] = this.toNeutralMessages(allMsgs);
@@ -1077,7 +1085,7 @@ export class AssistService {
           this.stream.emitToolResult(sink, assistantMsg.id, suspended.id, err, true);
           pendingMessages = [...pendingMessages, { role: 'user', content: [{ kind: 'tool_result', toolUseId: suspended.id, content: JSON.stringify(err), isError: true }] }];
         } else if (suspended) {
-          const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
+          const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides, stopped: abortCtrl.signal };
           const outcome = await this.dispatchOneTool(suspended, dctx);
           // outcome.kind is always 'result' here: confirmationStatus is
           // confirmed/declined (never undefined) so the gate can't re-suspend.
@@ -1135,6 +1143,9 @@ export class AssistService {
         // the next iteration. Lives only in `pendingMessages`: never in `blocks`
         // (persisted) or on the sink (sent to the browser).
         let replay: LlmReplay | undefined;
+        // For a response that the user stops: whether it had begun, and what the vendor said it used.
+        let responseBegan = false;
+        let reported = emptyUsage();
 
         // Idle-gap watchdog. `turnSignal` bounds a turn that is progressing;
         // this bounds one that has stopped. Re-armed after every event, so it
@@ -1177,6 +1188,7 @@ export class AssistService {
           try {
             for await (const ev of provider.streamTurn(req, AbortSignal.any([turnSignal, idleCtrl.signal]))) {
               clearIdle();
+              responseBegan = true;
               if (ev.type === 'text-delta') {
                 currentText += ev.text;
                 this.stream.emitTextDelta(sink, assistantMsg.id, ev.text);
@@ -1188,6 +1200,7 @@ export class AssistService {
                 // in toolUsesThisLoop for dispatch.
                 this.stream.emitToolCall(sink, assistantMsg.id, ev.id, ev.name as AssistToolNameENUM, redactSecretsDeep(ev.input));
               } else if (ev.type === 'usage') {
+                reported = ev.usage;
                 totalInputTokens += ev.usage.inputTokens;
                 totalOutputTokens += ev.usage.outputTokens;
                 totalCacheCreationTokens += ev.usage.cacheCreationTokens;
@@ -1220,6 +1233,12 @@ export class AssistService {
             // finalize — or delete the row if nothing was produced — so the
             // conversation never carries a blank assistant turn. Swallow the abort:
             // the client is gone and the sink is already closed (emits are no-ops).
+            const unreported = responseBegan ? unreportedUsageOf(req, currentText, reported) : null;
+            if (unreported) {
+              usageEstimated = true;
+              totalOutputTokens += unreported.outputTokens;
+              totalCacheReadTokens += unreported.cacheReadTokens;
+            }
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             if (blocks.length > 0) {
               await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
@@ -1314,7 +1333,7 @@ export class AssistService {
         }
 
         // Dispatch each tool call.
-        const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
+        const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides, stopped: abortCtrl.signal };
         const toolResults: Array<{ tool_use_id: string; content: string; isError?: boolean }> = [];
         for (const tu of toolUsesThisLoop) {
           const outcome = await this.dispatchOneTool(tu, dctx);
@@ -1406,6 +1425,7 @@ export class AssistService {
         resolved,
         holds,
         usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
+        usageEstimated,
       });
       // ASMISC-2-GAP2 + R4b: free the pre-turn holds now that the turn has
       // reached a terminal state. Naming the hold on the POST above already
@@ -1439,7 +1459,8 @@ export class AssistService {
    *
    * It meters what the vendor reported. A response that broke off counts with
    * what was known by then: Anthropic reports the input at the start, OpenAI
-   * reports nothing until the end.
+   * reports nothing until the end. For a response that the user stopped, the
+   * rest is estimated (see `unreportedUsageOf`); otherwise Stop would make it free.
    *
    * `assistantMessageId` is the idempotency key, so a replay of the same turn can
    * never double-charge. The row itself may be gone (a turn that disconnected
@@ -1456,8 +1477,9 @@ export class AssistService {
     resolved: RunTurnParams['resolved'];
     holds: TurnSpendHolds;
     usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+    usageEstimated: boolean;
   }): Promise<void> {
-    const { orgId, surface, conv, flowId, assistantMessageId, resolved, holds, usage } = params;
+    const { orgId, surface, conv, flowId, assistantMessageId, resolved, holds, usage, usageEstimated } = params;
     // A turn that never reached the provider (budget block, an empty resume)
     // burned nothing. Posting a zero-token event would put a meaningless row in
     // the org's ledger for every blocked attempt.
@@ -1474,7 +1496,7 @@ export class AssistService {
         usage,
         occurredAt: new Date(),
         creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
-        metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}) },
+        metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}), ...(usageEstimated ? { usageEstimated } : {}) },
       });
     } catch (e) {
       this.logger.warn(`runTurn[${surface}]: usage metering threw for message=${assistantMessageId}: ${(e as Error).message} — the turn stands, the spend is unbilled`);
@@ -1761,7 +1783,13 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, stopped } = dctx;
+    // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
+    if (stopped.aborted) {
+      const err = toToolFailure('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
+      return { kind: 'result', content: JSON.stringify(err), isError: true };
+    }
     // tu.name is an LLM-provided string; compare against the enum's string value.
     const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
     if (!tool) {
@@ -1804,7 +1832,7 @@ export class AssistService {
       // quotes the org-resolved cap, not the platform default. Reused by the
       // self-driven-run backstop below.
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped);
 
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
@@ -2462,6 +2490,7 @@ export class AssistService {
     workingFlowData: AssistToolWorkingFlowData | undefined,
     sink: SseSink,
     autonomyCaps: AssistAutonomyCaps,
+    signal: AbortSignal,
   ): AssistToolContext {
     return {
       organizationId: orgId,
@@ -2471,6 +2500,7 @@ export class AssistService {
       messageId,
       workingFlowData,
       autonomyCaps,
+      signal,
       emit: (e: AssistStreamEvent) => sink.emit(e),
       services: {
         components: this.componentsService,

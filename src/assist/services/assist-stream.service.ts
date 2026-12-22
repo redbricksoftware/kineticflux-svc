@@ -74,7 +74,7 @@ export class AssistStreamService {
  * pass the sink to AssistService.sendUserMessage.
  *
  * The sink tracks a closed flag so that once close() is called (either by the
- * controller's req 'close' listener or by the normal dispatch-loop teardown),
+ * controller's response 'close' listener or by the normal dispatch-loop teardown),
  * any subsequent emit() calls become no-ops. This prevents
  * Cannot write after end rejections when the client disconnects mid-stream.
  *

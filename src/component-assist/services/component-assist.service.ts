@@ -284,6 +284,7 @@ export class ComponentAssistService {
       this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} promptLen=${userPrompt.length}`);
 
       for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
+        if (abortCtrl.signal.aborted) return; // nobody waits for the answer
         // Build the messages array. On attempt 0 it is a plain user turn.
         // On retry (attempt > 0, priorAttempt != null) we extend the conversation
         // with the prior assistant tool_use(s) + a tool_result error for each.

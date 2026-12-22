@@ -63,6 +63,15 @@ describe('wait_for_run tool', () => {
     expect(out).toEqual({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, finished: false, hasError: false, timedOut: true });
   }, 10_000);
 
+  it('stops waiting when the user stops the turn', async () => {
+    const stop = new AbortController();
+    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, error: null });
+    const waiting = waitForRunTool.handler({ flowRunId: 'r1' }, { ...buildCtx(get), signal: stop.signal });
+    setTimeout(() => stop.abort(), 20);
+    expect(await waiting).toMatchObject({ finished: false, timedOut: false });
+    expect(get).toHaveBeenCalledTimes(2);
+  }, 3_000);
+
   // SVC-TEST-140: MAX_TIMEOUT_MS=85_000 exists to stay strictly under the 90s
   // per-iteration SDK/SSE timeout (5s margin) — nothing previously asserted
   // the bound, so bumping it past 90s would wedge live SSE with all tests green.
@@ -136,9 +145,13 @@ describe('wait_for_run — TERMINAL status membership (SVC-TEST-141)', () => {
     expect(NON_TERMINAL.length).toBeGreaterThan(0);
   });
 
-  it.each(NON_TERMINAL.map((s) => [s]))('treats %s as NON-terminal — spins until the timeout instead of resolving early', async (status) => {
-    const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status, error: null });
-    const out = await waitForRunTool.handler({ flowRunId: 'r1', timeoutMs: 1000 }, buildCtx(get));
-    expect(out).toMatchObject({ finished: false, timedOut: true, status });
-  }, 10_000);
+  it.each(NON_TERMINAL.map((s) => [s]))(
+    'treats %s as NON-terminal — spins until the timeout instead of resolving early',
+    async (status) => {
+      const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status, error: null });
+      const out = await waitForRunTool.handler({ flowRunId: 'r1', timeoutMs: 1000 }, buildCtx(get));
+      expect(out).toMatchObject({ finished: false, timedOut: true, status });
+    },
+    10_000,
+  );
 });

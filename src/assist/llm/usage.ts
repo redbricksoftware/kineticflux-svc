@@ -1,4 +1,4 @@
-import { emptyUsage, type LlmUsage } from './types.js';
+import { emptyUsage, type LlmTurnRequest, type LlmUsage } from './types.js';
 
 /**
  * Per-vendor usage → neutral LlmUsage. Kept as pure functions so each vendor's
@@ -55,4 +55,21 @@ export function bedrockUsage(u: { inputTokens?: number; outputTokens?: number; c
     cacheReadTokens: u?.cacheReadInputTokens ?? 0,
     cacheCreationTokens: u?.cacheWriteInputTokens ?? 0,
   };
+}
+
+const CHARS_PER_TOKEN = 4;
+
+/**
+ * What a response that the user stopped has used beyond what the vendor reported, or null.
+ * Anthropic reports the output only at the end, OpenAI reports nothing before the end.
+ *
+ * It errs in the user's favour: reasoning that nobody saw is not counted, and an unreported
+ * input counts as read from the cache, which is the cheapest it can have been.
+ */
+export function unreportedUsageOf(req: Pick<LlmTurnRequest, 'system' | 'messages' | 'tools'>, text: string, reported: LlmUsage): { outputTokens: number; cacheReadTokens: number } | null {
+  const inputKnown = reported.inputTokens + reported.cacheReadTokens + reported.cacheCreationTokens > 0;
+  const input = inputKnown ? 0 : JSON.stringify([req.system.text, req.messages.map((m) => m.content), req.tools]).length;
+  const outputTokens = Math.max(0, Math.ceil(text.length / CHARS_PER_TOKEN) - reported.outputTokens);
+  const cacheReadTokens = Math.ceil(input / CHARS_PER_TOKEN);
+  return outputTokens + cacheReadTokens > 0 ? { outputTokens, cacheReadTokens } : null;
 }

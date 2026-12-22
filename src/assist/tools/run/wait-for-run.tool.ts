@@ -16,7 +16,16 @@ const inputSchema = z.object({
   timeoutMs: z.number().int().min(1_000).max(MAX_TIMEOUT_MS).optional(),
 });
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 
 type Out = { flowRunId: string; status: string; finished: boolean; hasError: boolean; timedOut: boolean };
 
@@ -42,7 +51,10 @@ export const waitForRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, O
       if (Date.now() >= deadline) {
         return { flowRunId: r.flowRunId, status: r.status, finished: false, hasError: !!r.error, timedOut: true };
       }
-      await sleep(Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now())));
+      if (ctx.signal?.aborted) {
+        return { flowRunId: r.flowRunId, status: r.status, finished: false, hasError: !!r.error, timedOut: false };
+      }
+      await sleep(Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now())), ctx.signal);
     }
   },
 };
