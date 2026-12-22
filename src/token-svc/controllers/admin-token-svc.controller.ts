@@ -54,6 +54,13 @@ function assertIsoDate(value: string, paramName: string): void {
   }
 }
 
+/** An organization as token-svc returns it (`serializeOrganization`), of which the webhook routes use this part. */
+type TokenSvcOrganizationWebhooks = Omit<OrgWebhooksDTO, 'orgId'> & { id: string };
+
+function toOrgWebhooksDTO({ id, alertWebhookUrl, alertWebhookConfigured, billingWebhookUrl, billingWebhookConfigured, emailRecipients, billingExportDayOfMonth }: TokenSvcOrganizationWebhooks): OrgWebhooksDTO {
+  return { orgId: id, alertWebhookUrl, alertWebhookConfigured, billingWebhookUrl, billingWebhookConfigured, emailRecipients, billingExportDayOfMonth };
+}
+
 /**
  * Admin proxy routes — gated by PLATFORM_ADMIN. Routes added by Plan 3 batch A.
  * Class-level guards: AccessTokenGuard validates the Bearer access token (the
@@ -203,15 +210,25 @@ export class AdminTokenSvcController {
     return row;
   }
 
+  @Get('orgs/:id/webhooks')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Alert + billing webhook settings of an org. A secret is never returned, only whether one is stored' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: OrgWebhooksDTO })
+  @ApiNotFoundResponse({ description: 'No such org in token_svc.' })
+  async getWebhooks(@Param('id', ParseUUIDPipe) id: string): Promise<OrgWebhooksDTO> {
+    return toOrgWebhooksDTO(await this.client.adminGet<TokenSvcOrganizationWebhooks>(`/v1/admin/organizations/${id}`));
+  }
+
   @Put('orgs/:id/webhooks')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Set alert + billing webhook URLs/secrets and email recipients' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiOkResponse({ type: OrgWebhooksDTO })
   async putWebhooks(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgWebhooksDTO, @CurrentUser() user: RequestUser): Promise<OrgWebhooksDTO> {
-    const row = await this.client.adminPut<OrgWebhooksDTO>(`/v1/admin/organizations/${id}/webhooks`, body);
+    const organization = await this.client.adminPut<TokenSvcOrganizationWebhooks>(`/v1/admin/organizations/${id}/webhooks`, body);
     this.events.emit('token_svc.webhooks.updated', { orgId: id, ...auditActorFields(auditActorOf(user)) });
-    return row;
+    return toOrgWebhooksDTO(organization);
   }
 
   // ─── T13: Catalog mutations ──────────────────────────────────────────
