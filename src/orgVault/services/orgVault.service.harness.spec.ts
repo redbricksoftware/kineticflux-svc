@@ -276,6 +276,7 @@ function makeHandoversMock() {
     complete: jest.fn().mockResolvedValue(undefined),
     discard: jest.fn().mockResolvedValue(undefined),
     acknowledge: jest.fn().mockResolvedValue(undefined),
+    tokenToReturn: jest.fn().mockResolvedValue(undefined),
     openToken: jest.fn<Promise<string | undefined>, unknown[]>().mockResolvedValue(undefined),
     openFromKey: jest.fn<Promise<Buffer | undefined>, unknown[]>().mockResolvedValue(undefined),
     pendingKey: jest.fn<Promise<Buffer | undefined>, unknown[]>().mockResolvedValue(undefined),

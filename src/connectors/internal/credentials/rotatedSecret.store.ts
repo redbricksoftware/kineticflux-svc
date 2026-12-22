@@ -3,7 +3,7 @@ import type { Redis } from 'ioredis';
 import { hkdfSync } from 'node:crypto';
 import { aesGcmDecrypt, aesGcmEncrypt, packAesGcm, unpackAesGcm } from '../../../orgVault/utils/aesGcm.util.js';
 import { IB_REDIS_CLIENT } from '../../../runEvents/services/runEvents.service.js';
-import { SecretRefService } from '../../../secretRefs/services/secretRef.service.js';
+import { SecretRefService, SecretValueSupersededException } from '../../../secretRefs/services/secretRef.service.js';
 
 const KEY_PREFIX = process.env['KF_ROTATED_SECRET_KEY_PREFIX'] ?? 'kf:connector:rotated-secret:';
 /** Long enough for a connection that is used once a week. */
@@ -30,24 +30,30 @@ export class RotatedSecretStore {
     private readonly secretRefService: SecretRefService,
   ) {}
 
-  /** `stored` is the value the vault has now. Throws only when the new value could not be kept anywhere. */
-  async save(organizationId: string, secretRefId: string, stored: string, value: string, actor: string): Promise<void> {
+  /**
+   * `stored` is the value `value` was made from. Returns the value to use: a newer
+   * one, when another server has renewed the token again since then (svc-919-02).
+   * Throws only when the new value could not be kept anywhere.
+   */
+  async save(organizationId: string, secretRefId: string, stored: string, value: string, actor: string): Promise<string> {
     const kept = await this.keep(secretRefId, stored, value);
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await this.secretRefService.update(organizationId, secretRefId, { value }, actor);
+        await this.secretRefService.update(organizationId, secretRefId, { value, replaces: stored }, actor);
         break;
       } catch (err) {
+        if (err instanceof SecretValueSupersededException) return this.secretRefService.resolve(organizationId, secretRefId, actor);
         if (attempt < RETRY_DELAYS_MS.length) {
           await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
           continue;
         }
         if (!kept) throw err;
         this.logger.error(`Renewed token of SecretRef ${secretRefId} could not be stored in the vault; it is kept in Redis and stored at the next use: ${(err as Error).message}`);
-        return;
+        return value;
       }
     }
     if (kept) await this.drop(secretRefId);
+    return value;
   }
 
   /**
@@ -71,10 +77,14 @@ export class RotatedSecretStore {
       return { value: stored, stored };
     }
     try {
-      await this.secretRefService.update(organizationId, secretRefId, { value }, 'system-oauth-refresh');
+      await this.secretRefService.update(organizationId, secretRefId, { value, replaces: stored }, 'system-oauth-refresh');
       await this.drop(secretRefId);
       return { value, stored: value };
     } catch (err) {
+      if (err instanceof SecretValueSupersededException) {
+        const newer = await this.secretRefService.resolve(organizationId, secretRefId, 'system-oauth-refresh');
+        return { value: newer, stored: newer };
+      }
       this.logger.warn(`Renewed token of SecretRef ${secretRefId} still cannot be stored in the vault: ${(err as Error).message}`);
     }
     return { value, stored };

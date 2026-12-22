@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
@@ -15,6 +16,29 @@ export interface VaultHandover {
   completedAt: Date | null;
 }
 
+/**
+ * Who may be given the new token again, if the answer that had it was lost
+ * (ruling D52): the holder of the old token, for a change that was made with a
+ * token, and after a recovery only somebody with the very shares that were used.
+ * The key of the shares and that of the old token are the same, so whoever has
+ * the token could make other shares.
+ */
+export type ReturnTo = 'token' | `shares:${string}`;
+export function returnToShares(shares: readonly string[]): ReturnTo {
+  const hash = createHash('sha256').update('kf-recovery-shares');
+  for (const share of shares.map((s) => Buffer.from(s, 'base64').toString('base64')).sort()) hash.update(`:${share}`);
+  return `shares:${hash.digest('hex')}`;
+}
+
+/** By the clock of the database (ruling D52). */
+const RETURN_FOR = '10 minutes';
+
+/** The key a change leads to. */
+export interface KeyVersion {
+  kekVersion: number;
+  canaryCiphertext: string;
+}
+
 type SealedHandover = Pick<VaultHandover, 'fromCanaryCiphertext' | 'sealedToken' | 'sealedFromKey'>;
 
 /**
@@ -30,11 +54,11 @@ type SealedHandover = Pick<VaultHandover, 'fromCanaryCiphertext' | 'sealedToken'
  * the NEW one, so that the holder of the new token or shares can finish too.
  * Both need Transit as well, like every secret does.
  *
- * HOW LONG IT LIVES. Until the change is complete and somebody has shown that
- * they have the new token. A caller who sent the new token has shown it
- * already. A caller for whom it was generated has not: the answer may have been
- * lost, so until the new token is used for the first time the same request
- * returns the same token again.
+ * HOW LONG IT LIVES. Until the change is complete, if the caller sent the new
+ * token. A caller for whom it was generated may not have got the answer, so the
+ * same request returns the same token again (see {@link ReturnTo}), but only for
+ * ten minutes, and never once the new token was used: the key may have been
+ * changed because the old one had leaked (svc-919-01).
  */
 @Injectable()
 export class VaultHandoverService {
@@ -59,39 +83,60 @@ export class VaultHandoverService {
     };
   }
 
-  /** Replaces the record of an earlier change, which the holder of the current key has thereby acknowledged or given up. */
-  async record(em: EntityManager, organizationId: string, toKekVersion: number, sealed: SealedHandover): Promise<void> {
+  /**
+   * Replaces the record of an earlier change, which the holder of the current key
+   * has thereby acknowledged or given up. Before the vault row: the database
+   * refuses a change of the key that has no record.
+   */
+  async record(em: EntityManager, organizationId: string, to: KeyVersion, sealed: SealedHandover): Promise<void> {
     await em.query(
-      `INSERT INTO "organization_vault_handovers" ("organizationId", "toKekVersion", "fromCanaryCiphertext", "sealedToken", "sealedFromKey") VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT ("organizationId") DO UPDATE SET "toKekVersion" = EXCLUDED."toKekVersion", "fromCanaryCiphertext" = EXCLUDED."fromCanaryCiphertext",
-         "sealedToken" = EXCLUDED."sealedToken", "sealedFromKey" = EXCLUDED."sealedFromKey", "createdAt" = now(), "completedAt" = NULL, "retiredAt" = NULL`,
-      [organizationId, toKekVersion, sealed.fromCanaryCiphertext, sealed.sealedToken, sealed.sealedFromKey],
+      `INSERT INTO "organization_vault_handovers" ("organizationId", "toKekVersion", "toCanaryCiphertext", "fromCanaryCiphertext", "sealedToken", "sealedFromKey") VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT ("organizationId") DO UPDATE SET "toKekVersion" = EXCLUDED."toKekVersion", "toCanaryCiphertext" = EXCLUDED."toCanaryCiphertext", "fromCanaryCiphertext" = EXCLUDED."fromCanaryCiphertext",
+         "sealedToken" = EXCLUDED."sealedToken", "sealedFromKey" = EXCLUDED."sealedFromKey", "returnTo" = NULL, "createdAt" = now(), "completedAt" = NULL, "retiredAt" = NULL`,
+      [organizationId, to.kekVersion, to.canaryCiphertext, sealed.fromCanaryCiphertext, sealed.sealedToken, sealed.sealedFromKey],
     );
   }
 
-  /** The change is done. `acknowledged`: the caller has the new token, so nothing is kept to return it again. */
-  async complete(em: EntityManager, orgVault: OrganizationVault, toKekVersion: number, acknowledged: boolean): Promise<void> {
-    // A change that began before this table existed has no row yet. It needs one for {@link settle}.
+  /** The change is done. Also before the vault row. Without `returnTo` the caller has the new token, so nothing is kept to return it again. */
+  async complete(em: EntityManager, orgVault: OrganizationVault, to: KeyVersion, returnTo: ReturnTo | undefined): Promise<void> {
+    // A change that began before this table existed has no row yet.
     await em.query(
-      `INSERT INTO "organization_vault_handovers" ("organizationId", "toKekVersion", "fromCanaryCiphertext", "completedAt") VALUES ($1, $2, $3, now())
-       ON CONFLICT ("organizationId") DO UPDATE SET "toKekVersion" = EXCLUDED."toKekVersion", "completedAt" = now(), "retiredAt" = NULL`,
-      [orgVault.organizationId, toKekVersion, orgVault.canaryCiphertext],
+      `INSERT INTO "organization_vault_handovers" ("organizationId", "toKekVersion", "toCanaryCiphertext", "fromCanaryCiphertext", "returnTo", "completedAt") VALUES ($1, $2, $3, $4, $5, now())
+       ON CONFLICT ("organizationId") DO UPDATE SET "toKekVersion" = EXCLUDED."toKekVersion", "toCanaryCiphertext" = EXCLUDED."toCanaryCiphertext", "returnTo" = EXCLUDED."returnTo", "completedAt" = now(), "retiredAt" = NULL`,
+      [orgVault.organizationId, to.kekVersion, to.canaryCiphertext, orgVault.canaryCiphertext, returnTo ?? null],
     );
-    if (acknowledged) await this.forgetSealedParts(em, orgVault.organizationId, toKekVersion);
+    if (!returnTo) await this.forgetSealedParts(em, orgVault.organizationId, to.kekVersion);
+  }
+
+  /** The new token of a complete change, for the holder of the key it replaced, as long as {@link ReturnTo} allows. */
+  async tokenToReturn(orgVault: OrganizationVault, kFrom: Buffer, returnTo: ReturnTo): Promise<string | undefined> {
+    const handover = await this.find(orgVault.organizationId);
+    if (!handover?.completedAt || handover.toKekVersion !== orgVault.kekVersion || !verifyCanary(handover.fromCanaryCiphertext, orgVault.canaryExpected, kFrom)) return undefined;
+    if (!(await this.mayReturn(this.dataSource, orgVault, returnTo))) return undefined;
+    return this.openToken(orgVault, handover, kFrom);
+  }
+
+  /** Whether the token may be returned at this moment. In a transaction with a lock, so that a first use of the new token comes before or after it. */
+  async mayReturn(em: Pick<EntityManager, 'query'>, orgVault: OrganizationVault, returnTo: ReturnTo, lock: '' | 'FOR UPDATE' = ''): Promise<boolean> {
+    const rows: unknown[] = await em.query(
+      `SELECT 1 FROM "organization_vault_handovers" WHERE "organizationId" = $1 AND "toKekVersion" = $2 AND "returnTo" = $3 AND "sealedToken" IS NOT NULL
+          AND "completedAt" > clock_timestamp() - interval '${RETURN_FOR}' ${lock}`,
+      [orgVault.organizationId, orgVault.kekVersion, returnTo],
+    );
+    return rows.length > 0;
   }
 
   async discard(em: EntityManager, organizationId: string): Promise<void> {
     await em.query(`DELETE FROM "organization_vault_handovers" WHERE "organizationId" = $1`, [organizationId]);
   }
 
-  /** Somebody has just shown the token of `kekVersion`. */
+  /**
+   * Somebody has just shown the key of `kekVersion`, which is the one in use.
+   * Before it is accepted for anything: from now on it must not be returned to
+   * anybody, so if that cannot be recorded, this throws.
+   */
   async acknowledge(organizationId: string, kekVersion: number): Promise<void> {
-    try {
-      await this.forgetSealedParts(this.dataSource, organizationId, kekVersion);
-      await this.deleteFinished(organizationId);
-    } catch (err) {
-      this.logger.warn(`could not close the handover of org ${organizationId}: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    await this.forgetSealedParts(this.dataSource, organizationId, kekVersion);
   }
 
   /** The new token, for the holder of the old key. */
@@ -141,6 +186,8 @@ export class VaultHandoverService {
   }
 
   async sweep(): Promise<void> {
+    await this.dataSource.query(`UPDATE "organization_vault_handovers" SET "sealedToken" = NULL, "sealedFromKey" = NULL WHERE "completedAt" < now() - interval '${RETURN_FOR}' AND ("sealedToken" IS NOT NULL OR "sealedFromKey" IS NOT NULL)`);
+    await this.dataSource.query(`DELETE FROM "organization_vault_handovers" WHERE "retiredAt" IS NOT NULL AND "sealedToken" IS NULL`);
     const due: Array<{ organizationId: string }> = await this.dataSource.query(`SELECT "organizationId" FROM "organization_vault_handovers" WHERE "completedAt" < now() - interval '1 minute' AND "retiredAt" IS NULL LIMIT 200`);
     for (const { organizationId } of due) {
       await this.settle(organizationId).catch((err: unknown) => this.logger.warn(`could not retire the old KEK versions of org ${organizationId}: ${err instanceof Error ? err.message : String(err)}`));

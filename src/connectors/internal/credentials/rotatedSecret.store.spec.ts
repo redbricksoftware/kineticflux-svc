@@ -1,18 +1,18 @@
 import type { Redis } from 'ioredis';
-import type { SecretRefService } from '../../../secretRefs/services/secretRef.service.js';
+import { type SecretRefService, SecretValueSupersededException } from '../../../secretRefs/services/secretRef.service.js';
 import { RotatedSecretStore } from './rotatedSecret.store.js';
 
 const OLD = JSON.stringify({ accessToken: 'access-0', refreshToken: 'refresh-0' });
 const NEW = JSON.stringify({ accessToken: 'access-1', refreshToken: 'refresh-1' });
 
-function build(update: jest.Mock) {
+function build(update: jest.Mock, resolve = jest.fn()) {
   const kept = new Map<string, string>();
   const redis = {
     set: jest.fn((key: string, value: string) => Promise.resolve(void kept.set(key, value))),
     get: jest.fn((key: string) => Promise.resolve(kept.get(key) ?? null)),
     del: jest.fn((key: string) => Promise.resolve(Number(kept.delete(key)))),
   };
-  return { store: new RotatedSecretStore(redis as unknown as Redis, { update } as unknown as SecretRefService), redis, kept };
+  return { store: new RotatedSecretStore(redis as unknown as Redis, { update, resolve } as unknown as SecretRefService), redis, kept };
 }
 
 /** svc-032-02 / svc-038-03: a refresh token that the vendor has replaced must survive a failed write. */
@@ -30,7 +30,7 @@ describe('RotatedSecretStore', () => {
     const update = jest.fn().mockResolvedValue({});
     const { store, kept } = build(update);
     await save(store);
-    expect(update.mock.calls).toEqual([['org', 'ref', { value: NEW }, 'system']]);
+    expect(update.mock.calls).toEqual([['org', 'ref', { value: NEW, replaces: OLD }, 'system']]);
     expect(kept.size).toBe(0);
     await expect(store.latest('org', 'ref', NEW)).resolves.toEqual({ value: NEW, stored: NEW });
   });
@@ -38,7 +38,7 @@ describe('RotatedSecretStore', () => {
   it('tries a failed write again', async () => {
     const update = jest.fn().mockRejectedValueOnce(new Error('vault down')).mockResolvedValue({});
     const { store, kept } = build(update);
-    await expect(save(store)).resolves.toBeUndefined();
+    await expect(save(store)).resolves.toBe(NEW);
     expect(update).toHaveBeenCalledTimes(2);
     expect(kept.size).toBe(0);
   });
@@ -46,7 +46,7 @@ describe('RotatedSecretStore', () => {
   it('keeps the new value while the vault is down, unreadable without the old one, and stores it at the next use', async () => {
     const update = jest.fn().mockRejectedValue(new Error('vault down'));
     const { store, kept } = build(update);
-    await expect(save(store)).resolves.toBeUndefined();
+    await expect(save(store)).resolves.toBe(NEW);
     expect([...kept.values()].join()).not.toMatch(/access-1|refresh-1/);
 
     await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: NEW, stored: OLD });
@@ -54,7 +54,7 @@ describe('RotatedSecretStore', () => {
 
     update.mockReset().mockResolvedValue({});
     await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: NEW, stored: NEW });
-    expect(update.mock.calls).toEqual([['org', 'ref', { value: NEW }, expect.any(String)]]);
+    expect(update.mock.calls).toEqual([['org', 'ref', { value: NEW, replaces: OLD }, expect.any(String)]]);
     expect(kept.size).toBe(0);
   });
 
@@ -74,6 +74,14 @@ describe('RotatedSecretStore', () => {
     const { store } = build(jest.fn().mockRejectedValue(new Error('vault down')));
     await save(store);
     await expect(store.latest('org', 'ref', 'changed by hand')).resolves.toEqual({ value: 'changed by hand', stored: 'changed by hand' });
+  });
+
+  it('uses the newer value, and does not try again, when another server has renewed the token since (svc-919-02)', async () => {
+    const update = jest.fn().mockRejectedValue(new SecretValueSupersededException('ref'));
+    const { store } = build(update, jest.fn().mockResolvedValue('newer'));
+    await expect(save(store)).resolves.toBe('newer');
+    expect(update).toHaveBeenCalledTimes(1);
+    await expect(store.latest('org', 'ref', OLD)).resolves.toEqual({ value: 'newer', stored: 'newer' });
   });
 
   it('reports the failure when Redis is down too, and reads the vault value', async () => {

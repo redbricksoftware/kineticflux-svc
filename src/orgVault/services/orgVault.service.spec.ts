@@ -785,7 +785,7 @@ describe('OrgVaultService', () => {
 
       const recorded = h.repos.orgVaultWrite.update.mock.calls.findIndex(([, data]) => data.pendingKekVersion === 2 && typeof data.pendingCanaryCiphertext === 'string');
       expect(recorded).toBeGreaterThanOrEqual(0);
-      expect(h.handovers.record).toHaveBeenCalledWith(expect.anything(), ORG_ID, 2, expect.objectContaining({ sealedToken: 'sealed-token' }));
+      expect(h.handovers.record).toHaveBeenCalledWith(expect.anything(), ORG_ID, expect.objectContaining({ kekVersion: 2 }), expect.objectContaining({ sealedToken: 'sealed-token' }));
       const rewrapSetRead = h.repos.secretRefWrite.find.mock.invocationCallOrder[0];
       expect(h.repos.orgVaultWrite.update.mock.invocationCallOrder[recorded]).toBeLessThan(rewrapSetRead);
       expect(h.handovers.record.mock.invocationCallOrder[0]).toBeLessThan(rewrapSetRead);
@@ -941,7 +941,7 @@ describe('OrgVaultService', () => {
 
       await expect(h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID)).resolves.toMatchObject({ kekVersion: 2 });
 
-      expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: ORG_ID }), 2, true);
+      expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: ORG_ID }), expect.objectContaining({ kekVersion: 2 }), undefined);
       expect(h.handovers.settle.mock.invocationCallOrder[0]).toBeGreaterThan(h.handovers.complete.mock.invocationCallOrder[0]);
     });
 
@@ -1504,7 +1504,7 @@ describe('OrgVaultService', () => {
 
       await h.service.resumeRotation(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
 
-      expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.anything(), 2, true);
+      expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ kekVersion: 2 }), undefined);
       expect(h.handovers.settle).toHaveBeenCalledWith(ORG_ID);
 
       // OrganizationVault finalize update
@@ -1546,7 +1546,7 @@ describe('OrgVaultService', () => {
       expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
 
       // Finalization still ran
-      expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.anything(), 2, true);
+      expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ kekVersion: 2 }), undefined);
 
       // KEK_ROTATE audit log still emitted
       h.expectAuditLog({
@@ -1693,7 +1693,7 @@ describe('OrgVaultService', () => {
       // Flush the microtask queue so runRotationTask completes
       await new Promise((resolve) => setImmediate(resolve));
 
-      expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.anything(), 2, true);
+      expect(h.handovers.complete).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ kekVersion: 2 }), undefined);
       expect(h.handovers.settle).toHaveBeenCalledWith(ORG_ID);
 
       // rotation.completed event published

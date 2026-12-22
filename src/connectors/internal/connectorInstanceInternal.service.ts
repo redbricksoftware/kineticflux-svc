@@ -348,7 +348,13 @@ export class ConnectorInstanceInternalService {
     // Fail-open on Redis unavailability, argued on ConnectorRefreshLeaseService:
     // this sits on the run critical path, and failing closed would trade a rare
     // token race for every connector-using run failing during a Redis blip.
-    return this.refreshLease.runExclusive(secretRefId, () => this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor));
+    return this.refreshLease.runExclusive(secretRefId, async () => {
+      const renewal = { superseded: false };
+      const envelope = await this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor, renewal);
+      // This server was so slow that the lease ran out and another one has renewed
+      // the token since: the one in this envelope may be dead (svc-919-02).
+      return renewal.superseded ? this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor, renewal) : envelope;
+    });
   }
 
   /**
@@ -360,7 +366,14 @@ export class ConnectorInstanceInternalService {
    * payload it decrypted before the winner rotated it, and that is only true if
    * the read lives inside the leased region.
    */
-  private async materialiseFromVault(connectorInstanceId: string, instance: ConnectorInstance, secretRefId: string, authType: ConnectorAuthTypeENUM, vendor: string | undefined): Promise<ResolvedConnectorCredentialsEnvelope> {
+  private async materialiseFromVault(
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    secretRefId: string,
+    authType: ConnectorAuthTypeENUM,
+    vendor: string | undefined,
+    renewal: { superseded: boolean },
+  ): Promise<ResolvedConnectorCredentialsEnvelope> {
     // Resolve the SecretRef. Include organizationId in the predicate even
     // though secretRefId is a PK — the dev MissingOrgFilterError guard requires
     // every tenant-scoped query to scope by orgId (defense-in-depth so a stale
@@ -395,7 +408,11 @@ export class ConnectorInstanceInternalService {
     const { value: rawValue, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, resolved);
     const deps: MaterialiserDeps = {
       ...this.materialiserDeps,
-      secretRefService: { update: (organizationId, refId, { value }, actor) => this.rotatedSecrets.save(organizationId, refId, stored, value, actor) },
+      secretRefService: {
+        update: async (organizationId, refId, { value }, actor) => {
+          renewal.superseded = (await this.rotatedSecrets.save(organizationId, refId, stored, value, actor)) !== value;
+        },
+      },
     };
 
     // Parse Vault JSON (common — each auth-type does its own shape check below)

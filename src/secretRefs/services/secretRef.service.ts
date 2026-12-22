@@ -21,6 +21,15 @@ import { SecretValuePurgeService } from './secretValuePurge.service.js';
 export interface UpdateSecretRefPayload {
   name?: string;
   value?: string;
+  /** The value that `value` was made from: if the secret has another one by now, it stays ({@link SecretValueSupersededException}). */
+  replaces?: string;
+}
+
+/** The secret has got a newer value while this one was on its way, and keeps it (svc-919-02). */
+export class SecretValueSupersededException extends ConflictException {
+  constructor(secretRefId: string) {
+    super({ code: 'SECRET_VALUE_SUPERSEDED', message: `Secret ${secretRefId} has got a newer value meanwhile; this one was not stored`, secretRefId });
+  }
 }
 
 /**
@@ -440,11 +449,14 @@ export class SecretRefService {
    * NOT ACTIVE, a genuinely Phase-1 ref (plaintext by design) gets a new
    * plaintext, but a PHASE2 ref FAILS CLOSED (VAULT_LOCKED / VAULT_STRANDED /
    * SECRET_REF_UNREADABLE).
+   *
+   * A value that was stored by somebody else since this call began is newer and
+   * stays: {@link SecretValueSupersededException} (svc-919-02).
    */
   async update(organizationId: string, secretRefId: string, payload: UpdateSecretRefPayload, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
     let saved: SecretRef;
     try {
-      saved = payload.value === undefined ? await this.rename(organizationId, secretRefId, payload.name) : await this.replaceValue(organizationId, secretRefId, payload.value, payload.name, actorUserId, ipAddress);
+      saved = payload.value === undefined ? await this.rename(organizationId, secretRefId, payload.name) : await this.replaceValue(organizationId, secretRefId, { ...payload, value: payload.value }, actorUserId, ipAddress);
     } catch (err) {
       // A rename onto a name another ACTIVE ref already holds (F2).
       rethrowSecretRefNameCollision(err);
@@ -471,7 +483,23 @@ export class SecretRefService {
     return ref;
   }
 
-  private async replaceValue(organizationId: string, secretRefId: string, value: string, name: string | undefined, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
+  /** How many values the secret has had. In a transaction that holds the row it cannot change any more. */
+  private async valueVersion(m: Pick<EntityManager, 'query'>, organizationId: string, secretRefId: string): Promise<number | undefined> {
+    const rows: Array<{ valueVersion: number }> = await m.query(`SELECT "valueVersion" FROM "secret_refs" WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
+    return rows[0]?.valueVersion;
+  }
+
+  private async replaceValue(organizationId: string, secretRefId: string, { value, name, replaces }: UpdateSecretRefPayload & { value: string }, actorUserId: string, ipAddress?: string): Promise<SecretRef> {
+    // Once, not at every attempt: whatever makes this start again, a value that
+    // was stored since then is newer. And before anything else is read.
+    const version = await this.valueVersion(this.dataSource, organizationId, secretRefId);
+    if (replaces !== undefined) {
+      const ref = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
+      if (!ref) throw new NotFoundException('SecretRef not found');
+      const now = await this.readCurrent(ref, actorUserId);
+      if (now === value) return this.rename(organizationId, secretRefId, name);
+      if (now !== replaces) throw new SecretValueSupersededException(secretRefId);
+    }
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       const before = await this.repo.findOne({ where: { secretRefId, organizationId, isActive: true } });
       if (!before) throw new NotFoundException('SecretRef not found');
@@ -497,6 +525,7 @@ export class SecretRefService {
         const ref = await this.lockActiveRef(m, organizationId, secretRefId);
         // Migrated meanwhile: it must not become plaintext again.
         if (!encrypted && isPhase2Ref(ref)) return undefined;
+        if ((await this.valueVersion(m, organizationId, secretRefId)) !== version) return 'superseded';
         if (!(await this.values.claim(m, organizationId, vaultPath))) return undefined;
         const left = ref.vaultPath;
         const changes = {
@@ -506,11 +535,16 @@ export class SecretRefService {
         };
         // `pendingKvDestroyVersion` is about the path the ref leaves, which is destroyed as a whole.
         await m.update(SecretRef, { secretRefId, organizationId }, { ...changes, pendingKvDestroyVersion: () => 'NULL' });
+        await m.query(`UPDATE "secret_refs" SET "valueVersion" = "valueVersion" + 1 WHERE "secretRefId" = $1 AND "organizationId" = $2`, [secretRefId, organizationId]);
         await this.values.discard(m, organizationId, left);
         // F7: the audit row describes a re-wrap that landed, so it commits with it.
         if (encrypted) await m.save(SecretAccessLog, this.dekWrapAudit(organizationId, secretRefId, actorUserId));
         return { ref: Object.assign(ref, changes, { pendingKvDestroyVersion: undefined }), left };
       });
+      if (moved === 'superseded') {
+        await this.values.purge(organizationId, vaultPath);
+        throw new SecretValueSupersededException(secretRefId);
+      }
       if (moved) {
         await this.values.purge(organizationId, moved.left);
         return moved.ref;
@@ -601,9 +635,16 @@ export class SecretRefService {
     // a lagging replica turned a healthy reconnect into a 404 at the runner. Not a
     // scoping bypass: the writer query carries the identical predicate.
     const where = { secretRefId, organizationId, isActive: true };
-    let ref = (await this.readRepo.findOne({ where })) ?? (await this.repo.findOne({ where }));
+    const ref = (await this.readRepo.findOne({ where })) ?? (await this.repo.findOne({ where }));
     if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found or inactive`);
+    return this.readCurrent(ref, callerContext);
+  }
 
+  /** The value of a secret whose row may be old. */
+  private async readCurrent(row: SecretRef, callerContext: string): Promise<string> {
+    let ref = row;
+    const { organizationId, secretRefId } = row;
+    const where = { secretRefId, organizationId, isActive: true };
     for (let attempt = 1; ; attempt++) {
       // SVC-BUG-009 / SVC-SEC-131: read the vault row from the WRITER. This row drives an
       // AUTHORIZATION gate (the LOCKED check in readValue), and a gate served off a
