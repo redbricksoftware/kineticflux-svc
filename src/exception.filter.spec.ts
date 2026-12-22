@@ -4,6 +4,7 @@ import request from 'supertest';
 import { QueryFailedError } from 'typeorm';
 import { KFHttpError } from '@kineticflux/shared-dto/errors/http-error';
 import { HttpErrorCodeENUM } from '@kineticflux/shared-dto/enums/httpErrorCode.enum';
+import { PostCommitEnqueueError } from './runs/exceptions/postCommitEnqueue.exception.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
 
 // The error-response body the filter writes via res.json(body).
@@ -380,6 +381,21 @@ describe('GlobalExceptionFilter — infra-error taxonomy (RES-SVC-5)', () => {
     expect(status).toHaveBeenCalledWith(503);
     expect(setHeader).toHaveBeenCalledWith('Retry-After', '5');
     expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 503, code: 'DB_UNAVAILABLE' });
+  });
+
+  // svc-916-01: Redis may have carried the command out, so no Retry-After: nothing may repeat a write by itself.
+  it.each(['Command timed out', 'Connection is closed.'])('maps a Redis that does not answer (%s) to 503 without Retry-After', (message) => {
+    const { status, json, setHeader } = run(new Error(message));
+    expect(status).toHaveBeenCalledWith(503);
+    expect(setHeader).not.toHaveBeenCalled();
+    expect(json.mock.calls[0][0]).toMatchObject({ statusCode: 503, code: 'REDIS_UNAVAILABLE' });
+  });
+
+  it('says that the run exists when it was saved but could not be queued', () => {
+    const { status, json, setHeader } = run(new PostCommitEnqueueError('run-1', new Error('queue.add timed out')));
+    expect(status).toHaveBeenCalledWith(503);
+    expect(setHeader).not.toHaveBeenCalled();
+    expect(json.mock.calls[0][0].message).toMatch(/^The run was saved and starts by itself/);
   });
 
   // ?search=%00, or a NUL in a body: Postgres stores and compares no such text.

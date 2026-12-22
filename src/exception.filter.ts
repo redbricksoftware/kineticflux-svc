@@ -4,7 +4,8 @@ import { STATUS_CODES } from 'node:http';
 import { QueryFailedError } from 'typeorm';
 import { isKFError } from '@kineticflux/shared-dto/errors/kf-error';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
-import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailableError, retryAfterSecondsOf, sqlState } from './shared/errors/infraUnavailable.js';
+import { PostCommitEnqueueError } from './runs/exceptions/postCommitEnqueue.exception.js';
+import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailableError, isRedisUnavailableError, REDIS_UNAVAILABLE_CODE, REDIS_UNAVAILABLE_MESSAGE, retryAfterSecondsOf, sqlState } from './shared/errors/infraUnavailable.js';
 
 // Widened to `number` so it can be compared against `HttpException.getStatus()`,
 // which is a plain number and not the enum type.
@@ -94,6 +95,20 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         statusCode: SERVICE_UNAVAILABLE,
         code: DB_UNAVAILABLE_CODE,
         message: 'A required datastore is temporarily unavailable. Retry shortly.',
+        error: STATUS_CODES[SERVICE_UNAVAILABLE] ?? 'Service Unavailable',
+      });
+      return;
+    }
+
+    // Without Retry-After: whether Redis, or the work before it, was done is unknown,
+    // so nothing may send a write again by itself (svc-916-01).
+    const runWaits = exception instanceof PostCommitEnqueueError;
+    if (runWaits || (!(exception instanceof HttpException) && !isKFError(exception) && isRedisUnavailableError(exception))) {
+      this.logger.error(`${SERVICE_UNAVAILABLE} ${where} [${REDIS_UNAVAILABLE_CODE}] ${exception.message}`);
+      response.status(SERVICE_UNAVAILABLE).json({
+        statusCode: SERVICE_UNAVAILABLE,
+        code: REDIS_UNAVAILABLE_CODE,
+        message: runWaits ? 'The run was saved and starts by itself in a few minutes, when the queue works again. Do not start it a second time.' : REDIS_UNAVAILABLE_MESSAGE,
         error: STATUS_CODES[SERVICE_UNAVAILABLE] ?? 'Service Unavailable',
       });
       return;

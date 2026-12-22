@@ -1,3 +1,5 @@
+import { ServiceUnavailableException } from '@nestjs/common';
+
 /**
  * Classification of "the dependency is not available right now" failures, and
  * the `Retry-After` contract the global exception filter applies to them.
@@ -123,6 +125,29 @@ export function isDbUnavailableError(err: unknown): boolean {
   }
 
   return false;
+}
+
+/** Machine-readable code on the 503 body when Redis does not answer. */
+export const REDIS_UNAVAILABLE_CODE = 'REDIS_UNAVAILABLE';
+export const REDIS_UNAVAILABLE_MESSAGE = 'A required service is temporarily unavailable. Try again shortly.';
+
+/** Refused BEFORE anything was done, because Redis did not answer: safe to send again. */
+export class RedisUnavailableException extends ServiceUnavailableException {
+  readonly retryAfterSeconds = 5;
+
+  constructor(cause: unknown) {
+    super({ statusCode: 503, code: REDIS_UNAVAILABLE_CODE, message: REDIS_UNAVAILABLE_MESSAGE, error: 'Service Unavailable' }, { cause });
+  }
+}
+
+/** ioredis gives these errors no code: a command past `commandTimeout`, a client that was closed. */
+const REDIS_MESSAGES = new Set(['Command timed out', 'Connection is closed.']);
+
+/** True when a Redis command got no answer. Whether Redis carried it out is unknown. */
+export function isRedisUnavailableError(err: unknown): err is Error {
+  if (err === null || typeof err !== 'object') return false;
+  const { name, message } = err as { name?: unknown; message?: unknown };
+  return name === 'MaxRetriesPerRequestError' || (typeof message === 'string' && REDIS_MESSAGES.has(message));
 }
 
 /**

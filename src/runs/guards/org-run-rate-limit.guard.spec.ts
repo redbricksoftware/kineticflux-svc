@@ -4,7 +4,7 @@
  * Verifies:
  *  1. Passes when the org is under its per-minute enqueue cap.
  *  2. 429s (ORG_RUN_RATE_LIMIT_EXCEEDED) when the cap is exceeded.
- *  3. Fails CLOSED (429) on a Redis error — removing the cap while Redis is
+ *  3. Fails CLOSED (503) on a Redis error — removing the cap while Redis is
  *     degraded would worsen a queue-flood attack.
  *  4. Keys on orgId (kf:run:org:<orgId>:rl), not on IP.
  *  5. 400s when orgId is missing from path params.
@@ -52,10 +52,10 @@ describe('OrgRunRateLimitGuard (XC-dos-limits-F3)', () => {
     });
   });
 
-  it('fails CLOSED (429) on a Redis error — must not silently allow flooding during Redis degradation', async () => {
+  it('fails CLOSED (503) on a Redis error — must not silently allow flooding during Redis degradation', async () => {
     const { guard } = buildGuard(new Error('redis: ECONNREFUSED'));
     await expect(guard.canActivate(mockCtx(ORG_ID))).rejects.toMatchObject({
-      status: HttpStatus.TOO_MANY_REQUESTS,
+      status: HttpStatus.SERVICE_UNAVAILABLE,
     });
   });
 

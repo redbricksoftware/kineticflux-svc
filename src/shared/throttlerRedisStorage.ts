@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { ThrottlerGenerateKeyFunction, ThrottlerStorage } from '@nestjs/throttler';
 import type { Redis } from 'ioredis';
+import { RedisUnavailableException } from './errors/infraUnavailable.js';
 import { LocalThrottleCounters } from './localThrottleCounters.js';
 import { SHARED_REDIS_CLIENT } from './shared.constants.js';
 
@@ -10,6 +11,7 @@ import { SHARED_REDIS_CLIENT } from './shared.constants.js';
 type ThrottlerStorageRecord = Awaited<ReturnType<ThrottlerStorage['increment']>>;
 
 const COUNTED_LOCALLY_WITHOUT_REDIS = 'local-without-redis:';
+const DEFAULT_LIMIT = 'default-limit:';
 
 /** While Redis is down, one request in this time asks it again. The others do not wait for its timeout. */
 export const REDIS_RETRY_INTERVAL_MS = 5_000;
@@ -22,6 +24,10 @@ export const REDIS_RETRY_INTERVAL_MS = 5_000;
  */
 export const countLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) =>
   COUNTED_LOCALLY_WITHOUT_REDIS + createHash('sha256').update(`${context.getClass().name}-${context.getHandler().name}-${throttlerName}-${tracker}`).digest('hex');
+
+/** The same for the default limit of all routes, counted apart: a flood of ordinary requests must not push out the counts of sign-in attempts. */
+export const countDefaultLimitLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) =>
+  countLocallyWithoutRedis(context, tracker, throttlerName).replace(COUNTED_LOCALLY_WITHOUT_REDIS, COUNTED_LOCALLY_WITHOUT_REDIS + DEFAULT_LIMIT);
 
 /**
  * Cluster-global rate-limit storage for `@nestjs/throttler`.
@@ -93,6 +99,7 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
 
   private readonly logger = new Logger(ThrottlerRedisStorage.name);
   private readonly local = new LocalThrottleCounters();
+  private readonly localDefaultLimit = new LocalThrottleCounters();
   /** The last moment at which Redis was known to be away or to have lost its counts. */
   private lastOutageAt = -Infinity;
   /** Set while Redis is away: until then nobody asks it. */
@@ -106,10 +113,16 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
   }
 
   async increment(key: string, ttl: number, limit: number, blockDuration: number, throttlerName: string): Promise<ThrottlerStorageRecord> {
-    if (!key.startsWith(COUNTED_LOCALLY_WITHOUT_REDIS)) return this.incrementInRedis(key, ttl, limit, blockDuration, throttlerName);
+    if (!key.startsWith(COUNTED_LOCALLY_WITHOUT_REDIS)) {
+      return this.incrementInRedis(key, ttl, limit, blockDuration, throttlerName).catch((err: unknown) => {
+        this.logger.warn(`request refused, Redis did not count it: ${err instanceof Error ? err.message : String(err)}`);
+        throw new RedisUnavailableException(err);
+      });
+    }
 
     // Counted here at all times, so that the count is complete when Redis goes away.
-    const { startedAt, ...local } = this.local.hit(`${throttlerName}:${key}`, ttl, limit, blockDuration);
+    const counters = key.startsWith(COUNTED_LOCALLY_WITHOUT_REDIS + DEFAULT_LIMIT) ? this.localDefaultLimit : this.local;
+    const { startedAt, ...local } = counters.hit(`${throttlerName}:${key}`, ttl, limit, blockDuration);
     const now = Date.now();
     if (this.askRedisAgainAt !== null) {
       if (now < this.askRedisAgainAt) return local;
@@ -120,7 +133,7 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
       if (this.askRedisAgainAt !== null) {
         this.askRedisAgainAt = null;
         this.lastOutageAt = Date.now();
-        this.logger.log('Redis answers again: sign-in limits are shared by all servers');
+        this.logger.log('Redis answers again: request limits are shared by all servers');
       }
       // Redis does not know the attempts made without it. Until the window that
       // an outage touched has ended, the count of this server holds as well, so
@@ -128,7 +141,7 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
       return local.isBlocked && startedAt <= this.lastOutageAt ? local : shared;
     } catch (err) {
       this.lastOutageAt = Date.now();
-      if (this.askRedisAgainAt === null) this.logger.warn(`Redis does not answer: this server counts sign-in attempts by itself (${err instanceof Error ? err.message : String(err)})`);
+      if (this.askRedisAgainAt === null) this.logger.warn(`Redis does not answer: this server counts requests by itself (${err instanceof Error ? err.message : String(err)})`);
       this.askRedisAgainAt = this.lastOutageAt + REDIS_RETRY_INTERVAL_MS;
       return local;
     }

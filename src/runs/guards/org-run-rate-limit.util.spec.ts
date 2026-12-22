@@ -51,8 +51,8 @@ describe('debitOrgRunRateLimit', () => {
     expect(redis.eval).not.toHaveBeenCalled();
   });
 
-  it('fails CLOSED (429) on a Redis error regardless of weight', async () => {
+  it('fails CLOSED (503) on a Redis error regardless of weight', async () => {
     const redis = mockRedis(new Error('redis: ECONNREFUSED'));
-    await expect(debitOrgRunRateLimit(redis as unknown as Redis, ORG_ID, 50, silentLogger)).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
+    await expect(debitOrgRunRateLimit(redis as unknown as Redis, ORG_ID, 50, silentLogger)).rejects.toMatchObject({ status: HttpStatus.SERVICE_UNAVAILABLE });
   });
 });
