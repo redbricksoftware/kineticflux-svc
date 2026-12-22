@@ -8,6 +8,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { allowsArrayBody, awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
@@ -797,9 +798,8 @@ export class WebhookIngressService {
       // the control; punishing the sender is not.
       return await this.duplicateDeliveryResult(trigger, bodyHash, replay.prior ? { flowRunId: replay.prior.flowRunId, receivedAt: replay.prior.enqueuedAt } : null);
     }
-    // Held only on the FIRST_SEEN path; null when Redis degraded, which makes
-    // every commit/release below a no-op and leaves pre-guard behaviour intact.
-    const replayHandle: WebhookReplayHandle | null = replay.outcome === 'FIRST_SEEN' ? replay.handle : null;
+    // Present when degraded too: see `WebhookReplayClaim`.
+    const replayHandle: WebhookReplayHandle = replay.handle;
 
     // Body-hash idempotency (HIGH-3 / svc-36-F1 / SVC-BUG-251): claim the
     // ACCEPTED delivery row for this (triggerId, bodyHash) BEFORE enqueueing.
@@ -830,7 +830,7 @@ export class WebhookIngressService {
       // double-execution this fix removes. Fail the delivery; the sender retries.
       // Hand back the replay identity first, or the retry we are inviting would
       // be suppressed for the whole TTL by a run that never existed.
-      if (replayHandle) await this.replayGuard.release(replayHandle);
+      await this.replayGuard.release(replayHandle);
       this.logger.error(`Webhook dedup claim failed for trigger=${trigger.triggerId}: ${(err as Error).message}`, {
         triggerId: trigger.triggerId,
         org_id: trigger.organizationId,
@@ -856,7 +856,7 @@ export class WebhookIngressService {
       // who raised WEBHOOK_DEDUP_WINDOW_MS past WEBHOOK_REPLAY_TTL_SECONDS) or
       // after a Redis flush. The database is the arbiter, so drop the identity
       // we just took rather than holding one for a delivery that never enqueued.
-      if (replayHandle) await this.replayGuard.release(replayHandle);
+      await this.replayGuard.release(replayHandle);
       return await this.duplicateDeliveryResult(trigger, bodyHash, claim.prior);
     }
 
@@ -881,28 +881,37 @@ export class WebhookIngressService {
       runId = run.flowRunId;
       enqueuedRun = run;
     } catch (err) {
-      const status = err instanceof HttpException ? err.getStatus() : 500;
-      // Release the claim (result ACCEPTED → ERROR drops the row out of the
-      // partial unique index) so the sender's retry can claim again. Without
-      // this, claiming before enqueue would convert a transient enqueue failure
-      // into a message dropped for the whole dedup window — the SVC-BUG-302
-      // failure mode. The reserved row is UPDATEd rather than a second row
-      // appended, so the delivery log still shows exactly one row per attempt.
-      await this.releaseClaimQuietly(claim.webhookDeliveryId, {
-        result: WebhookDeliveryResultENUM.ERROR,
-        status,
-        latencyMs: Date.now() - startedAt,
-        errorMessage: `Enqueue failed: ${(err as Error).message}`,
-      });
-      // Same reason as the claim release above, for the same retry.
-      if (replayHandle) await this.replayGuard.release(replayHandle);
-      await this.events.sendMessage('webhook.rejected', {
-        triggerId: trigger.triggerId,
-        flowId: trigger.flowId,
-        organizationId: trigger.organizationId,
-        result: WebhookDeliveryResultENUM.ERROR,
-      });
-      throw err;
+      if (err instanceof PostCommitEnqueueError) {
+        // The run exists; only its queue hand-off failed, and the runs reconciler
+        // re-enqueues it. Releasing the claims (or answering 5xx) would let the
+        // sender's retry create a second run, so finish as an accepted delivery.
+        this.logger.warn(`Run ${err.flowRunId} committed but its queue hand-off failed; keeping the delivery claims, the reconciler will enqueue it`, { triggerId: trigger.triggerId, org_id: trigger.organizationId });
+        runId = err.flowRunId;
+        enqueuedRun = { flowRunId: err.flowRunId, status: RunStatusENUM.QUEUED, enqueuedAt: new Date(startedAt) };
+      } else {
+        const status = err instanceof HttpException ? err.getStatus() : 500;
+        // Release the claim (result ACCEPTED → ERROR drops the row out of the
+        // partial unique index) so the sender's retry can claim again. Without
+        // this, claiming before enqueue would convert a transient enqueue failure
+        // into a message dropped for the whole dedup window — the SVC-BUG-302
+        // failure mode. The reserved row is UPDATEd rather than a second row
+        // appended, so the delivery log still shows exactly one row per attempt.
+        await this.releaseClaimQuietly(claim.webhookDeliveryId, {
+          result: WebhookDeliveryResultENUM.ERROR,
+          status,
+          latencyMs: Date.now() - startedAt,
+          errorMessage: `Enqueue failed: ${(err as Error).message}`,
+        });
+        // Same reason as the claim release above, for the same retry.
+        await this.replayGuard.release(replayHandle);
+        await this.events.sendMessage('webhook.rejected', {
+          triggerId: trigger.triggerId,
+          flowId: trigger.flowId,
+          organizationId: trigger.organizationId,
+          result: WebhookDeliveryResultENUM.ERROR,
+        });
+        throw err;
+      }
     }
 
     // Belt-and-braces org-scoping: triggerId is the globally-unique PK so the
@@ -935,7 +944,7 @@ export class WebhookIngressService {
     // the database claim has aged out is still answered with THIS run rather
     // than a bare conflict. Swallows its own failures for the same reason the
     // claim stamp above does — the run exists either way.
-    if (replayHandle) await this.replayGuard.commit(replayHandle, runId, enqueuedRun.enqueuedAt);
+    await this.replayGuard.commit(replayHandle, runId, enqueuedRun.enqueuedAt);
 
     await this.events.sendMessage('webhook.accepted', {
       triggerId: trigger.triggerId,

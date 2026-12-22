@@ -150,6 +150,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
 
       // Start missing sessions — except those in a crash-backoff window.
       for (const [triggerId, want] of desired) {
+        if (this.shuttingDown) return;
         if (this.sessions.has(triggerId) || this.pendingRestarts.has(triggerId)) continue;
         await this.startSession(want);
       }
@@ -236,6 +237,11 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap {
         },
       });
       managed.session = session;
+      if (managed.stopping) {
+        // Stopped while it was still starting, when there was no session to stop yet.
+        await session.stop();
+        return;
+      }
       this.watchSession(t.triggerId, managed, session);
       this.logger.log('Stream session started', { triggerId: t.triggerId, key: `${vendor}.${componentName}` });
     } catch (err) {

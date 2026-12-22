@@ -7,6 +7,7 @@ import type { Request } from 'express';
 import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { verifyGitHubWebhook } from './github-webhook-verifier.js';
@@ -300,12 +301,20 @@ export class GitHubWebhookTriggerController {
     // delivery — return 2xx (204) with no re-enqueue; GitHub expects a 2xx to
     // stop retrying. If the header is absent (should not happen for real GitHub
     // traffic), we skip dedup rather than block the delivery.
-    if (deliveryId) {
-      const dedupKey = `${GITHUB_DELIVERY_DEDUP_KEY_PREFIX}${triggerId}:${deliveryId}`;
-      const claimed = await this.redis.set(dedupKey, '1', 'EX', GITHUB_DELIVERY_DEDUP_TTL_SECONDS, 'NX');
-      if (claimed !== 'OK') {
-        this.logger.debug(`GitHub trigger ${triggerId}: duplicate delivery ${deliveryId} ignored (already processed).`);
-        return;
+    const dedupKey = deliveryId ? `${GITHUB_DELIVERY_DEDUP_KEY_PREFIX}${triggerId}:${deliveryId}` : null;
+    if (dedupKey) {
+      try {
+        const claimed = await this.redis.set(dedupKey, '1', 'EX', GITHUB_DELIVERY_DEDUP_TTL_SECONDS, 'NX');
+        if (claimed !== 'OK') {
+          this.logger.debug(`GitHub trigger ${triggerId}: duplicate delivery ${deliveryId} ignored (already processed).`);
+          return;
+        }
+      } catch (err) {
+        // Go on without dedup rather than fail the delivery. ioredis does not
+        // withdraw a timed-out command: this SET can still be applied when Redis
+        // recovers, and GitHub's redelivery would then be dropped as a duplicate
+        // of an event that never ran.
+        this.logger.warn(`GitHub trigger ${triggerId}: dedup check failed; enqueuing without dedup: ${(err as Error).message}`);
       }
     }
 
@@ -337,16 +346,27 @@ export class GitHubWebhookTriggerController {
     // Normalize the payload into the typed trigger output shape.
     const normalized = normalizeGitHubPayload({ eventType: payloadEventType, raw: payload });
 
-    await this.runs.enqueue({
-      organizationId: trigger.organizationId,
-      flowId: trigger.flowId,
-      triggeredBy: RunTriggerENUM.WEBHOOK,
-      triggerId: trigger.triggerId,
-      triggerVertexId: trigger.vertexId,
-      inputs: {
-        [trigger.vertexId]: { data: JSON.stringify(normalized) },
-      },
-    });
+    try {
+      await this.runs.enqueue({
+        organizationId: trigger.organizationId,
+        flowId: trigger.flowId,
+        triggeredBy: RunTriggerENUM.WEBHOOK,
+        triggerId: trigger.triggerId,
+        triggerVertexId: trigger.vertexId,
+        inputs: {
+          [trigger.vertexId]: { data: JSON.stringify(normalized) },
+        },
+      });
+    } catch (err) {
+      if (!(err instanceof PostCommitEnqueueError)) {
+        // No run was created: release the claim so a redelivery can create it.
+        if (dedupKey) await this.redis.del(dedupKey).catch(() => undefined);
+        throw err;
+      }
+      // The run exists and the runs reconciler re-enqueues it. Answering 5xx or
+      // releasing the claim would let a redelivery create a second one.
+      this.logger.warn(`GitHub trigger ${triggerId}: run ${err.flowRunId} committed but its queue hand-off failed; the reconciler will enqueue it`);
+    }
 
     await this.stampLastTriggeredAt(trigger);
   }

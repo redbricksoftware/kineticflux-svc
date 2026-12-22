@@ -21,9 +21,12 @@ export interface WebhookReplayHandle {
  *    carries the earlier delivery's run when it is known; `null` means the
  *    winner is still in flight.
  *  - `DEGRADED` — Redis was unreachable. The caller proceeds as it did before
- *    this guard existed; see the fail-open rationale on the class.
+ *    this guard existed; see the fail-open rationale on the class. It still gets
+ *    a handle to commit or release: ioredis does not withdraw a command that
+ *    timed out, so the claim may yet be applied once Redis recovers, and with no
+ *    one to release it, it would suppress the sender's retry of a failed delivery.
  */
-export type WebhookReplayClaim = { outcome: 'FIRST_SEEN'; handle: WebhookReplayHandle } | { outcome: 'REPLAY'; prior: { flowRunId: string; enqueuedAt: Date } | null } | { outcome: 'DEGRADED' };
+export type WebhookReplayClaim = { outcome: 'FIRST_SEEN'; handle: WebhookReplayHandle } | { outcome: 'REPLAY'; prior: { flowRunId: string; enqueuedAt: Date } | null } | { outcome: 'DEGRADED'; handle: WebhookReplayHandle };
 
 /**
  * Serialised form of a committed identity: the run it produced plus when that
@@ -131,7 +134,7 @@ export class WebhookReplayGuardService {
     } catch (err) {
       KFMetrics.webhookReplayDegraded.add(1);
       this.logger.warn(`Webhook replay guard Redis error — degrading to the database dedup claim alone: ${(err as Error).message}`, { triggerId: args.triggerId });
-      return { outcome: 'DEGRADED' };
+      return { outcome: 'DEGRADED', handle: { key, ttlMs } };
     }
   }
 

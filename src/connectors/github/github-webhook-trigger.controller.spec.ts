@@ -8,6 +8,7 @@ import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization,
 import type { Relation } from 'typeorm';
 import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { GITHUB_DELIVERY_DEDUP_KEY_PREFIX } from './github-webhook.constants.js';
@@ -85,14 +86,14 @@ describe('GitHubWebhookTriggerController', () => {
   let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
   // Default Redis mock: every SET NX claim succeeds ('OK' = first time we see
   // this delivery id). Individual tests override .set to simulate a duplicate.
-  let redis: { set: RedisSetMock };
+  let redis: { set: RedisSetMock; del: jest.Mock };
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
     triggersWrite = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
-    redis = { set: (jest.fn() as RedisSetMock).mockResolvedValue('OK') };
+    redis = { set: (jest.fn() as RedisSetMock).mockResolvedValue('OK'), del: jest.fn().mockResolvedValue(1) };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [GitHubWebhookTriggerController],
@@ -634,6 +635,32 @@ describe('GitHubWebhookTriggerController', () => {
 
       expect(redis.set).toHaveBeenCalledTimes(1);
       expect(runs.enqueue).not.toHaveBeenCalled();
+    });
+
+    const deliver = (): Promise<void> => {
+      const body = pushPayload();
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      return controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeGitHubSignature(body), 'push', DELIVERY_ID);
+    };
+
+    it('enqueues without dedup when Redis cannot answer — a failed delivery could never be redelivered', async () => {
+      redis.set.mockRejectedValue(new Error('Command timed out'));
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-003', status: 'QUEUED', enqueuedAt: new Date() });
+      await expect(deliver()).resolves.toBeUndefined();
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('releases the claim when no run was created, so a redelivery is not dropped', async () => {
+      runs.enqueue.mockRejectedValue(new Error('db down'));
+      await expect(deliver()).rejects.toThrow('db down');
+      expect(redis.del).toHaveBeenCalledWith(`${GITHUB_DELIVERY_DEDUP_KEY_PREFIX}${TRIGGER_ID}:${DELIVERY_ID}`);
+    });
+
+    it('keeps the claim and accepts the delivery when the run was committed but not queued', async () => {
+      runs.enqueue.mockRejectedValue(new PostCommitEnqueueError('run-004', new Error('redis down')));
+      await expect(deliver()).resolves.toBeUndefined();
+      expect(redis.del).not.toHaveBeenCalled();
     });
 
     it('claims AFTER signature verification — a bad signature never touches Redis', async () => {

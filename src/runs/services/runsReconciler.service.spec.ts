@@ -4,6 +4,7 @@ import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunTriggerENUM, RunPriorit
 import type { Repository, UpdateResult } from 'typeorm';
 import { getQueueToken } from '@nestjs/bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { ORPHANED_VERTEX_ID_SUBQUERY, RunsReconcilerService, WORKER_INTERRUPTED_VERTEX_ERROR } from './runsReconciler.service.js';
 
 function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
@@ -59,6 +60,7 @@ describe('RunsReconcilerService', () => {
   let defaultQueue: { add: jest.Mock };
   let highQueue: { add: jest.Mock };
   let lowQueue: { add: jest.Mock };
+  let leaderLock: { acquire: jest.Mock; release: jest.Mock };
   const events = { emit: jest.fn(), sendMessage: jest.fn() };
 
   function buildModule() {
@@ -102,6 +104,8 @@ describe('RunsReconcilerService', () => {
     highQueue = { add: jest.fn().mockResolvedValue(undefined) };
     lowQueue = { add: jest.fn().mockResolvedValue(undefined) };
 
+    leaderLock = { acquire: jest.fn().mockResolvedValue(true), release: jest.fn().mockResolvedValue(undefined) };
+
     return Test.createTestingModule({
       providers: [
         RunsReconcilerService,
@@ -112,6 +116,7 @@ describe('RunsReconcilerService', () => {
         { provide: getQueueToken('runs-default'), useValue: defaultQueue },
         { provide: getQueueToken('runs-high'), useValue: highQueue },
         { provide: getQueueToken('runs-low'), useValue: lowQueue },
+        { provide: RedisLeaderLockService, useValue: leaderLock },
       ],
     }).compile();
   }
@@ -330,6 +335,32 @@ describe('RunsReconcilerService', () => {
   // ---------------------------------------------------------------------------
   // reconcileStaleQueuedRuns
   // ---------------------------------------------------------------------------
+
+  describe('sweepStaleQueuedRuns (periodic)', () => {
+    it('re-enqueues stale QUEUED runs', async () => {
+      queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun()]);
+      await service.sweepStaleQueuedRuns();
+      expect(defaultQueue.add).toHaveBeenCalledTimes(1);
+      expect(leaderLock.release).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a run QUEUED when its queue is unreachable — unlike the boot sweep, it tries again', async () => {
+      queryBuilder.getMany.mockResolvedValueOnce([makeQueuedRun()]);
+      defaultQueue.add.mockRejectedValueOnce(new Error('Connection is closed.'));
+      await service.sweepStaleQueuedRuns();
+      expect(runsRepo.update).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['another pod holds the lock', () => Promise.resolve(false)],
+      ['Redis is down', () => Promise.reject(new Error('ECONNREFUSED'))],
+    ])('does nothing when %s', async (_why, acquire) => {
+      leaderLock.acquire.mockImplementation(acquire);
+      await service.sweepStaleQueuedRuns();
+      expect(queryBuilder.getMany).not.toHaveBeenCalled();
+    });
+  });
 
   describe('reconcileStaleQueuedRuns', () => {
     it('re-enqueues stale QUEUED runs on the default queue and returns reEnqueuedCount', async () => {

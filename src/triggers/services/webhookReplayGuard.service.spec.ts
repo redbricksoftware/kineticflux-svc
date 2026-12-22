@@ -113,13 +113,13 @@ describe('WebhookReplayGuardService.claim', () => {
     // customer's subscription auto-disabled at the vendor.
     const redis = makeRedis({ set: jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) });
 
-    await expect(makeGuard(redis).claim(ARGS)).resolves.toEqual({ outcome: 'DEGRADED' });
+    await expect(makeGuard(redis).claim(ARGS)).resolves.toEqual({ outcome: 'DEGRADED', handle: { key: webhookReplayKey(ARGS.triggerId, ARGS.bodyHash), ttlMs: expect.any(Number) as number } });
   });
 
   it('DEGRADES when the follow-up GET fails, not just the SET', async () => {
     const redis = makeRedis({ set: jest.fn().mockResolvedValue(null), get: jest.fn().mockRejectedValue(new Error('ECONNRESET')) });
 
-    await expect(makeGuard(redis).claim(ARGS)).resolves.toEqual({ outcome: 'DEGRADED' });
+    await expect(makeGuard(redis).claim(ARGS)).resolves.toEqual({ outcome: 'DEGRADED', handle: { key: webhookReplayKey(ARGS.triggerId, ARGS.bodyHash), ttlMs: expect.any(Number) as number } });
   });
 });
 

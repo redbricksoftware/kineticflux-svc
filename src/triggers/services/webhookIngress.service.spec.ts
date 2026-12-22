@@ -1,3 +1,4 @@
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { createHmac } from 'node:crypto';
 import { ConflictException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
 import { Flow, FlowRun, FlowVersion, RunStatusENUM, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
@@ -73,7 +74,7 @@ function alwaysFirstSeen(): { claim: jest.Mock; commit: jest.Mock; release: jest
 /** A guard whose Redis is unreachable — every call degrades. */
 function degradedGuard(): { claim: jest.Mock; commit: jest.Mock; release: jest.Mock } {
   return {
-    claim: jest.fn().mockResolvedValue({ outcome: 'DEGRADED' } satisfies WebhookReplayClaim),
+    claim: jest.fn().mockResolvedValue({ outcome: 'DEGRADED', handle: { key: 'k', ttlMs: 900_000 } } satisfies WebhookReplayClaim),
     commit: jest.fn().mockResolvedValue(undefined),
     release: jest.fn().mockResolvedValue(undefined),
   };
@@ -1010,6 +1011,24 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
     const result = await ingressRun(svc, baseArgs);
     expect(result.flowRunId).toBe('run-2');
     expect(enqueueMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the claim and answers with the run when it was committed but not queued — a retry would run it twice', async () => {
+    const enqueueMock = jest.fn().mockRejectedValueOnce(new PostCommitEnqueueError('run-1', new Error('queue.add timed out')));
+    const { delivery } = makeClaimTable();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      delivery,
+    });
+
+    const first = await ingressRun(svc, baseArgs);
+    const retry = await ingressRun(svc, baseArgs);
+
+    expect(first).toMatchObject({ flowRunId: 'run-1', status: 'QUEUED' });
+    expect(retry.flowRunId).toBe('run-1');
+    expect(delivery.releaseClaim).not.toHaveBeenCalled();
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
 
   it('records the failed enqueue on the claimed row (ERROR) rather than appending a second row', async () => {
@@ -2125,10 +2144,18 @@ describe('WebhookIngressService — replay guard (MED-3)', () => {
 
     expect(first.flowRunId).toBe('run-1');
     expect(guard.claim).toHaveBeenCalledTimes(1);
-    // Nothing is committed or released against an identity that was never held.
-    expect(guard.commit).not.toHaveBeenCalled();
+    // The timed-out claim may still be applied when Redis recovers, so it is
+    // settled like any other: with the run here, released on a failure below.
+    expect(guard.commit).toHaveBeenCalledWith({ key: 'k', ttlMs: 900_000 }, 'run-1', expect.any(Date));
     expect(guard.release).not.toHaveBeenCalled();
     expect(enqueueMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a degraded claim is released when the enqueue fails — applied late, it would suppress the retry', async () => {
+    const guard = degradedGuard();
+    const { svc } = makeReplaySvc({ replayGuard: guard, enqueue: jest.fn().mockRejectedValue(new Error('db down')) });
+    await expect(ingressRun(svc, baseArgs)).rejects.toThrow('db down');
+    expect(guard.release).toHaveBeenCalledWith({ key: 'k', ttlMs: 900_000 });
   });
 
   it('a failed enqueue releases the identity so the sender’s retry is NOT suppressed', async () => {

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
@@ -7,6 +8,7 @@ import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunPriorityTierENUM, Verte
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { JOB_OPTS } from './runsEnqueue.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { PLATFORM_INCIDENT_RUN_ERROR } from '../platformIncidentError.util.js';
 
 /**
@@ -31,6 +33,9 @@ const STALE_RUNNING_THRESHOLD_MS = requirePosIntEnv('RUNS_RECONCILER_STALE_MS', 
  * `RUNS_RECONCILER_QUEUED_MS`.
  */
 const STALE_QUEUED_THRESHOLD_MS = requirePosIntEnv('RUNS_RECONCILER_QUEUED_MS', process.env.RUNS_RECONCILER_QUEUED_MS, 10 * 60 * 1000);
+
+/** Longer than a sweep takes, shorter than the interval between sweeps. */
+const QUEUED_SWEEP_LOCK = { key: 'cron:runs-queued-sweep', ttlMs: 4 * 60 * 1000 } as const;
 
 /**
  * How many orphaned vertex rows the sweep flips to CANCELLED per UPDATE.
@@ -125,6 +130,7 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     @InjectQueue('runs-default') private readonly defaultQueue: Queue,
     @InjectQueue('runs-high') private readonly highQueue: Queue,
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
+    private readonly leaderLock: RedisLeaderLockService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -147,6 +153,26 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
       await this.reconcileOrphanedVertexRows();
     } catch (err) {
       this.logger.error('Startup reconciler (vertex) failed — svc continuing without vertex reconciliation', { err });
+    }
+  }
+
+  /**
+   * The QUEUED sweep again, on a timer. Boot alone is not enough: a run whose
+   * queue hand-off failed is younger than the threshold when the pod restarts
+   * right after the outage, and its trigger has already been acknowledged, so
+   * nothing else would pick it up until some later boot. Re-adding a run that is
+   * simply waiting its turn is a no-op, because the job id is the run id.
+   */
+  @Cron(CronExpression.EVERY_5_MINUTES)
+  async sweepStaleQueuedRuns(): Promise<void> {
+    const won = await this.leaderLock.acquire(QUEUED_SWEEP_LOCK.key, QUEUED_SWEEP_LOCK.ttlMs).catch(() => false);
+    if (!won) return;
+    try {
+      await this.reconcileStaleQueuedRuns({ failUnreachable: false });
+    } catch (err) {
+      this.logger.error('Periodic QUEUED sweep failed — retrying at the next tick', { err });
+    } finally {
+      await this.leaderLock.release(QUEUED_SWEEP_LOCK.key).catch(() => undefined);
     }
   }
 
@@ -282,8 +308,12 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
    * Mirror of `reconcileStaleRunningRuns` — read-replica discovery, org-scoped
    * + status-guarded UPDATE, event emit on FAILED transition, `.comment`
    * cross-org annotation so `installMissingOrgFilterGuard` doesn't trip.
+   *
+   * `failUnreachable: false` (the periodic sweep) leaves a run QUEUED when its
+   * queue cannot be reached: the next tick tries again, so failing every waiting
+   * run over a short Redis outage would destroy work that is about to recover.
    */
-  async reconcileStaleQueuedRuns(): Promise<{ reEnqueuedCount: number; failedCount: number }> {
+  async reconcileStaleQueuedRuns({ failUnreachable = true }: { failUnreachable?: boolean } = {}): Promise<{ reEnqueuedCount: number; failedCount: number }> {
     const threshold = new Date(Date.now() - STALE_QUEUED_THRESHOLD_MS);
 
     const staleRuns = await this.runsReadRepo
@@ -297,11 +327,11 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
       .getMany();
 
     if (staleRuns.length === 0) {
-      this.logger.log('Startup reconciler (QUEUED): no stale QUEUED runs found');
+      this.logger.debug('Reconciler (QUEUED): no stale QUEUED runs found');
       return { reEnqueuedCount: 0, failedCount: 0 };
     }
 
-    this.logger.warn(`Startup reconciler (QUEUED): found ${staleRuns.length} stale QUEUED run(s)`, {
+    this.logger.warn(`Reconciler (QUEUED): found ${staleRuns.length} stale QUEUED run(s)`, {
       flowRunIds: staleRuns.map((r) => r.flowRunId),
     });
 
@@ -318,6 +348,10 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
           org_id: run.organizationId,
         });
       } catch (enqueueErr) {
+        if (!failUnreachable) {
+          this.logger.warn(`Reconciler (QUEUED): could not re-enqueue run ${run.flowRunId}; leaving it QUEUED for the next sweep: ${(enqueueErr as Error).message}`, { flowRunId: run.flowRunId, org_id: run.organizationId });
+          continue;
+        }
         // Queue unreachable — mark FAILED so the run doesn't stay stuck forever.
         // Guard with status=QUEUED so we never clobber a row advanced by a worker.
         const res = await this.runsRepo.update(
@@ -345,7 +379,7 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
       }
     }
 
-    this.logger.warn(`Startup reconciler (QUEUED): re-enqueued=${reEnqueuedCount} failed=${failedCount}`);
+    this.logger.warn(`Reconciler (QUEUED): re-enqueued=${reEnqueuedCount} failed=${failedCount}`);
     return { reEnqueuedCount, failedCount };
   }
 

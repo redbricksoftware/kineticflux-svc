@@ -169,6 +169,23 @@ describe('TriggerStreamRuntime', () => {
     expect((runtime as unknown as { restartAttempts: Map<string, number> }).restartAttempts.has('trg-1')).toBe(false);
   });
 
+  it('a session still starting when shutdown stops everything is stopped too, and no further one starts', async () => {
+    const { runtime } = makeDeps([ROW, { ...ROW, trigger_triggerId: 'trg-2' }]);
+    const session = makeSession();
+    let started: (s: StreamSession) => void = () => undefined;
+    const fn = jest.fn().mockImplementation(() => new Promise<StreamSession>((resolve) => (started = resolve)));
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    const reconciling = runtime.reconcile();
+    while (fn.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
+
+    await runtime.stopAll();
+    started(session);
+    await reconciling;
+
+    expect(session.stop).toHaveBeenCalledTimes(1);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it('stops every session with the consumers — while the run queues a message needs are still open', async () => {
     const { runtime, coordinator } = makeDeps();
     const session = makeSession();
