@@ -815,6 +815,12 @@ describe('AssistConfigService.updateOrgConfig', () => {
       await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { provider: AssistProviderENUM.OPENAI, apiKey: 'sk-1' });
       expect(modelRegistry.assertKnown).toHaveBeenCalledWith(AssistProviderENUM.OPENAI, 'claude-opus-5-6');
     });
+
+    it('refuses an empty model', async () => {
+      const { svc, dataSource } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+      await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { provider: AssistProviderENUM.OPENAI, modelId: '', apiKey: 'sk-1' })).rejects.toThrow('modelId required');
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
   });
 
   describe('modelId validation via AssistModelRegistryService.assertKnown', () => {
