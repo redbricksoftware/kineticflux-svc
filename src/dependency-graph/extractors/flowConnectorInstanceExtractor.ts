@@ -1,12 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { EdgeKindENUM, NodeTypeENUM } from '@kineticflux/shared-dto';
+import { connectorInputsOf } from '../../flows/services/connectorInputs.js';
 import type { EdgeExtractor, ExtractedEdge, ExtractorContext, ExtractorSource } from './extractor.contract.js';
-
-const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-
-// v1 known keys. All connector components use the camelCase names emitted by
-// Input.connectorInstance.
-const CONNECTOR_KEYS = ['connectorInstanceId', 'connectionInstanceId'] as const;
 
 @Injectable()
 export class FlowConnectorInstanceExtractor implements EdgeExtractor {
@@ -22,16 +17,14 @@ export class FlowConnectorInstanceExtractor implements EdgeExtractor {
       const data = node.data ?? {};
       const componentName = typeof data.componentName === 'string' ? data.componentName : typeof data.label === 'string' ? data.label : vertexId;
       const componentVersion = typeof data.componentVersion === 'number' ? data.componentVersion : 1;
-      for (const key of CONNECTOR_KEYS) {
-        const v = data[key];
-        if (typeof v !== 'string' || !UUID_RE.test(v)) continue;
+      for (const { inputName, connectorInstanceId } of connectorInputsOf(data)) {
         out.push({
           targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
-          targetId: v,
+          targetId: connectorInstanceId,
           edgeKind: this.edgeKind,
           sourceLocation: {
             vertexId,
-            inputName: key,
+            inputName,
             componentName,
             componentVersion,
           },

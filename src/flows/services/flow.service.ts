@@ -745,7 +745,7 @@ export class FlowService {
       if (withoutConnection.length > 0) {
         throw new UnprocessableEntityException({
           message: 'Flow graph invalid',
-          errors: withoutConnection.map(({ vertexId }): ValidationError => ({ code: 'MISSING_REQUIRED_INPUT', nodeId: vertexId, inputName: 'connectorInstanceId' })),
+          errors: withoutConnection.map(({ vertexId, inputName }): ValidationError => ({ code: 'MISSING_REQUIRED_INPUT', nodeId: vertexId, inputName })),
         });
       }
 
