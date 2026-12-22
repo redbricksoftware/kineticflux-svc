@@ -20,10 +20,14 @@ const PROBE_TIMEOUT_MS = 5_000;
 // Belt-and-braces since RES-SVC-1: the SHARED client now carries a 2s
 // commandTimeout, so in practice its own rejection arrives first.
 const LOCK_RACE_TIMEOUT_MS = 3_000;
+// After this a cycle counts as stuck and the next tick may start one. Twice the
+// interval: a healthy cycle ends within PROBE_TIMEOUT_MS plus a few writes.
+const CYCLE_LIMIT_MS = 20_000;
 
 @Injectable()
 export class HealthPollerService implements OnApplicationShutdown {
   private readonly log = new Logger('HealthPoller');
+  private running = false;
 
   constructor(
     private readonly registry: HealthProbeRegistry,
@@ -55,6 +59,22 @@ export class HealthPollerService implements OnApplicationShutdown {
     // needed here; if a signal is ever threaded, check signal.aborted first.
     const won = await withTimeout(this.leaderLock.acquireOrRenew(LOCK_NAME, LOCK_TTL_MS), LOCK_RACE_TIMEOUT_MS, () => false).catch(() => false);
     if (!won) return;
+    // After the renewal, so that a long cycle does not cost us the leadership.
+    if (this.running) return;
+    this.running = true;
+    const cycle = { givenUp: false };
+    try {
+      await withTimeout(this.runCycle(cycle), CYCLE_LIMIT_MS, () => {
+        cycle.givenUp = true;
+        this.log.warn(`health cycle still running after ${CYCLE_LIMIT_MS}ms — giving it up`);
+      });
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** `givenUp` turns true when a newer cycle may run: from then on this one's results are old. */
+  private async runCycle(cycle: { givenUp: boolean }): Promise<void> {
     const probes = this.registry.all();
     const results = await Promise.all(
       probes.map(async (probe) => {
@@ -73,6 +93,7 @@ export class HealthPollerService implements OnApplicationShutdown {
 
     const now = new Date();
     for (const [probe, res] of results) {
+      if (cycle.givenUp) return;
       // WS-H fast-follow (SVC-BUG-228 minor): the probe-collection loop above
       // is guarded (withTimeout+.catch), but this record/write loop was not —
       // a reject here (e.g. a HEALTH_REDIS commandTimeout inside recordProbe)
@@ -82,7 +103,7 @@ export class HealthPollerService implements OnApplicationShutdown {
       // whole tick (and losing transitions already computed for other probes).
       try {
         const transition = await this.state.recordProbe(probe.id, res, now);
-        if (transition) await this.writer.write(transition);
+        if (transition && !cycle.givenUp) await this.writer.write(transition);
       } catch (err) {
         this.log.error('kf_health_record_failed', { entityId: probe.id, message: (err as Error)?.message });
       }

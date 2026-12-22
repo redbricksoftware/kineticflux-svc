@@ -199,4 +199,63 @@ describe('TriggerStreamRuntime', () => {
     await runtime.reconcile();
     expect(fn).toHaveBeenCalledTimes(1);
   });
+
+  // One customer's broker that accepts the connection and never answers used to
+  // hold the reconcile for good, and with it every other trigger on the pod.
+  describe('a vendor call that never settles', () => {
+    const OTHER = { ...ROW, trigger_triggerId: 'trg-2', trigger_organizationId: 'org-2' };
+    const idOf = (call: unknown[]) => (call[0] as { config: { triggerId: string } }).config.triggerId;
+
+    it('on start holds up neither the other triggers nor the next reconcile, and is not started twice', async () => {
+      jest.useFakeTimers();
+      const { runtime } = makeDeps([ROW, OTHER]);
+      const fn = jest
+        .fn()
+        .mockReturnValueOnce(new Promise(() => undefined))
+        .mockResolvedValue(makeSession());
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+      const reconcile = runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(60_000);
+      await reconcile;
+      await runtime.reconcile();
+      expect(fn.mock.calls.map(idOf)).toEqual(['trg-1', 'trg-2']);
+    });
+
+    it('on stop does not keep the changed trigger from starting', async () => {
+      jest.useFakeTimers();
+      const { runtime, qb } = makeDeps();
+      const old = { ...makeSession(), stop: jest.fn().mockReturnValue(new Promise(() => undefined)) };
+      const fn = jest.fn().mockResolvedValueOnce(old).mockResolvedValue(makeSession());
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+      await runtime.reconcile();
+      qb.getRawMany.mockResolvedValue([{ ...ROW, trigger_config: { ...ROW.trigger_config, topic: 't2' } }]);
+      const reconcile = runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(60_000);
+      await reconcile;
+      expect(fn).toHaveBeenCalledTimes(2);
+    });
+
+    it('that fails late leaves the session that replaced it alone', async () => {
+      jest.useFakeTimers();
+      const { runtime, qb } = makeDeps();
+      let failLate!: (err: Error) => void;
+      const replacement = makeSession();
+      const fn = jest
+        .fn()
+        .mockReturnValueOnce(new Promise((_resolve, reject) => (failLate = reject)))
+        .mockResolvedValue(replacement);
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+      const first = runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(60_000);
+      await first;
+      qb.getRawMany.mockResolvedValue([{ ...ROW, trigger_config: { ...ROW.trigger_config, topic: 't2' } }]);
+      await runtime.reconcile();
+      failLate(new Error('connect timeout'));
+      await jest.advanceTimersByTimeAsync(120_000);
+      await runtime.reconcile();
+      expect(fn).toHaveBeenCalledTimes(2);
+      await runtime.stopAll();
+      expect(replacement.stop).toHaveBeenCalledTimes(1);
+    });
+  });
 });
