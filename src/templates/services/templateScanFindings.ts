@@ -97,16 +97,22 @@ export function boundFindings(findings: readonly TemplateScanFinding[]): Templat
   const bounded = new TemplateScanFindings();
   for (const finding of findings) {
     bounded.push({
-      ...finding,
-      ...(finding.nodeId !== undefined && { nodeId: redactName(String(finding.nodeId)) }),
-      ...(finding.field !== undefined && { field: redactName(finding.field) }),
-      detail: redactText(finding.detail),
+      code: String(finding.code),
+      ...(finding.nodeId != null && { nodeId: redactName(String(finding.nodeId)) }),
+      ...(finding.field != null && { field: redactName(String(finding.field)) }),
+      detail: redactText(String(finding.detail ?? '')),
     });
   }
   return bounded.toArray();
 }
 
-/** For a stored verdict, which may be older than the bounds. */
+/**
+ * For a stored verdict, which may be older than the bounds. The column is plain JSON:
+ * one malformed verdict must not break the whole review queue (svc-910-04).
+ */
 export function boundVerdict(verdict: TemplateScanVerdict | null): TemplateScanVerdict | null {
-  return verdict && { ...verdict, findings: boundFindings(verdict.findings) };
+  if (!verdict) return null;
+  const stored: unknown = verdict.findings;
+  const findings = Array.isArray(stored) ? stored.filter((f): f is TemplateScanFinding => typeof f === 'object' && f !== null) : [];
+  return { ...verdict, findings: boundFindings(findings) };
 }

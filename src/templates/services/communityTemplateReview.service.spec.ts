@@ -253,6 +253,39 @@ describe('CommunityTemplateReviewService', () => {
       expect(row.pendingScanVerdict?.findings.at(-1)?.code).toBe('findings_truncated');
     });
 
+    it.each([
+      ['no list', {}],
+      ['null', { findings: null }],
+      ['a text', { findings: 'none' }],
+      ['entries that are not findings', { findings: [null, 'x', 7] }],
+    ])('svc-910-04: reads a stored verdict with %s of findings as one without findings', async (_label, stored) => {
+      const verdict = { scannerVersion: 1, scannedAt: '2026-01-01T00:00:00.000Z', llm: 'FLAGGED', ...stored } as never;
+      const good = makeTemplate({ templateId: 'other' });
+      templateRead.createQueryBuilder.mockReturnValue(
+        makeQueueQb(
+          [makeTemplate({ scanVerdict: verdict, pendingScanVerdict: verdict }), good],
+          [
+            { orgName: 'Acme', openReportOrgCount: '0' },
+            { orgName: 'Acme', openReportOrgCount: '0' },
+          ],
+        ),
+      );
+      const rows = await service.listQueue();
+      expect(rows.map((row) => row.templateId)).toEqual([TPL_ID, 'other']);
+      expect(rows[0].scanVerdict).toMatchObject({ llm: 'FLAGGED', findings: [] });
+      expect(rows[0].pendingScanVerdict).toMatchObject({ llm: 'FLAGGED', findings: [] });
+    });
+
+    it('svc-910-04: reads a finding without its texts', async () => {
+      const verdict = { scannerVersion: 1, scannedAt: '2026-01-01T00:00:00.000Z', llm: 'CLEAN', findings: [{ code: 'scan_error' }, { code: 'pii_email', field: 7, nodeId: null, detail: null }] } as never;
+      templateRead.createQueryBuilder.mockReturnValue(makeQueueQb([makeTemplate({ scanVerdict: verdict })], [{ orgName: 'Acme', openReportOrgCount: '0' }]));
+      const [row] = await service.listQueue();
+      expect(row.scanVerdict?.findings).toEqual([
+        { code: 'scan_error', detail: '' },
+        { code: 'pii_email', field: '7', detail: '' },
+      ]);
+    });
+
     it('svc-910-02: redacts a verdict that was stored with secrets', async () => {
       const secret = 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS';
       const finding = { code: 'private_target', nodeId: secret, field: `data.headers.${secret}`, detail: 'Private/metadata network target: http://user:hunter22@10.0.0.5/x?token=tok_1' };
