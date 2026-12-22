@@ -18,7 +18,7 @@ function buildCtx(getSchemaMock: jest.Mock, orgId = 'org-abc'): AssistToolContex
       templates: {},
       secretRefs: {},
       componentAiMetadata: {},
-      connectorInstances: {},
+      connectorInstances: { authTypeChoicesByVendor: jest.fn().mockResolvedValue([]) },
       connectorRegistry: { getSchema: getSchemaMock },
       runsEnqueue: {} as unknown as AssistToolContext['services']['runsEnqueue'],
       runsQuery: {} as unknown as AssistToolContext['services']['runsQuery'],

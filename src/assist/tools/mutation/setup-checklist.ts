@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { activeWhenMatches, withDefaults } from '../../../flows/services/inputAvailability.js';
 
 export const SetupChecklistItemSchema = z.object({
   vertexId: z.string(),
@@ -16,6 +17,9 @@ interface ScanInput {
   required?: boolean;
   displayName?: string;
   vendor?: string;
+  /** The default. */
+  value?: unknown;
+  activeWhen?: Record<string, string | number | boolean>;
 }
 interface ScanManifest {
   componentId: string;
@@ -32,7 +36,7 @@ function isUnset(v: unknown): boolean {
 
 /**
  * For each generated node, report required secret/connector inputs that are unset
- * in its config (config values live on node.data alongside componentId). Drives the
+ * in its config, unless another choice on the step makes them unused (`activeWhen`). (Config values live on node.data alongside componentId). Drives the
  * guided credential pass. Pure — no mutation.
  */
 export function buildSetupChecklist(nodes: FlowNode[], components: unknown): SetupChecklistItem[] {
@@ -45,8 +49,9 @@ export function buildSetupChecklist(nodes: FlowNode[], components: unknown): Set
     if (!manifest || componentId === undefined) continue;
     const missingSecrets: Array<{ name: string; label: string }> = [];
     let missingConnector: { vendor: string } | undefined;
+    const chosen = withDefaults(manifest.inputs, data);
     for (const input of manifest.inputs) {
-      if (input.required !== true) continue;
+      if (input.required !== true || !activeWhenMatches(input.activeWhen, chosen)) continue;
       if (!isUnset(data[input.name])) continue;
       if (input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE) {
         missingSecrets.push({ name: input.name, label: input.displayName ?? input.name });

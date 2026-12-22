@@ -1,8 +1,9 @@
 import { Logger } from '@nestjs/common';
-import { DataMapperConfigDTO, FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { DataMapperConfigDTO, FlowNode, type InputDefinitionDTO, InputTypeENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { deepScanForSecret } from './secret-pattern-detector.js';
+import { effectiveDropdownAllowed } from '../../../flows/services/inputAvailability.js';
 import type { AssistToolWorkingFlowData } from '../types.js';
 
 const logger = new Logger('ApplySetField');
@@ -48,6 +49,7 @@ interface ManifestInput {
   name: string;
   type: InputTypeENUM;
   options?: readonly string[];
+  dependsOn?: readonly string[];
 }
 interface ManifestEntry {
   componentId: string;
@@ -69,7 +71,7 @@ function isVarRef(v: unknown): v is { variableName: string } {
  * Coercion is intentionally narrow — only the common LLM type goofs
  * (number↔string, "true"/"false"↔boolean) — to keep silent rewrites visible.
  */
-function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown): unknown {
+function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown, data: Record<string, unknown>): unknown {
   // VarRef: only valid for SECRET / SECRET_FILE; reject elsewhere so a raw
   // secret reference doesn't leak into a non-secret field.
   if (isVarRef(value)) {
@@ -146,14 +148,17 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
     }
     case InputTypeENUM.DROPDOWN:
     case InputTypeENUM.TAB: {
-      const options = input.options ?? [];
-      if (typeof value === 'string' && options.includes(value)) return value;
-      if ((typeof value === 'number' || typeof value === 'boolean') && options.includes(String(value))) {
+      // null: the vendor's list is loaded when the user opens the dropdown, so any name can be right.
+      const options = effectiveDropdownAllowed(input as InputDefinitionDTO, data);
+      const isOption = (v: string) => (options ? options.includes(v) : v.trim() !== '');
+      if (typeof value === 'string' && isOption(value)) return value;
+      if ((typeof value === 'number' || typeof value === 'boolean') && isOption(String(value))) {
         const coerced = String(value);
         logger.warn(`coerced ${typeof value} → string option for field "${fieldName}" (raw=${JSON.stringify(value)})`);
         return coerced;
       }
-      throw new Error(`field "${fieldName}" expects one of [${options.join(', ')}]; got ${JSON.stringify(value)}`);
+      const given = (input.dependsOn ?? []).slice(0, 1).map((dep) => ` for ${dep}=${JSON.stringify(data[dep] ?? null)} (set "${dep}" first if it is to change)`);
+      throw new Error(`field "${fieldName}" expects ${options ? `one of [${options.join(', ')}]` : 'a name'}${given.join('')}; got ${JSON.stringify(value)}`);
     }
     case InputTypeENUM.MULTISELECT: {
       const options = input.options ?? [];
@@ -224,7 +229,7 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
     });
     throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputs.join(', ')}`);
   }
-  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value);
+  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value, data);
   // DATA_MAPPER_CONFIG: validate the full config shape now (not just at end-of-turn
   // persist) so a malformed config surfaces as a recoverable tool_error this turn.
   if (inputDef.type === InputTypeENUM.DATA_MAPPER_CONFIG) {
