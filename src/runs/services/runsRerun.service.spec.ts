@@ -349,6 +349,18 @@ describe('RunsRerunService', () => {
     );
   });
 
+  it.each([
+    [true, false],
+    [false, true],
+  ])('options.autoRetry overrides the original run (%s becomes %s)', async (original, autoRetry) => {
+    mockOriginal(buildOriginal({ autoRetry: original }));
+    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new' });
+
+    await service.rerun('org-1', 'fr-orig', {}, undefined, { autoRetry });
+
+    expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ autoRetry }));
+  });
+
   it('carries timeoutSeconds as undefined when the original has null timeoutSeconds', async () => {
     mockOriginal(buildOriginal({ timeoutSeconds: null }));
     enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new' });

@@ -92,6 +92,7 @@ import { RoleMembershipsActiveUniqueIndexes1781230000000 } from './1781230000000
 import { CreateOrganizationVaultRunGrants1781240000000 } from './1781240000000-CreateOrganizationVaultRunGrants.js';
 import { CreateOrganizationFirstOwnerClaims1781250000000 } from './1781250000000-CreateOrganizationFirstOwnerClaims.js';
 import { AddOrganizationsStaffSuspendedAt1781260000000 } from './1781260000000-AddOrganizationsStaffSuspendedAt.js';
+import { AddFlowRunsUnwrittenNonce1781280000000 } from './1781280000000-AddFlowRunsUnwrittenNonce.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -194,4 +195,5 @@ export const MIGRATIONS = [
   CreateOrganizationVaultRunGrants1781240000000,
   CreateOrganizationFirstOwnerClaims1781250000000,
   AddOrganizationsStaffSuspendedAt1781260000000,
+  AddFlowRunsUnwrittenNonce1781280000000,
 ];
