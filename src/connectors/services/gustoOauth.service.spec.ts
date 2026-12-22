@@ -272,7 +272,7 @@ describe('GustoOauthService', () => {
       expect(url).toBe('https://api.gusto.com/v1/token_info');
       const headers = init.headers as Record<string, string>;
       expect(headers['Authorization']).toBe('Bearer at-1');
-      expect(headers['X-Gusto-API-Version']).toBe('2024-04-01');
+      expect(headers['X-Gusto-API-Version']).toBe('2026-12-01');
     });
 
     it('fails with GUSTO_OAUTH_NO_COMPANY when token_info carries no resource uuid', async () => {
