@@ -113,4 +113,82 @@ describe('TriggerPollGate — integration', () => {
     await redis.del(`kf:poll-gate:pause:${id}`);
     expect(await podA.allowance(id)).toEqual({ paused: false, oneAtATime: true });
   });
+
+  describe('holds and waiting jobs that end by themselves', () => {
+    const key = (name: string) => `kf:poll-gate:${org}:${name}`;
+    /** As if `ms` had passed since the entry was written. */
+    const age = async (name: string, triggerId: string, ms: number) => {
+      const score = Number(await redis.zscore(key(name), triggerId));
+      await redis.zadd(key(name), 'XX', score - ms, triggerId);
+    };
+    const fill = () => Promise.all(Array.from({ length: POLLS_PER_ORG }, (_, i) => podA.enter(org, trigger(i), `job-${i}`)));
+
+    it('a poll that takes long renews its place, until it gives it back', async () => {
+      // Only the renewal's clock is ours: Redis has its own.
+      jest.useFakeTimers({ doNotFake: ['Date', 'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'] });
+      try {
+        const poll = await podA.enter(org, trigger(1), 'job-1');
+        await age('active', trigger(1), 25_000); // 5 s left
+        jest.advanceTimersByTime(10_000);
+        await new Promise((r) => setTimeout(r, 200));
+        expect(await holdLeft()).toBeGreaterThan(25_000);
+
+        await release(poll);
+        jest.advanceTimersByTime(60_000);
+        await new Promise((r) => setTimeout(r, 200));
+        expect(await redis.zscore(key('active'), trigger(1))).toBeNull();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+    const holdLeft = async () => {
+      const [seconds] = await redis.time();
+      return Number(await redis.zscore(key('active'), trigger(1))) - Number(seconds) * 1_000;
+    };
+
+    it('a crashed pod loses its place when the hold runs out, and a late renewal does not take it back', async () => {
+      jest.useFakeTimers({ doNotFake: ['Date', 'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'] });
+      try {
+        const lost = await podA.enter(org, trigger(1), 'job-1');
+        expect((await podB.enter(org, trigger(1), 'job-2')).outcome).toBe('SKIP');
+        await age('active', trigger(1), 31_000);
+        jest.advanceTimersByTime(5_000); // so that the two do not renew at the same moment
+        const next = await podB.enter(org, trigger(1), 'job-2');
+        expect(next.outcome).toBe('RUN');
+        const owner = await redis.hget(key('owners'), trigger(1));
+        await age('active', trigger(1), 20_000);
+        jest.advanceTimersByTime(5_000); // the first pod was only asleep
+        await new Promise((r) => setTimeout(r, 200));
+        expect(await redis.hget(key('owners'), trigger(1))).toBe(owner);
+        expect(await holdLeft()).toBeLessThan(11_000);
+        await Promise.all([release(lost), release(next)]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('an expired hold frees a place of the organization too', async () => {
+      const running = await fill();
+      expect((await podB.enter(org, trigger(99), 'w-99')).outcome).toBe('WAIT');
+      await age('active', trigger(0), 31_000);
+      const served = await podB.enter(org, trigger(99), 'w-99');
+      expect(served.outcome).toBe('RUN');
+      await Promise.all([served, ...running].map(release));
+    });
+
+    it('a waiting job that vanished keeps nobody behind it waiting, and its trigger may come again', async () => {
+      const running = await fill();
+      expect((await podA.enter(org, trigger(50), 'gone')).outcome).toBe('WAIT');
+      expect(await podA.enter(org, trigger(51), 'w-51')).toEqual({ outcome: 'WAIT', ahead: 1 });
+      await release(running[0]);
+      expect((await podA.enter(org, trigger(51), 'w-51')).outcome).toBe('WAIT');
+      expect((await podA.enter(org, trigger(50), 'later')).outcome).toBe('SKIP');
+
+      await age('asked', trigger(50), 31_000);
+      const served = await podA.enter(org, trigger(51), 'w-51');
+      expect(served.outcome).toBe('RUN');
+      expect((await podA.enter(org, trigger(50), 'later')).outcome).toBe('WAIT');
+      await Promise.all([served, ...running.slice(1)].map(release));
+    });
+  });
 });

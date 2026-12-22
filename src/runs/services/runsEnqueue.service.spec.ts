@@ -1,5 +1,5 @@
 import { getQueueToken } from '@nestjs/bullmq';
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
@@ -1294,6 +1294,35 @@ describe('RunsEnqueueService', () => {
 
       // Assert: no event was emitted yet (also post-commit)
       expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    // The schedule poller and the template tests come here without enqueue()'s early check.
+    it.each([
+      ['ORG_SUSPENDED', { suspended: true, needsLockedVault: false }],
+      ['VAULT_LOCKED', { suspended: false, needsLockedVault: true }],
+    ])('refuses with %s before anything is written, and asks the primary inside the transaction', async (code, state) => {
+      const save = jest.fn();
+      const query = jest.fn().mockResolvedValue([state]);
+      const mockEm = { save, query, create: jest.fn((_entity: unknown, data: unknown) => data) } as unknown as EntityManager;
+      payloadOffloadMock.maybeOffload.mockClear();
+      const node = 'aaaaaaaa-0000-4000-8000-000000000001';
+
+      const kickoff = service.kickoffWithinTransaction(mockEm, {
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        flowRunId: 'fr-refused',
+        triggeredBy: RunTriggerENUM.SCHEDULE,
+        flowSnapshot: { ...SAMPLE_FLOW_DATA, nodes: [{ id: 'v1', data: { connectorInstanceId: node } }] },
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        maxRetries: 3,
+      });
+
+      await expect(kickoff).rejects.toBeInstanceOf(ConflictException);
+      await expect(kickoff).rejects.toMatchObject({ response: { code } });
+      expect(query).toHaveBeenCalledTimes(1); // the refusal only, not the lock on the run id
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('organization_vaults'), ['org-1', [node]]);
+      expect(payloadOffloadMock.maybeOffload).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
     });
 
     it('persists rootFlowRunId and autoRetry when passed directly (bypassing enqueue())', async () => {
