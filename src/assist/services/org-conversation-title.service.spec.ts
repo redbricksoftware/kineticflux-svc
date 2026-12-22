@@ -40,7 +40,7 @@ function build(createImpl?: () => Promise<unknown>) {
   };
   const cost = new CostCalculatorService(cache as never);
 
-  const create = makeCreate(createImpl ?? (() => Promise.resolve({ content: [{ type: 'text', text: 'A Great Title' }], usage: { input_tokens: 10, output_tokens: 4 } })));
+  const create = makeCreate(createImpl ?? (() => Promise.resolve({ content: [{ type: 'text', text: 'A Great Title' }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 4 } })));
   // Wrap the fake Anthropic client in a real AnthropicProvider — generateAndPersist
   // now takes an LlmProvider and calls llm.complete() (which calls messages.create).
   const llm = new AnthropicProvider({ messages: { create } } as unknown as Anthropic);
@@ -60,14 +60,15 @@ function args(h: ReturnType<typeof build>, over: Partial<Parameters<OrgConversat
 }
 
 describe('OrgConversationTitleService.generateAndPersist', () => {
-  it('happy path: calls messages.create with max_tokens 32 + the user text, persists the sanitized title, emits CONVERSATION_TITLED with usage+cost, and emits conversation-title on the sink', async () => {
+  it('happy path: calls messages.create with low effort, room to think + the user text, persists the sanitized title, emits CONVERSATION_TITLED with usage+cost, and emits conversation-title on the sink', async () => {
     const h = build();
     await h.svc.generateAndPersist(args(h, { userText: 'Add a Slack notifier after the filter' }));
 
     expect(h.create).toHaveBeenCalledTimes(1);
-    const [body, opts] = h.create.mock.calls[0] as [{ model: string; max_tokens: number; messages: Array<{ role: string; content: string }> }, { signal?: AbortSignal }];
+    const [body, opts] = h.create.mock.calls[0] as [{ model: string; max_tokens: number; output_config: unknown; messages: Array<{ role: string; content: string }> }, { signal?: AbortSignal }];
     expect(body.model).toBe(MODEL);
-    expect(body.max_tokens).toBe(32);
+    expect(body.max_tokens).toBe(2048);
+    expect(body.output_config).toEqual({ effort: 'low' });
     expect(body.messages).toEqual([{ role: 'user', content: 'Add a Slack notifier after the filter' }]);
     expect(opts?.signal).toBeInstanceOf(AbortSignal);
 
@@ -83,14 +84,14 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
   });
 
   it('sanitizes a quoted, multiline model reply (quotes stripped, first line only, collapsed whitespace)', async () => {
-    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: '"Slack   Notifier   Flow"\nSecond line the model should not have sent' }], usage: { input_tokens: 5, output_tokens: 5 } }));
+    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: '"Slack   Notifier   Flow"\nSecond line the model should not have sent' }], stop_reason: 'end_turn', usage: { input_tokens: 5, output_tokens: 5 } }));
     await h.svc.generateAndPersist(args(h));
     expect(h.update).toHaveBeenCalledWith({ id: CONV, organizationId: ORG }, { title: 'Slack Notifier Flow' });
   });
 
   it('truncates a sanitized title over 80 chars', async () => {
     const long = 'x'.repeat(120);
-    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: long }], usage: { input_tokens: 1, output_tokens: 1 } }));
+    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: long }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }));
     await h.svc.generateAndPersist(args(h));
     const [, partial] = h.update.mock.calls[0] as [unknown, { title: string }];
     expect(partial.title).toHaveLength(80);
@@ -98,7 +99,7 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
   });
 
   it('model returns empty/whitespace-only text: no update, no events, no sink emit, resolves', async () => {
-    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: '   \n  ' }], usage: { input_tokens: 1, output_tokens: 1 } }));
+    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: '   \n  ' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }));
     await expect(h.svc.generateAndPersist(args(h))).resolves.toBeUndefined();
     expect(h.update).not.toHaveBeenCalled();
     expect(h.events).toHaveLength(0);
@@ -139,7 +140,7 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
   // only the titles we KEPT would silently under-bill every model that answered
   // with an empty string or a quote-only line.
   it('meters even when the reply sanitizes to nothing — the tokens were still spent', async () => {
-    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: '   \n  ' }], usage: { input_tokens: 9, output_tokens: 1 } }));
+    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: '   \n  ' }], stop_reason: 'end_turn', usage: { input_tokens: 9, output_tokens: 1 } }));
     await h.svc.generateAndPersist(args(h));
 
     expect(h.update).not.toHaveBeenCalled();
@@ -147,8 +148,16 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
     expect((h.recordAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ usage: { inputTokens: 9, outputTokens: 1 } });
   });
 
+  it.each(['max_tokens', 'refusal'])('keeps the fallback title, but meters, when the reply ended with %s', async (stop_reason) => {
+    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: 'Half a ti' }], stop_reason, usage: { input_tokens: 9, output_tokens: 1 } }));
+    await h.svc.generateAndPersist(args(h));
+
+    expect(h.update).not.toHaveBeenCalled();
+    expect(h.recordAssistUsage).toHaveBeenCalledTimes(1);
+  });
+
   it('posts nothing when the call reported no tokens at all', async () => {
-    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: 'Fine Title' }], usage: { input_tokens: 0, output_tokens: 0 } }));
+    const h = build(() => Promise.resolve({ content: [{ type: 'text', text: 'Fine Title' }], stop_reason: 'end_turn', usage: { input_tokens: 0, output_tokens: 0 } }));
     await h.svc.generateAndPersist(args(h));
 
     expect(h.update).toHaveBeenCalled();

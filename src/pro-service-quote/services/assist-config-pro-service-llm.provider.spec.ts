@@ -65,7 +65,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     recorder = { recordAssistUsage } as unknown as AssistUsageRecorder;
     resolveForOrg = jest.fn();
     assistConfig = { resolveForOrg } as unknown as AssistConfigService;
-    complete = jest.fn().mockResolvedValue({ text: GOOD_JSON, usage: usage(), toolCalls: [] });
+    complete = jest.fn().mockResolvedValue({ text: GOOD_JSON, usage: usage(), stopReason: 'complete', toolCalls: [] });
     svc = new TestProvider(assistConfig, recorder);
     svc.setLlm({ complete, streamTurn: jest.fn() });
     jest.spyOn(svc['logger'], 'warn').mockImplementation(() => undefined);
@@ -128,12 +128,28 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
 
   it('still meters when the reply is unparseable — the tokens burned either way', async () => {
     resolvedOk('platform');
-    complete.mockResolvedValue({ text: 'not json at all', usage: usage(), toolCalls: [] });
+    complete.mockResolvedValue({ text: 'not json at all', usage: usage(), stopReason: 'complete', toolCalls: [] });
 
     const out = await svc.generateQuoteText(input());
 
     expect(out.narrative).toContain('placeholder');
     expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['max_tokens', 'refusal'])('returns the placeholder, and still meters, when the reply ended with %s', async (stopReason) => {
+    resolvedOk('platform');
+    complete.mockResolvedValue({ text: GOOD_JSON, usage: usage(), stopReason, toolCalls: [] });
+
+    const out = await svc.generateQuoteText(input());
+
+    expect(out.narrative).toContain('placeholder');
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for low effort and leaves room for reasoning beside the draft', async () => {
+    resolvedOk('platform');
+    await svc.generateQuoteText(input());
+    expect((complete.mock.calls as unknown[][])[0][0]).toMatchObject({ effort: 'low', maxOutputTokens: 8192 });
   });
 
   it('does NOT meter when the provider throws — nothing was spent', async () => {
@@ -148,7 +164,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
 
   it('does NOT meter a zero-token reply — a zero-token event is ledger noise', async () => {
     resolvedOk('org');
-    complete.mockResolvedValue({ text: GOOD_JSON, usage: usage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }), toolCalls: [] });
+    complete.mockResolvedValue({ text: GOOD_JSON, usage: usage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }), stopReason: 'complete', toolCalls: [] });
 
     await svc.generateQuoteText(input());
 

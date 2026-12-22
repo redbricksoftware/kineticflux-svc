@@ -13,7 +13,8 @@ import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js'
 export const COMPACT_TRIGGER = 30;
 /** Most-recent rows kept verbatim after compaction (~8 turns of recent fidelity). */
 export const KEEP_RECENT = 16;
-const MAX_SUMMARY_TOKENS = 1024;
+/** Reasoning counts towards this too. The summary itself stays short because the prompt asks for it. */
+const MAX_SUMMARY_TOKENS = 8192;
 const SUMMARY_SYSTEM =
   'You are compacting a conversation between a user and an AI flow-builder assistant. ' +
   "Produce an updated running summary that preserves: decisions made, the user's goals and " +
@@ -76,6 +77,12 @@ export class AssistCompactionService {
     try {
       const transcript = serializeForSummary(toFold);
       const { summary, usage } = await this.summarize(provider, modelId, conv.summary ?? null, transcript);
+      if (!summary) {
+        // Cut off, refused or empty. Leave summary and pointer alone, so the next
+        // turn folds the same rows again. The tokens were spent, so report them.
+        this.logger.warn(`maybeCompact got no usable summary conv=${conv.id} flow=${flowId} — prior summary + safe slice this turn`);
+        return { summary: conv.summary ?? null, verbatimMessages: kept, summaryUsage: usage };
+      }
       await this.convRepo.update({ id: conv.id, organizationId: orgId }, { summary, summarizedThroughMessageId: toFold[toFold.length - 1].id, summaryUpdatedAt: new Date() });
       return { summary, verbatimMessages: kept, summaryUsage: usage };
     } catch (e) {
@@ -91,7 +98,7 @@ export class AssistCompactionService {
     return idx >= 0 ? all.slice(idx + 1) : all;
   }
 
-  private async summarize(provider: LlmProvider, modelId: string, priorSummary: string | null, transcript: string): Promise<{ summary: string; usage: CompactionUsage }> {
+  private async summarize(provider: LlmProvider, modelId: string, priorSummary: string | null, transcript: string): Promise<{ summary: string | null; usage: CompactionUsage }> {
     const userContent = `${priorSummary ? `PRIOR SUMMARY:\n${priorSummary}\n\n` : ''}CONVERSATION TO FOLD IN:\n${transcript}`;
     // SVC-PERF-014: bound this best-effort summary with a wall-clock signal so a hung
     // provider degrades to the prior-summary fallback instead of stalling the user turn
@@ -102,11 +109,12 @@ export class AssistCompactionService {
         system: { text: SUMMARY_SYSTEM, cacheable: false },
         messages: [{ role: 'user', content: [{ kind: 'text', text: userContent }] }],
         maxOutputTokens: MAX_SUMMARY_TOKENS,
+        effort: 'low',
       },
       AbortSignal.timeout(COMPACTION_SUMMARY_TIMEOUT_MS),
     );
     return {
-      summary: res.text.trim(),
+      summary: res.stopReason === 'complete' ? res.text.trim() || null : null,
       usage: {
         inputTokens: res.usage.inputTokens,
         outputTokens: res.usage.outputTokens,

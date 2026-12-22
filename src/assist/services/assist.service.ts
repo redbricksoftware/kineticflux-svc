@@ -3,7 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../llm/provider.factory.js';
-import type { LlmProvider, LlmMessage, LlmBlock, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
+import { stopReasonError } from '../llm/stop-reason-message.js';
+import type { LlmProvider, LlmMessage, LlmBlock, LlmReplay, LlmStopReason, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
   AssistConversationKindENUM,
@@ -163,14 +164,27 @@ function buildFlowSaveRepairNote(e: unknown): string {
   return 'System note: your last change could not be saved (the flow failed validation). Review the flow and fix it, then finish your turn as normal. Do not mention this note to the user.';
 }
 
+/**
+ * Output cap of one model request. It covers the reasoning as well as the text and
+ * tool arguments, so it is far above what an answer needs: too small a cap ends a
+ * request before it says anything. OpenAI advises reserving about 25,000.
+ */
+const TURN_MAX_OUTPUT_TOKENS = 25_000;
+
+/**
+ * Output tokens per request assumed when sizing the credit hold. An expected
+ * upper range, not the cap above: a hold sized on the cap for all 16 iterations
+ * would refuse organizations that can easily afford the turn.
+ */
+const HOLD_OUTPUT_TOKENS_PER_REQUEST = 4096;
+
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
 
 /**
  * RES-SVC-15: server-side wall-clock ceiling on one Assist turn.
  *
- * `MAX_DISPATCH_LOOPS` bounds the turn in ITERATIONS, not in time — and each
- * iteration is a 90s streaming call that the SDK may retry, so the loop's own
- * cap permitted an Assist SSE request to hold a server socket for roughly an
+ * `MAX_DISPATCH_LOOPS` bounds the turn in ITERATIONS, not in time, so the loop's
+ * own cap permitted an Assist SSE request to hold a server socket for roughly an
  * hour. The only thing that ever ended such a turn early was the CLIENT
  * disconnecting; there was no server-initiated deadline at all.
  *
@@ -192,11 +206,12 @@ export const TURN_BUDGET_MS = posIntEnv(process.env.ASSIST_TURN_BUDGET_MS, 10 * 
  * sees a stream that never ends — up to the full turn budget of nothing.
  *
  * This is a GAP, not a total: it re-arms on every event, so a long turn that
- * keeps streaming is never cut. Two minutes of complete silence is well past any
- * legitimate inter-event pause (providers emit pings and thinking events), and
- * comfortably below the turn budget so a stall is reported as a stall.
+ * keeps streaming is never cut. Claude sends an event about every second while it
+ * reasons, but OpenAI may send none until its reasoning is done, so the gap has to
+ * outlast one stretch of medium-effort reasoning. Four minutes does, and is still
+ * well below the turn budget so a stall is reported as a stall.
  */
-export const STREAM_IDLE_TIMEOUT_MS = posIntEnv(process.env.ASSIST_STREAM_IDLE_TIMEOUT_MS, 2 * 60_000, 1_000);
+export const STREAM_IDLE_TIMEOUT_MS = posIntEnv(process.env.ASSIST_STREAM_IDLE_TIMEOUT_MS, 4 * 60_000, 1_000);
 
 /** Error code for a stalled provider stream. Client-safe — carries no provider detail. */
 export const ASSIST_STREAM_STALLED_CODE = 'assist_stream_stalled';
@@ -1095,6 +1110,7 @@ export class AssistService {
         }
       }
 
+      let endedEarly = false;
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
         this.logger.log(`runTurn[${surface}]: provider stream iter=${loop} pendingMessages=${pendingMessages.length}`);
         // The provider adapter owns wire serialization, tool_use/tool_result
@@ -1107,11 +1123,17 @@ export class AssistService {
           system: { text: systemPrompt, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
           messages: pendingMessages,
           tools: this.buildNeutralToolsManifest(surface),
-          maxOutputTokens: 4096,
+          maxOutputTokens: TURN_MAX_OUTPUT_TOKENS,
+          effort: 'medium',
         };
 
         let currentText = '';
         const toolUsesThisLoop: Array<{ id: string; name: string; input: unknown }> = [];
+        let stopReason: LlmStopReason = 'complete';
+        // This response as the vendor sent it, reasoning included, to hand back on
+        // the next iteration. Lives only in `pendingMessages`: never in `blocks`
+        // (persisted) or on the sink (sent to the browser).
+        let replay: LlmReplay | undefined;
 
         // Idle-gap watchdog. `turnSignal` bounds a turn that is progressing;
         // this bounds one that has stopped. Re-armed after every event, so it
@@ -1169,6 +1191,9 @@ export class AssistService {
                 totalOutputTokens += ev.usage.outputTokens;
                 totalCacheCreationTokens += ev.usage.cacheCreationTokens;
                 totalCacheReadTokens += ev.usage.cacheReadTokens;
+              } else if (ev.type === 'stop') {
+                stopReason = ev.reason;
+                replay = ev.replay;
               }
               armIdle();
             }
@@ -1236,6 +1261,19 @@ export class AssistService {
         }
 
         this.logger.log(`runTurn[${surface}]: iter=${loop} done text=${currentText.length}c tools=${toolUsesThisLoop.length}` + (toolUsesThisLoop.length > 0 ? ` toolNames=[${toolUsesThisLoop.map((t) => t.name).join(',')}]` : ''));
+        // The adapter already withheld any tool call. Keep a cut-off answer's text,
+        // drop a refused or malformed one, say what happened, and let the normal
+        // end of the turn save, finalize and meter what earlier iterations did.
+        if (stopReason !== 'complete') {
+          if (currentText && stopReason === 'max_tokens') blocks.push({ kind: 'text', text: currentText });
+          const { code, message } = stopReasonError(stopReason);
+          this.logger.warn(`runTurn[${surface}]: response ended with ${stopReason} iter=${loop} model=${resolved.modelId}`);
+          blocks.push({ kind: 'error', code, message });
+          this.stream.emitError(sink, assistantMsg.id, code, message);
+          endedEarly = true;
+          break;
+        }
+
         if (currentText) blocks.push({ kind: 'text', text: currentText });
         for (const tu of toolUsesThisLoop) {
           blocks.push({
@@ -1259,7 +1297,7 @@ export class AssistService {
           if (surface === 'flow' && !settleNudgeUsed && endsInterrogative(currentText)) {
             settleNudgeUsed = true;
             this.logger.log('assist settle-nudge fired', { conversationId: conv.id, organizationId: orgId, flowId });
-            pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }] }, { role: 'user', content: [{ kind: 'text', text: SETTLE_NUDGE_TEXT }] }];
+            pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }], replay }, { role: 'user', content: [{ kind: 'text', text: SETTLE_NUDGE_TEXT }] }];
             continue;
           }
 
@@ -1275,7 +1313,9 @@ export class AssistService {
             endOfTurnPersisted = true;
             if (repairNote) {
               flowSaveRepairUsed = true;
-              pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }] }, { role: 'user', content: [{ kind: 'text', text: repairNote }] }];
+              // No text means no assistant message to send: vendors reject an empty one.
+              const answer: LlmMessage[] = currentText ? [{ role: 'assistant', content: [{ kind: 'text', text: currentText }], replay }] : [];
+              pendingMessages = [...pendingMessages, ...answer, { role: 'user', content: [{ kind: 'text', text: repairNote }] }];
               continue;
             }
           }
@@ -1332,12 +1372,16 @@ export class AssistService {
           ...pendingMessages,
           {
             role: 'assistant',
-            content: toolUsesThisLoop.map((tu) => ({
-              kind: 'tool_use' as const,
-              id: tu.id,
-              name: tu.name,
-              input: tu.input,
-            })),
+            content: [
+              ...(currentText ? [{ kind: 'text' as const, text: currentText }] : []),
+              ...toolUsesThisLoop.map((tu) => ({
+                kind: 'tool_use' as const,
+                id: tu.id,
+                name: tu.name,
+                input: tu.input,
+              })),
+            ],
+            replay,
           },
           {
             role: 'user',
@@ -1354,7 +1398,7 @@ export class AssistService {
       // still had pending tool uses, the assistant message has N tool-call blocks
       // but no final text. Log a warning so ops can detect runaway tool loops.
       // The message is still finalized below so the turn closes cleanly.
-      if (blocks.length > 0 && !blocks.some((b) => b.kind === 'text')) {
+      if (!endedEarly && blocks.length > 0 && !blocks.some((b) => b.kind === 'text')) {
         this.logger.warn(`dispatch loop cap hit after ${MAX_DISPATCH_LOOPS} iterations without final text`, { surface, flowId, conversationId: conv.id, organizationId: orgId });
       }
 
@@ -2220,7 +2264,7 @@ export class AssistService {
    * every turn's credit hold (every funding source, bryced ruling 2026-08-06)
    * after `BudgetGate.reserveCreditsForPlatformCost` converts it at the credit
    * peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch iterations, each
-   * capped at 4096 output tokens (the `max_tokens` we send); we bound input per
+   * expected to stay under 4096 output tokens on average; we bound input per
    * iteration at ~8K tokens (system prompt + history).
    *
    * Over-estimating only reserves headroom for the length of the turn — it never
@@ -2236,7 +2280,7 @@ export class AssistService {
       recordPricingMiss(this.logger, 'assist_turn_estimate', modelId);
       return '0';
     }
-    const PER_TURN_OUTPUT_TOKENS = MAX_DISPATCH_LOOPS * 4096;
+    const PER_TURN_OUTPUT_TOKENS = MAX_DISPATCH_LOOPS * HOLD_OUTPUT_TOKENS_PER_REQUEST;
     const PER_TURN_INPUT_TOKENS = MAX_DISPATCH_LOOPS * 8192;
     const { costUsd } = this.cost.calculate({
       modelId,

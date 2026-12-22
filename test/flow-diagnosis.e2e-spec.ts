@@ -184,6 +184,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
     fakeComplete.mockResolvedValue({
       text: DIAGNOSIS_TEXT,
       usage: { inputTokens: 800, outputTokens: 200, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 },
+      stopReason: 'complete',
       toolCalls: [],
     });
 

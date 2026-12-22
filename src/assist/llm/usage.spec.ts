@@ -55,3 +55,10 @@ describe('usage normalizers', () => {
     expect(anthropicUsage(undefined)).toEqual({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 });
   });
 });
+
+describe('openaiResponsesUsage — cache writes', () => {
+  it('counts cache_write_tokens, which input_tokens includes, once and as cache creation', () => {
+    const u = openaiResponsesUsage({ input_tokens: 10_000, output_tokens: 5, input_tokens_details: { cached_tokens: 2_000, cache_write_tokens: 3_000 } });
+    expect(u).toMatchObject({ inputTokens: 5_000, cacheReadTokens: 2_000, cacheCreationTokens: 3_000 });
+  });
+});

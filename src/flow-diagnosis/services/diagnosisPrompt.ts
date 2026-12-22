@@ -22,8 +22,8 @@ export const DIAGNOSIS_PROMPT_V1 = [
   "Concrete, actionable instructions referencing the flow's actual step labels and fields. If configuration values are wrong, say which field on which step. Do not invent steps that are not in the graph. Do not include secrets.",
 ].join('\n');
 
-/** Output cap for a diagnosis turn — a diagnosis is a few short paragraphs. */
-export const DIAGNOSIS_MAX_OUTPUT_TOKENS = 1500;
+/** Output cap for a diagnosis turn: a few short paragraphs, plus the reasoning that leads to them. */
+export const DIAGNOSIS_MAX_OUTPUT_TOKENS = 8192;
 
 /**
  * Build the non-streaming LLM request parts for a diagnosis turn: the versioned
@@ -35,10 +35,11 @@ export const DIAGNOSIS_MAX_OUTPUT_TOKENS = 1500;
 // `Required<…>` because `LlmCompleteRequest.system` is optional but a diagnosis
 // turn ALWAYS carries the versioned system prompt — callers must not have to
 // null-check it.
-export function buildDiagnosisMessages(context: DiagnosisContext, cacheable: boolean): Required<Pick<LlmCompleteRequest, 'system' | 'messages' | 'maxOutputTokens'>> {
+export function buildDiagnosisMessages(context: DiagnosisContext, cacheable: boolean): Required<Pick<LlmCompleteRequest, 'system' | 'messages' | 'maxOutputTokens' | 'effort'>> {
   return {
     system: { text: DIAGNOSIS_PROMPT_V1, cacheable },
     messages: [{ role: 'user', content: [{ kind: 'text', text: JSON.stringify(context) }] }],
     maxOutputTokens: DIAGNOSIS_MAX_OUTPUT_TOKENS,
+    effort: 'medium',
   };
 }

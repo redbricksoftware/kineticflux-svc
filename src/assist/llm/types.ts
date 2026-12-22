@@ -9,15 +9,49 @@ import type { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 export type LlmBlock = { kind: 'text'; text: string } | { kind: 'tool_use'; id: string; name: string; input: unknown } | { kind: 'tool_result'; toolUseId: string; content: string; isError?: boolean };
 
+/**
+ * One assistant message exactly as its vendor returned it, reasoning included.
+ * Opaque outside the adapter that made it: only that vendor can read it, and it
+ * is valid only for the rest of the turn it came from. It holds the model's
+ * (encrypted) reasoning, so never persist it, log it or send it to a client.
+ */
+export interface LlmReplay {
+  vendor: 'anthropic' | 'openai';
+  items: unknown[];
+}
+
 export interface LlmMessage {
   role: 'user' | 'assistant';
   content: LlmBlock[];
+  /**
+   * Set on an assistant message from earlier in the SAME turn. The adapter sends
+   * it instead of `content`, because a reasoning model must get its reasoning
+   * back unchanged next to the tool results. An adapter that did not make it
+   * falls back to `content`. History from earlier turns carries none: its system
+   * prompt, redaction and compaction differ, and vendors reject reasoning whose
+   * preceding messages changed.
+   */
+  replay?: LlmReplay;
 }
+
+/** How hard the model works. Both vendors take these three on every model offered. */
+export type LlmEffort = 'low' | 'medium' | 'high';
+
+/**
+ * Why the response ended. Only `complete` is a usable answer: for every other
+ * reason the adapter reports usage but no tool calls.
+ */
+export type LlmStopReason = 'complete' | 'max_tokens' | 'refusal' | 'schema_enforcement_failed';
 
 export interface LlmToolDef {
   name: string;
   description: string;
   parametersJsonSchema: Record<string, unknown>;
+  /**
+   * Have the vendor enforce the schema. The schema must then list every property
+   * as required and set `additionalProperties: false` on every object.
+   */
+  strict?: boolean;
 }
 
 export interface LlmUsage {
@@ -44,20 +78,25 @@ export interface LlmSystem {
 
 export type LlmStreamEvent =
   | { type: 'text-delta'; text: string }
+  // The vendor is working but has nothing to show (reasoning, tool arguments in
+  // flight). Lets the consumer tell a thinking model from a stalled connection.
+  | { type: 'activity' }
   // A COMPLETE tool call. Each adapter accumulates + parses its vendor's chunked
-  // tool-argument JSON internally and emits this once the call is fully assembled,
-  // so the consumer (runTurn) stays vendor-neutral and never parses partial JSON.
-  // Mirrors today's SSE, which emits a tool call only on content_block_stop.
+  // tool-argument JSON internally, so the consumer (runTurn) stays vendor-neutral.
+  // Emitted only once the response is known to have ended normally: a call from a
+  // refused or cut-off response must never run.
   | { type: 'tool-call'; id: string; name: string; input: unknown }
   | { type: 'usage'; usage: LlmUsage }
-  | { type: 'stop' };
+  | { type: 'stop'; reason: LlmStopReason; replay?: LlmReplay };
 
 export interface LlmTurnRequest {
   modelId: string;
   system: LlmSystem;
   messages: LlmMessage[];
   tools: LlmToolDef[];
+  /** Caps reasoning AND visible output together, so leave room for both. */
   maxOutputTokens: number;
+  effort: LlmEffort;
 }
 
 export interface LlmToolCall {
@@ -70,15 +109,17 @@ export interface LlmCompleteRequest {
   modelId: string;
   system?: LlmSystem;
   messages: LlmMessage[];
+  /** Caps reasoning AND visible output together, so leave room for both. */
   maxOutputTokens: number;
+  effort: LlmEffort;
   /**
-   * Optional forced-tool-use structured output (mirrors eval-svc's
-   * `DriverInvokeOpts.tools` + `forceToolUse`). When `tools` is set without
-   * `forceToolUse`, the model may freely choose text vs. a tool call ("auto",
-   * the SDK default). `forceToolUse: 'ANY'` forces at least one call from
-   * `tools` — Anthropic's `tool_choice: { type: 'any' }` / OpenAI Responses'
-   * `tool_choice: 'required'`. Used by the community-template LLM screen to
-   * get a structured verdict instead of parsing prose JSON.
+   * Optional structured output through a tool call. When `tools` is set without
+   * `forceToolUse`, the model may freely choose text vs. a tool call ("auto").
+   * `forceToolUse: 'ANY'` asks for at least one call from `tools`. OpenAI
+   * enforces it; current Claude models reject forced tool use, so there it is a
+   * request only. Say in the prompt which tool to call, and always handle an
+   * empty `toolCalls`. Used by the community-template LLM screen to get a
+   * structured verdict instead of parsing prose JSON.
    */
   tools?: LlmToolDef[];
   forceToolUse?: 'ANY';
@@ -87,7 +128,9 @@ export interface LlmCompleteRequest {
 export interface LlmCompleteResult {
   text: string;
   usage: LlmUsage;
-  /** Tool calls the model made, in the order emitted. Empty when no tools were requested or none were called. */
+  /** Check before using `text`: on anything but `complete` it is partial or empty. */
+  stopReason: LlmStopReason;
+  /** Tool calls the model made, in the order emitted. Empty when none were called or the response did not complete. */
   toolCalls: LlmToolCall[];
 }
 

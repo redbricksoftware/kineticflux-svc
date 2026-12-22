@@ -163,7 +163,7 @@ function failedCall(diagWrite: DiagWriteMock) {
 beforeEach(() => {
   jest.clearAllMocks();
   fakeComplete.mockReset();
-  fakeComplete.mockResolvedValue({ text: OK_TEXT, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 }, toolCalls: [] });
+  fakeComplete.mockResolvedValue({ text: OK_TEXT, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 }, stopReason: 'complete', toolCalls: [] });
   buildLlmProvider.mockResolvedValue({ complete: fakeComplete } as unknown as LlmProvider);
 });
 
@@ -180,7 +180,8 @@ describe('DiagnosisJobService.run — happy path', () => {
     const [req] = fakeComplete.mock.calls[0];
     expect(req.modelId).toBe('claude-sonnet-4-6');
     expect(req.system?.text).toContain('## Root cause');
-    expect(req.maxOutputTokens).toBe(1500);
+    expect(req.maxOutputTokens).toBe(8192);
+    expect(req.effort).toBe('medium');
     // Anthropic → cacheable true.
     expect(req.system?.cacheable).toBe(true);
   });
@@ -788,6 +789,20 @@ describe('DiagnosisJobService.run — failure paths (never throws)', () => {
     expect(events.emit).toHaveBeenCalledWith('diagnosis.failed', expect.objectContaining({ diagnosisId: DIAG_ID, failReason: 'LLM_ERROR' }));
   });
 
+  it.each([
+    ['max_tokens', 'Half a diagno'],
+    ['refusal', ''],
+    ['complete', '  '],
+  ] as const)('an answer that ended with %s and text "%s" → FAILED LLM_ERROR, never COMPLETED, and still metered', async (stopReason, text) => {
+    const { svc, diagWrite, tokenSvc, events } = build();
+    fakeComplete.mockResolvedValueOnce({ text, stopReason, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 }, toolCalls: [] });
+    await svc.run(makeDiagnosis());
+    expect(completedCall(diagWrite)).toBeUndefined();
+    expect(failedCall(diagWrite)![1]).toMatchObject({ failReason: 'LLM_ERROR' });
+    expect(events.emit).toHaveBeenCalledWith('diagnosis.failed', expect.objectContaining({ failReason: 'LLM_ERROR' }));
+    expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+  });
+
   it('resolveForOrg REJECTING (transient DB/Vault infra error) → FAILED LLM_ERROR, no LLM call, no usage post', async () => {
     const { svc, diagWrite, assistConfig, tokenSvc, events } = build();
     assistConfig.resolveForOrg.mockRejectedValueOnce(new Error('Vault unreachable'));
@@ -890,7 +905,7 @@ describe('DiagnosisJobService.run — billing resilience', () => {
 describe('firstLineSummary — emphasis is stripped in PAIRS so identifiers survive', () => {
   const summaryOf = async (text: string) => {
     const { svc, diagWrite } = build();
-    fakeComplete.mockResolvedValueOnce({ text, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 }, toolCalls: [] });
+    fakeComplete.mockResolvedValueOnce({ text, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 }, stopReason: 'complete', toolCalls: [] });
     await svc.run(makeDiagnosis());
     return (completedCall(diagWrite)![1] as { summary: string }).summary;
   };

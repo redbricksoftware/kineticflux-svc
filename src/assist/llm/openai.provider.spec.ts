@@ -18,6 +18,14 @@ function fakeStreamClient(events: unknown[]): never {
   } as never;
 }
 
+const TURN = { modelId: 'gpt-6.2-sol', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100, effort: 'medium' as const };
+
+async function collect(it: AsyncIterable<LlmStreamEvent>): Promise<LlmStreamEvent[]> {
+  const out: LlmStreamEvent[] = [];
+  for await (const ev of it) out.push(ev);
+  return out;
+}
+
 describe('OpenAiProvider.streamTurn', () => {
   it('normalizes text + function_call + usage into LlmStreamEvents', async () => {
     const client = fakeStreamClient([
@@ -29,10 +37,10 @@ describe('OpenAiProvider.streamTurn', () => {
     ]);
     const p = new OpenAiProvider(client);
     const events: LlmStreamEvent[] = [];
-    for await (const ev of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) {
+    for await (const ev of p.streamTurn({ modelId: 'gpt-6.2-sol', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal)) {
       events.push(ev);
     }
-    expect(events.map((e) => e.type)).toEqual(['text-delta', 'tool-call', 'usage', 'stop']);
+    expect(events.filter((e) => e.type !== 'activity').map((e) => e.type)).toEqual(['text-delta', 'usage', 'tool-call', 'stop']);
     const tc = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
     expect(tc).toEqual({ type: 'tool-call', id: 'call_1', name: 'add_node', input: { x: 1 } });
     const u = events.find((e): e is Extract<LlmStreamEvent, { type: 'usage' }> => e.type === 'usage');
@@ -44,7 +52,7 @@ describe('OpenAiProvider.streamTurn', () => {
   it('throws on a response.failed event so the caller can handle it', async () => {
     const client = fakeStreamClient([{ type: 'response.failed', response: { error: { message: 'boom' } } }]);
     const p = new OpenAiProvider(client);
-    const iter = p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal);
+    const iter = p.streamTurn({ modelId: 'gpt-6.2-sol', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
     await expect(
       (async () => {
         for await (const _ of iter) void _;
@@ -60,24 +68,20 @@ describe('OpenAiProvider.streamTurn', () => {
     ]);
     const p = new OpenAiProvider(client);
     const events: LlmStreamEvent[] = [];
-    for await (const ev of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) events.push(ev);
+    for await (const ev of p.streamTurn({ modelId: 'gpt-6.2-sol', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal)) events.push(ev);
     // Graceful: partial text preserved, usage recorded, stop — NOT a throw.
     expect(events.map((e) => e.type)).toEqual(['text-delta', 'usage', 'stop']);
+    expect(events.at(-1)).toEqual({ type: 'stop', reason: 'max_tokens' });
     const u = events.find((e): e is Extract<LlmStreamEvent, { type: 'usage' }> => e.type === 'usage');
     expect(u?.usage.inputTokens).toBe(10);
     expect(u?.usage.outputTokens).toBe(5);
   });
 
-  it('SVC-BUG-036: response.incomplete for a non-token-cap reason records usage THEN throws', async () => {
+  it('SVC-BUG-036: a content_filter stop records usage and ends as a refusal', async () => {
     const client = fakeStreamClient([{ type: 'response.incomplete', response: { usage: { input_tokens: 3, output_tokens: 0 }, incomplete_details: { reason: 'content_filter' } } }]);
-    const p = new OpenAiProvider(client);
-    const events: LlmStreamEvent[] = [];
-    await expect(
-      (async () => {
-        for await (const ev of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) events.push(ev);
-      })(),
-    ).rejects.toThrow(/content_filter/);
-    expect(events.some((e) => e.type === 'usage')).toBe(true);
+    const events = await collect(new OpenAiProvider(client).streamTurn(TURN, new AbortController().signal));
+    expect(events.map((e) => e.type)).toEqual(['usage', 'stop']);
+    expect(events.at(-1)).toEqual({ type: 'stop', reason: 'refusal' });
   });
 
   it('SVC-BUG-036: response.failed records any usage the failed Response carries before throwing', async () => {
@@ -86,7 +90,7 @@ describe('OpenAiProvider.streamTurn', () => {
     const events: LlmStreamEvent[] = [];
     await expect(
       (async () => {
-        for await (const ev of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) events.push(ev);
+        for await (const ev of p.streamTurn({ modelId: 'gpt-6.2-sol', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal)) events.push(ev);
       })(),
     ).rejects.toThrow(/response\.failed/);
     expect(events.some((e) => e.type === 'usage')).toBe(true);
@@ -96,12 +100,13 @@ describe('OpenAiProvider.streamTurn', () => {
   it('SVC-PERF-013: passes a 90s wall-clock timeout to the OpenAI stream', async () => {
     const create = jest.fn().mockResolvedValue({
       async *[Symbol.asyncIterator]() {
-        // no events
+        await Promise.resolve();
+        yield { type: 'response.completed', response: {} };
       },
     });
     const client = { responses: { create } } as never;
     const p = new OpenAiProvider(client);
-    for await (const _ of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) void _;
+    for await (const _ of p.streamTurn({ modelId: 'gpt-6.2-sol', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal)) void _;
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ stream: true }), expect.objectContaining({ timeout: 90_000 }));
   });
 
@@ -112,10 +117,11 @@ describe('OpenAiProvider.streamTurn', () => {
       { type: 'response.output_item.added', item: { type: 'function_call', id: 'fc1', call_id: 'call_1', name: 'x', arguments: '' } },
       { type: 'response.function_call_arguments.delta', item_id: 'fc1', delta: secretish },
       { type: 'response.output_item.done', item: { type: 'function_call', id: 'fc1', call_id: 'call_1', name: 'x', arguments: secretish } },
+      { type: 'response.completed', response: {} },
     ]);
     const p = new OpenAiProvider(client);
     const events: LlmStreamEvent[] = [];
-    for await (const ev of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) events.push(ev);
+    for await (const ev of p.streamTurn({ modelId: 'gpt-6.2-sol', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal)) events.push(ev);
     const tc = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
     expect(tc?.input).toEqual({});
     const warn = warnSpy.mock.calls.map((c) => String(c[0])).find((m) => m.includes('function_call_arguments parse failed'));
@@ -133,7 +139,7 @@ describe('OpenAiProvider.complete', () => {
       },
     } as never;
     const p = new OpenAiProvider(client);
-    const res = await p.complete({ modelId: 'gpt-5.5', messages: [], maxOutputTokens: 50 }, new AbortController().signal);
+    const res = await p.complete({ modelId: 'gpt-6.2-sol', messages: [], maxOutputTokens: 50, effort: 'low' }, new AbortController().signal);
     expect(res.text).toBe('ab');
     expect(res.usage.inputTokens).toBe(3);
     expect(res.usage.outputTokens).toBe(1);
@@ -152,7 +158,7 @@ describe('OpenAiProvider.complete', () => {
     const client = { responses: { create } } as never;
     const p = new OpenAiProvider(client);
     const tools = [{ name: 'record_verdict', description: 'd', parametersJsonSchema: { type: 'object' } }];
-    const res = await p.complete({ modelId: 'gpt-5.5', messages: [], maxOutputTokens: 100, tools, forceToolUse: 'ANY' }, new AbortController().signal);
+    const res = await p.complete({ modelId: 'gpt-6.2-sol', messages: [], maxOutputTokens: 100, effort: 'low', tools, forceToolUse: 'ANY' }, new AbortController().signal);
 
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -169,7 +175,7 @@ describe('OpenAiProvider.complete', () => {
     const client = { responses: { create } } as never;
     const p = new OpenAiProvider(client);
     const tools = [{ name: 'x', description: 'd', parametersJsonSchema: { type: 'object' } }];
-    await p.complete({ modelId: 'gpt-5.5', messages: [], maxOutputTokens: 100, tools }, new AbortController().signal);
+    await p.complete({ modelId: 'gpt-6.2-sol', messages: [], maxOutputTokens: 100, effort: 'low', tools }, new AbortController().signal);
 
     const call = (create.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(call.tool_choice).toBeUndefined();
@@ -180,7 +186,91 @@ describe('OpenAiProvider.complete', () => {
     const create = jest.fn().mockResolvedValue({ output_text: 'ok', output: [], usage: {} });
     const client = { responses: { create } } as never;
     const p = new OpenAiProvider(client);
-    await p.complete({ modelId: 'gpt-5.5', messages: [], maxOutputTokens: 50 }, new AbortController().signal);
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ store: false }), expect.objectContaining({ timeout: 60_000 }));
+    await p.complete({ modelId: 'gpt-6.2-sol', messages: [], maxOutputTokens: 50, effort: 'low' }, new AbortController().signal);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ store: false }), expect.objectContaining({ timeout: 120_000 }));
+  });
+});
+
+describe('OpenAiProvider — reasoning models', () => {
+  const REASONING = { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'enc-1' };
+  const CALL = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'add_node', arguments: '{"x":1}', status: 'completed' };
+  const done = (type: string, response: Record<string, unknown> = {}) => [
+    { type: 'response.output_item.done', item: REASONING },
+    { type: 'response.output_item.done', item: CALL },
+    { type, response },
+  ];
+
+  function capture(events: unknown[]) {
+    const bodies: Array<Record<string, unknown>> = [];
+    const client = {
+      responses: {
+        create: (body: Record<string, unknown>) => {
+          bodies.push(body);
+          return (fakeStreamClient(events) as { responses: { create: () => unknown } }).responses.create();
+        },
+      },
+    } as never;
+    return { bodies, client };
+  }
+
+  it('sends the effort the caller chose', async () => {
+    const { bodies, client } = capture(done('response.completed'));
+    await collect(new OpenAiProvider(client).streamTurn(TURN, new AbortController().signal));
+    expect(bodies[0].reasoning).toEqual({ effort: 'medium' });
+  });
+
+  it('runs no tool call from a response cut off at the output cap', async () => {
+    const { client } = capture(done('response.incomplete', { incomplete_details: { reason: 'max_output_tokens' }, usage: { input_tokens: 1, output_tokens: 1 } }));
+    const events = await collect(new OpenAiProvider(client).streamTurn(TURN, new AbortController().signal));
+    expect(events.some((e) => e.type === 'tool-call')).toBe(false);
+    expect(events.at(-1)).toEqual({ type: 'stop', reason: 'max_tokens' });
+  });
+
+  it('a stream that ends without a final event fails and runs nothing', async () => {
+    const { client } = capture([{ type: 'response.output_item.done', item: CALL }]);
+    await expect(collect(new OpenAiProvider(client).streamTurn(TURN, new AbortController().signal))).rejects.toThrow(/ended without a final event/);
+  });
+
+  it('reports a refusal content part as a refusal', async () => {
+    const { client } = capture([
+      { type: 'response.output_item.done', item: { type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'no' }] } },
+      { type: 'response.completed', response: {} },
+    ]);
+    expect((await collect(new OpenAiProvider(client).streamTurn(TURN, new AbortController().signal))).at(-1)).toEqual({ type: 'stop', reason: 'refusal' });
+  });
+
+  it('sends the output items back whole within a turn, encrypted reasoning included', async () => {
+    const { bodies, client } = capture(done('response.completed'));
+    const p = new OpenAiProvider(client);
+    const events = await collect(p.streamTurn(TURN, new AbortController().signal));
+    expect(JSON.stringify(events.filter((e) => e.type !== 'stop'))).not.toContain('enc-1');
+    const stop = events.at(-1) as Extract<LlmStreamEvent, { type: 'stop' }>;
+    await collect(
+      p.streamTurn(
+        {
+          ...TURN,
+          messages: [
+            { role: 'assistant', content: [{ kind: 'tool_use', id: 'call_1', name: 'add_node', input: { x: 1 } }], replay: stop.replay },
+            { role: 'user', content: [{ kind: 'tool_result', toolUseId: 'call_1', content: 'ok' }] },
+          ],
+        },
+        new AbortController().signal,
+      ),
+    );
+    expect(bodies[1].input).toEqual([REASONING, CALL, { type: 'function_call_output', call_id: 'call_1', output: 'ok' }]);
+  });
+
+  it.each([
+    [{ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }, 'max_tokens'],
+    [{ status: 'incomplete', incomplete_details: { reason: 'content_filter' } }, 'refusal'],
+  ])('complete: %j gives the reason, usage and no tool calls', async (state, stopReason) => {
+    const create = jest.fn().mockResolvedValue({ ...state, output_text: '', output: [CALL], usage: { input_tokens: 5, output_tokens: 2 } });
+    const res = await new OpenAiProvider({ responses: { create } } as never).complete({ modelId: 'gpt-6-luna', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
+    expect(res).toMatchObject({ stopReason, toolCalls: [], usage: { inputTokens: 5, outputTokens: 2 } });
+  });
+
+  it('complete: a failed response is an error, not an empty answer', async () => {
+    const create = jest.fn().mockResolvedValue({ status: 'failed', error: { message: 'boom' }, output: [] });
+    await expect(new OpenAiProvider({ responses: { create } } as never).complete({ modelId: 'gpt-6-luna', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal)).rejects.toThrow(/boom/);
   });
 });

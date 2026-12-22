@@ -23,7 +23,7 @@ function gen(n: number): AssistMessage[] {
 function build(convPatch: Partial<AssistConversation> = {}, createImpl?: () => Promise<unknown>) {
   const conv = { id: CONV, organizationId: ORG, flowId: FLOW, summary: null, summarizedThroughMessageId: null, ...convPatch } as AssistConversation;
   const convRepo = { update: jest.fn(() => Promise.resolve(undefined)) };
-  const create = jest.fn(createImpl ?? (() => Promise.resolve({ content: [{ type: 'text', text: 'NEW SUMMARY' }], usage: { input_tokens: 100, output_tokens: 20 } })));
+  const create = jest.fn(createImpl ?? (() => Promise.resolve({ content: [{ type: 'text', text: 'NEW SUMMARY' }], stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 20 } })));
   // Wrap the fake Anthropic client in a real AnthropicProvider — maybeCompact now
   // takes an LlmProvider and calls provider.complete() (which calls messages.create).
   const client = new AnthropicProvider({ messages: { create } } as never);
@@ -60,11 +60,32 @@ describe('AssistCompactionService.maybeCompact', () => {
     const h = build(undefined, () =>
       Promise.resolve({
         content: [{ type: 'text', text: 'NEW SUMMARY' }],
+        stop_reason: 'end_turn',
         usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 7, cache_read_input_tokens: 4096 },
       }),
     );
     const r = await h.svc.maybeCompact(h.conv, gen(32), h.client, 'model-x', ORG, FLOW);
     expect(r.summaryUsage).toEqual({ inputTokens: 100, outputTokens: 20, cacheCreationTokens: 7, cacheReadTokens: 4096 });
+  });
+
+  // A cut-off, refused or empty summary must not replace the good one, and the
+  // pointer must not move past rows that no summary covers. The tokens were spent.
+  it.each([
+    ['max_tokens', 'Half a summ'],
+    ['refusal', ''],
+    ['end_turn', '   '],
+  ])('keeps the prior summary but reports the spend when the summary ends with %s and text "%s"', async (stop_reason, text) => {
+    const h = build({ summary: 'OLD' }, () => Promise.resolve({ content: [{ type: 'text', text }], stop_reason, usage: { input_tokens: 100, output_tokens: 20 } }));
+    const r = await h.svc.maybeCompact(h.conv, gen(32), h.client, 'model-x', ORG, FLOW);
+    expect(r.summary).toBe('OLD');
+    expect(h.convRepo.update).not.toHaveBeenCalled();
+    expect(r.summaryUsage).toMatchObject({ inputTokens: 100, outputTokens: 20 });
+  });
+
+  it('asks for low effort and leaves room for reasoning beside the summary', async () => {
+    const h = build();
+    await h.svc.maybeCompact(h.conv, gen(32), h.client, 'model-x', ORG, FLOW);
+    expect((h.create.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ output_config: { effort: 'low' }, max_tokens: 8192 });
   });
 
   it('folds the prior summary into the summarizer input', async () => {
