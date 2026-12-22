@@ -330,6 +330,8 @@ export class FlowService {
     if (fields.validate) {
       await this.validateGraphStructure(graphData, fields.organizationId, em);
     }
+    // Like publish(): a created flow goes live at once, so it needs its connections (D19, svc-929-01).
+    if (fields.publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
 
     const created: Flow = await em.save(Flow, {
       flowId: fields.flowId,
@@ -374,6 +376,8 @@ export class FlowService {
     // (create/update), where a dangling ref is a real user error to reject.
     const bindingEvents = await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate);
     const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, graphData, actorUserId);
+    // Whoever installs a template can set its schedule only afterwards; publishing that change checks it.
+    if (fields.publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
 
     return { created, triggerSecrets: triggers.secrets, events: [...bindingEvents, ...triggers.events] };
   }
@@ -828,13 +832,16 @@ export class FlowService {
    */
   private async publishTriggers(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
     const { secrets: triggerSecrets, events, invalidSchedules, switchedOff } = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flowId, graph, actorUserId);
-    if (invalidSchedules.length > 0) {
-      throw new UnprocessableEntityException({
-        message: 'Flow graph invalid',
-        errors: invalidSchedules.map(({ vertexId, message }) => ({ code: 'INVALID_SCHEDULE', nodeId: vertexId, message })),
-      });
-    }
+    this.refuseInvalidSchedules(invalidSchedules);
     return { secrets: triggerSecrets, events, warnings: [...this.validator.findWarnings(graph), ...switchedOff.map((nodeId) => ({ code: 'TRIGGER_SWITCHED_OFF' as const, nodeId }))] };
+  }
+
+  private refuseInvalidSchedules(invalidSchedules: TriggerReconcile['invalidSchedules']): void {
+    if (invalidSchedules.length === 0) return;
+    throw new UnprocessableEntityException({
+      message: 'Flow graph invalid',
+      errors: invalidSchedules.map(({ vertexId, message }) => ({ code: 'INVALID_SCHEDULE', nodeId: vertexId, message })),
+    });
   }
 
   async revert(organizationId: string, flowId: string, flowVersionId: string, actorUserId: string): Promise<RevertResult> {

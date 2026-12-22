@@ -328,6 +328,41 @@ describe('FlowService.create', () => {
     );
   });
 
+  // svc-929-01: a created flow is live at once, so it needs what publish() and revert() ask for.
+  describe('what goes live at once', () => {
+    const graph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } as FlowGraph;
+    const badSchedule = { secrets: [], events: [], invalidSchedules: [{ vertexId: 'sched-1', message: 'atTime must be HH:MM' }], switchedOff: [] };
+
+    it('refuses a schedule that cannot run, and emits nothing', async () => {
+      const { sut, triggerSync, events } = build(buildFlow());
+      triggerSync.rebuildForFlow.mockResolvedValue(badSchedule);
+      await expect(sut.create(ORG, { name: 'Test', data: graph }, ACTOR)).rejects.toMatchObject({
+        response: { errors: [{ code: 'INVALID_SCHEDULE', nodeId: 'sched-1', message: 'atTime must be HH:MM' }] },
+      });
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('refuses a connection that no longer exists, before anything is saved', async () => {
+      const { sut, flowVersionService, em } = build(buildFlow());
+      flowVersionService.lockConnectorInstances.mockRejectedValue(new UnprocessableEntityException({ errors: [{ code: 'MISSING_REQUIRED_INPUT' }] }));
+      await expect(sut.create(ORG, { name: 'Test', data: graph }, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
+      expect(em.save).not.toHaveBeenCalled();
+    });
+
+    it('installs a template whose schedule must still be set: publishing asks for it', async () => {
+      const { sut, triggerSync } = build(buildFlow({ basedOnTemplateId: TEMPLATE_ID }));
+      triggerSync.rebuildForFlow.mockResolvedValue(badSchedule);
+      await expect(sut.create(ORG, { name: 'Test', data: graph, basedOnTemplateId: TEMPLATE_ID }, ACTOR)).resolves.toBeDefined();
+    });
+
+    it('copies a flow with either problem as a draft', async () => {
+      const { sut, triggerSync, flowVersionService } = build(buildFlow());
+      triggerSync.rebuildForFlow.mockResolvedValue(badSchedule);
+      flowVersionService.lockConnectorInstances.mockRejectedValue(new Error('must not be called'));
+      await expect(sut.duplicate(ORG, FLOW_ID, ACTOR)).resolves.toBeDefined();
+    });
+  });
+
   it('emits flow.created event', async () => {
     const flow = buildFlow();
     const { sut, events } = build(flow);
