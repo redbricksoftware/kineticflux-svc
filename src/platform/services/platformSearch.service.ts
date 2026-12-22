@@ -81,6 +81,7 @@ export class PlatformSearchService {
     return { items, nextCursor: null, interpretedAs: 'free-text' };
   }
 
+  // The `url`s are paths of web's route table (web/src/app/routes.tsx).
   private async uuidExact(uuid: string): Promise<PlatformSearchResultDTO[]> {
     // Schema-corrected: users.userId (not id), users.emailOrUserName (not email)
     // No organizationId column on users — multi-org via roleMemberships
@@ -93,12 +94,12 @@ export class PlatformSearchService {
           FROM flows WHERE "flowId" = $1
         UNION ALL
         SELECT 'run', "flowRunId"::text, 'Run ' || substr("flowRunId"::text, 1, 8),
-               '/platform/runs/' || "organizationId" || '/' || "flowRunId" || '/inspect',
+               '/platform/runs/' || "flowRunId",
                "organizationId"
           FROM flow_runs WHERE "flowRunId" = $1
         UNION ALL
         SELECT 'org', "organizationId"::text, "name",
-               '/platform/organizations/' || "organizationId",
+               '/admin/organizations/' || "organizationId",
                NULL
           FROM organizations WHERE "organizationId" = $1
         UNION ALL
@@ -152,7 +153,7 @@ export class PlatformSearchService {
       type: 'org' as const,
       id: r.organizationId,
       label: `${r.name} (${r.externalOrgId})`,
-      url: `/platform/organizations/${r.organizationId}`,
+      url: `/admin/organizations/${r.organizationId}`,
       score: 1.0,
       context: { externalOrgId: r.externalOrgId },
     }));
@@ -171,7 +172,7 @@ export class PlatformSearchService {
       SELECT * FROM (
         (
           SELECT 'org'::text AS type, "organizationId"::text AS id, "name" AS label,
-                 '/platform/organizations/' || "organizationId" AS url,
+                 '/admin/organizations/' || "organizationId" AS url,
                  similarity("name", $1) AS score,
                  "externalOrgId"
             FROM organizations
@@ -182,7 +183,7 @@ export class PlatformSearchService {
         UNION ALL
         (
           SELECT 'org', "organizationId"::text, "name" || ' (' || "externalOrgId" || ')',
-                 '/platform/organizations/' || "organizationId",
+                 '/admin/organizations/' || "organizationId",
                  similarity("externalOrgId", $1),
                  "externalOrgId"
             FROM organizations

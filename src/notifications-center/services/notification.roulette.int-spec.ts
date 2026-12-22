@@ -40,7 +40,7 @@ import { DataSource, Repository } from 'typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
 import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
-import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dto';
+import { Organization, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard, MissingOrgFilterError } from '../../assist/guards/missing-org-filter.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -143,7 +143,9 @@ beforeAll(async () => {
 
   // `filterToOrgMembers` (the defense-in-depth check every explicit
   // recipientUserIds call goes through) needs a real active membership row.
-  const role = await moduleRef.get<Repository<Role>>(getRepositoryToken(Role)).findOneOrFail({ where: { name: 'Member' } });
+  // A fresh database has no roles: svc seeds them when it starts.
+  const roleRepo = moduleRef.get<Repository<Role>>(getRepositoryToken(Role));
+  const role = (await roleRepo.findOneBy({ roleENUM: RoleENUM.MEMBER })) ?? (await roleRepo.save(roleRepo.create({ name: 'Member', roleENUM: RoleENUM.MEMBER })));
   await roleMembershipRepo.save(roleMembershipRepo.create({ organizationId: orgId, userId, roleId: role.roleId, isActive: true }));
   await roleMembershipRepo.save(roleMembershipRepo.create({ organizationId: otherOrgId, userId: otherUserId, roleId: role.roleId, isActive: true }));
 }, 180_000);

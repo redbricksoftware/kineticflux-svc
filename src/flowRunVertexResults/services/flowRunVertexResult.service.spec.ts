@@ -922,6 +922,12 @@ describe('FlowRunVertexResultService', () => {
       expect(writeRepo.insert).toHaveBeenCalledTimes(1);
     });
 
+    it('stores a payload with characters that jsonb refuses, without them (svc-914-06)', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 0, inputPayload: { a: 'x\0' }, outputPayload: { b: '\uD83D' } });
+      expect(writeRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ inputPayload: { a: 'x\uFFFD' }, outputPayload: { b: '\uFFFD' } }));
+    });
+
     it('allows the write when the snapshot has no usable node set (empty graph → cannot validate, runner is trust boundary)', async () => {
       writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [] } });
 

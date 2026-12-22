@@ -148,6 +148,29 @@ describe('AssistConfigService.resolveForOrg', () => {
     return svc;
   }
 
+  const { ANTHROPIC, OLLAMA } = AssistProviderENUM;
+  const key = (id: string | null, provider = ANTHROPIC) => ({ apiKeyVaultPath: id, apiKeySecretRefId: id, provider, modelId: 'm' });
+  it.each([
+    ['disabled', { mode: AssistModeENUM.DISABLED, org: key('k'), platform: key('k') }, 'disabled'],
+    ['no platform row', { mode: AssistModeENUM.PLATFORM_KEY, org: key('k'), platform: null }, 'platform_not_configured'],
+    ['no platform key', { mode: AssistModeENUM.PLATFORM_KEY, org: key('k'), platform: key(null) }, 'platform_not_configured'],
+    ['a platform key', { mode: AssistModeENUM.PLATFORM_KEY, org: null, platform: key('k') }, null],
+    ['no org row', { mode: AssistModeENUM.ORG_KEY, org: null, platform: key('k') }, 'org_not_configured'],
+    ['no org key', { mode: AssistModeENUM.ORG_KEY, org: key(null), platform: key('k') }, 'org_not_configured'],
+    ['a key whose secret was deleted', { mode: AssistModeENUM.ORG_KEY, org: key('k'), platform: null, secretRefById: jest.fn().mockResolvedValue(null) }, 'org_not_configured'],
+    ['an org key', { mode: AssistModeENUM.ORG_KEY, org: key('k'), platform: null }, null],
+    ['Ollama, which has no key', { mode: AssistModeENUM.ORG_KEY, org: key(null, OLLAMA), platform: null }, null],
+  ])('availabilityForOrg says what resolveForOrg finds, and reads no key: %s', async (_what, rows, reason) => {
+    const vaultRead = jest.fn().mockResolvedValue('k');
+    const secretRefResolve = jest.fn().mockResolvedValue('k');
+    const svc = build({ ...rows, vaultRead, secretRefResolve });
+    await expect(svc.availabilityForOrg(orgId)).resolves.toEqual({ available: reason === null, reason });
+    expect(vaultRead).not.toHaveBeenCalled();
+    expect(secretRefResolve).not.toHaveBeenCalled();
+    const { status } = await svc.resolveForOrg(orgId);
+    expect(status).toBe(reason === null ? 'OK' : reason === 'disabled' ? 'DISABLED' : 'NOT_CONFIGURED');
+  });
+
   it('returns DISABLED', async () => {
     const svc = build({ mode: AssistModeENUM.DISABLED, platform: null, org: null });
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'DISABLED' });

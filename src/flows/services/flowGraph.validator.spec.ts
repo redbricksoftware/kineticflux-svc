@@ -9,6 +9,7 @@ import {
   ComponentCategoryENUM,
   ComponentKindENUM,
   type ComponentManifestDTO,
+  FlowEdgeKindENUM,
   FlowGraph,
   FlowIoTypeENUM,
   InputTypeENUM,
@@ -261,6 +262,34 @@ describe('FlowGraphValidator — per-node component validation', () => {
     g.nodes = [node('n', 'test.full')];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toContainEqual({ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n', inputName: 'sReq' });
+  });
+
+  // svc-058-03 / svc-059-02: the run takes the value of the edge before it asks for the input.
+  it.each([
+    ['blank', { sReq: '' }],
+    ['absent', {}],
+  ])('a required input that is %s passes when a step supplies it', async (_name, data) => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', data)];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
+  it.each([
+    ['another input', { source: 'p', targetHandle: 'sOpt' }],
+    ['a step that is not there', { source: 'gone', targetHandle: 'sReq' }],
+  ])('but not when the edge belongs to %s', async (_name, edge) => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', {})];
+    g.edges = [{ id: 'e', target: 'c', sourceHandle: 'out', ...edge }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'c', inputName: 'sReq' }]);
+  });
+
+  it('a value typed into a wired input still has to have the right type', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.full', { sReq: 5 })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'sReq' }];
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([expect.objectContaining({ code: 'INVALID_TYPE', inputName: 'sReq' })]);
   });
 
   it('does not report MISSING_REQUIRED_INPUT when value is the empty string', async () => {
@@ -516,11 +545,11 @@ describe('FlowGraphValidator — per-input-type validation', () => {
     expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'sOpt', expected: 'string' });
   });
 
-  it('DATA with non-object non-null -> INVALID_TYPE', async () => {
+  it.each(['<a/>', 5, false, [1], { k: 1 }])('DATA takes any JSON value: %p (runner-161-02)', async (dt) => {
     const g = emptyGraph();
-    g.nodes = [node('n', 'test.full', withReq({ dt: 'oops' }))];
+    g.nodes = [node('n', 'test.full', withReq({ dt }))];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual({ code: 'INVALID_TYPE', nodeId: 'n', inputName: 'dt', expected: 'object' });
+    expect(errs.filter((e) => 'inputName' in e && e.inputName === 'dt')).toEqual([]);
   });
 
   it('DATA null is allowed', async () => {
@@ -1206,6 +1235,24 @@ describe('FlowGraphValidator — dynamic-handle carve-out (flow-as-MCP-tool)', (
     expect(errs).toContainEqual(expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' }));
   });
 
+  // svc-924-04: the caller of the flow would choose the connection, and a static output is refused here too.
+  it.each([
+    ['blank', {}],
+    ['filled', { conn: '11111111-1111-4111-8111-111111111111' }],
+  ])('rejects an edge from a dynamic FlowInputTrigger output into a connection input that is %s', (_name, data) => {
+    const consumer = {
+      ...FLOW_RETURN_MANIFEST,
+      componentId: 'test.connected',
+      inputs: [{ type: InputTypeENUM.CONNECTOR_INSTANCE, name: 'conn', displayName: 'Connection', vendor: 'slack', required: true }],
+    } as unknown as ComponentManifestDTO;
+    const v = new FlowGraphValidator([FLOW_INPUT_TRIGGER_MANIFEST, consumer]);
+    const g = emptyGraph();
+    const step = node('c', 'test.connected');
+    g.nodes = [triggerNode('trig', 'callerArg'), { ...step, data: { ...step.data, ...data } }];
+    g.edges = [{ id: 'e', source: 'trig', target: 'c', sourceHandle: 'callerArg', targetHandle: 'conn' }];
+    expect(v.validateStructure(g)).toEqual([{ code: 'HANDLE_TYPE_MISMATCH', edgeId: 'e', sourceHandleType: 'json', targetAccepts: [] }]);
+  });
+
   it('regression: dynamic FlowInputTrigger output into a normal (non-secret, non-noHandle) input remains valid', async () => {
     const consumer: ComponentManifestDTO = {
       componentId: 'test.normalConsumer',
@@ -1516,18 +1563,19 @@ describe('FlowGraphValidator — template validation', () => {
     expect(pathErrs).toEqual([]);
   });
 
-  it('DATA input in embedded mode with invalid JSON -> TEMPLATE_DATA_JSON_INVALID', async () => {
-    // Embedded mode: template has literal text around the ref, not a single whole-value ref
-    const g = upstreamThenConsumer({ dataInput: '{"key": {{up.result}}, bad json}' });
-    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: 'con', inputName: 'dataInput' }));
+  it.each(['Order {{up.result}} is ready', '<a>{{up.result}}</a>', '{"name": "{{up.result}}"}', '{"n": {{up.result}}}'])('text around an expression in a DATA input is allowed: %s (runner-161-02)', async (dataInput) => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput }), ORG, buildEntityManager([]));
+    expect(errs.filter((e) => 'inputName' in e && e.inputName === 'dataInput')).toEqual([]);
   });
 
-  it('DATA input in whole-value mode (single ref only) -> no TEMPLATE_DATA_JSON_INVALID', async () => {
-    const g = upstreamThenConsumer({ dataInput: '{{up.result}}' });
-    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    const jsonErrs = errs.filter((e) => e.code === 'TEMPLATE_DATA_JSON_INVALID');
-    expect(jsonErrs).toEqual([]);
+  it('an unknown step in text in a DATA input is still reported', async () => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput: 'Order {{nobody.result}}' }), ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_NODE_REF', inputName: 'dataInput' }));
+  });
+
+  it('DATA input in whole-value mode (single ref only) has nothing to report (svc-059-03)', async () => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput: '{{up.result}}' }), ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
   });
 
   it('DATA whole-value ref whose braces enclose a "}" -> no spurious TEMPLATE_DATA_JSON_INVALID', async () => {
@@ -1719,6 +1767,30 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
     const loopErrs = errs.filter((e) => e.code === 'TEMPLATE_LOOP_REF_OUTSIDE_BODY' || e.code === 'TEMPLATE_LOOP_PARENT_OVERFLOW' || e.code === 'TEMPLATE_LOOP_UNKNOWN_FIELD');
     expect(loopErrs).toEqual([]);
+  });
+
+  it('$loop.item in a side branch of the body, such as an error handler -> no error; in a step after the loop -> an error', async () => {
+    const g = singleLoopGraph({ strInput: 'x' });
+    for (const [id, source, sourceHandle] of [
+      ['side', 'bodyVertex', 'result'],
+      ['after', 'loopNode', 'done'],
+    ]) {
+      g.nodes.push({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.body-component', strInput: '{{$loop.item}}' } });
+      g.edges.push({ id, source, target: id, sourceHandle, targetHandle: 'strInput' });
+    }
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([{ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: 'after', inputName: 'strInput' }]);
+  });
+
+  it('$loop.item in a handler of a body step and of a step before the loop -> an error: it also runs outside', async () => {
+    const g = singleLoopGraph({ strInput: 'x' });
+    const step = (id: string, strInput: string) => ({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.body-component', strInput } });
+    g.nodes.push(step('before', 'x'), step('handler', '{{$loop.item}}'));
+    for (const source of ['before', 'bodyVertex']) {
+      g.edges.push({ id: `${source}-failed`, source, target: 'handler', sourceHandle: '__error__', targetHandle: 'error', data: { kind: FlowEdgeKindENUM.ERROR } });
+    }
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([{ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: 'handler', inputName: 'strInput' }]);
   });
 
   it('$loop.item outside loop body -> TEMPLATE_LOOP_REF_OUTSIDE_BODY', async () => {
@@ -1940,6 +2012,25 @@ describe('FlowGraphValidator.findWarnings — steps that can never run (D26)', (
 
   it('names a step that needs both the result and the failure of one step', () => {
     expect(validator.findWarnings(graph('a'))).toMatchObject([{ code: 'STEP_NEVER_RUNS', nodeId: 'both' }]);
+  });
+
+  it.each([
+    ['needs data of two loops', 'failure', [{ code: 'STEP_NEVER_RUNS', nodeId: 'both' }]],
+    ['takes one input from either of two loops', 'result', []],
+  ])('a step that %s', (_name, secondInput, warnings) => {
+    const g = graph('a');
+    g.nodes = ['1', '2'].flatMap((n) => [
+      { id: `loop${n}`, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.loop', endVertexId: `end${n}` } },
+      { id: `end${n}`, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.loop-end' } },
+      { id: `step${n}`, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.producer', config: {} } },
+    ]);
+    g.nodes.push({ id: 'both', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.both', config: {}, failure: secondInput === 'result' ? 'x' : undefined } });
+    g.edges = ['1', '2'].flatMap((n) => [
+      { id: `in${n}`, source: `loop${n}`, sourceHandle: 'item', target: `step${n}`, targetHandle: 'value' },
+      { id: `out${n}`, source: `step${n}`, sourceHandle: 'out', target: `end${n}`, targetHandle: 'bodyResult' },
+      { id: `both${n}`, source: `step${n}`, sourceHandle: 'out', target: 'both', targetHandle: n === '1' ? 'result' : secondInput },
+    ]);
+    expect(validator.findWarnings(g)).toMatchObject(warnings);
   });
 
   it('does not refuse the flow for it', async () => {

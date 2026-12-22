@@ -39,7 +39,7 @@ import { readingForRun } from '../../orgVault/vaultRunContext.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
-import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
+import { ConnectorRefreshLeaseService, type StillLeased } from './credentials/refreshLease.service.js';
 import type { MaterialiserDeps } from './credentials/context.js';
 
 /**
@@ -348,7 +348,7 @@ export class ConnectorInstanceInternalService {
     // Fail-open on Redis unavailability, argued on ConnectorRefreshLeaseService:
     // this sits on the run critical path, and failing closed would trade a rare
     // token race for every connector-using run failing during a Redis blip.
-    return this.refreshLease.runExclusive(secretRefId, () => this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor));
+    return this.refreshLease.runExclusive(secretRefId, (stillLeased) => this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor, stillLeased));
   }
 
   /**
@@ -360,7 +360,7 @@ export class ConnectorInstanceInternalService {
    * payload it decrypted before the winner rotated it, and that is only true if
    * the read lives inside the leased region.
    */
-  private async materialiseFromVault(connectorInstanceId: string, instance: ConnectorInstance, secretRefId: string, authType: ConnectorAuthTypeENUM, vendor: string | undefined): Promise<ResolvedConnectorCredentialsEnvelope> {
+  private async materialiseFromVault(connectorInstanceId: string, instance: ConnectorInstance, secretRefId: string, authType: ConnectorAuthTypeENUM, vendor: string | undefined, stillLeased: StillLeased): Promise<ResolvedConnectorCredentialsEnvelope> {
     // Resolve the SecretRef. Include organizationId in the predicate even
     // though secretRefId is a PK — the dev MissingOrgFilterError guard requires
     // every tenant-scoped query to scope by orgId (defense-in-depth so a stale
@@ -392,10 +392,10 @@ export class ConnectorInstanceInternalService {
     }
 
     // A token renewed earlier may not have reached the vault.
-    const { value: rawValue, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, resolved);
+    const { value: rawValue, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, resolved, stillLeased);
     const deps: MaterialiserDeps = {
       ...this.materialiserDeps,
-      secretRefService: { update: (organizationId, refId, { value }, actor) => this.rotatedSecrets.save(organizationId, refId, stored, value, actor) },
+      secretRefService: { update: (organizationId, refId, { value }, actor) => this.rotatedSecrets.save(organizationId, refId, stored, value, actor, stillLeased) },
     };
 
     // Parse Vault JSON (common — each auth-type does its own shape check below)

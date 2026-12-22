@@ -1,6 +1,6 @@
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager, QueryFailedError, Repository } from 'typeorm';
-import { CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { CreateSecretRefDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { TriggerPollScheduler } from './triggerPollScheduler.service.js';
@@ -1169,6 +1169,39 @@ describe('TriggerCrudService', () => {
       await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled: true }, ACTOR_ID)).resolves.toBeDefined();
       const saved = em.save.mock.calls[0][1] as Trigger;
       expect(saved.nextFireAt).toEqual(STALE);
+    });
+  });
+
+  describe('who switched the trigger off (svc-058-01, svc-117-02)', () => {
+    const past = new Date(0);
+    const off = (overrides: Partial<Trigger> = {}) => makeRow({ kind: TriggerKindENUM.SCHEDULE, enabled: false, disabledReason: TriggerDisabledReasonENUM.FLOW_DELETED, nextFireAt: past, config: { cron: '0 9 * * *', timezone: 'UTC' }, ...overrides });
+    let update: jest.Mock;
+    beforeEach(() => {
+      update = jest.fn().mockResolvedValue({ affected: 1 });
+      Object.assign(triggers, { update });
+    });
+
+    it.each([true, false])('a person who sets enabled=%s takes the decision over', async (enabled) => {
+      triggers.findOne.mockResolvedValue(off());
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { enabled }, ACTOR_ID);
+      expect(em.save.mock.calls[0][1]).toMatchObject({ enabled, disabledReason: null });
+    });
+
+    it('resume() switches on what the product switched off, without a run for the time in between', async () => {
+      await service.resume(off(), ACTOR_ID);
+      expect(update).toHaveBeenCalledWith(
+        { triggerId: TRIGGER_ID, organizationId: ORG_ID, enabled: false, disabledReason: TriggerDisabledReasonENUM.FLOW_DELETED },
+        { enabled: true, disabledReason: null, nextFireAt: cronNext('0 9 * * *', 'UTC', new Date()) },
+      );
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.updated', { triggerId: TRIGGER_ID, organizationId: ORG_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID });
+    });
+
+    it('resume() leaves a trigger that a person switched off, also one switched off in the meantime', async () => {
+      await service.resume(off({ disabledReason: null }), ACTOR_ID);
+      expect(update).not.toHaveBeenCalled();
+      update.mockResolvedValue({ affected: 0 });
+      await service.resume(off(), ACTOR_ID);
+      expect(events.sendMessage).not.toHaveBeenCalled();
     });
   });
 });

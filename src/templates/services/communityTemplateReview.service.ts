@@ -35,6 +35,13 @@ interface OpenCountRow {
   openCount: number;
 }
 
+/** `reviewedVersion`: the `contentVersion` the moderator looked at. An older web client sends none. */
+function assertStillReviewed(row: Template, reviewedVersion: string | undefined): void {
+  if (reviewedVersion !== undefined && reviewedVersion !== contentVersion(row)) {
+    throw new ConflictException({ code: 'TEMPLATE_CONTENT_CHANGED', message: 'The template has changed since you opened it. Look at the new content before you decide.' });
+  }
+}
+
 /** Hash of everything an approval puts into the catalog. `lockVersion` would not do: every install raises it. */
 function contentVersion(t: Template): string {
   const { name, description, icon, gradient, attribution } = t.pendingMetadata ?? t;
@@ -122,13 +129,15 @@ export class CommunityTemplateReviewService {
    * The live and the staged graph of one template, so that a moderator sees what he
    * approves (svc-107-02). Both are served as the catalog would serve them: with secret
    * fields blanked; the verdict says where the scan found one. Read from the primary,
-   * because `contentVersion` goes back to `approve`.
+   * because `contentVersion` goes back to `approve` and `reject`.
    */
   async getDetail(templateId: string): Promise<AdminCommunityTemplateDetailDTO> {
     const { template, row } = await this.loadAdminRow(templateId);
     const graph = (nodes: FlowNode[], edges: FlowEdge[]): CommunityTemplateGraphDTO => ({ nodes: blankSecretFieldsForServe(nodes, this.manifestById), edges });
     return {
       ...row,
+      icon: template.icon,
+      gradient: template.gradient,
       current: graph(template.nodes, template.edges),
       staged: template.pendingNodes ? graph(template.pendingNodes, template.pendingEdges ?? []) : null,
       contentVersion: contentVersion(template),
@@ -167,9 +176,7 @@ export class CommunityTemplateReviewService {
     if (!pendingMode && row.reviewStatus !== TemplateReviewStatusENUM.PENDING_REVIEW) {
       throw this.wrongStateConflict(templateId, row);
     }
-    if (reviewedVersion !== undefined && reviewedVersion !== contentVersion(row)) {
-      throw new ConflictException({ code: 'TEMPLATE_CONTENT_CHANGED', message: 'The template has changed since you opened it. Look at the new content before you approve it.' });
-    }
+    assertStillReviewed(row, reviewedVersion);
 
     const now = new Date();
     const result = pendingMode
@@ -224,14 +231,16 @@ export class CommunityTemplateReviewService {
    * LIVE` in addition to `pendingReviewStatus === PENDING_REVIEW`, so a row
    * suspended out from under a staged update 409s instead of silently
    * discarding the update (and emitting `template.rejected`) on a row that
-   * isn't actually LIVE.
+   * isn't actually LIVE. `reviewedVersion` and `lockVersion` as in `approve()`: what is
+   * discarded is what the moderator looked at.
    */
-  async reject(templateId: string, adminUserId: string, reason: string): Promise<AdminCommunityTemplateRowDTO> {
+  async reject(templateId: string, adminUserId: string, reason: string, reviewedVersion?: string): Promise<AdminCommunityTemplateRowDTO> {
     const row = await this.loadOrThrow(templateId);
     const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW && row.reviewStatus === TemplateReviewStatusENUM.LIVE;
     if (!pendingMode && row.reviewStatus !== TemplateReviewStatusENUM.PENDING_REVIEW) {
       throw this.wrongStateConflict(templateId, row);
     }
+    assertStillReviewed(row, reviewedVersion);
 
     const result = pendingMode
       ? await this.templateWrite
@@ -245,14 +254,14 @@ export class CommunityTemplateReviewService {
           // rejected stayed in the cross-org catalog, removable only by
           // suspending the whole template.
           .set({ pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null, pendingMetadata: null, reviewNote: reason })
-          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW' AND "lockVersion" = :lockVersion`, { templateId, lockVersion: row.lockVersion })
           .execute()
       : await this.templateWrite
           .createQueryBuilder()
           .comment('@cross-org: platform-admin community review reject (initial)')
           .update(Template)
           .set({ reviewStatus: TemplateReviewStatusENUM.REJECTED, reviewNote: reason })
-          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'PENDING_REVIEW'`, { templateId })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'PENDING_REVIEW' AND "lockVersion" = :lockVersion`, { templateId, lockVersion: row.lockVersion })
           .execute();
 
     if ((result.affected ?? 0) === 0) {

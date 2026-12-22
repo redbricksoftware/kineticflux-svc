@@ -195,13 +195,8 @@ describe('chaos: Redis dies under a running svc', () => {
         const elapsedMs = Date.now() - startedAt;
 
         expect(elapsedMs).toBeLessThan(THROTTLED_ROUTE_BUDGET_MS);
-        // Today this is a 500: `ThrottlerRedisStorage.increment` rejects when
-        // `commandTimeout` fires and `ThrottlerGuard` has no catch, so the
-        // rejection reaches the global filter. That is DEGRADED — the request
-        // completes and the caller can retry. The audit's [S] follow-up (an
-        // in-memory fallback counter) would turn this into a 401; both satisfy
-        // the invariant under test, which is why the assertion admits either.
-        expect([401, 429, 500, 503]).toContain(res.status);
+        // The default limit is counted by this server while Redis is away (svc-916-01).
+        expect(res.status).toBe(401);
       } finally {
         process.env.NODE_ENV = previousNodeEnv;
       }

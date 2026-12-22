@@ -73,7 +73,8 @@ describe('Platform impersonation — history + detail (e2e)', () => {
       .post(`/organizations/${seeded.orgs[0].organizationId}/flows`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
       .set('X-Impersonation-Elevate', '1')
-      .set('X-Impersonation-Reason', 'history e2e - create one flow for SUP-9005')
+      // base64, as web sends it (impersonationReasonTransport.ts)
+      .set('X-Impersonation-Reason', Buffer.from('history e2e - create one flow for SUP-9005').toString('base64'))
       .send({ name: 'history-flow' })
       .expect(201);
 

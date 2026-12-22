@@ -277,7 +277,7 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
     process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S = '1800';
     try {
       const unused = {} as never;
-      const reconciler = new RunsReconcilerService(flowRunWrite, flowRunRead, unused, { emit: jest.fn() } as unknown as KFEventEmitterV2, unused, unused, unused, unused);
+      const reconciler = new RunsReconcilerService(flowRunWrite, flowRunRead, unused, { emit: jest.fn() } as unknown as KFEventEmitterV2, unused, unused, unused, unused, unused);
       await reconciler.reconcileStaleRunningRuns();
       const { svc } = makeSvc();
       const sweep = (): Promise<void> => (svc as unknown as { sweepStaleRunningRuns(): Promise<void> }).sweepStaleRunningRuns();

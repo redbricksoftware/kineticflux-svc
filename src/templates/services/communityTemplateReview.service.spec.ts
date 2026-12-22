@@ -365,6 +365,16 @@ describe('CommunityTemplateReviewService', () => {
       expect((qb.where.mock.calls as unknown[][])[0][1]).toEqual({ templateId: TPL_ID, lockVersion: 7 });
     });
 
+    it('rejects the row that was compared', async () => {
+      const { contentVersion } = await detailOf(staged());
+      const qb = makeUpdateQb({ affected: 1 });
+      templateWrite.createQueryBuilder.mockReturnValue(qb);
+      templateWrite.findOne.mockResolvedValueOnce(staged({ lockVersion: 7 }));
+      await service.reject(TPL_ID, ADMIN_ID, 'no', contentVersion);
+      expect(whereArg(qb)).toContain('"lockVersion" = :lockVersion');
+      expect((qb.where.mock.calls as unknown[][])[0][1]).toEqual({ templateId: TPL_ID, lockVersion: 7 });
+    });
+
     it.each<[string, Partial<Template>]>([
       ['a node', { pendingNodes: [node({ text: 'other' })] as never }],
       ['an edge', { pendingEdges: [] }],
@@ -375,6 +385,8 @@ describe('CommunityTemplateReviewService', () => {
       templateWrite.createQueryBuilder.mockReturnValue(qb);
       templateWrite.findOne.mockResolvedValueOnce(staged(change));
       await expect(service.approve(TPL_ID, ADMIN_ID, contentVersion)).rejects.toMatchObject({ response: { code: 'TEMPLATE_CONTENT_CHANGED' } });
+      templateWrite.findOne.mockResolvedValueOnce(staged(change));
+      await expect(service.reject(TPL_ID, ADMIN_ID, 'no', contentVersion)).rejects.toMatchObject({ response: { code: 'TEMPLATE_CONTENT_CHANGED' } });
       expect(qb.set).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });

@@ -331,19 +331,29 @@ describe('AdminTokenSvcController — catalog routes', () => {
     });
   });
 
-  // ─── PUT orgs/:id/webhooks ──────────────────────────────────────────────
+  // ─── GET and PUT orgs/:id/webhooks ──────────────────────────────────────────────
 
-  describe('PUT orgs/:id/webhooks', () => {
+  describe('GET and PUT orgs/:id/webhooks', () => {
     const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+    // What serializeOrganization of token-svc answers, for the organization and for a changed webhook.
+    const settings = { alertWebhookUrl: 'https://hooks.example.com/alerts', alertWebhookConfigured: true, billingWebhookUrl: null, billingWebhookConfigured: false, emailRecipients: ['ops@acme.com'], billingExportDayOfMonth: 1 };
+    const organization = { id: ORG, name: 'Acme', ...settings, createdAt: '2026-12-01T00:00:00.000Z' };
+    const webhooks: OrgWebhooksDTO = { orgId: ORG, ...settings };
+
+    it('reads the webhook settings from the organization', async () => {
+      clientMock.adminGet.mockResolvedValueOnce(organization);
+      expect(await controller.getWebhooks(ORG)).toEqual(webhooks);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}`);
+    });
 
     it('forwards the body and emits token_svc.webhooks.updated naming the acting admin', async () => {
       const body: UpdateOrgWebhooksDTO = { alertWebhookUrl: 'https://hooks.example.com/alerts' };
-      const row: OrgWebhooksDTO = { orgId: ORG, alertWebhookUrl: 'https://hooks.example.com/alerts', alertWebhookConfigured: true, billingWebhookUrl: null, billingWebhookConfigured: false, emailRecipients: [], billingExportDayOfMonth: 1 };
-      clientMock.adminPut.mockResolvedValueOnce(row);
+      clientMock.adminPut.mockResolvedValueOnce(organization);
 
       const result = await controller.putWebhooks(ORG, body, PLATFORM_ADMIN_USER);
 
-      expect(result).toBe(row);
+      expect(result).toEqual(webhooks);
       expect(clientMock.adminPut).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/webhooks`, body);
       expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.webhooks.updated', { orgId: ORG, ...ACTOR_FIELDS });
     });
@@ -351,8 +361,7 @@ describe('AdminTokenSvcController — catalog routes', () => {
     it('is decorated with PLATFORM_ADMIN permission', () => {
       const reflector = new Reflector();
       const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.putWebhooks);
-      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+      for (const route of [proto.getWebhooks, proto.putWebhooks]) expect(reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, route)).toEqual([PermissionENUM.PLATFORM_ADMIN]);
     });
   });
 
@@ -571,12 +580,23 @@ describe('AdminTokenSvcController — catalog routes', () => {
     const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
     const ADMIN: RequestUser = { sub: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', username: 'platform-admin', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
     const body = { amountCredits: '500', reason: 'seed', idempotencyKey: 'ops-grant:1' };
-    const row = { id: 'grant-1', orgId: ORG, source: 'ADJUSTMENT', amountCredits: '500', grantedAt: '2026-08-02T00:00:00.000Z', expiresAt: null, periodKey: null, metadata: { kind: 'OPS_ADJUSTMENT', actorUserId: ADMIN.sub, reason: 'seed' }, idempotencyKey: 'ops-grant:1', createdAt: '2026-08-02T00:00:00.000Z' };
+    const row = {
+      id: 'grant-1',
+      orgId: ORG,
+      source: 'ADJUSTMENT',
+      amountCredits: '500',
+      grantedAt: '2026-08-02T00:00:00.000Z',
+      expiresAt: null,
+      periodKey: null,
+      metadata: { kind: 'OPS_ADJUSTMENT', actorUserId: ADMIN.sub, reason: 'seed' },
+      idempotencyKey: 'ops-grant:1',
+      createdAt: '2026-08-02T00:00:00.000Z',
+    };
 
     it('threads the acting admin userId (never caller-supplied) into the forwarded body and emits token_svc.credit_grant.created', async () => {
       clientMock.adminPost.mockResolvedValueOnce(row);
 
-      const result = await controller.issueCreditGrant(ORG, body as never, ADMIN);
+      const result = await controller.issueCreditGrant(ORG, body, ADMIN);
 
       expect(result).toBe(row);
       expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/grants`, { ...body, actorUserId: ADMIN.sub });

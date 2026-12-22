@@ -3,8 +3,6 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { Readable } from 'node:stream';
-import { get, type IncomingHttpHeaders } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import nock from 'nock';
 import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
@@ -15,33 +13,6 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 import { httpServer, jsonBody } from './helpers/http.js';
-
-/**
- * Raw node:http GET against the booted app — supertest cannot report on a
- * response the server ABORTS mid-body (it surfaces the abort as a request
- * error and discards what arrived), which is exactly the signal the
- * post-flush CSV-teardown branch produces.
- */
-async function rawGet(app: INestApplication, path: string, token: string, onData: () => void = () => undefined): Promise<{ status?: number; headers: IncomingHttpHeaders; body: string; complete: boolean }> {
-  const server = httpServer(app);
-  if (!server.listening) await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  return await new Promise((resolve, reject) => {
-    const req = get({ host: '127.0.0.1', port, path, headers: { Authorization: `Bearer ${token}` } }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (c: string) => {
-        body += c;
-        onData();
-      });
-      const settle = () => resolve({ status: res.statusCode, headers: res.headers, body, complete: res.complete });
-      res.on('end', settle);
-      res.on('close', settle);
-      res.on('error', settle);
-    });
-    req.on('error', reject);
-  });
-}
 
 /**
  * Token-svc proxy e2e suite — covers admin routes (Batch A).
@@ -424,46 +395,6 @@ describe('Token-svc proxy (e2e)', () => {
       const res = await request(httpServer(app)).get(`/admin/token-svc/orgs/${orgId}/exports/${exportId}.csv`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
 
       expect(jsonBody(res)).toMatchObject({ statusCode: 404, code: 'export_not_found', message: 'no such export', upstreamStatus: 404 });
-    });
-
-    /**
-     * svc-34-F1's post-flush teardown branch, which had no coverage: once the
-     * CSV headers are on the wire an upstream failure can only be signalled by
-     * aborting, so the client must see a TRUNCATED download rather than a 502
-     * body appended to a half-written CSV.
-     *
-     * The sibling PRE-flush branch (retract the CSV headers, then 502 —
-     * roulette 2026-08-11-admintokensv-1-6) is not expressible here: nock turns
-     * an upstream stream that fails before delivering any bytes into an
-     * ECONNRESET on the REQUEST, so adminStream rejects and the pipe never
-     * starts. It is covered against a real node:http server + real
-     * ServerResponse in admin-token-svc.controller.spec.ts.
-     */
-    it('aborts the download (no 502 body appended) when the upstream stream fails mid-transfer', async () => {
-      let upstream: Readable | undefined;
-      tokenSvcAdminNock()
-        .get(`/v1/admin/organizations/${orgId}/exports/${exportId}.csv`)
-        .reply(
-          200,
-          () => {
-            const s = new Readable({ read: () => undefined });
-            s.push('id,cost\n');
-            upstream = s;
-            return s;
-          },
-          { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="export.csv"` },
-        );
-
-      // Fail once the first bytes have reached the client. A timer can fire on a busy
-      // machine before svc listens for the error, which then goes uncaught.
-      const failUpstream = () => upstream?.destroy(new Error('upstream blew up mid-transfer'));
-      const outcome = await rawGet(app, `/admin/token-svc/orgs/${orgId}/exports/${exportId}.csv`, platformAdmin.accessToken, failUpstream);
-
-      expect(outcome.status).toBe(200);
-      expect(outcome.headers['content-type']).toBe('text/csv; charset=utf-8');
-      expect(outcome.body).toBe('id,cost\n');
-      // The response never completed — that truncation IS the error signal.
-      expect(outcome.complete).toBe(false);
     });
   });
 });

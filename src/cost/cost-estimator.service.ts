@@ -2,6 +2,8 @@
 import { Injectable, Optional } from '@nestjs/common';
 import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
+import { joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
+import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 import { propagateSizes, type SizePropagationResult } from './size-propagation.js';
@@ -18,16 +20,7 @@ const DEFAULT_MAX_OUT_TOKENS = 4096;
 /** Hard ceiling on Loop iterations the estimator will multiply by. */
 const MAX_LOOP_ITERATIONS = 100_000;
 
-/**
- * The Loop component's body-driving output handle.
- *
- * The engine builds the body sub-graph from exactly this handle — runner
- * `Graph.subGraphFrom` skips every outgoing edge whose `fromOutput !== 'item'`
- * — and the sibling `done` handle carries POST-loop vertices, which execute
- * once, after the last iteration. Body membership below must match that rule:
- * traversing all handles classified a `done`-wired summariser as body and
- * multiplied its cost by the iteration count (up to 100K×).
- */
+/** The Loop output that drives the body. */
 const LOOP_BODY_SOURCE_HANDLE = 'item';
 
 /** Contract arms that name their model-handle input via `modelFrom.handleInput`. */
@@ -153,53 +146,8 @@ function clampIterations(n: number): number {
   return Math.max(0, Math.min(MAX_LOOP_ITERATIONS, Math.floor(n)));
 }
 
-/**
- * Loop body membership: forward-reachable from the Loop's `item` handle ∩
- * backward-reachable from the paired LoopEnd. That intersection is the engine's
- * own definition (runner `Graph.subGraphFrom` steps 1-4) and is mirrored by
- * svc's `flowGraph.validator` and the canvas' `getLoopBodyVertexIds`. The
- * backward half is load-bearing: a body vertex that also fans out PAST LoopEnd
- * must not drag that post-loop vertex into the body.
- */
-function computeLoopBody(loopVertexId: string, endVertexId: string, outboundEdgesBySource: Map<string, FlowGraph['edges']>, inboundEdgesByTarget: Map<string, FlowGraph['edges']>): { bodyVertexIds: Set<string>; reachesEnd: boolean } {
-  const forward = new Set<string>();
-  const queue: string[] = [];
-  let reachesEnd = false;
-
-  for (const e of outboundEdgesBySource.get(loopVertexId) ?? []) {
-    if ((e.sourceHandle ?? null) !== LOOP_BODY_SOURCE_HANDLE) continue;
-    queue.push(e.target);
-  }
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    // Stop AT the LoopEnd: it terminates the body and is not part of it.
-    if (cur === endVertexId) {
-      reachesEnd = true;
-      continue;
-    }
-    if (cur === loopVertexId || forward.has(cur)) continue;
-    forward.add(cur);
-    for (const e of outboundEdgesBySource.get(cur) ?? []) queue.push(e.target);
-  }
-
-  const backward = new Set<string>();
-  const bwdQueue: string[] = [endVertexId];
-  while (bwdQueue.length > 0) {
-    const cur = bwdQueue.shift()!;
-    if (backward.has(cur)) continue;
-    backward.add(cur);
-    for (const e of inboundEdgesByTarget.get(cur) ?? []) bwdQueue.push(e.source);
-  }
-
-  const bodyVertexIds = new Set<string>();
-  for (const id of forward) {
-    if (backward.has(id) && id !== endVertexId) bodyVertexIds.add(id);
-  }
-  return { bodyVertexIds, reachesEnd };
-}
-
 /** Internal type used for Loop body tracking. */
-type LoopBody = { bodyVertexIds: Set<string>; iterations: number; source: 'override' | 'sample' | 'default' };
+type LoopBody = { bodyVertexIds: ReadonlySet<string>; iterations: number; source: 'override' | 'sample' | 'default' };
 
 /** Extended input type that includes server-merged sampleArrayLengthsByLoopVertexId. */
 type CostEstimateRequestWithArrayLengths = CostEstimateRequestDTO & {
@@ -241,23 +189,18 @@ export class CostEstimatorService {
     const warnings: string[] = [];
 
     // ---- Loop body-subgraph detection ----
-    // For each Loop vertex: BFS from the Loop node to find body vertices,
+    // For each Loop vertex: find the body vertices (the engine's rule, from shared-dto),
     // resolve iteration count (override > sample > default), then post-multiply
     // those vertices' costs after the per-vertex dispatch.
 
-    // Pre-index edges both ways for O(V+E) BFS instead of O(V×E).
-    const outboundEdgesBySource = new Map<string, (typeof flowData.edges)[number][]>();
-    const inboundEdgesByTarget = new Map<string, (typeof flowData.edges)[number][]>();
-    for (const e of flowData.edges ?? []) {
-      const outList = outboundEdgesBySource.get(e.source) ?? [];
-      outList.push(e);
-      outboundEdgesBySource.set(e.source, outList);
-      const inList = inboundEdgesByTarget.get(e.target) ?? [];
-      inList.push(e);
-      inboundEdgesByTarget.set(e.target, inList);
-    }
+    const edges = joinEdgesOf({ nodes: flowData.nodes ?? [], edges: flowData.edges ?? [] }, (id) => this.manifestById[id]);
+    const loops = (flowData.nodes ?? []).flatMap((node) => {
+      const contract = this.manifestById[getComponentId(node) ?? '']?.costContract;
+      const endId = contract?.kind === 'loop' ? nodeData(node)[contract.bodyVertexEndIdInput] : undefined;
+      return typeof endId === 'string' && endId ? [{ loopId: node.id, endId }] : [];
+    });
+    const scopes = loopScopes(loops, edges);
 
-    const loopBodyByVertexId = new Map<string, LoopBody[]>();
     const loopIterationsByVertexId = new Map<string, LoopBody>();
 
     for (const node of flowData.nodes ?? []) {
@@ -273,8 +216,10 @@ export class CostEstimatorService {
         continue;
       }
 
-      const { bodyVertexIds, reachesEnd } = computeLoopBody(node.id, endVertexId, outboundEdgesBySource, inboundEdgesByTarget);
-      if (bodyVertexIds.size === 0 && !reachesEnd) {
+      const steps = scopes.bodyOf(node.id);
+      const reachesEnd = edges.some((e) => e.to === endVertexId && (steps.has(e.from) || (e.from === node.id && e.output === LOOP_BODY_SOURCE_HANDLE)));
+      const bodyVertexIds: ReadonlySet<string> = reachesEnd ? steps : new Set();
+      if (!reachesEnd) {
         // Same condition the engine rejects the graph on at run time
         // (`subGraphFrom: end vertex … is not reachable from start.item`).
         warnings.push(`Loop vertex ${node.id}: no body sub-graph found between the '${LOOP_BODY_SOURCE_HANDLE}' handle and LoopEnd ${endVertexId}; body cost not multiplied`);
@@ -306,11 +251,6 @@ export class CostEstimatorService {
 
       const body: LoopBody = { bodyVertexIds, iterations, source };
       loopIterationsByVertexId.set(node.id, body);
-      for (const bv of bodyVertexIds) {
-        const list = loopBodyByVertexId.get(bv) ?? [];
-        list.push(body);
-        loopBodyByVertexId.set(bv, list);
-      }
     }
 
     // ---- Per-vertex cost dispatch ----
@@ -473,9 +413,14 @@ export class CostEstimatorService {
     // value past numeric(12,6) — and past 1e21, where toFixed() switches to
     // exponential notation and breaks the response DTO's money regex outright.
     for (const v of perVertex) {
-      const memberships = loopBodyByVertexId.get(v.vertexId) ?? [];
-      if (memberships.length === 0) continue;
-      const multiplier = memberships.reduce((acc, m) => acc * m.iterations, 1);
+      // A step runs in every scope that can start it: once in the flow, and once per item
+      // of a loop, times those of the loops around that.
+      const runsIn = scopes.scopesOf(v.vertexId).map((scope) => {
+        const around = scopes.loopsAround(scope).flatMap((id) => loopIterationsByVertexId.get(id) ?? []);
+        return around.filter((l) => l.bodyVertexIds.has(v.vertexId)).reduce((acc, l) => acc * l.iterations, 1);
+      });
+      const multiplier = runsIn.reduce((acc, n) => acc + n, 0);
+      if (multiplier === 1) continue;
       const rawExpected = parseFloat(v.expectedUsd) * multiplier;
       const low = toUsdAmount(parseFloat(v.lowUsd) * multiplier);
       const expected = toUsdAmount(rawExpected);

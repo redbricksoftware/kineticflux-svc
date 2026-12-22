@@ -48,6 +48,9 @@ describe('CventTokenService', () => {
       const headers = init?.headers as Record<string, string> | undefined;
       expect(headers?.['Content-Type']).toBe('application/x-www-form-urlencoded');
 
+      // runner-190-01: without a scope the token gets all scopes of the application.
+      expect(Object.fromEntries(new URLSearchParams(init?.body as string | URLSearchParams))).toEqual({ grant_type: 'client_credentials', client_id: MOCK_CLIENT_ID });
+
       // Verify client_secret is NOT in the URL (it's in the Authorization header)
       expect(typeof calledUrl).toBe('string');
       expect(calledUrl as string).not.toContain(MOCK_CLIENT_SECRET);

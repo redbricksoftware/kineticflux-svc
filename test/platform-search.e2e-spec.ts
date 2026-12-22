@@ -111,7 +111,7 @@ describe('/platform/search (e2e)', () => {
 
       const body = jsonBody<PlatformSearchListDTO>(res);
       expect(body.interpretedAs).toBe('uuid-exact');
-      expect(body.items.some((r) => r.type === 'org' && r.id === acmeOrg.organizationId)).toBe(true);
+      expect(body.items).toContainEqual(expect.objectContaining({ type: 'org', id: acmeOrg.organizationId, url: `/admin/organizations/${acmeOrg.organizationId}` }));
     });
 
     it('401 when no auth header is sent', () => request(httpServer(app)).get('/platform/search').query({ q: acmeOrg.organizationId }).expect(401));

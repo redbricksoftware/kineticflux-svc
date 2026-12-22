@@ -158,6 +158,8 @@ describe('CommunityTemplateAdminController', () => {
     expect(await controller.getDetail(TPL_ID)).toBe(detail);
     await controller.approve(TPL_ID, makeUser(), { contentVersion: detail.contentVersion });
     expect(service.approve).toHaveBeenCalledWith(TPL_ID, ADMIN_ID, detail.contentVersion);
+    await controller.reject(TPL_ID, { reason: 'bad flow', contentVersion: detail.contentVersion }, makeUser());
+    expect(service.reject).toHaveBeenCalledWith(TPL_ID, ADMIN_ID, 'bad flow', detail.contentVersion);
   });
 
   describe('approve()', () => {
@@ -189,7 +191,7 @@ describe('CommunityTemplateAdminController', () => {
 
       const result = await controller.reject(TPL_ID, { reason: 'bad flow' }, makeUser());
 
-      expect(service.reject).toHaveBeenCalledWith(TPL_ID, ADMIN_ID, 'bad flow');
+      expect(service.reject).toHaveBeenCalledWith(TPL_ID, ADMIN_ID, 'bad flow', undefined);
       expect(result).toEqual(saved);
     });
 

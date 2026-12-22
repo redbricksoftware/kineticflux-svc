@@ -2,8 +2,8 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Flow } from '@kineticflux/shared-dto';
 
 /**
- * Write-path response shape for PATCH /flows/:id. Identical to Flow except
- * adds a one-time `triggerSecrets` envelope when the patch introduced new
+ * Response shape of the routes that save a graph. Identical to Flow except
+ * adds a one-time `triggerSecrets` envelope when the graph introduced new
  * webhook trigger vertices. The plaintext is reveal-once — subsequent
  * GETs never carry it. Omitted entirely when no new secrets were generated
  * (keeps metadata-only PATCH responses byte-identical to today).
@@ -23,4 +23,10 @@ export class FlowWithTriggerSecretsDTO extends Flow {
     nullable: true,
   })
   triggerSecrets?: Record<string, { signingSecret?: string; pollingSecret?: string }>;
+}
+
+/** Adds the plaintexts to the answer, keyed by vertexId, or nothing when there are none. */
+export function withTriggerSecrets<T extends object>(answer: T, secrets: ReadonlyArray<{ vertexId: string; signingSecret?: string; pollingSecret?: string }>): T & Pick<FlowWithTriggerSecretsDTO, 'triggerSecrets'> {
+  if (secrets.length === 0) return answer;
+  return Object.assign(answer, { triggerSecrets: Object.fromEntries(secrets.map(({ vertexId, signingSecret, pollingSecret }) => [vertexId, { signingSecret, pollingSecret }])) });
 }

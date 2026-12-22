@@ -129,7 +129,7 @@ function repoStub<T extends object>(rows: T[]): RepoStub<T> {
       rows.push(entity);
       return Promise.resolve(entity);
     }),
-    create: jest.fn((dto: Partial<T>) => ({ ...dto })),
+    create: jest.fn((dto: Partial<T>) => ({ standardFields: { createdDate: new Date() }, ...dto })),
     // Row-aware delete so the M3 "only one of two concurrent refreshes wins"
     // contract is exercised: the first delete of a matching row removes it and
     // reports affected:1; a second concurrent delete of the now-gone row reports
@@ -245,7 +245,7 @@ describe('AuthService.login', () => {
 
       expect(fakeBcrypt.getRounds).toHaveBeenCalledWith(TEST_PWHASH);
       expect(fakeBcrypt.hash).toHaveBeenCalledWith('right-password', 12);
-      expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1', tokenVersion: 0 }, { hashedPassword: 'hashed:right-password' });
+      expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1', hashedPassword: TEST_PWHASH }, { hashedPassword: 'hashed:right-password' });
     });
 
     it('does NOT rehash when the stored cost already meets the target', async () => {
@@ -362,6 +362,7 @@ describe('AuthService.refresh', () => {
       refreshTokenSessionId: 's1',
       jtiSha256: hashJti('theJti'),
       user: { userId: 'u1' },
+      standardFields: { createdDate: new Date() },
     } as RefreshTokenSession;
     const { sut, sessionRepo } = build([session]);
 
@@ -380,6 +381,7 @@ describe('AuthService.refresh', () => {
       refreshTokenSessionId: 's1',
       jtiSha256: hashJti('theJti'),
       user: { userId: 'u1' },
+      standardFields: { createdDate: new Date() },
     } as RefreshTokenSession;
     const { sut } = build([session]);
 
@@ -436,7 +438,7 @@ describe('AuthService: a refresh whose answer comes after the end of the session
     const userSvc = new FakeUserService();
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     let n = 0;
-    sessionRepo.create.mockImplementation((dto: object) => ({ ...dto, refreshTokenSessionId: `s${++n}` }));
+    sessionRepo.create.mockImplementation((dto: object) => ({ ...dto, refreshTokenSessionId: `s${++n}`, standardFields: { createdDate: new Date(Date.UTC(2026, 0, 1, 0, 0, n)) } }));
     const jwt = {
       signAsync: jest.fn((payload: object) => Promise.resolve(JSON.stringify(payload))),
       verifyAsync: jest.fn((token: string) => Promise.resolve().then(() => JSON.parse(token) as object)),
@@ -444,7 +446,7 @@ describe('AuthService: a refresh whose answer comes after the end of the session
     const users = repoStub<User>([person('anna'), person('ben')]);
     const sut = new AuthService(userSvc as unknown as UserService, users, sessionRepo, jwt as unknown as JwtService, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
     const as = (userId: string) => (userSvc.user = person(userId));
-    const read = (token: string) => JSON.parse(token) as { sub: string; jti: string; sid: string };
+    const read = (token: string) => JSON.parse(token) as { sub: string; jti: string; sid: string; auth_time?: number };
     const signIn = (userId: string, cookie?: string) => {
       as(userId);
       return sut.login({ emailOrUserName: userId, password: 'right-password' }, cookie);
@@ -475,6 +477,16 @@ describe('AuthService: a refresh whose answer comes after the end of the session
     await expect(sut.refresh(late)).rejects.toBeInstanceOf(UnauthorizedException);
     as('ben');
     await expect(sut.refresh(ben)).resolves.toBeDefined();
+  });
+
+  // So that the browser can tell a late answer for the person before from the session of the next one (web-906-01).
+  it('says in each access token when the person signed in, by the clock of the database', async () => {
+    const { sut, read, signIn, as } = build();
+    const anna = await signIn('anna');
+    const ben = await signIn('ben');
+    as('anna');
+    const late = await sut.refresh(read(anna.refreshToken));
+    expect([anna, late, ben].map((s) => read(s.response.accessToken).auth_time)).toEqual([1, 1, 2].map((s) => Date.UTC(2026, 0, 1, 0, 0, s) / 1000));
   });
 
   it('a sign-in ends no session if the password is wrong, if it is the same person or if the cookie is not ours', async () => {
@@ -595,7 +607,7 @@ describe('AuthService.changePassword', () => {
       newPassword: 'correct-horse-battery-staple-92',
     });
 
-    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1', tokenVersion: 3 }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false });
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false });
     expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalled();
     // D5: the caller just proved the new password — mint them a fresh session
@@ -610,12 +622,12 @@ describe('AuthService.changePassword', () => {
   it('changes nothing if the old password was changed or taken away since it was checked (svc-911-02)', async () => {
     const userSvc = new FakeUserService();
     userSvc.user = u;
-    const userRepo = repoStub<User>([{ ...u, tokenVersion: 4 }]);
-    userRepo.update.mockResolvedValue({ affected: 0 });
+    const userRepo = repoStub<User>([{ ...u, hashedPassword: 'bc(another)', tokenVersion: 4 }]);
     const sessionRepo = repoStub<RefreshTokenSession>([]);
     const jwt = { signAsync: jest.fn() } as unknown as JwtService;
     const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'a', 'r', '15m', '30d', repoStub<RoleMembership>([]), fakeMailer(), 'http://test.local');
     await expect(sut.changePassword('u1', { oldPassword: 'old-pw', newPassword: 'correct-horse-battery-staple-92' })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(userRepo.update).not.toHaveBeenCalled();
     expect(sessionRepo.deleteQueryBuilder.execute).not.toHaveBeenCalled();
     expect(sessionRepo.rows).toEqual([]);
   });
@@ -971,6 +983,16 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
+  it('sets no password when another request used the code since it was checked', async () => {
+    const { sut, userSvc, userRepo, sessionRepo } = build();
+    const user = { userId: '01a00000-0000-7000-8000-000000000001', emailOrUserName: 'a@b', name: 'A', tokenVersion: 7, isAccountActive: true, passwordResetCodeHash: 'bc(real-uuid)', passwordResetCodeExpiresAt: new Date(Date.now() + 60_000) } as User;
+    userSvc.user = user;
+    userRepo.rows.push({ ...user, passwordResetCodeHash: null });
+    await expect(sut.confirmPasswordReset({ token: `${user.userId}.real-uuid`, newPassword: 'correct-horse-battery-staple-92' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(userRepo.update).not.toHaveBeenCalled();
+    expect(sessionRepo.deleteQueryBuilder.execute).not.toHaveBeenCalled();
+  });
+
   it('writes the new password, bumps tokenVersion, clears reset cols + mustChangePassword, and deletes all sessions', async () => {
     const { sut, userSvc, userRepo, sessionRepo } = build();
     userSvc.user = {
@@ -983,6 +1005,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
       passwordResetCodeExpiresAt: new Date(Date.now() + 60 * 1000),
       mustChangePassword: true,
     } as User;
+    userRepo.rows.push(userSvc.user);
 
     await sut.confirmPasswordReset({
       token: '01a00000-0000-7000-8000-000000000001.real-uuid',
@@ -998,8 +1021,9 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     expect(userRepo.update).toHaveBeenCalledTimes(1);
     const where = callArg<Record<string, unknown>>(userRepo.update, 0);
     const payload = callArg<{ hashedPassword: string; tokenVersion: number; passwordResetCodeHash: null; passwordResetCodeExpiresAt: null; mustChangePassword: boolean }>(userRepo.update, 1);
-    // The code is part of the condition: that is what makes the link work once.
-    expect(where).toEqual({ userId: '01a00000-0000-7000-8000-000000000001', passwordResetCodeHash: 'bc(real-uuid)' });
+    expect(where).toEqual({ userId: '01a00000-0000-7000-8000-000000000001' });
+    // The code is compared again with the row locked: that is what makes the link work once.
+    expect(userRepo.findOne).toHaveBeenCalledWith({ where: { userId: '01a00000-0000-7000-8000-000000000001', isAccountActive: true }, lock: { mode: 'pessimistic_write' } });
     expect(payload.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(payload.tokenVersion).toBe(8);
     expect(payload.passwordResetCodeHash).toBeNull();

@@ -18,10 +18,9 @@
  *    same event while the reconciler independently re-runs the first — the exact
  *    double-execution / double-LLM-spend the claim machinery exists to prevent.
  *
- * Deliberately NOT an `HttpException`: left unhandled it maps to a 500 via Nest's
- * default exception filter, exactly as the raw post-commit error did before this
- * type existed — so callers that do NOT special-case it (the interactive
- * editor / Assist / MCP-dispatch paths) keep surfacing a retryable 5xx unchanged.
+ * Deliberately NOT an `HttpException`: for callers that do NOT special-case it (the
+ * editor) `GlobalExceptionFilter` answers 503 and says that the run exists, without
+ * Retry-After, for a second request would start a second run (svc-916-01).
  */
 export class PostCommitEnqueueError extends Error {
   constructor(
