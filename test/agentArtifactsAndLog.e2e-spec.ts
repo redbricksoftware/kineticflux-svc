@@ -43,7 +43,6 @@ function makeFakeArtifactRecord(flowRunId: string, vertexId = 'vertex-1') {
       bucketKey: 'exports/run-1/output.csv',
       bucket: 'acme-kf',
       region: 'us-east-1',
-      connectorInstanceId: FAKE_CONNECTOR_INSTANCE_ID,
     },
     destination: {
       kind: 'S3',
@@ -143,7 +142,19 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
         inputs: {},
         workerId: `agent:${agentId}`,
         startedAt: new Date(),
-        flowSnapshot: (fixture.flow as typeof fixture.flow & { data?: unknown }).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+        // The artifact route accepts only a connector the run's graph references.
+        flowSnapshot: {
+          nodes: [
+            {
+              id: 'vertex-1',
+              type: 'component',
+              position: { x: 0, y: 0 },
+              data: { componentId: 'record-artifact', destination: { kind: 'S3', connectorInstanceId: FAKE_CONNECTOR_INSTANCE_ID, bucketKey: 'exports/run-1/output.csv' } },
+            },
+          ],
+          edges: [],
+          viewport: { x: 0, y: 0, zoom: 1 },
+        },
       } as Partial<FlowRun>),
     );
     flowRunId = flowRun.flowRunId;

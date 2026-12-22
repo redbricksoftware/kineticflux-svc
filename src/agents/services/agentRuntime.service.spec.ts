@@ -1026,7 +1026,8 @@ describe('AgentRuntimeService', () => {
     // later uses to sign and to delete. An agent may name only a connector its
     // run references, the same rule resolve-credentials applies.
     it.each<[string, (id: string) => object]>([
-      ['destination', (id) => ({ destination: { kind: 'S3', connectorInstanceId: id, bucketKey: 'k' }, destinationRef: {} })],
+      ['destination', (id) => ({ destination: { kind: 'S3', connectorInstanceId: id, bucketKey: 'k' }, destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' } })],
+      // Never sent by the runner; a hostile agent might. shared-dto refuses it too.
       ['destinationRef', (id) => ({ destination: { kind: 'LOCAL_FS', path: '/x' }, destinationRef: { connectorInstanceId: id } })],
     ])('refuses a connector the run does not reference, named in %s', async (_where, build) => {
       const referenced = '11111111-1111-1111-1111-111111111111';
