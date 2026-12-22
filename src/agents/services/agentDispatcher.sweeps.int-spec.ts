@@ -9,6 +9,7 @@ import type { Response } from 'express';
 import { ENTITIES } from '../../app.module.js';
 import { AgentDispatcherService } from './agentDispatcher.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
+import { agentLastSeenKey } from '../../shared/sse/sseSlots.constants.js';
 import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -208,7 +209,9 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
   it('F1: a genuinely-offline QUEUED run IS failed, and RETURNING drives exactly one run.failed (negative control)', async () => {
     const seed = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(30) });
     try {
-      const { svc, emit } = makeSvc();
+      const { svc, emit, slotStore } = makeSvc();
+      // The agent itself has been gone for longer than the timeout (svc-002-03).
+      slotStore.put(agentLastSeenKey(seed.orgId), AGENT_ID, minutesAgo(30).getTime());
 
       await svc.sweep();
 
@@ -249,7 +252,9 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
     // the 300s offline timeout).
     const seed = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(30), retryAvailableAt: new Date(Date.now() + 20 * 60_000), attempt: 2 });
     try {
-      const { svc } = makeSvc();
+      const { svc, slotStore } = makeSvc();
+      // The agent itself has been gone for longer than the timeout (svc-002-03).
+      slotStore.put(agentLastSeenKey(seed.orgId), AGENT_ID, minutesAgo(30).getTime());
 
       await svc.sweep();
 
@@ -264,7 +269,9 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
   it('F5: a run whose retry window has already elapsed IS failed (negative control)', async () => {
     const seed = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(30), retryAvailableAt: minutesAgo(20), attempt: 2 });
     try {
-      const { svc } = makeSvc();
+      const { svc, slotStore } = makeSvc();
+      // The agent itself has been gone for longer than the timeout (svc-002-03).
+      slotStore.put(agentLastSeenKey(seed.orgId), AGENT_ID, minutesAgo(30).getTime());
 
       await svc.sweep();
 
@@ -279,7 +286,9 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
   it('F5: GREATEST ignores a NULL retryAvailableAt, so a never-retried run still ages out', async () => {
     const seed = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: minutesAgo(30), retryAvailableAt: null });
     try {
-      const { svc } = makeSvc();
+      const { svc, slotStore } = makeSvc();
+      // The agent itself has been gone for longer than the timeout (svc-002-03).
+      slotStore.put(agentLastSeenKey(seed.orgId), AGENT_ID, minutesAgo(30).getTime());
 
       await svc.sweep();
 
@@ -292,7 +301,9 @@ describe('AgentDispatcherService sweeps (real Postgres)', () => {
   it('F5: a freshly-enqueued run is left alone', async () => {
     const seed = await seedRun({ status: RunStatusENUM.QUEUED, enqueuedAt: new Date() });
     try {
-      const { svc } = makeSvc();
+      const { svc, slotStore } = makeSvc();
+      // The agent itself has been gone for longer than the timeout (svc-002-03).
+      slotStore.put(agentLastSeenKey(seed.orgId), AGENT_ID, minutesAgo(30).getTime());
 
       await svc.sweep();
 

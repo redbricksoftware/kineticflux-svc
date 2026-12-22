@@ -3,7 +3,7 @@ import type { Redis } from 'ioredis';
 /**
  * In-memory stand-in for the sorted-set subset of `SHARED_REDIS_CLIENT` that
  * `SseSlotAccountingService` uses: `ZREMRANGEBYSCORE`, `ZADD`, `ZCARD`,
- * `EXPIRE`, `ZREM`, and the `MULTI`/`EXEC` pipeline wrapping the first four.
+ * `EXPIRE`, `ZSCORE`, `ZREM`, and the `MULTI`/`EXEC` pipeline wrapping them.
  *
  * Like {@link FakeRedisKvStore} and `FakeFanoutHub`, ONE store can back SEVERAL
  * clients so a spec can wire "pod A" and "pod B" over separate client objects
@@ -117,9 +117,12 @@ export class FakeRedisZSetStore {
             queued.push(() => this.zremrangebyscore(key, min === '-inf' ? Number.NEGATIVE_INFINITY : Number(min), max));
             return chain;
           },
-          zadd: (key: string, score: number, member: string) => {
+          zadd: (key: string, ...args: [number, string] | ['NX', number, string]) => {
             queued.push(() => {
               const set = this.entry(key);
+              const [score, member] = args.length === 3 ? [args[1], args[2]] : args;
+              // NX: only add, never move the score of a member already there.
+              if (args.length === 3 && set.has(member)) return 0;
               // ZADD returns 1 for a NEW member, 0 when it only updated an
               // existing member's score — and cardinality is unchanged in the
               // latter case, which is what makes an agent reconnect free.
@@ -127,6 +130,11 @@ export class FakeRedisZSetStore {
               set.set(member, score);
               return isNew ? 1 : 0;
             });
+            return chain;
+          },
+          zscore: (key: string, member: string) => {
+            // Redis answers a score as a string, and nil for an absent member.
+            queued.push(() => this.score(key, member)?.toString() ?? null);
             return chain;
           },
           zcard: (key: string) => {
