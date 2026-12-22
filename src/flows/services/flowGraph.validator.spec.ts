@@ -1578,6 +1578,28 @@ describe('FlowGraphValidator — template validation', () => {
     expect(errs).toEqual([]);
   });
 
+  // The rule itself is readJsonTemplate of shared-dto, the same as the engine's.
+  it.each([
+    ['a missing comma', '{"a": {{up.result}} "b": 1}'],
+    ['a bracket that is never closed', '[{{up.result}}, 1'],
+    ['one bad line of NDJSON', '{"a": {{up.result}}}\n{"b" 1}'],
+  ])('refuses JSON around a variable with %s at publish, and lets a draft have it', async (_name, dataInput) => {
+    const g = upstreamThenConsumer({ dataInput });
+    expect(await v.validateCompleteness(g, ORG, buildEntityManager([]))).toEqual([{ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: 'con', inputName: 'dataInput', message: expect.any(String) as string }]);
+    expect(v.validateStructure(g)).toEqual([]);
+  });
+
+  it.each(['[INFO] {{up.result}}', '[{{up.result}}](https://example.com)', '[section]\nkey={{up.result}}', '{"a": {{up.result}}, "b": "x {{up.result}}"}', '{"a": {{up.result}}}\n{"b": 1}', ' {{up.result}} '])(
+    'takes %s around a variable',
+    async (dataInput) => {
+      expect(await v.validateCompleteness(upstreamThenConsumer({ dataInput }), ORG, buildEntityManager([]))).toEqual([]);
+    },
+  );
+
+  it('text that is wrong as JSON is fine in a text input', async () => {
+    expect(await v.validateCompleteness(upstreamThenConsumer({ strInput: '{"a": {{up.result}} "b": 1}' }), ORG, buildEntityManager([]))).toEqual([]);
+  });
+
   it('DATA whole-value ref whose braces enclose a "}" -> no spurious TEMPLATE_DATA_JSON_INVALID', async () => {
     // The parser's readStringLiteral permits `}` inside a quoted filter arg, so
     // `default('{}')` is a parse-valid whole-value ref. The old naive `[^}]*`

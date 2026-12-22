@@ -103,7 +103,7 @@ interface PopoverSpendHolds {
  * name inside a value, is hidden in every field.
  */
 function redactProposedPatch(patch: Record<string, unknown>, inputs: readonly { name: string; type: unknown }[]): Record<string, unknown> {
-  const secret = new Set(inputs.filter((i) => i.type === InputTypeENUM.SECRET).map((i) => i.name));
+  const secret = new Set(inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name));
   return Object.fromEntries(Object.entries(patch).map(([name, value]) => [name, secret.has(name) ? SECRET_REDACTION_SENTINEL : redactSecretsDeep(value)]));
 }
 

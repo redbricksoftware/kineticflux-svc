@@ -809,7 +809,7 @@ export class FlowService {
   }
 
   /**
-   * Applies the published graph to the triggers. A schedule that cannot run is
+   * Applies the graph that goes live, by publish or revert, to the triggers. A schedule that cannot run is
    * refused: its trigger would stay on the schedule before, unnoticed (svc-924-05).
    */
   private async publishTriggers(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
@@ -869,14 +869,13 @@ export class FlowService {
       // NOT version-scoped, so they reflect the version that was live until now.
       // Mirror publish()'s call so a trigger vertex the revert REMOVES gets disabled
       // and any vertex the revert reintroduces is switched on again or gets its row.
-      const triggerReconcile = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, version.data, actorUserId);
-      const triggerSecrets = triggerReconcile.secrets;
+      const triggers = await this.publishTriggers(em, organizationId, flowId, version.data, actorUserId);
 
       // F2 (roulette): binding diffs + trigger reconcile events + the domain
       // event, all emitted after commit.
       const pending: PendingEmit[] = [
         ...bindingEvents,
-        ...triggerReconcile.events,
+        ...triggers.events,
         {
           via: 'send',
           name: 'flow.reverted',
@@ -897,7 +896,7 @@ export class FlowService {
           publishedVersionId: flowVersionId,
           publishedVersionNumber: version.versionNumber,
           publishedAt: now,
-          triggerSecrets,
+          triggerSecrets: triggers.secrets,
         },
         events: pending,
       };
