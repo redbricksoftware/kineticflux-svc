@@ -5,6 +5,7 @@ import { prodValidationPipe } from './helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { type FlowComponentDriftReportDTO, PermissionENUM } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -41,11 +42,10 @@ describe('GET /organizations/:orgId/flows/:flowId/component-drift (e2e)', () => 
     jwt = module.get(JwtService);
 
     // Seed org A with a flow whose graph uses a component node.
-    // core.halt is a real component in the registry, currently at v1 with an
-    // empty changelog — stamping componentVersion: 1 guarantees zero drift
-    // (live == stamped). (The original fixture used 'http.request', which no
-    // longer exists — that id is now 'kineticflux.http_request' and has since
-    // advanced to v3, so it can no longer serve as a stable zero-drift stand-in.)
+    // Stamped with the version the runner has today, so that there is no drift
+    // whenever the component gets a new one.
+    const halt = ALL_MANIFESTS.find((m) => m.componentId === 'core.halt');
+    expect(halt).toBeDefined();
     orgA = await seedOrgAndFlow(ds, {
       flowGraph: {
         nodes: [
@@ -53,7 +53,7 @@ describe('GET /organizations/:orgId/flows/:flowId/component-drift (e2e)', () => 
             id: 'v1',
             type: COMPONENT_NODE_TYPE,
             position: { x: 0, y: 0 },
-            data: { componentId: 'core.halt', componentVersion: 1 },
+            data: { componentId: 'core.halt', componentVersion: halt!.version },
           },
         ],
         edges: [],
