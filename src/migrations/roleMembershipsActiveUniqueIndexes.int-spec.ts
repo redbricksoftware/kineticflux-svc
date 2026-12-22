@@ -46,6 +46,7 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
   );
   const freshDb = `kfsvc_rm_fresh_${randomUUID().replace(/-/g, '')}`.slice(0, 60);
   const existingDb = `kfsvc_rm_old_${randomUUID().replace(/-/g, '')}`.slice(0, 60);
+  const lockedDb = `kfsvc_rm_lock_${randomUUID().replace(/-/g, '')}`.slice(0, 60);
   const events = { emit: jest.fn(), sendMessage: jest.fn().mockResolvedValue(undefined) };
 
   let adminDs: DataSource;
@@ -80,12 +81,14 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
     await adminDs.initialize();
     await adminDs.query(`CREATE DATABASE "${freshDb}"`);
     await adminDs.query(`CREATE DATABASE "${existingDb}"`);
+    await adminDs.query(`CREATE DATABASE "${lockedDb}"`);
   }, 60_000);
 
   afterAll(async () => {
     if (!adminDs?.isInitialized) return;
     await adminDs.query(`DROP DATABASE IF EXISTS "${freshDb}"`);
     await adminDs.query(`DROP DATABASE IF EXISTS "${existingDb}"`);
+    await adminDs.query(`DROP DATABASE IF EXISTS "${lockedDb}"`);
     await adminDs.destroy();
   });
 
@@ -112,6 +115,33 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
       await adminUsers(ds).grantPlatformRole(userId, RoleENUM.PLATFORM_ADMIN);
       expect((await rowsOf(ds, userId)).map((r) => r.isActive)).toEqual([false, false, true, true]);
     } finally {
+      await ds.destroy();
+    }
+  }, 180_000);
+
+  it('gives up quickly behind a long reader, changes nothing, and succeeds on the next attempt', async () => {
+    const old = await open(lockedDb, before);
+    await old.runMigrations({ transaction: 'each' });
+    await old.destroy();
+
+    const ds = await open(lockedDb, MIGRATIONS);
+    const reader = ds.createQueryRunner();
+    const indexes = (): Promise<unknown[]> => ds.query(`SELECT indexname FROM pg_indexes WHERE tablename = 'role_memberships' ORDER BY indexname`);
+    try {
+      const snapshot = await indexes();
+      await reader.startTransaction();
+      await reader.query(`SELECT count(*) FROM role_memberships`);
+
+      // 55P03 = lock_not_available. Without a limit this waits as long as the reader does.
+      const giveUp = setTimeout(() => void reader.rollbackTransaction(), 15_000);
+      await expect(ds.runMigrations({ transaction: 'each' })).rejects.toMatchObject({ code: '55P03' });
+      clearTimeout(giveUp);
+      expect(await indexes()).toEqual(snapshot);
+
+      await reader.rollbackTransaction();
+      expect((await ds.runMigrations({ transaction: 'each' })).map((m) => m.name)).toContain(MIGRATION);
+    } finally {
+      await reader.release();
       await ds.destroy();
     }
   }, 180_000);

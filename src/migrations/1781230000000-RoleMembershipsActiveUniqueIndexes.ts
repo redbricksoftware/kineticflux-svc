@@ -13,9 +13,15 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * they replace, so data that satisfied the old rules satisfies these. They are
  * created first: a database that somehow holds active duplicates fails here, with
  * the old rules still in place.
+ *
+ * Each statement waits at most 5s for its lock. DROP CONSTRAINT needs an ACCESS
+ * EXCLUSIVE lock, and while it queues behind a long reader every other query on
+ * the table queues behind it, sign-in included. On a timeout the transaction
+ * rolls back, nothing has changed, and the next start tries again.
  */
 export class RoleMembershipsActiveUniqueIndexes1781230000000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`SET LOCAL lock_timeout = '5s'`);
     await queryRunner.query(`CREATE UNIQUE INDEX "UQ_role_memberships_active_user_role_org" ON "role_memberships" ("userId", "roleId", "organizationId") WHERE "isActive" = true`);
     await queryRunner.query(`CREATE UNIQUE INDEX "UQ_role_memberships_active_user_role_platform" ON "role_memberships" ("userId", "roleId") WHERE "organizationId" IS NULL AND "isActive" = true`);
     await queryRunner.query(`ALTER TABLE "role_memberships" DROP CONSTRAINT "UQ_role_memberships_user_role_org"`);
