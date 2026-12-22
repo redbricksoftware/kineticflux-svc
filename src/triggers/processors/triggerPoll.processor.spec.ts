@@ -22,7 +22,7 @@ describe('TriggerPollProcessor', () => {
   // One long poll on an empty queue takes 20 s: at BullMQ's default of 1 a few
   // idle triggers would hold up every tenant (runner-110-02).
   it('polls ten triggers at a time per pod', () => {
-    expect(Reflect.getMetadata('bullmq:worker_metadata', TriggerPollProcessor)).toEqual({ concurrency: 10 });
+    expect(Reflect.getMetadata('bullmq:worker_metadata', TriggerPollProcessor)).toMatchObject({ concurrency: 10 });
   });
 
   it('polls, then gives its place back', async () => {

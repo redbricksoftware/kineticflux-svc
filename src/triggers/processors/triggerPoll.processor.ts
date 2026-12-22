@@ -3,6 +3,7 @@ import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common'
 import { DelayedError, Job } from 'bullmq';
 import { TRIGGER_POLL_QUEUE, TriggerPollScheduler, type PollJobData } from '../services/triggerPollScheduler.service.js';
 import { POLLS_PER_ORG, TriggerPollGate, type PollAdmission } from '../services/triggerPollGate.service.js';
+import { BULL_WORKER_OPTIONS } from '../../shared/bullWorkerOptions.js';
 import { workerCloseable } from '../../shared/bullmqShutdownGuard.js';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
 import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
@@ -36,7 +37,7 @@ const waitRetryMs = (ahead: number): number => Math.min(WAIT_RETRY_MAX_MS, WAIT_
  * (rate limit, temporary API outage) should not stall the queue and cause
  * exponential backoff. The trigger will fire again on its next repeatable interval.
  */
-@Processor(TRIGGER_POLL_QUEUE, { concurrency: POLL_CONCURRENCY })
+@Processor(TRIGGER_POLL_QUEUE, { ...BULL_WORKER_OPTIONS, concurrency: POLL_CONCURRENCY })
 @Injectable()
 export class TriggerPollProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly logger = new Logger(TriggerPollProcessor.name);

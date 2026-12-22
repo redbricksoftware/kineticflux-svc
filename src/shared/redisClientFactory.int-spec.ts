@@ -49,7 +49,7 @@ describe('Redis clients after their connection froze — integration', () => {
 
   it('gives every client a limit that is longer than its longest blocking read', () => {
     // BullMQ blocks for 10 s at most, the run-events readers for 30 s (browser streams).
-    expect(client().options.socketTimeout).toBe(REDIS_SOCKET_TIMEOUT_MS);
+    expect(client()).toMatchObject({ silenceLimitMs: REDIS_SOCKET_TIMEOUT_MS });
     expect(bullRedisConnection().socketTimeout).toBe(REDIS_SOCKET_TIMEOUT_MS);
     expect(REDIS_SOCKET_TIMEOUT_MS).toBeGreaterThan(10_000 + 5_000);
     expect(STREAM_REDIS_SOCKET_TIMEOUT_MS).toBeGreaterThan(30_000 + 5_000);

@@ -97,7 +97,19 @@ describe('TriggerMessageIngest', () => {
     redis.set.mockRejectedValue(new Error('redis down'));
     await expect(svc.ingest(TRIGGER, MESSAGE, RunTriggerENUM.POLLING)).resolves.toBe('ENQUEUED');
     expect(enqueue.enqueue).toHaveBeenCalledTimes(1);
-    expect(enqueue.enqueue.mock.calls[0][0].flowRunId).toBeUndefined();
+  });
+
+  // The connection was lost before the answer came, so it is not known whether the
+  // reservation was made (runner-185-01).
+  it('a reservation that was made, but not answered, still prevents a second run', async () => {
+    const { redis, store, enqueue, svc } = makeDeps();
+    redis.set.mockImplementationOnce((key: string, id: string) => {
+      store.set(key, id);
+      return Promise.reject(new Error('Connection is closed.'));
+    });
+    await expect(svc.ingest(TRIGGER, MESSAGE, RunTriggerENUM.STREAMING)).resolves.toBe('ENQUEUED');
+    await expect(svc.ingest(TRIGGER, MESSAGE, RunTriggerENUM.STREAMING)).resolves.toBe('DUPLICATE');
+    expect(enqueue.enqueue).toHaveBeenCalledTimes(1);
   });
 
   it('rethrows when enqueue fails, and the redelivery gets the run', async () => {

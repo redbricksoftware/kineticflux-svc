@@ -1,5 +1,7 @@
 import { Logger } from '@nestjs/common';
-import { Redis, type RedisOptions } from 'ioredis';
+import { createIORedisClient, RedisConnection } from 'bullmq';
+import type { Redis, RedisOptions } from 'ioredis';
+import { GuardedRedis } from './guardedRedis.js';
 
 /**
  * Minimum gap between logged errors from one client, after the first.
@@ -11,10 +13,12 @@ import { Redis, type RedisOptions } from 'ioredis';
 export const REDIS_ERROR_LOG_INTERVAL_MS = 30_000;
 
 /**
- * How long a command may be outstanding before the connection counts as dead: ioredis
- * destroys the socket and connects anew (svc-906-01). Without it a connection that is
+ * How long a command may be outstanding before the connection counts as dead: the
+ * socket is destroyed and ioredis connects anew (svc-906-01). Without it a connection that is
  * lost without a FIN or RST stays "ready" and never answers again, and `commandTimeout`
  * only rejects the commands on it, one after the other.
+ *
+ * What happens to the commands on it is decided in guardedRedis.ts.
  *
  * The time runs from the last byte received, so it has to be longer than the longest
  * BLOCKING read of a client: 10 s for BullMQ, 5 s for the stream consumers.
@@ -31,7 +35,7 @@ export const STREAM_REDIS_SOCKET_TIMEOUT_MS = 45_000;
 const HEARTBEAT_INTERVAL_MS = 10_000;
 
 /**
- * `socketTimeout` runs only while an answer is due. A subscriber sends nothing after its
+ * The time runs only while an answer is due. A subscriber sends nothing after its
  * SUBSCRIBE, so its messages would just stop, and any other idle client would notice the
  * dead connection only from its next command on. A PING from time to time (allowed in
  * subscriber mode, and queued behind a blocking read) gives every client one to miss.
@@ -94,7 +98,7 @@ export function attachSampledErrorListener(client: Redis, label: string, interva
  * blocking read longer than 10 s must raise, and a heartbeat.
  */
 export function makeRedisClient(label: string, url: string, options: RedisOptions = {}, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS): Redis {
-  const client = new Redis(url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, ...options });
+  const client = new GuardedRedis(url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, ...options });
   attachSampledErrorListener(client, label);
   startHeartbeat(client, heartbeatIntervalMs);
   return client;
@@ -105,8 +109,17 @@ export function defaultRedisUrl(): string {
   return process.env.REDIS_URL ?? 'redis://localhost:6379';
 }
 
-/** The connection of every BullMQ queue and worker. BullMQ hands it to ioredis, `url` included. */
+/**
+ * The connection of every BullMQ queue and worker. BullMQ makes a client of its own for
+ * each, by the factory that is set here: they need the same care as ours.
+ */
 export function bullRedisConnection(): RedisOptions & { url: string } {
+  RedisConnection.clientFactory = (merged) => {
+    const { url, ...options } = merged as RedisOptions & { url?: string };
+    const client = new GuardedRedis(url, options);
+    startHeartbeat(client, HEARTBEAT_INTERVAL_MS);
+    return createIORedisClient(client);
+  };
   return {
     url: defaultRedisUrl(),
     // BullMQ requires this when sharing a connection across producers.
