@@ -3,6 +3,7 @@ import { KFLoggerModule } from '@kineticflux/logger';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
+import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { BullModule } from '@nestjs/bullmq';
@@ -90,6 +91,10 @@ export { ENTITIES } from './entities.js';
       // and no emitter in this codebase does that.
       wildcard: true,
     }),
+    // The ONLY forRoot() of ScheduleModule in the app. It is global and finds the
+    // @Cron/@Interval handlers of every module by itself; a second call registers
+    // all of them once more, so each job would run twice per tick.
+    ScheduleModule.forRoot(),
     SharedModule,
     // SECURITY (audit C2 + W10): default rate-limit applied to ALL routes. The
     // global limit is generous (300 req / minute / IP). Auth routes carry

@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
 import { FlowRun, FlowRunVertexResult, RoleMembership } from '@kineticflux/shared-dto';
@@ -24,7 +23,7 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 const ENTITIES = [FlowRunVertexResult, FlowRun, DroppedLlmUsageRecord, RoleMembership];
 
 @Module({
-  imports: [AuthModule, TokenSvcModule, PlatformSettingsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, TokenSvcModule, PlatformSettingsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowRunVertexResultsController, VertexPayloadsInternalController, PlatformDroppedUsageController],
   providers: [
     KFEventEmitterV2,

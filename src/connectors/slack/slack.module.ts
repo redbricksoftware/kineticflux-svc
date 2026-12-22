@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { defaultRedisUrl, makeRedisClient } from '../../shared/redisClientFactory.js';
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../../shared/shared.constants.js';
@@ -25,7 +24,7 @@ import { SlackProcessedEventsPruneScheduler } from './slack-processed-events-pru
  * trigger + per-IP rate limiting (XC-webhooks-ingress-F4).
  */
 @Module({
-  imports: [ScheduleModule.forRoot(), TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
+  imports: [TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
   controllers: [SlackEventsTriggerController],
   providers: [
     WebhookRateLimitGuard,
