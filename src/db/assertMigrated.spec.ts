@@ -1,4 +1,7 @@
-import type { DataSource } from 'typeorm';
+import { jest } from '@jest/globals';
+import { getDataSourceToken } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../app.module.js';
 import { assertMigrated, MIGRATION_NAMES } from './assertMigrated.js';
 
 const names = ['First1', 'Second2'];
@@ -24,5 +27,41 @@ describe('assertMigrated', () => {
   it('knows the migrations of this build by the names that TypeORM records', () => {
     expect(MIGRATION_NAMES).toContain('InitialSchema1700000000000');
     expect(new Set(MIGRATION_NAMES).size).toBe(MIGRATION_NAMES.length);
+  });
+});
+
+describe('the connections of AppModule', () => {
+  interface Provider {
+    provide?: unknown;
+    useFactory?: (...args: unknown[]) => unknown;
+  }
+  const providers: Provider[] = [];
+  const walk = (mod: unknown): void => {
+    const { imports = [], providers: own = [] } = (mod ?? {}) as { imports?: unknown[]; providers?: Provider[] };
+    providers.push(...own);
+    imports.forEach(walk);
+  };
+  (Reflect.getMetadata('imports', AppModule) as unknown[]).forEach(walk);
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    ['primary', getDataSourceToken()],
+    ['read replica', getDataSourceToken('read')],
+  ])('%s: is closed again when a migration is missing', async (_, token) => {
+    jest.spyOn(DataSource.prototype, 'initialize').mockImplementation(function (this: DataSource) {
+      return Promise.resolve(this);
+    });
+    jest.spyOn(DataSource.prototype, 'query').mockResolvedValue([{ found: null }]);
+    const destroy = jest.spyOn(DataSource.prototype, 'destroy').mockResolvedValue();
+    const connect = providers.find((p) => p.provide === token)!.useFactory!;
+    await expect(connect({ type: 'postgres', retryAttempts: 1, retryDelay: 1 })).rejects.toThrow(/have not run/);
+    expect(destroy).toHaveBeenCalled();
+  });
+
+  it('never run migrations themselves', () => {
+    const options = providers.filter((p) => p.provide === 'TypeOrmModuleOptions' && p.useFactory).map((p) => p.useFactory!() as { migrationsRun?: boolean });
+    expect(options).toHaveLength(2);
+    for (const o of options) expect(o.migrationsRun ?? false).toBe(false);
   });
 });

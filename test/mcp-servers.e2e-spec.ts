@@ -64,8 +64,8 @@ async function expectRpcError(p: Promise<unknown>, code: number): Promise<void> 
  * OAuth 2.1 access token.
  *
  * Bootstrap mirrors the C OAuth e2e (`oauth.e2e-spec.ts`) + the Assist MCP e2e
- * (`mcp.e2e-spec.ts`): boot AppModule against the real test DB (which runs every
- * migration + the RBAC seed at boot), `app.listen(0, '127.0.0.1')` for a real port the SDK
+ * (`mcp.e2e-spec.ts`): boot AppModule against the real test DB (migrated; the
+ * RBAC seed runs at boot), `app.listen(0, '127.0.0.1')` for a real port the SDK
  * client dials, and mint access tokens directly via
  * `OAuthTokenService.mintAccessToken` (deterministic — no need to drive the full
  * `/authorize`→`/token` dance; the C e2e already proves that path). The

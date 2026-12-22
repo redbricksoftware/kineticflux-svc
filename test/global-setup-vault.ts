@@ -26,6 +26,16 @@ declare global {
   var __KF_VAULT_HANDLE: VaultHandle | undefined;
 }
 
+function adminClient(): pg.Client {
+  return new pg.Client({
+    host: process.env.DB_HOST ?? 'localhost',
+    port: Number(process.env.DB_PORT ?? 5432),
+    user: process.env.DB_USER ?? 'postgres',
+    password: process.env.DB_PASSWORD ?? 'postgres',
+    database: 'postgres',
+  });
+}
+
 /**
  * Pre-create the per-jest-worker test databases (`<base>_w1.._w4`) for the
  * parallel e2e tier (TRTO Task C). Runs in jest's MAIN process BEFORE any
@@ -39,13 +49,7 @@ declare global {
  */
 async function createWorkerDatabases(): Promise<void> {
   const base = process.env.DB_NAME ?? 'kineticflux_svc_test';
-  const admin = new pg.Client({
-    host: process.env.DB_HOST ?? 'localhost',
-    port: Number(process.env.DB_PORT ?? 5432),
-    user: process.env.DB_USER ?? 'postgres',
-    password: process.env.DB_PASSWORD ?? 'postgres',
-    database: 'postgres',
-  });
+  const admin = adminClient();
   await admin.connect();
   try {
     for (let w = 1; w <= 4; w++) {
@@ -62,9 +66,25 @@ async function createWorkerDatabases(): Promise<void> {
   }
 }
 
+/** The integration tier keeps one database. It is created and migrated here, never emptied. */
+async function migrateIntegrationDatabase(): Promise<void> {
+  const name = process.env.DB_NAME ?? 'kineticflux_svc_test';
+  if (!name.endsWith('_test')) throw new Error(`Refusing to migrate "${name}": the integration tier needs a database whose name ends in _test.`);
+  const admin = adminClient();
+  await admin.connect();
+  try {
+    const { rowCount } = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [name]);
+    if (rowCount === 0) await admin.query(`CREATE DATABASE "${name}"`);
+  } finally {
+    await admin.end();
+  }
+  await migrateDatabase({ DB_NAME: name });
+}
+
 export default async function setup(): Promise<void> {
-  // Worker DBs first — needed even when Vault is skipped (KF_E2E_VAULT=skip).
-  await createWorkerDatabases();
+  // Databases first — needed even when Vault is skipped (KF_E2E_VAULT=skip).
+  if (process.env.KF_INT_TIER === '1') await migrateIntegrationDatabase();
+  else await createWorkerDatabases();
 
   if (process.env.KF_E2E_VAULT === 'skip') {
     // Explicit skip — leave env vars unset so suites short-circuit cleanly.

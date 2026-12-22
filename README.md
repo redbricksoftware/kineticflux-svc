@@ -47,16 +47,18 @@ npm run migration:run:prod   # the same build and DB_* variables as svc
 
 It needs no dev dependencies, and has been tried in a plain `node:24-bookworm-slim`
 container as a user without root rights. Its database user must be allowed to change the
-schema. If your connection goes through a pooler in transaction mode, give this
+schema. If svc itself uses another user, give that one rights on the new tables. If your connection goes through a pooler in transaction mode, give this
 step a direct connection, because it holds a session lock.
 
 - **While the previous version runs:** fine, as long as the migration itself keeps
-  it working. A migration waits at most 5 seconds for a busy table and is tried 6
-  times. Requests that need the table wait during each try, and for as long as the
+  it working. Each statement waits at most 5 seconds for a busy table, and the
+  migration is tried 6 times. Only CREATE INDEX CONCURRENTLY waits longer, which
+  holds up nobody. Requests that need the table wait during each try, and for as long as the
   migration itself then holds it.
 - **Twice at once:** the second run waits, then finds nothing to do.
 - **When it fails:** the exit code is 1. Migrations that finished are kept. Fix the
-  cause and run it again.
+  cause and run it again. After a failed CREATE INDEX CONCURRENTLY, the next run
+  first asks you to remove the unfinished index.
 - **Rolling back svc:** an older build starts on a newer database. Migrations are
   not undone.
 
@@ -65,7 +67,7 @@ one, have every migration of its build. If not, it tries again for half a minute
 then exits with the number of missing migrations and this command.
 
 Locally, `npm run start`, `start:dev` and `start:debug` run `migration:run` first. The
-e2e and chaos tiers migrate their own databases.
+e2e, integration and chaos tiers migrate their own databases.
 
 ## Required Postgres extensions
 

@@ -1,3 +1,4 @@
+import { ConsoleLogger } from '@nestjs/common';
 import { DataSource, type DataSourceOptions } from 'typeorm';
 import { MIGRATIONS } from '../migrations/index.js';
 
@@ -19,11 +20,14 @@ export async function assertMigrated(dataSource: Pick<DataSource, 'query'>, name
   const done = new Set(rows.map((row) => row.name));
   const pending = names.filter((name) => !done.has(name));
   if (pending.length > 0) {
+    const unseen = pending.length === names.length ? ' (or the database user cannot see them: check its rights on the schema and its search_path)' : '';
     throw new Error(
-      `${pending.length} database migration(s) have not run, the first is ${pending[0]}. Run \`npm run migration:run:prod\` (from a build) or \`npm run migration:run\` (from source), then start svc again. See "Database migrations" in the README.`,
+      `${pending.length} database migration(s) have not run${unseen}, the first is ${pending[0]}. Run \`npm run migration:run:prod\` (from a build) or \`npm run migration:run\` (from source), then start svc again. See "Database migrations" in the README.`,
     );
   }
 }
+
+let told = false;
 
 /**
  * Connects for TypeOrmModule, before any module can write (seeds run in
@@ -36,6 +40,10 @@ export async function connectMigrated(options?: DataSourceOptions): Promise<Data
     await assertMigrated(dataSource);
   } catch (err) {
     await dataSource.destroy();
+    // At once: main.ts holds back every log line until the start has succeeded or
+    // failed, and a start-up probe may end the process before that.
+    if (!told) new ConsoleLogger('Database').error((err as Error).message);
+    told = true;
     throw err;
   }
   return dataSource;

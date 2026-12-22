@@ -1,0 +1,135 @@
+import { type DataSourceOptions, DataSource, type MigrationInterface, type QueryRunner } from 'typeorm';
+import { AppDataSource } from '../data-source.js';
+import { connectMigrated } from './assertMigrated.js';
+import { revertLastMigration, runMigrations } from './runMigrations.js';
+
+// Against a database of its own, with the connection settings of the real step.
+const DATABASE = 'kineticflux_svc_migration_step_test';
+type Up = (q: QueryRunner) => Promise<unknown>;
+
+/** A migration class. The timestamp in the name gives the order. */
+function migration(n: number, up: Up, transaction?: false): new () => MigrationInterface {
+  return class {
+    name = `Step${1700000000000 + n}`;
+    transaction = transaction;
+    up = async (q: QueryRunner): Promise<void> => void (await up(q));
+    down = async (q: QueryRunner): Promise<void> => void (await q.query('UPDATE t SET n = n - 1'));
+  };
+}
+const table = migration(1, (q) => q.query('CREATE TABLE t AS SELECT 0 AS n'));
+const slowCount = migration(2, async (q) => {
+  await q.query('UPDATE t SET n = n + 1');
+  await q.query('SELECT pg_sleep(2)');
+});
+
+const open: DataSource[] = [];
+async function connect(migrations: Array<new () => MigrationInterface> = [], more: object = {}): Promise<DataSource> {
+  const dataSource = new DataSource({ ...AppDataSource.options, database: DATABASE, entities: [], migrations, ...more } as DataSourceOptions);
+  open.push(await dataSource.initialize());
+  return dataSource;
+}
+async function counted(db: DataSource): Promise<{ n: number; recorded: number }> {
+  const [row] = await db.query<Array<{ n: number; recorded: number }>>('SELECT (SELECT n FROM t) AS n, (SELECT count(*)::int FROM migrations) AS recorded');
+  return row;
+}
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function onServer(...statements: string[]): Promise<void> {
+  const admin = await new DataSource({ ...AppDataSource.options, database: 'postgres', entities: [], migrations: [] } as DataSourceOptions).initialize();
+  try {
+    for (const statement of statements) await admin.query(statement);
+  } finally {
+    await admin.destroy();
+  }
+}
+beforeEach(() => onServer(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`, `CREATE DATABASE ${DATABASE}`));
+afterEach(async () => {
+  await Promise.all(open.splice(0).map((db) => db.destroy()));
+});
+afterAll(() => onServer(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`));
+
+it('applies each migration once when two runs start together', async () => {
+  const [a, b] = [await connect([table, slowCount]), await connect([table, slowCount])];
+  const counts = await Promise.all([runMigrations(a), runMigrations(b)]);
+  expect(counts.sort()).toEqual([0, 2]);
+  expect(await counted(a)).toEqual({ n: 1, recorded: 2 });
+  // The lock is free again, although both pools are still open.
+  expect(await a.query(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)).toEqual([]);
+});
+
+it('loses the migration under way together with its connection, so that a second run cannot double it', async () => {
+  const [a, b, watch] = [await connect([table, slowCount]), await connect([table, slowCount]), await connect()];
+  const first = runMigrations(a).catch((err: unknown) => err);
+  await wait(1_000);
+  await watch.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`);
+  await expect(runMigrations(b)).resolves.toBe(1);
+  expect(await first).toBeInstanceOf(Error);
+  expect(await counted(watch)).toEqual({ n: 1, recorded: 2 });
+});
+
+it('gives up a busy table, lets reads pass meanwhile, and tries again', async () => {
+  const [db, watch] = [await connect([table, migration(2, (q) => q.query('ALTER TABLE t ADD COLUMN x int'))]), await connect()];
+  const reader = watch.createQueryRunner();
+  await runMigrations(await connect([table]));
+  await reader.startTransaction();
+  await reader.query('SELECT * FROM t');
+  const run = runMigrations(db, 1_000);
+  await wait(500);
+  const started = Date.now();
+  await watch.query('SELECT * FROM t'); // Waits behind the ALTER, until that gives up.
+  expect(Date.now() - started).toBeLessThan(6_500);
+  await reader.commitTransaction();
+  await reader.release();
+  await expect(run).resolves.toBe(1);
+});
+
+it('lets CREATE INDEX CONCURRENTLY wait longer than that', async () => {
+  const index = migration(2, (q) => q.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS ix ON t (n)'), false);
+  const [db, watch] = [await connect([table, index]), await connect()];
+  await runMigrations(await connect([table]));
+  const writer = watch.createQueryRunner();
+  await writer.startTransaction();
+  await writer.query('UPDATE t SET n = 5');
+  const run = runMigrations(db);
+  await wait(7_000);
+  await writer.commitTransaction();
+  await writer.release();
+  await expect(run).resolves.toBe(1);
+  expect(await watch.query('SELECT indisvalid FROM pg_index WHERE NOT indisvalid')).toEqual([]);
+});
+
+it('does not take the rest of a failed index build for a finished one', async () => {
+  const twice = migration(2, (q) => q.query('INSERT INTO t VALUES (0)'));
+  const index = migration(3, (q) => q.query('CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq ON t (n)'), false);
+  const db = await connect([table, twice, index]);
+  await expect(runMigrations(db)).rejects.toThrow(/could not create unique index/);
+  await db.query('DELETE FROM t WHERE ctid = (SELECT max(ctid) FROM t)');
+  await expect(runMigrations(db)).rejects.toThrow(/Nothing has run.*uq.*DROP INDEX/);
+  await db.query('DROP INDEX uq');
+  await expect(runMigrations(db)).resolves.toBe(1);
+});
+
+it('keeps what finished before a failure, and can undo the last one', async () => {
+  let broken = true;
+  const db = await connect([table, migration(2, (q) => (broken ? q.query('SELECT 1/0') : q.query('UPDATE t SET n = n + 1')))]);
+  await expect(runMigrations(db)).rejects.toThrow(/division by zero/);
+  expect(await counted(db)).toEqual({ n: 0, recorded: 1 });
+  broken = false;
+  await expect(runMigrations(db)).resolves.toBe(1);
+  await revertLastMigration(db);
+  expect(await counted(db)).toEqual({ n: 0, recorded: 1 });
+});
+
+it('lets svc connect only when the migrations of this build have run', async () => {
+  const options = { ...AppDataSource.options, database: DATABASE, extra: { application_name: 'refused' } } as DataSourceOptions;
+  await expect(connectMigrated(options)).rejects.toThrow(/migration\(s\) have not run/);
+  const watch = await connect();
+  await wait(200);
+  expect(await watch.query(`SELECT pid FROM pg_stat_activity WHERE application_name = 'refused'`)).toEqual([]);
+  expect(await watch.query(`SELECT to_regclass('migrations') AS found`)).toEqual([{ found: null }]);
+
+  await runMigrations(await connect([], { migrations: AppDataSource.options.migrations }));
+  const connected = await connectMigrated(options);
+  open.push(connected);
+  expect(connected.isInitialized).toBe(true);
+});

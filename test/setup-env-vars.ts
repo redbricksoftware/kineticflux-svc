@@ -30,8 +30,8 @@ import './helpers/assertTestDb.js';
 // E2E-ONLY. The int tier (jest-integration.cjs, KF_INT_TIER=1) loads this SAME
 // file but stays at maxWorkers:1, and its service-level int-specs connect to the
 // configured DB via a minimal TestingModule — they require
-// a PRE-MIGRATED DB (the base kineticflux_svc_test: migrated by CI's
-// `migration:run` step, persistent locally). The int tier creates no `_wN` DBs. Int
+// a migrated DB (the base kineticflux_svc_test, which global-setup-vault.ts
+// migrates and never empties). The int tier creates no `_wN` DBs. Int
 // therefore keeps the base DB / default BullMQ prefix / base run-events keys.
 const kfIsIntTier = process.env.KF_INT_TIER === '1';
 const kfWorker = process.env.JEST_WORKER_ID;

@@ -30,6 +30,6 @@ export const AppDataSource = new DataSource({
   // TypeORM's default 'all' mode rejects any migration that overrides this.
   migrationsTransactionMode: 'each',
   synchronize: false,
-  extra: { options: '-c lock_timeout=5s' },
+  extra: { options: '-c lock_timeout=5s', keepAlive: true },
   logging: false,
 });
