@@ -479,7 +479,6 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
           const reason = await askBlockReason();
           const remaining = await waitOutOutage(reason);
           if (reason && !remaining && !signal.aborted) continue;
-          anyEnqueueFailed = true;
           if (reason) {
             // Without a remaining reason the poll was aborted just as the outage ended.
             blocked = remaining ?? 'POLL_ENDED';
@@ -533,6 +532,8 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnModuleDes
     // Holding the cursor lets the next poll re-fetch from the same point; the
     // run ids reserved for the messages that did enqueue keep them from being
     // processed twice.
+    // A failed onMessage does not hold it: that message stays in its queue or
+    // subscription, which has no position that could move past it.
     if (result.nextCursor !== undefined && !anyEnqueueFailed) {
       await this.cursorsWrite.upsert(
         {

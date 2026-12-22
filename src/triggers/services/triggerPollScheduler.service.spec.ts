@@ -379,6 +379,23 @@ describe('TriggerPollScheduler', () => {
       expect(cursorsWrite.upsert).not.toHaveBeenCalled();
     });
 
+    // Pub/Sub: a message handed over through onMessage stays in its subscription, so
+    // the cursor cannot skip it. It notes that the subscription has ordering keys, and
+    // the poll in which a message of a key fails is the one that must not forget it.
+    it('advances the cursor when a message handed over through onMessage failed', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      ingestService.ingest.mockRejectedValue(new Error('poison'));
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', async (_c, _cr, { onMessage }) => {
+        await onMessage({ id: 'm1', body: {} }).catch(() => undefined);
+        return { messages: [], nextCursor: 'ordering-keys:s' };
+      });
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(cursorsWrite.upsert).toHaveBeenCalledWith({ triggerId: TRIGGER_ID, organizationId: ORG_A, cursorValue: 'ordering-keys:s' }, ['triggerId']);
+    });
+
     it('advances the cursor when every ingest call succeeds (M22 happy path)', async () => {
       triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
       cursorsRead.findOne = jest.fn().mockResolvedValue(null);
