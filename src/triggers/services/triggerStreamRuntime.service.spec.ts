@@ -170,20 +170,20 @@ describe('TriggerStreamRuntime', () => {
   });
 
   it('a session still starting when shutdown stops everything is stopped too, and no further one starts', async () => {
-    const { runtime } = makeDeps([ROW, { ...ROW, trigger_triggerId: 'trg-2' }]);
-    const session = makeSession();
-    let started: (s: StreamSession) => void = () => undefined;
-    const fn = jest.fn().mockImplementation(() => new Promise<StreamSession>((resolve) => (started = resolve)));
+    const { runtime } = makeDeps(['trg-1', 'trg-2', 'trg-3'].map((id) => ({ ...ROW, trigger_triggerId: id })));
+    const sessions = [makeSession(), makeSession()];
+    const started: Array<(s: StreamSession) => void> = [];
+    const fn = jest.fn().mockImplementation(() => new Promise<StreamSession>((resolve) => started.push(resolve)));
     runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
     const reconciling = runtime.reconcile();
-    while (fn.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
+    while (fn.mock.calls.length < 2) await new Promise((resolve) => setImmediate(resolve));
 
     await runtime.stopAll();
-    started(session);
+    started.forEach((resolve, i) => resolve(sessions[i]));
     await reconciling;
 
-    expect(session.stop).toHaveBeenCalledTimes(1);
-    expect(fn).toHaveBeenCalledTimes(1);
+    for (const session of sessions) expect(session.stop).toHaveBeenCalledTimes(1);
+    expect(fn).toHaveBeenCalledTimes(2); // the third had to wait for a place
   });
 
   it('stops every session with the consumers — while the run queues a message needs are still open', async () => {
@@ -191,7 +191,8 @@ describe('TriggerStreamRuntime', () => {
     const session = makeSession();
     const fn = jest.fn().mockResolvedValue(session);
     runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
-    await runtime.onApplicationBootstrap();
+    runtime.onApplicationBootstrap();
+    while (fn.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
     await coordinator.beforeApplicationShutdown();
     expect(session.stop).toHaveBeenCalledTimes(1);
 
@@ -249,13 +250,157 @@ describe('TriggerStreamRuntime', () => {
       await jest.advanceTimersByTimeAsync(60_000);
       await first;
       qb.getRawMany.mockResolvedValue([{ ...ROW, trigger_config: { ...ROW.trigger_config, topic: 't2' } }]);
-      await runtime.reconcile();
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(20_000); // first the old one gets its time to leave
       failLate(new Error('connect timeout'));
       await jest.advanceTimersByTimeAsync(120_000);
       await runtime.reconcile();
       expect(fn).toHaveBeenCalledTimes(2);
       await runtime.stopAll();
       expect(replacement.stop).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Runner-180 follow-up: starts ran one after another, so 100 dead brokers delayed
+  // every organization, and the start of the replica, by 25 minutes.
+  describe('many brokers, some of them dead', () => {
+    type Call = { config: { triggerId: string } };
+    const row = (trigger: string, org: string) => ({ ...ROW, trigger_triggerId: trigger, trigger_organizationId: org });
+    const idOf = (call: unknown[]) => (call[0] as Call).config.triggerId;
+    const never = () => new Promise<StreamSession>(() => undefined);
+    const settle = () => jest.advanceTimersByTimeAsync(0);
+    beforeEach(() => jest.useFakeTimers());
+
+    it('one organization with a hundred dead ones does not delay the others at all', async () => {
+      const { runtime } = makeDeps([...Array.from({ length: 100 }, (_, i) => row(`dead-${i}`, 'org-dead')), row('ok', 'org-ok')]);
+      const fn = jest.fn((c: Call) => (c.config.triggerId === 'ok' ? Promise.resolve(makeSession()) : never()));
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn as never);
+      void runtime.reconcile();
+      await settle();
+      expect(fn.mock.calls.map(idOf)).toEqual(['dead-0', 'dead-1', 'ok']);
+    });
+
+    it('starts ten at a time, and none waits for a dead one for more than 15 s', async () => {
+      const { runtime } = makeDeps(Array.from({ length: 25 }, (_, i) => row(`t-${i}`, `org-${i}`)));
+      const fn = jest.fn(never);
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+      void runtime.reconcile();
+      await settle();
+      expect(fn).toHaveBeenCalledTimes(10);
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(fn).toHaveBeenCalledTimes(20);
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(fn).toHaveBeenCalledTimes(25);
+    });
+
+    it('does not hold up the start of the replica', async () => {
+      const { runtime } = makeDeps();
+      runtime.registerStreamFunction('kafka', 'kafka-consume', jest.fn(never));
+      // Nest would await a returned promise before the replica listens.
+      expect(runtime.onApplicationBootstrap()).toBeUndefined();
+      await runtime.stopAll();
+    });
+
+    it('retries a start that never returned, behind those that were not tried yet', async () => {
+      const { runtime, qb } = makeDeps([row('dead', 'org-1')]);
+      const fn = jest.fn((_c: Call, _cr: unknown, _o: { signal: AbortSignal }) => never());
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn as never);
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(59_000);
+      expect(fn).toHaveBeenCalledTimes(1);
+      expect(fn.mock.calls[0][2].signal.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(fn.mock.calls[0][2].signal.aborted).toBe(true);
+      qb.getRawMany.mockResolvedValue([row('dead', 'org-1'), row('new-1', 'org-1'), row('new-2', 'org-1')]);
+      await jest.advanceTimersByTimeAsync(10_000); // the first backoff; until 75 s the old start may still leave
+      expect(fn.mock.calls.map(idOf)).toEqual(['dead', 'new-1', 'new-2']);
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(fn.mock.calls.map(idOf)).toEqual(['dead', 'new-1', 'new-2', 'dead']);
+      await runtime.stopAll();
+    });
+  });
+
+  describe('a start whose trigger is stopped, disabled or suspended meanwhile', () => {
+    type Opts = { signal: AbortSignal; onMessage: (m: { id: string; body: unknown }) => Promise<void> };
+    beforeEach(() => jest.useFakeTimers());
+
+    it('does not come alive: its session is stopped when it arrives, and its messages are refused', async () => {
+      const { runtime, qb, ingest } = makeDeps();
+      let arrive!: (s: StreamSession) => void;
+      const fn = jest.fn((_c: unknown, _cr: unknown, _o: Opts) => new Promise<StreamSession>((resolve) => (arrive = resolve)));
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(1_000);
+      qb.getRawMany.mockResolvedValue([]); // what a disabled trigger and a suspended organization look like
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(0);
+      const opts = fn.mock.calls[0][2];
+      expect(opts.signal.aborted).toBe(true);
+      const late = makeSession();
+      arrive(late);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(late.stop).toHaveBeenCalledTimes(1);
+      await expect(opts.onMessage({ id: 'm', body: {} })).rejects.toThrow('stopped');
+      expect(ingest.ingest).not.toHaveBeenCalled();
+    });
+
+    it('is not started at all while it still waits for its credentials or for a place', async () => {
+      const { runtime, qb, connectorInternal } = makeDeps(['a', 'b', 'c'].map((id) => ({ ...ROW, trigger_triggerId: id })));
+      let resolved!: (c: unknown) => void;
+      connectorInternal.resolveCredentialsEnvelope.mockReturnValue(new Promise((resolve) => (resolved = resolve)));
+      const fn = jest.fn().mockResolvedValue(makeSession());
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(0);
+      qb.getRawMany.mockResolvedValue([]);
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(0);
+      resolved({});
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('never runs twice: the new configuration starts when the old session has left', async () => {
+      const { runtime, qb } = makeDeps();
+      let left!: () => void;
+      const old = { ...makeSession(), stop: jest.fn(() => new Promise<void>((resolve) => (left = resolve))) };
+      const fn = jest.fn().mockResolvedValueOnce(old).mockResolvedValue(makeSession());
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+      await runtime.reconcile();
+      // Disabled and enabled again, changed, and swept in between.
+      qb.getRawMany.mockResolvedValueOnce([]);
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(1_000);
+      qb.getRawMany.mockResolvedValue([{ ...ROW, trigger_config: { ...ROW.trigger_config, topic: 't2' } }]);
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(1_000);
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(old.stop).toHaveBeenCalledTimes(1);
+      expect(fn).toHaveBeenCalledTimes(1);
+      left();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(fn).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses what a given-up start still delivers after the retry took over', async () => {
+      const { runtime, ingest } = makeDeps();
+      const arrive: Array<(s: StreamSession) => void> = [];
+      const fn = jest.fn((_c: unknown, _cr: unknown, _o: Opts) => new Promise<StreamSession>((resolve) => arrive.push(resolve)));
+      runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+      void runtime.reconcile();
+      await jest.advanceTimersByTimeAsync(90_000);
+      expect(fn).toHaveBeenCalledTimes(2);
+      const [first, second] = [makeSession(), makeSession()];
+      arrive[1](second);
+      arrive[0](first);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(first.stop).toHaveBeenCalledTimes(1);
+      expect(second.stop).not.toHaveBeenCalled();
+      await expect(fn.mock.calls[0][2].onMessage({ id: 'm', body: {} })).rejects.toThrow('stopped');
+      await fn.mock.calls[1][2].onMessage({ id: 'm', body: {} });
+      expect(ingest.ingest).toHaveBeenCalledTimes(1);
+      await runtime.stopAll();
     });
   });
 });
