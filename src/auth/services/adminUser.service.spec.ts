@@ -200,22 +200,25 @@ describe('AdminUserService', () => {
     // (models the in-txn re-check seeing a committed duplicate) and writes
     // through `membershipRepo` (so existing `membershipRepo.save` assertions
     // hold). When `txnInsertError` is supplied, the first em.save throws it
-    // (models a concurrent-insert 23505); the subsequent winner re-read returns
-    // the row pushed into `memberships`.
+    // (models a concurrent-insert 23505). As in Postgres, that aborts the
+    // transaction: the winner is readable only through `membershipRepo`, afterwards.
+    let txnAborted = false;
     const txnEm = {
-      findOne: jest.fn((_entity: unknown, opts: WhereOpts) => Promise.resolve(memberships.find((r) => Object.entries(opts.where).every(([k, v]) => matches((r as unknown as Record<string, unknown>)[k], v))) ?? null)),
+      findOne: jest.fn((_entity: unknown, opts: WhereOpts) => {
+        if (txnAborted) return Promise.reject(Object.assign(new Error('current transaction is aborted'), { code: '25P02' }));
+        return Promise.resolve(memberships.find((r) => Object.entries(opts.where).every(([k, v]) => matches((r as unknown as Record<string, unknown>)[k], v))) ?? null);
+      }),
       create: jest.fn((_entity: unknown, dto: Partial<RoleMembership>) => ({ ...dto })),
       save: jest.fn(),
     };
     // Write through membershipRepo.save so callers asserting on it
     // (organizationId=null shape) keep working. When `txnInsertError` is set,
     // the FIRST save models the loser of a concurrent insert: a competing tx
-    // already committed the winner row (we make it discoverable for the catch's
-    // re-read), then our INSERT raises the unique-violation.
+    // already committed the winner row, then our INSERT raises the unique-violation.
     txnEm.save.mockImplementation((_entity: unknown, value: RoleMembership) => {
       if (txnInsertError !== undefined && txnEm.save.mock.calls.length === 1) {
-        // The concurrent winner is now visible to a fresh read inside the txn.
-        memberships.push({ ...value, roleMembershipId: 'rm-winner' });
+        txnAborted = true;
+        membershipRepo.rows.push({ ...value, roleMembershipId: 'rm-winner' });
         return Promise.reject(txnInsertError);
       }
       memberships.push(value);
@@ -526,12 +529,13 @@ describe('AdminUserService', () => {
     const u: User = { userId: 'u1' } as User;
     // No pre-existing grant → the in-txn re-check passes; the INSERT then loses
     // the race and the partial unique index raises 23505.
-    const pgUnique = Object.assign(new Error('duplicate key value violates unique constraint "UQ_role_memberships_user_role_platform"'), { code: '23505' });
+    const pgUnique = Object.assign(new Error('duplicate key value violates unique constraint "UQ_role_memberships_active_user_role_platform"'), { code: '23505' });
     const { sut, events } = build([u], [], [], [], pgUnique);
 
     const out = await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
 
-    // The winner row (pushed by the raced save) is returned, not a 500.
+    // The winner row is returned, not a 500.
+    expect(out.roleMembershipId).toBe('rm-winner');
     expect(out.userId).toBe('u1');
     expect(out.roleId).toBe('r-platform');
     // An idempotent race no-op must NOT re-fire the audit event.
