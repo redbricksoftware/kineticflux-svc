@@ -15,6 +15,7 @@ import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecr
 import { OrgVaultUnsealService } from '../../orgVault/services/orgVaultUnseal.service.js';
 import { VaultLockService } from '../../orgVault/services/vaultLock.service.js';
 import { currentVaultRunId } from '../../orgVault/vaultRunContext.js';
+import { lockValues } from '../../orgVault/utils/advisoryLock.util.js';
 import { decryptToken, decryptValue, encryptValue, openUnderKey, removeTransitLayer, sealUnderKey, isSameValue, isSameVault } from '../../orgVault/utils/envelope.util.js';
 import { SecretValuePurgeService } from './secretValuePurge.service.js';
 import { ASSIST_USER_KEY_PREFIX, INSTANCE_SECRET_REF_PREFIX } from '../secretRefNames.js';
@@ -562,6 +563,7 @@ export class SecretRefService {
         const plaintextNow = await plaintextVersion();
         moved = await this.dataSource.transaction(async (m) => {
           if (!(await this.vaultUnchanged(m, orgVault, organizationId))) return undefined;
+          await lockValues(m, [secretRefId]);
           const ref = await this.lockRef(m, which);
           // Migrated meanwhile: it must not become plaintext again.
           if (!encrypted && isPhase2Ref(ref)) return undefined;

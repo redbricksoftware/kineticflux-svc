@@ -13,6 +13,7 @@ import { VaultUnavailableException } from '../../secretRefs/services/vault.clien
 import { RotatedSecretStore } from '../../connectors/internal/credentials/rotatedSecret.store.js';
 import { reissueOAuthSecretAndUpsertInstance } from '../../connectors/services/reissueOAuthInstance.util.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { computeAdvisoryLockKey } from '../utils/advisoryLock.util.js';
 import { encryptValue, sealUnderKey } from '../utils/envelope.util.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
 import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
@@ -762,17 +763,41 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       await expectAllReadable(o, newToken);
     });
 
-    /** What its update does: the secret as it was read, `during`, a new value at the same path, and then the whole row. */
+    /**
+     * What its update does with an encrypted value, statement by statement (as of
+     * 61016ab4): it reads the secret, then `during`, then it takes its two locks,
+     * writes the new value to the path it has read, and saves. TypeORM reads the
+     * row again for that, and writes the columns that differ. Refused, it brings
+     * back what was at the path.
+     */
     async function oldUpdate(o: { orgId: string }, secretRefId: string, value: string, during: () => Promise<unknown> = () => Promise.resolve()) {
-      const repo = ds.getRepository(SecretRef);
-      const ref = await repo.findOneByOrFail({ secretRefId, organizationId: o.orgId });
+      const ref = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId, organizationId: o.orgId });
       const { transitKeyName } = await ds.getRepository(OrganizationVault).findOneByOrFail({ organizationId: o.orgId });
-      const dek = randomBytes(32);
-      const wrappedDek = await sealUnderKey(b.client, transitKeyName, dek, deriveKDerived(OLD, o.orgId));
-      await b.client.kvWriteVersion(ref.vaultPath, encryptValue(value, dek));
       await during();
-      Object.assign(ref, { wrappedDek, kekVersion: 1, migrationState: SecretRefMigrationStateENUM.PHASE2 });
-      return repo.save(ref);
+      const session = ds.createQueryRunner();
+      const locks = [computeAdvisoryLockKey(o.orgId, 'rotation'), computeAdvisoryLockKey(secretRefId, 'secretref-update')];
+      try {
+        const [{ free }] = (await session.query('SELECT pg_try_advisory_lock_shared($1) AS free', [locks[0]])) as Array<{ free: boolean }>;
+        if (!free) throw new Error('ROTATION_IN_PROGRESS');
+        await session.query('SELECT pg_advisory_lock($1)', [locks[1]]);
+        const dek = randomBytes(32);
+        const wrappedDek = await sealUnderKey(b.client, transitKeyName, dek, deriveKDerived(OLD, o.orgId));
+        const version = await b.client.kvReadVersion(ref.vaultPath).then(
+          (now) => now.version,
+          () => undefined,
+        );
+        await b.client.kvWriteVersion(ref.vaultPath, encryptValue(value, dek));
+        Object.assign(ref, { wrappedDek, kekVersion: 1, migrationState: SecretRefMigrationStateENUM.PHASE2 });
+        try {
+          return await ds.transaction((em) => em.save(SecretRef, ref));
+        } catch (err) {
+          if (version !== undefined) await b.client.kvRollback(ref.vaultPath, version);
+          throw err;
+        }
+      } finally {
+        await session.query('SELECT pg_advisory_unlock_all()');
+        await session.release();
+      }
     }
 
     it('its update does not bring back a path that the secret has left (svc-921-01)', async () => {
@@ -801,18 +826,30 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       expect((await b.secrets.findActiveInOrg(o.orgId, id))!.migrationState).toBe('PHASE2');
     });
 
-    it('its update is refused also when nothing else has changed, so that it cannot come between the statements of another write (svc-928-01)', async () => {
+    it('its update counts as a newer value for a write of the present version (svc-921-01, svc-930-01)', async () => {
       const o = await org(1);
       const [id] = [...o.values.keys()];
       let first = true;
       c.setHook(async ({ kind, what }, when) => {
         if (!first || kind !== 'vault' || what !== 'kvWriteVersion' || when !== 'after') return;
         first = false;
-        await expect(oldUpdate(o, id, 'late')).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
+        await oldUpdate(o, id, 'newer');
       });
-      await c.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
+      await expect(c.secrets.update(o.orgId, id, { value: 'late' }, o.userId)).rejects.toMatchObject({ response: { code: 'SECRET_VALUE_SUPERSEDED' } });
       o.values.set(id, 'newer');
       await expectAllReadable(o, OLD);
+    });
+
+    it('both store values in turn, and each value stays until the next (svc-930-01)', async () => {
+      const o = await org(1);
+      const [id] = [...o.values.keys()];
+      for (const [i, write] of [oldUpdate, null, oldUpdate, oldUpdate, null].entries()) {
+        const value = `renewed-${i}`;
+        if (write) await write(o, id, value);
+        else await a.secrets.update(o.orgId, id, { value }, o.userId);
+        o.values.set(id, value);
+        await expectAllReadable(o, OLD);
+      }
     });
 
     /** Both wait for the row of the secret, which a third connection holds, in this order. */
@@ -839,14 +876,97 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       return Promise.all(running);
     }
 
-    it.each(['the present one first', 'the earlier one first'])('both store a value at the same moment, %s: the secret stays readable (svc-928-01)', async (order) => {
+    it.each(['the present one first', 'the earlier one first'])('both store a value at the same moment, %s: the secret stays readable, and only a refused value is not there (svc-928-01, svc-930-01)', async (order) => {
       const o = await org(1);
       const [id] = [...o.values.keys()];
-      const present = () => a.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
+      const present = () => a.secrets.update(o.orgId, id, { value: 'of the present one' }, o.userId);
       const earlier = () => oldUpdate(o, id, 'of the earlier one');
-      const refused = expect.stringContaining('VAULT_KEY_CHANGE_REFUSED') as string;
-      if (order.startsWith('the present')) expect(await atOnce(o, id, present, earlier)).toEqual(['done', refused]);
-      else expect(await atOnce(o, id, earlier, present)).toEqual([refused, 'done']);
+      if (order.startsWith('the present')) {
+        expect(await atOnce(o, id, present, earlier)).toEqual(['done', expect.stringContaining('VAULT_KEY_CHANGE_REFUSED')]);
+        o.values.set(id, 'of the present one');
+      } else {
+        expect(await atOnce(o, id, earlier, present)).toEqual(['done', expect.stringContaining('has got a newer value meanwhile')]);
+        o.values.set(id, 'of the earlier one');
+      }
+      await expectAllReadable(o, OLD);
+      // It tries again, and then its value is stored.
+      await oldUpdate(o, id, 'again');
+      o.values.set(id, 'again');
+      await expectAllReadable(o, OLD);
+    });
+
+    describe('when the rotation lock was lost with its session, which normally keeps its updates apart from the whole operation (svc-930-01)', () => {
+      let lost: VaultPod;
+      beforeAll(async () => {
+        lost = await startVaultPod({ withoutLock: true });
+      });
+      afterAll(() => lost.close());
+      const orders = ['the present one first', 'the earlier one first'];
+
+      it.each(orders)('it encrypts a plaintext while the present version migrates it, %s', async (order) => {
+        const o = await org(1, undefined, true);
+        const [id] = [...o.values.keys()];
+        await lost.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId);
+        const from = lost.events.length;
+        const migrate = async () => {
+          await lost.vault.migrate(o.orgId, o.userId);
+          for (let i = 0; i < 1500 && !lost.events.slice(from).some((e) => /\.(completed|failed)$/.test(e.type)); i++) await new Promise((r) => setTimeout(r, 10));
+        };
+        const earlier = () => oldUpdate(o, id, 'of the earlier one');
+        const [first, second] = order.startsWith('the present') ? await atOnce(o, id, migrate, earlier) : await atOnce(o, id, earlier, migrate);
+        if (order.startsWith('the present')) expect([first, second]).toEqual(['done', expect.stringContaining('VAULT_KEY_CHANGE_REFUSED')]);
+        else {
+          expect([first, second]).toEqual(['done', 'done']);
+          o.values.set(id, 'of the earlier one');
+        }
+        await expectAllReadable(o, OLD);
+      });
+
+      it.each(orders)('it stores a value while the key of the secret is changed, %s', async (order) => {
+        const o = await org(1);
+        const [id] = [...o.values.keys()];
+        await lost.vault.verifyToken(o.orgId, { orgToken: OLD }, o.userId);
+        const rotate = () => lost.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId);
+        const earlier = () => oldUpdate(o, id, 'of the earlier one');
+        const results = order.startsWith('the present') ? await atOnce(o, id, rotate, earlier) : (await atOnce(o, id, earlier, rotate)).reverse();
+        expect(results[0]).toBe('done');
+        if (results[1] === 'done') o.values.set(id, 'of the earlier one');
+        else expect(results[1]).toContain('VAULT_KEY_CHANGE_REFUSED');
+        await expectAllReadable(o, NEW);
+      });
+    });
+
+    it.each(['the write first', 'the earlier one first'])('it stores a plaintext, for which it takes no lock, while the present version stores one, %s: one of the two is there (svc-930-01)', async (order) => {
+      const f = await seedOrgAndFlow(ds);
+      fixtures.push(f);
+      const orgId = f.org.organizationId;
+      const { secretRefId: id } = await a.secrets.create(orgId, { name: 'plain', kind: SecretKindENUM.API_KEY, value: 'before' }, f.seedUserId);
+      const present = () => a.secrets.update(orgId, id, { value: 'of the present one' }, f.seedUserId);
+      const earlier = async () => {
+        const ref = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: id, organizationId: orgId });
+        await b.client.write(ref.vaultPath, 'of the earlier one', { organizationId: orgId, secretRefId: id, actorType: SecretAccessActorTypeENUM.USER, actorId: f.seedUserId, source: SecretAccessSourceENUM.SVC });
+        await ds.getRepository(SecretRef).save({ ...ref, name: 'renamed' });
+      };
+      const results = order.startsWith('the write') ? await atOnce({ orgId }, id, present, earlier) : (await atOnce({ orgId }, id, earlier, present)).reverse();
+      const value = await b.secrets.resolve(orgId, id);
+      expect(['of the present one', 'of the earlier one']).toContain(value);
+      expect(results).toContain('done');
+      // Whoever was told that it is stored last is right.
+      if (results[0] !== 'done') expect(value).toBe('of the earlier one');
+      if (results[1] !== 'done') expect(value).toBe('of the present one');
+    });
+
+    it('its sweep gives up a migration while the present version stores a value: that value stays (svc-930-01)', async () => {
+      const o = await org(1);
+      const [id] = [...o.values.keys()];
+      const seen = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: id, organizationId: o.orgId });
+      await a.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
+      // It saw the secret as MIGRATING. Vault first, then the row, by its id only.
+      await b.client.kvWriteVersion(seen.vaultPath, 'the plaintext of before');
+      await expect(ds.getRepository(SecretRef).update({ secretRefId: id, organizationId: o.orgId }, { migrationState: SecretRefMigrationStateENUM.PHASE1, wrappedDek: () => 'NULL', kekVersion: () => 'NULL' })).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
+      // And the plaintext versions that it still has to destroy are at the path it has seen.
+      await b.client.kvDestroyVersions(seen.vaultPath, [1]);
+      await ds.getRepository(SecretRef).update({ secretRefId: id, organizationId: o.orgId }, { pendingKvDestroyVersion: () => 'NULL' });
       o.values.set(id, 'newer');
       await expectAllReadable(o, OLD);
     });
@@ -870,7 +990,6 @@ describeVault('the keys of an organization through rotate, resume, recover and m
 
     it.each([
       ['begin', { migrationState: SecretRefMigrationStateENUM.MIGRATING }],
-      ['end', { migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'of the value it has read' }],
       ['undo', { migrationState: SecretRefMigrationStateENUM.PHASE1, wrappedDek: () => 'NULL', kekVersion: () => 'NULL' }],
     ])('its migration cannot %s with a secret that the present version has encrypted meanwhile (svc-928-01)', async (_step, changes) => {
       const o = await org(1);

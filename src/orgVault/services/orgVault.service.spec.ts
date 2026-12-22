@@ -766,6 +766,43 @@ describe('OrgVaultService', () => {
       expect(ref.kekVersion).toBe(2);
     });
 
+    it('keeps the writers waiting only for a limited time, lets them in, and keeps what it has done (svc-930-02)', async () => {
+      const { canaryCiphertext, canaryExpected, kDerived: kOld } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
+      const vault = h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      const refs = Array.from({ length: 100 }, (_, i) => h.seedSecretRef(ORG_ID, { secretRefId: `ref-${i}`, kekVersion: 1, wrappedDek: `vault:v1:${i}` }));
+      const inner = packAesGcm(aesGcmEncrypt(Buffer.alloc(32, 0x42), kOld));
+      // Each decryption takes 20 ms by this clock, so one batch of the end takes longer than it may hold the row.
+      let clock = 0;
+      const now = jest.spyOn(performance, 'now').mockImplementation(() => clock);
+      h.vaultClient.transitDecrypt.mockImplementation(() => {
+        clock += 20;
+        return Promise.resolve(Buffer.from(inner, 'utf8'));
+      });
+      const transaction = h.dataSource.transaction.getMockImplementation() as (work: unknown) => Promise<unknown>;
+      const oldOnes = () => refs.filter((r) => r.kekVersion === 1).length;
+      const held: Array<{ ms: number; left: number }> = [];
+      let writtenOnce = false;
+      h.dataSource.transaction.mockImplementation(async (work: unknown) => {
+        if (vault.pendingKekVersion && oldOnes() === 0 && !writtenOnce) {
+          writtenOnce = true;
+          refs.forEach((r, i) => Object.assign(r, { kekVersion: 1, wrappedDek: `vault:v1:again-${i}` }));
+        }
+        const from = clock;
+        const result = await transaction(work);
+        if (writtenOnce) held.push({ ms: clock - from, left: oldOnes() });
+        return result;
+      });
+      try {
+        await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
+      } finally {
+        now.mockRestore();
+      }
+      expect(held[0]).toEqual({ ms: 1000, left: 50 });
+      expect(Math.max(...held.map((x) => x.ms))).toBe(1000);
+      expect(oldOnes()).toBe(0);
+      expect(vault.kekVersion).toBe(2);
+    });
+
     it('names the secrets that Vault refuses to decrypt, and gives nothing up (svc-919-06, svc-925-01)', async () => {
       const { canaryCiphertext, canaryExpected, kDerived: kOld } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
       const vault = h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
