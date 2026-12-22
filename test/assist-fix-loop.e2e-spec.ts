@@ -21,7 +21,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Flow, FlowVersion, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, Flow, FlowVersion, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
@@ -239,6 +239,25 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
       // (seededOrgs tracks orgId from fixture).
       void fixture;
     });
+  });
+
+  it('of two answers that arrive together, one is taken (svc-012-01, svc-013-01)', async () => {
+    const { orgId, flowId, token, actor } = await seedScenario(ds, jwt);
+    seededOrgs.push(orgId);
+    seededUsers.push(actor);
+    const send = (body: object) => request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send(body);
+    const callId = 'toolu_fixloop_twice_01';
+    anthropic.enqueue([toolUse(callId, 'propose_flow_fix', { rationale: 'r', changes: [{ kind: 'set_field', vertexId: VERTEX_ID, fieldName: FIELD_NAME, value: NEW_URL }] }), stop(100, 5)]);
+    await send({ text: 'fix the url' });
+    anthropic.enqueue([textDelta('Done.'), stop(50, 10)]);
+    anthropic.enqueue([textDelta('Done.'), stop(50, 10)]);
+
+    const answer = () => send({ formSubmission: { callId, values: { __confirmation: true, confirmed: true } } });
+    const answers = await Promise.all([answer(), answer(), answer()]);
+
+    expect(answers.filter((a) => a.text.includes('event: done'))).toHaveLength(1);
+    expect(answers.filter((a) => a.text.includes('"code":"already_answered"'))).toHaveLength(2);
+    expect(await ds.getRepository(AssistMessage).count({ where: { organizationId: orgId, role: AssistMessageRoleENUM.TOOL } })).toBe(1);
   });
 
   // ─── Decline path ──────────────────────────────────────────────────────────

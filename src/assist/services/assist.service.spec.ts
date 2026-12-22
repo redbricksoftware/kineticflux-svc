@@ -374,6 +374,10 @@ function fakeRepoFactory() {
       if (row) Object.assign(row, partial);
       return Promise.resolve({ affected: row ? 1 : 0 });
     },
+    // The transaction that takes an answer. The lock itself is proven in the e2e suite.
+    manager: {
+      transaction: <T>(run: (m: unknown) => Promise<T>): Promise<T> => run({ getRepository: (entity: { name: string }) => (entity.name === 'AssistMessage' ? msg : conv) }),
+    },
     find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(conversations.filter((c) => matchWhere(c as unknown as Record<string, unknown>, opts.where))),
   };
 
@@ -5083,6 +5087,22 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     expect(handlerSpyU4).not.toHaveBeenCalled();
     const refusal = sink2.events.find((e) => e.type === 'tool-result' && (e as { result?: { error?: { code?: string } } }).result?.error?.code === 'redacted_arg_replay');
     expect(refusal).toBeDefined();
+  });
+
+  it.each([true, false])('an answered confirmation is refused, whatever the second answer is (confirmed: %s) (svc-012-01, svc-013-01)', async (confirmed) => {
+    jest.resetModules();
+    const { localSvc, repos } = await buildConfirmSvc();
+    const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(runFlowToolStream('tu-prod', 'prod')).mockReturnValueOnce(finalTextStream('Run started.')) } };
+    spyBuildClient(localSvc, anthropic);
+    handlerSpyU4.mockClear();
+    const answer = (yes: boolean) => localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-prod', values: { __confirmation: true, confirmed: yes } as unknown as Record<string, never> } }, recordingSink());
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it in prod' }, recordingSink());
+    await answer(true);
+    const stored = repos.messages.length;
+
+    await expect(answer(confirmed)).rejects.toMatchObject({ response: { code: 'already_answered' } });
+    expect(handlerSpyU4).toHaveBeenCalledTimes(1);
+    expect(repos.messages).toHaveLength(stored);
   });
 
   it('(2) resume confirmed:true → handler invoked EXACTLY ONCE and its real result is fed to the model', async () => {
