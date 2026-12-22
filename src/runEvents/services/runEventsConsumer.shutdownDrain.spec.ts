@@ -7,17 +7,17 @@
  * reaper sweep's XCLAIM/XPENDING/XACK ride the same client) — correct for a
  * healthy connection, but it means a command stuck in the offline queue
  * during a Redis outage never settles: `maxRetriesPerRequest: null` is
- * exactly what stops ioredis ever flushing that queue with an error. Before
- * this fix, `await this.readLoop` inside `onApplicationShutdown` inherited
- * that same never-settling behaviour.
+ * exactly what stops ioredis ever flushing that queue with an error. So the
+ * drain waits only for work that can still finish, and ending the client
+ * (`abandonDrain`, which ShutdownCoordinator calls at its deadline) must release
+ * whatever is left.
  *
  * Drives the REAL hook end-to-end: `onModuleInit` starts a genuine read loop
- * against a fake `xreadgroup` that never resolves — the down-Redis behaviour,
- * exactly — then `onApplicationShutdown` is raced against fake timers.
+ * against a fake `xreadgroup` that settles only when the client is disconnected,
+ * as ioredis does.
  */
-import { jest as jestEsm } from '@jest/globals';
 import type { Redis } from 'ioredis';
-import { DRAIN_TIMEOUT_MS, RunEventsConsumerService } from './runEventsConsumer.service.js';
+import { RunEventsConsumerService } from './runEventsConsumer.service.js';
 
 /** A read that never settles — the down-Redis behaviour, exactly. */
 function makeNeverRespondingRedisMock(): jest.Mocked<Pick<Redis, 'xgroup' | 'xreadgroup' | 'xack' | 'xadd' | 'xrange'>> {
@@ -50,59 +50,32 @@ describe('RunEventsConsumerService.onApplicationShutdown — bounded against a h
     else process.env.RUN_EVENTS_CONSUMER_ENABLED = originalEnv;
   });
 
-  afterEach(() => jest.useRealTimers());
+  /** Like ioredis: a parked read rejects when its client is ended, and not before. */
+  function makeParkedRedis(status: string) {
+    let rejectRead: (err: Error) => void = () => undefined;
+    const redis = Object.assign(makeNeverRespondingRedisMock(), { status, connect: jest.fn().mockResolvedValue(undefined), disconnect: jest.fn(() => rejectRead(new Error('Connection is closed.'))) });
+    redis.xreadgroup.mockImplementation(() => new Promise((_resolve, reject) => (rejectRead = reject)));
+    return redis;
+  }
 
-  it('completes even when the read loop is stuck in a never-settling XREADGROUP', async () => {
-    jest.useFakeTimers();
-    try {
-      const redis = makeNeverRespondingRedisMock();
-      const consumer = makeConsumer(redis);
-      await consumer.onModuleInit();
+  it('Redis healthy: waits for the read in flight, until abandonDrain() releases it', async () => {
+    const redis = makeParkedRedis('ready');
+    const consumer = makeConsumer(redis);
+    await consumer.onModuleInit();
 
-      let settled = false;
-      const shutdown = consumer.onApplicationShutdown().then(() => {
-        settled = true;
-      });
+    let settled = false;
+    const shutdown = consumer.onApplicationShutdown().then(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(settled).toBe(false);
+    expect(redis.disconnect).not.toHaveBeenCalled();
 
-      // Before the deadline: proves the test is exercising the pending path,
-      // not a fast resolve that would make the assertion below vacuous.
-      await jest.advanceTimersByTimeAsync(DRAIN_TIMEOUT_MS - 1);
-      expect(settled).toBe(false);
-
-      await jest.advanceTimersByTimeAsync(2);
-      await shutdown;
-
-      expect(settled).toBe(true);
-      expect(redis.xreadgroup).toHaveBeenCalled();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('warns with a greppable marker when it gives up on the read loop', async () => {
-    jest.useFakeTimers();
-    const warn = jestEsm.spyOn(await import('@nestjs/common').then((m) => m.Logger.prototype), 'warn').mockImplementation(() => undefined);
-    try {
-      const redis = makeNeverRespondingRedisMock();
-      const consumer = makeConsumer(redis);
-      await consumer.onModuleInit();
-
-      const shutdown = consumer.onApplicationShutdown();
-      await jest.advanceTimersByTimeAsync(DRAIN_TIMEOUT_MS + 1);
-      await shutdown;
-
-      const messages = warn.mock.calls.map((c) => String(c[0]));
-      expect(messages.some((m) => m.includes('kf_run_events_drain_timed_out'))).toBe(true);
-    } finally {
-      warn.mockRestore();
-      jest.useRealTimers();
-    }
+    consumer.abandonDrain();
+    await shutdown;
+    expect(redis.xreadgroup).toHaveBeenCalledTimes(1);
   });
 
   it('during an outage, ends the client so the parked read rejects and the drain is immediate', async () => {
-    let rejectRead: (err: Error) => void = () => undefined;
-    const redis = Object.assign(makeNeverRespondingRedisMock(), { status: 'reconnecting', connect: jest.fn().mockResolvedValue(undefined), disconnect: jest.fn(() => rejectRead(new Error('Connection is closed.'))) });
-    redis.xreadgroup.mockImplementation(() => new Promise((_resolve, reject) => (rejectRead = reject)));
+    const redis = makeParkedRedis('reconnecting');
     const consumer = makeConsumer(redis);
     await consumer.onModuleInit();
 

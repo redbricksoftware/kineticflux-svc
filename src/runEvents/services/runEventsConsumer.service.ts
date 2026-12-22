@@ -36,14 +36,6 @@ const XGROUP_CREATE_TIMED_OUT = Symbol('xgroup-create-timed-out');
 const READ_BLOCK_MS = 5_000;
 const READ_BATCH_SIZE = 100;
 
-/**
- * SHUTDOWN-DRAIN-HANG: how long shutdown waits for the read loop and the reaper
- * sweep. Longer than `READ_BLOCK_MS`, because on a quiet stream an ordinary drain
- * waits out the `XREADGROUP BLOCK` already in flight.
- */
-export const DRAIN_TIMEOUT_MS = READ_BLOCK_MS + 1_000;
-const DRAIN_TIMED_OUT = Symbol('run-events-drain-timed-out');
-
 /** How often a reaper sweep is SCHEDULED. Overlapping ticks are dropped (see `startReaperSweep`). */
 const REAPER_INTERVAL_MS = requirePosIntEnv('RUN_EVENTS_REAPER_INTERVAL_MS', process.env.RUN_EVENTS_REAPER_INTERVAL_MS, 60_000);
 
@@ -304,19 +296,18 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     }
     // This client has no `commandTimeout` (it issues blocking reads), so during
     // an outage whatever the loop or the sweep has parked on it never settles.
-    // Ending the client rejects it, and both stop at once.
-    if (!isRedisReady(this.redis)) forceDisconnectClient(this.redis, 'STREAM_REDIS_CLIENT');
+    // Ending the client rejects it, and both stop.
+    if (!isRedisReady(this.redis)) this.abandonDrain();
 
-    // The entry a sweep is on now finishes (it either ACKs or stays pending for a
+    // The entry being processed finishes (it either ACKs or stays pending for a
     // successor to claim); awaiting keeps that decision from racing process exit.
+    // On a quiet stream this also waits out the `XREADGROUP BLOCK` in flight.
+    // No bound of its own: ShutdownCoordinator calls `abandonDrain()` at the
+    // shared deadline, and a shorter one here would cut off healthy work.
     const draining = [this.readLoop, this.sweeping].filter((p) => p !== null);
     this.readLoop = null;
     this.sweeping = null;
-    const outcome = await withTimeout<unknown>(Promise.allSettled(draining), DRAIN_TIMEOUT_MS, () => DRAIN_TIMED_OUT);
-    if (outcome === DRAIN_TIMED_OUT) {
-      this.logger.warn(`kf_run_events_drain_timed_out: read loop / reaper sweep did not stop within ${DRAIN_TIMEOUT_MS}ms — continuing shutdown; un-ACKed entries stay pending for another replica`);
-      this.abandonDrain();
-    }
+    await Promise.allSettled(draining);
   }
 
   /** Ends the stream client, so anything still waiting on it rejects instead of holding shutdown open. */

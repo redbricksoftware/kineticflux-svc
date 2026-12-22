@@ -14,7 +14,9 @@ const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 
 
 function makeWorker(main: unknown, blocking: unknown) {
   const close = jest.fn().mockResolvedValue(undefined);
-  return { close, worker: { client: main, blockingConnection: { client: blocking }, close } as unknown as Worker };
+  const connection = { client: main, close: jest.fn().mockResolvedValue(undefined) };
+  const blockingConnection = { client: blocking, close: jest.fn().mockResolvedValue(undefined) };
+  return { close, connection, blockingConnection, worker: { connection, blockingConnection, close } as unknown as Worker };
 }
 
 describe('workerCloseable', () => {
@@ -30,12 +32,9 @@ describe('workerCloseable', () => {
     expect(blocking.disconnect).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['main', 'reconnecting', 'ready'],
-    ['blocking', 'ready', 'reconnecting'],
-  ])('forces when the %s connection is down, ending both clients first', async (_which, mainStatus, blockingStatus) => {
-    const main = client(mainStatus);
-    const blocking = client(blockingStatus);
+  it('forces when the main connection is down, ending both clients first', async () => {
+    const main = client('reconnecting');
+    const blocking = client('ready');
     const { worker, close } = makeWorker(Promise.resolve(main), Promise.resolve(blocking));
 
     await workerCloseable(worker, 'w').close();
@@ -43,6 +42,18 @@ describe('workerCloseable', () => {
     expect(main.disconnect).toHaveBeenCalled();
     expect(blocking.disconnect).toHaveBeenCalled();
     expect(close).toHaveBeenCalledWith(true);
+  });
+
+  it('still drains gracefully when only the blocking connection is down, ending just that one', async () => {
+    const main = client('ready');
+    const blocking = client('reconnecting');
+    const { worker, close } = makeWorker(Promise.resolve(main), Promise.resolve(blocking));
+
+    await workerCloseable(worker, 'w').close();
+
+    expect(main.disconnect).not.toHaveBeenCalled();
+    expect(blocking.disconnect).toHaveBeenCalled();
+    expect(close).toHaveBeenCalledWith();
   });
 
   it('forces when a connection was never established, without waiting for it', async () => {
@@ -53,7 +64,7 @@ describe('workerCloseable', () => {
 
   it('force() detaches close(), so a later hook does not wait on the overrunning job', async () => {
     const main = client('ready');
-    const { worker, close } = makeWorker(Promise.resolve(main), Promise.resolve(client('ready')));
+    const { worker, close, connection, blockingConnection } = makeWorker(Promise.resolve(main), Promise.resolve(client('ready')));
     close.mockReturnValue(new Promise(() => undefined));
     const closeable = workerCloseable(worker, 'w');
     void closeable.close();
@@ -64,6 +75,9 @@ describe('workerCloseable', () => {
 
     await expect(worker.close()).resolves.toBeUndefined();
     expect(main.disconnect).toHaveBeenCalled();
+    // Without this BullMQ spins forever once the abandoned job settles (see force()).
+    expect(connection.close).toHaveBeenCalledWith(true);
+    expect(blockingConnection.close).toHaveBeenCalledWith(true);
   });
 });
 

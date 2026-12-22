@@ -36,8 +36,8 @@ import express from 'express';
  * minutes of nothing, with the test results thrown away and the containers left
  * to Ryuk.
  *
- * (Worth noting in its own right: the same property means a pod SIGTERM'd during
- * a Redis outage cannot drain and sits in Terminating until the kill deadline.)
+ * (Fixed since for a pod SIGTERM'd during a Redis outage: SHUTDOWN-DRAIN-HANG,
+ * pinned by `redis-killed-under-load`. The race stays as a backstop.)
  *
  * Bounded and best-effort: the process is about to exit and the containers are
  * removed by the caller's `finally` regardless.

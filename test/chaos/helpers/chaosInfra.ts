@@ -97,10 +97,9 @@ export function pointAppAtChaosRedis(redis: ChaosContainer): void {
  * Reserves a free TCP port by binding :0 and reading back what the kernel gave
  * us, then releasing it.
  *
- * Inherently racy in the abstract — another process could claim the port in the
- * gap before Docker binds it — but the kernel does not hand the same ephemeral
- * port to two consecutive `listen(0)` calls, so in practice the window is
- * empty. The alternative (a hard-coded port) is strictly worse here: it would
+ * Inherently racy: any outgoing connection on a busy machine can be given the
+ * same ephemeral port in the gap before Docker binds it, which is why
+ * `startOnFreePort` retries. The alternative (a hard-coded port) is strictly worse here: it would
  * collide with the developer's own services, which is the one thing this tier
  * must never do.
  */
@@ -162,6 +161,18 @@ function tryConnect(host: string, port: number, timeoutMs: number): Promise<bool
   });
 }
 
+/** Starts a container on a freshly reserved port, picking another if something took it first. */
+async function startOnFreePort(start: (hostPort: number) => Promise<StartedTestContainer>): Promise<[StartedTestContainer, number]> {
+  for (let attempt = 1; ; attempt++) {
+    const hostPort = await reserveFreePort();
+    try {
+      return [await start(hostPort), hostPort];
+    } catch (err) {
+      if (attempt === 5 || !/address already in use|port is already allocated/.test(String(err))) throw err;
+    }
+  }
+}
+
 /**
  * Starts Postgres on a FIXED host port with an empty `kf_chaos_test` database.
  *
@@ -171,25 +182,27 @@ function tryConnect(host: string, port: number, timeoutMs: number): Promise<bool
  * new deployment runs.
  */
 export async function startChaosPostgres(): Promise<ChaosContainer> {
-  const hostPort = await reserveFreePort();
-  const started = await new GenericContainer(POSTGRES_IMAGE)
-    .withExposedPorts({ container: 5432, host: hostPort })
-    .withEnvironment({ POSTGRES_DB: CHAOS_PG_DB, POSTGRES_USER: CHAOS_PG_USER, POSTGRES_PASSWORD: CHAOS_PG_PASSWORD })
-    // Postgres' entrypoint boots the server once for initdb and then restarts it
-    // for real, so the readiness line appears TWICE. Waiting for the second one
-    // avoids connecting to the short-lived init server.
-    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(120_000))
-    .start();
+  const [started, hostPort] = await startOnFreePort((port) =>
+    new GenericContainer(POSTGRES_IMAGE)
+      .withExposedPorts({ container: 5432, host: port })
+      .withEnvironment({ POSTGRES_DB: CHAOS_PG_DB, POSTGRES_USER: CHAOS_PG_USER, POSTGRES_PASSWORD: CHAOS_PG_PASSWORD })
+      // Postgres' entrypoint boots the server once for initdb and then restarts it
+      // for real, so the readiness line appears TWICE. Waiting for the second one
+      // avoids connecting to the short-lived init server.
+      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(120_000))
+      .start(),
+  );
   return wrap(started, hostPort, 5432);
 }
 
 /** Starts Redis on a FIXED host port. */
 export async function startChaosRedis(): Promise<ChaosContainer> {
-  const hostPort = await reserveFreePort();
-  const started = await new GenericContainer(REDIS_IMAGE)
-    .withExposedPorts({ container: 6379, host: hostPort })
-    .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/).withStartupTimeout(60_000))
-    .start();
+  const [started, hostPort] = await startOnFreePort((port) =>
+    new GenericContainer(REDIS_IMAGE)
+      .withExposedPorts({ container: 6379, host: port })
+      .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/).withStartupTimeout(60_000))
+      .start(),
+  );
   return wrap(started, hostPort, 6379);
 }
 

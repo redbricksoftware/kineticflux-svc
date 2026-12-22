@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
@@ -51,7 +52,7 @@ export class TriggerMessageIngest {
   ) {}
 
   /**
-   * Throws when the enqueue fails (after best-effort marker release) — the
+   * Throws when no run was created (after best-effort marker release) — the
    * caller decides whether that holds a cursor (polling) or an offset
    * (streaming).
    */
@@ -87,6 +88,13 @@ export class TriggerMessageIngest {
       });
       return 'ENQUEUED';
     } catch (err) {
+      // The run IS committed; only its queue hand-off failed, and the runs
+      // reconciler re-enqueues it. Releasing the marker (or rethrowing, which
+      // makes the source redeliver) would create a second run for this message.
+      if (err instanceof PostCommitEnqueueError) {
+        this.logger.warn(`Run ${err.flowRunId} committed but its queue hand-off failed; keeping the dedup marker, the reconciler will enqueue it`, { triggerId: trigger.triggerId, messageId: message.id });
+        return 'ENQUEUED';
+      }
       // Release the claimed marker so redelivery retries this message rather
       // than treating the failed enqueue as "seen".
       await this.redis.del(dedupKey).catch(() => undefined);

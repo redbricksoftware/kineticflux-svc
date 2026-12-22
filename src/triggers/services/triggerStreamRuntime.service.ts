@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -7,6 +7,7 @@ import { Flow, Trigger, TriggerKindENUM, RunTriggerENUM } from '@kineticflux/sha
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestMessage } from './triggerMessageIngest.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 
 /**
  * Mirrors runner's streaming trigger contract
@@ -69,7 +70,7 @@ interface ManagedSession {
  * after a backoff gate so a since-disabled trigger is never resurrected.
  */
 @Injectable()
-export class TriggerStreamRuntime implements OnApplicationBootstrap, OnApplicationShutdown {
+export class TriggerStreamRuntime implements OnApplicationBootstrap {
   private readonly logger = new Logger(TriggerStreamRuntime.name);
   private readonly streamFunctions = new Map<string, StreamFunction>();
   private readonly sessions = new Map<string, ManagedSession>();
@@ -86,6 +87,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap, OnApplicati
     private readonly triggersRead: Repository<Trigger>,
     private readonly connectorInstanceInternal: ConnectorInstanceInternalService,
     private readonly ingest: TriggerMessageIngest,
+    private readonly shutdownCoordinator: ShutdownCoordinator,
   ) {}
 
   /** Called by connector modules at startup. Key format: `vendor.componentName`. */
@@ -96,6 +98,10 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap, OnApplicati
   }
 
   async onApplicationBootstrap(): Promise<void> {
+    // A `consumer`, not an `onApplicationShutdown` hook: a message being ingested
+    // enqueues a run, so sessions must stop while the run queues are still open.
+    // Nothing to force — a vendor `stop()` that hangs is simply left behind.
+    this.shutdownCoordinator.register({ label: 'stream:triggers', phase: 'consumer', close: () => this.stopAll(), force: () => undefined });
     await this.reconcile().catch((err: unknown) => this.logger.error('Initial stream reconcile failed', { err }));
     this.reconcileTimer = setInterval(() => {
       void this.reconcile().catch((err: unknown) => this.logger.error('Stream reconcile sweep failed', { err }));
@@ -103,7 +109,7 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap, OnApplicati
     this.reconcileTimer.unref?.();
   }
 
-  async onApplicationShutdown(): Promise<void> {
+  async stopAll(): Promise<void> {
     this.shuttingDown = true;
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     for (const timer of this.pendingRestarts.values()) clearTimeout(timer);

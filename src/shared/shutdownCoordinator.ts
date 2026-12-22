@@ -23,9 +23,10 @@ export interface ShutdownCloseable {
  * One budget for ALL registered closes, across both phases.
  *
  * Sized to let the longest ordinary unit of work finish — an outbound webhook
- * attempt and a token-svc post are each capped at 10s — and to leave most of a
- * 30s termination grace period for the HTTP drain and everything else. A Redis
- * outage does not consume it: closeables force themselves when Redis is not ready.
+ * attempt and a token-svc post are each capped at 10s — and to leave the rest of
+ * a 30s termination grace period for the HTTP drain (`HTTP_DRAIN_MS`). An outage
+ * already under way does not consume it, because closeables force themselves when
+ * Redis is not ready; one that starts mid-drain can use all of it.
  */
 export const SHUTDOWN_BUDGET_MS = 12_000;
 
@@ -44,7 +45,8 @@ const TIMED_OUT = Symbol('shutdown-coordinator-timed-out');
  *
  * Modules therefore register instead of closing things themselves. See
  * `bullmqShutdownGuard.ts` for how `@nestjs/bullmq`'s own per-queue shutdown
- * hooks are routed here.
+ * hooks are routed here, and `httpDrainGuard.ts` for the bound on the HTTP drain
+ * that runs between the two phases.
  */
 @Injectable()
 export class ShutdownCoordinator implements BeforeApplicationShutdown {

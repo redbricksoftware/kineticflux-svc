@@ -1,3 +1,4 @@
+import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { TriggerStreamRuntime, type StreamSession } from './triggerStreamRuntime.service.js';
 
 const ROW = {
@@ -32,8 +33,9 @@ function makeDeps(rows: Array<typeof ROW> = [ROW]) {
   const triggersRead = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
   const connectorInternal = { resolveCredentialsEnvelope: jest.fn().mockResolvedValue({ authType: 'KAFKA_SASL', creds: {} }) };
   const ingest = { ingest: jest.fn().mockResolvedValue('ENQUEUED') };
-  const runtime = new TriggerStreamRuntime(triggersRead as never, connectorInternal as never, ingest as never);
-  return { qb, triggersRead, connectorInternal, ingest, runtime };
+  const coordinator = new ShutdownCoordinator();
+  const runtime = new TriggerStreamRuntime(triggersRead as never, connectorInternal as never, ingest as never, coordinator);
+  return { coordinator, qb, triggersRead, connectorInternal, ingest, runtime };
 }
 
 describe('TriggerStreamRuntime', () => {
@@ -167,12 +169,17 @@ describe('TriggerStreamRuntime', () => {
     expect((runtime as unknown as { restartAttempts: Map<string, number> }).restartAttempts.has('trg-1')).toBe(false);
   });
 
-  it('shutdown stops every session and suppresses restarts', async () => {
-    const { runtime } = makeDeps();
+  it('stops every session with the consumers — while the run queues a message needs are still open', async () => {
+    const { runtime, coordinator } = makeDeps();
     const session = makeSession();
-    runtime.registerStreamFunction('kafka', 'kafka-consume', jest.fn().mockResolvedValue(session));
-    await runtime.reconcile();
-    await runtime.onApplicationShutdown();
+    const fn = jest.fn().mockResolvedValue(session);
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.onApplicationBootstrap();
+    await coordinator.beforeApplicationShutdown();
     expect(session.stop).toHaveBeenCalledTimes(1);
+
+    // Nothing restarts afterwards.
+    await runtime.reconcile();
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 });

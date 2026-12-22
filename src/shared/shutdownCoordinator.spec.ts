@@ -78,7 +78,7 @@ describe('ShutdownCoordinator', () => {
     expect(run.settled).toBe(true);
     expect(stuck.force).toHaveBeenCalledTimes(1);
     expect(fine.force).not.toHaveBeenCalled();
-    const message = String(warn.mock.calls[0][0]);
+    const message = String((warn.mock.calls as unknown[][])[0][0]);
     expect(message).toContain('kf_shutdown_deadline_exceeded');
     expect(message).toContain('stuck-worker');
     expect(message).not.toContain('fine-worker');

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
+import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../shared/shared.constants.js';
 import { Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun, FlowVersion, SecretRef } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.module.js';
@@ -194,6 +195,8 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
         makeRedisClient('ConnectorsModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
           enableReadyCheck: false,
+          // Command-only client: see the rule in redisClientFactory.ts.
+          commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
         }),
     },
   ],

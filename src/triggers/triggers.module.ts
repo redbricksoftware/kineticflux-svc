@@ -3,6 +3,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { defaultRedisUrl, makeRedisClient } from '../shared/redisClientFactory.js';
+import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../shared/shared.constants.js';
 import { bullmqQueueShutdownGuardProvider } from '../shared/bullmqShutdownGuard.js';
 import { Flow, FlowRun, FlowVersion, Organization, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
@@ -109,6 +110,8 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
         makeRedisClient('TriggersModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
           enableReadyCheck: false,
+          // Command-only client: see the rule in redisClientFactory.ts.
+          commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
         }),
     },
     // SHUTDOWN-DRAIN-HANG: closes this module's own queue instances — see bullmqShutdownGuard.ts.

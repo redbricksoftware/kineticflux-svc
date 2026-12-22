@@ -78,8 +78,8 @@ afterAll(async () => {
   await container?.stop();
 });
 
-afterEach(async () => {
-  await Promise.all(buses.map((b) => b.onApplicationShutdown()));
+afterEach(() => {
+  buses.forEach((b) => b.onApplicationShutdown());
   buses = [];
   for (const c of opened) c.disconnect();
   opened = [];

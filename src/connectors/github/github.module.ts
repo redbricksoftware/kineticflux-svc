@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { defaultRedisUrl, makeRedisClient } from '../../shared/redisClientFactory.js';
+import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from '../../shared/shared.constants.js';
 import { Trigger } from '@kineticflux/shared-dto';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module.js';
 import { RunsModule } from '../../runs/runs.module.js';
@@ -28,6 +29,8 @@ import { GitHubWebhookTriggerController } from './github-webhook-trigger.control
         makeRedisClient('GitHubModule IB_REDIS_CLIENT', defaultRedisUrl(), {
           maxRetriesPerRequest: null,
           enableReadyCheck: false,
+          // Command-only client: see the rule in redisClientFactory.ts.
+          commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS,
         }),
     },
   ],

@@ -20,9 +20,16 @@ import { ShutdownCoordinator, type ShutdownCloseable } from './shutdownCoordinat
  * paths settle on their own.
  */
 
-/** BullMQ keeps the worker's second connection (the `BZPOPMIN` one) protected and offers no accessor. */
-interface HasBlockingConnection {
-  blockingConnection?: { client: Promise<Redis> };
+/** The part of BullMQ's `RedisConnection` used here. */
+interface BullmqConnection {
+  client: Promise<Redis>;
+  close(force: boolean): Promise<void>;
+}
+
+/** BullMQ keeps both of a worker's connections protected and offers no accessor. `blockingConnection` is the `BZPOPMIN` one. */
+interface WorkerConnections {
+  connection: BullmqConnection;
+  blockingConnection: BullmqConnection;
 }
 
 /**
@@ -57,24 +64,37 @@ export function queueCloseable(queue: Queue): ShutdownCloseable {
 
 export function workerCloseable(worker: Worker, name: string): ShutdownCloseable {
   const label = `worker:${name}`;
-  const clients = (): Promise<Redis[] | undefined> => {
-    const blocking = (worker as unknown as HasBlockingConnection).blockingConnection;
-    return resolvedClients([worker.client as unknown as Promise<Redis>, ...(blocking ? [blocking.client] : [])]);
-  };
+  const { connection, blockingConnection } = worker as unknown as WorkerConnections;
+  const clients = (): Promise<Redis[] | undefined> => resolvedClients([connection.client, blockingConnection.client]);
   const disconnect = (open: Redis[] | undefined): void => open?.forEach((client) => forceDisconnectClient(client, label));
   return {
     label,
     phase: 'consumer',
     async close(): Promise<void> {
       const open = await clients();
-      if (open?.every(isRedisReady)) return worker.close();
+      if (open && isRedisReady(open[0])) {
+        // Running jobs report through the main client, so they are worth waiting
+        // for even if the blocking one is mid-reconnect. It only fetches new
+        // work, but left in backoff it would hold the close open.
+        if (!isRedisReady(open[1])) forceDisconnectClient(open[1], label);
+        return worker.close();
+      }
       // No point waiting for running jobs: they cannot record a result without
       // Redis, so BullMQ will redeliver them whether or not they finish.
       disconnect(open);
       return worker.close(true);
     },
     force(): void {
-      void clients().then(disconnect);
+      void clients().then(async (open) => {
+        disconnect(open);
+        // Ending the clients is not enough. The job is still running, and when it
+        // settles BullMQ tries to record the result unless its CONNECTION is
+        // marked closed: it reads "Connection is closed." as transient and, on a
+        // closing worker, retries with no delay and no limit. That loop never
+        // leaves the microtask queue, so no timer or I/O in the process runs again.
+        // After `disconnect`, because this overwrites the client status it reads.
+        await Promise.allSettled([connection.close(true), blockingConnection.close(true)]);
+      });
       // `@nestjs/bullmq` awaits `worker.close()` again in a later hook, and
       // BullMQ answers with the SAME in-flight promise — still waiting on the job
       // that just overran the deadline. Detach it, or the deadline bounds nothing.

@@ -9,6 +9,7 @@ import { SseSlotAccountingService } from './sse/sseSlotAccounting.service.js';
 import { defaultRedisUrl, makeRedisClient } from './redisClientFactory.js';
 import { forceDisconnectClient, isRedisReady } from './redisShutdownGuard.js';
 import { ShutdownCoordinator } from './shutdownCoordinator.js';
+import { HttpDrainGuard } from './httpDrainGuard.js';
 
 /**
  * Cross-cutting infra shared app-wide:
@@ -107,6 +108,7 @@ class SharedRedisShutdown implements BeforeApplicationShutdown, OnApplicationShu
     // SHUTDOWN-DRAIN-HANG: one shared deadline for every queue, worker and
     // stream consumer in the app — see shutdownCoordinator.ts.
     ShutdownCoordinator,
+    HttpDrainGuard,
   ],
   exports: [SHARED_REDIS_CLIENT, RedisFanoutBus, RedisLeaderLockService, ThrottlerRedisStorage, SseSlotAccountingService, ShutdownCoordinator],
 })
