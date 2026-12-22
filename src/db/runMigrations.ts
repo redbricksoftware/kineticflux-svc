@@ -78,19 +78,27 @@ async function waitForTurn(queryRunner: QueryRunner): Promise<void> {
 }
 
 const INDEX_WORK = /^\s*(CREATE|DROP|REINDEX)\b.*\bCONCURRENTLY\b/is;
+const NAME = String.raw`(?:"(?:[^"]|"")+"|[\w$]+)`;
+const INDEX_BUILD = new RegExp(String.raw`^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(${NAME})\s+ON\s+(?:ONLY\s+)?(${NAME}(?:\s*\.\s*${NAME})?)`, 'i');
 const COMMENTS = /\/\*.*?\*\/|--[^\n]*/gs;
 
 /**
  * CREATE INDEX CONCURRENTLY and its like get no `lock_timeout`: they hold up nobody
  * while they wait, and one that is cut short leaves an invalid index behind.
+ *
+ * What a build should have made is looked at afterwards, see assertBuilt.
  */
 function letIndexBuildsWait(queryRunner: QueryRunner): void {
   const query = queryRunner.query.bind(queryRunner) as (...args: unknown[]) => Promise<unknown>;
   const patient = async (...args: unknown[]): Promise<unknown> => {
-    if (queryRunner.isTransactionActive || !INDEX_WORK.test(String(args[0]).replace(COMMENTS, ''))) return query(...args);
+    const statement = String(args[0]).replace(COMMENTS, ' ');
+    if (queryRunner.isTransactionActive || !INDEX_WORK.test(statement)) return query(...args);
     await query('SET lock_timeout = 0');
     try {
-      return await query(...args);
+      const result = await query(...args);
+      const [, index, table] = INDEX_BUILD.exec(statement) ?? [];
+      if (index && table) await assertBuilt(query, index, table);
+      return result;
     } finally {
       await query('RESET lock_timeout').catch(() => undefined);
     }
@@ -99,12 +107,29 @@ function letIndexBuildsWait(queryRunner: QueryRunner): void {
 }
 
 /**
+ * IF NOT EXISTS is content with any index of that name, also with an invalid one that
+ * assertIndexesValid had to pass over. Throws, so that the migration is not recorded.
+ */
+async function assertBuilt(query: (...args: unknown[]) => Promise<unknown>, index: string, table: string): Promise<void> {
+  const valid = (await query(
+    `SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+     WHERE i.indisvalid AND i.indrelid = to_regclass($1) AND c.relname = (parse_ident($2))[1]::name`,
+    [table, index],
+  )) as unknown[];
+  if (valid.length > 0) return;
+  throw new Error(
+    `The index ${index} on ${table} is not usable, so its migration is not recorded. Either an earlier build failed, someone is building it now, or another table has an index of that name. After a failed build, fix the cause (a unique index needs unique rows) and remove it with DROP INDEX CONCURRENTLY. Then run this again.`,
+  );
+}
+
+/**
  * Finds what an index build that failed has left behind. Before anything runs: the
  * migration that builds it has IF NOT EXISTS, would take it for a finished one and
  * be recorded.
  *
  * Not one that someone is building or dropping right now. That holds this lock on the
- * table, and pg_stat_progress_create_index hides the work of other users.
+ * table, and pg_stat_progress_create_index hides the work of other users. VACUUM holds
+ * it too and can hide a failed one here; assertBuilt then finds it.
  */
 async function assertIndexesValid(queryRunner: QueryRunner): Promise<void> {
   const rows = (await queryRunner.query(`

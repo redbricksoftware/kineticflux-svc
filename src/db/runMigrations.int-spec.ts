@@ -110,6 +110,35 @@ it('does not take the rest of a failed index build for a finished one', async ()
   await expect(runMigrations(db)).resolves.toBe(1);
 });
 
+it('does not record that build while a VACUUM hides what was left behind', async () => {
+  const rows = migration(2, (q) => q.query('INSERT INTO t SELECT greatest(i, 1) FROM generate_series(0, 20000) i'));
+  const index = migration(3, (q) => q.query('CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "Uq" ON t (n)'), false);
+  const [db, watch] = [await connect([table, rows, index]), await connect()];
+  await expect(runMigrations(db)).rejects.toThrow(/could not create unique index/);
+
+  const cleaner = (await connect()).createQueryRunner();
+  await cleaner.query('SET vacuum_cost_delay = 20');
+  await cleaner.query('SET vacuum_cost_limit = 1');
+  const vacuum = cleaner.query('VACUUM (DISABLE_PAGE_SKIPPING) t');
+  const held = `SELECT 1 FROM pg_locks WHERE relation = 't'::regclass AND mode = 'ShareUpdateExclusiveLock' AND granted`;
+  while ((await watch.query<unknown[]>(held)).length === 0) await wait(20);
+  await expect(runMigrations(db)).rejects.toThrow(/^The index "Uq" on t is not usable/);
+  await vacuum;
+  await cleaner.release();
+  expect(await watch.query('SELECT count(*)::int AS recorded FROM migrations')).toEqual([{ recorded: 2 }]);
+
+  await watch.query('DELETE FROM t WHERE ctid = (SELECT max(ctid) FROM t WHERE n = 1)');
+  await watch.query('DROP INDEX "Uq"');
+  await expect(runMigrations(db)).resolves.toBe(1);
+});
+
+it('does not take an index of the same name on another table for the one it should build', async () => {
+  const other = migration(2, (q) => q.query('CREATE TABLE other AS SELECT 0 AS n'));
+  const taken = migration(3, (q) => q.query('CREATE INDEX ix ON other (n)'));
+  const index = migration(4, (q) => q.query('CREATE INDEX CONCURRENTLY IF NOT EXISTS ix ON public.t USING btree (n)'), false);
+  await expect(runMigrations(await connect([table, other, taken, index]))).rejects.toThrow(/^The index ix on public\.t is not usable/);
+});
+
 it('is not stopped by an index that someone is building now, or by one of another schema', async () => {
   const [db, watch] = [await connect([table, migration(2, (q) => q.query('SELECT 1'))]), await connect()];
   await runMigrations(await connect([table]));
