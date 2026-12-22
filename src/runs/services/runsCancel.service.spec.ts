@@ -229,6 +229,50 @@ describe('RunsCancelService', () => {
     });
   });
 
+  // With Redis down BullMQ parks its commands: they do not fail, they wait.
+  describe('when the queue does not answer', () => {
+    const never = new Promise<never>(() => undefined);
+    beforeEach(() => {
+      jest.useFakeTimers();
+      for (const q of Object.values(queues)) q.remove.mockReturnValue(never);
+      redisClient.publish.mockReturnValue(never);
+    });
+    afterEach(() => jest.useRealTimers());
+
+    const settle = async (p: Promise<unknown>) => {
+      const outcome = p.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      await jest.advanceTimersByTimeAsync(2_100);
+      return Promise.race([outcome, Promise.resolve('still waiting')]);
+    };
+
+    it('RUNNING cloud run: says within two seconds that the worker was not told', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+      expect(await settle(service.cancel('org-1', 'fr-1'))).toEqual({ error: expect.any(ServiceUnavailableException) as unknown });
+    });
+
+    it('QUEUED cloud run: is cancelled all the same, because no worker claims a CANCELLED row', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
+      expect(await settle(service.cancel('org-1', 'fr-1'))).toEqual({ value: { flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED } });
+    });
+
+    it('agent run: does not touch the queue, which never holds one', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, executionTargetAgentId: 'agent-1' }));
+      runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
+      expect(await settle(service.cancel('org-1', 'fr-1'))).toEqual({ value: { flowRunId: 'fr-1', status: RunStatusENUM.RUNNING } });
+      expect(redisClient.publish).not.toHaveBeenCalled();
+      expect(queues['runs-default'].remove).not.toHaveBeenCalled();
+    });
+  });
+
+  it('RUNNING cloud run: a publish that fails is not reported as a cancel', async () => {
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+    redisClient.publish.mockRejectedValueOnce(new Error('Connection is closed.'));
+    await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ServiceUnavailableException);
+  });
+
   it('records nothing for a cloud run, whose worker listens on the channel', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
     await service.cancel('org-1', 'fr-1');
