@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
@@ -479,14 +479,21 @@ export class RunArtifactService {
       throw new MethodNotAllowedException(`Cannot delete ${row.destinationKind} artifacts via the platform — ` + `this destination is customer-owned. Delete the file at source and ` + `this metadata row will be cleaned up by the retention sweep.`);
     }
 
+    // Step traces live in the platform's own bucket, which no connector credential
+    // reaches and which has no delete path yet. Say so instead of dropping the
+    // only pointer to the object.
+    if ((row.destinationRef as { connectorInstanceId?: string } | null)?.connectorInstanceId === PLATFORM_S3_SENTINEL) {
+      throw new MethodNotAllowedException('This artifact is stored by the platform and cannot be deleted here.');
+    }
+
     // Remove the bytes BEFORE the row. The metadata row is the only pointer we
     // hold to the object, so deleting it after a failed DeleteObject orphans
     // the bytes with nothing left to retry against — and inverts the retention
     // sweep's invariant ("never delete the row without the S3 removal step").
-    let credsFailed: boolean;
+    let outcome: Awaited<ReturnType<SignedUrlService['deleteObject']>>;
     try {
       // 'deleted' | 'not_found' both mean the bytes are gone (or never were).
-      credsFailed = (await this.signedUrl.deleteObject(orgId, row)) === 'creds_failed';
+      outcome = await this.signedUrl.deleteObject(orgId, row);
     } catch (err) {
       // A thrown error (5xx, AccessDenied, network) means the object may well
       // still be there. Leave the row in place — same semantics as the sweep —
@@ -495,16 +502,21 @@ export class RunArtifactService {
       throw new BadGatewayException(`Could not delete artifact ${runArtifactId} from S3; the artifact was left in place. Retry, or contact support if this persists.`);
     }
 
-    if (credsFailed) {
+    if (outcome === 'creds_failed') {
+      // Vault down or locked, or a broken secret. The object is most likely still
+      // there and a retry can reach it once that is fixed, so the row stays.
+      this.logger.error(`Could not resolve S3 creds to delete artifact ${runArtifactId} — leaving the metadata row in place`);
+      throw new ServiceUnavailableException("The credentials of this artifact's S3 connector could not be read, so nothing was deleted. Check the connector, then retry.");
+    }
+
+    if (outcome === 'connector_gone') {
       // DELIBERATE CARVE-OUT, and the one place this endpoint diverges from the
-      // sweep (which leaves creds_failed rows alone): 'creds_failed' means the
-      // connector instance that owned the bucket is deleted or unreadable, so
-      // NO retry of this endpoint can ever reach the object. Keeping the row
-      // would make the artifact permanently undeletable from the UI. We drop
-      // the metadata and accept the orphan — the bytes are in the customer's
-      // own bucket and remain theirs to remove. The sweep can afford the
-      // opposite default because it re-runs daily and the creds may come back.
-      this.logger.warn(`Could not resolve S3 creds to delete artifact ${runArtifactId} — deleting the metadata row anyway (connector gone; no retry can reach the object)`);
+      // sweep (which leaves such rows alone): the connector instance that owned
+      // the bucket is deleted, so NO retry of this endpoint can ever reach the
+      // object. Keeping the row would make the artifact permanently undeletable
+      // from the UI. We drop the metadata and accept the orphan — the bytes are
+      // in the customer's own bucket and remain theirs to remove.
+      this.logger.warn(`S3 connector of artifact ${runArtifactId} is gone — deleting the metadata row only (no retry can reach the object)`);
     }
 
     await this.artifactWrite.delete({ runArtifactId, organizationId: orgId });
@@ -584,12 +596,12 @@ export class RunArtifactService {
       for (const { row: artifact } of s3Page) {
         try {
           const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact, credsCache);
-          if (result === 'creds_failed') {
-            this.logger.warn(`sweep: creds failed for artifact ${artifact.runArtifactId} — leaving row in place`);
+          if (result === 'creds_failed' || result === 'connector_gone') {
+            this.logger.warn(`sweep: ${result} for artifact ${artifact.runArtifactId} — leaving row in place`);
             this.events.emit('artifact.sweep_failed', {
               runArtifactId: artifact.runArtifactId,
               organizationId: artifact.organizationId,
-              reason: 'creds_failed',
+              reason: result,
             });
             continue;
           }

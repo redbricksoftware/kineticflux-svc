@@ -27,6 +27,8 @@ jestEsm.unstable_mockModule('@aws-sdk/client-s3', () => ({
 
 const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
 const { SignedUrlService } = await import('./signed-url.service.js');
+const { CredentialSsrfGuardService } = await import('../../connectors/services/credentialSsrfGuard.service.js');
+const { S3Client: S3ClientMock } = (await import('@aws-sdk/client-s3')) as unknown as { S3Client: jest.Mock };
 
 const ORG_ID = 'aaaa0000-0000-0000-0000-000000000001';
 const ARTIFACT_ID = 'dddd0000-0000-0000-0000-000000000004';
@@ -62,12 +64,16 @@ function makeS3Artifact(overrides: Partial<RunArtifact> = {}): RunArtifact {
 
 describe('SignedUrlService', () => {
   let service: SignedUrlServiceType;
-  let connectorInstanceRead: { findOne: jest.Mock };
+  let connectorInstanceRead: { findOne: jest.Mock; manager: { connection: string } };
+  let connectorInstancePrimary: { findOne: jest.Mock; manager: { connection: string } };
   let secretRefRead: { findOne: jest.Mock };
   let secretRefService: { resolve: jest.Mock };
 
   beforeEach(async () => {
-    connectorInstanceRead = { findOne: jest.fn() };
+    // Distinct connections, as in a deployment with a real replica: a miss on the
+    // replica must be confirmed on the primary.
+    connectorInstanceRead = { findOne: jest.fn(), manager: { connection: 'replica' } };
+    connectorInstancePrimary = { findOne: jest.fn().mockResolvedValue(null), manager: { connection: 'primary' } };
     secretRefRead = { findOne: jest.fn() };
     // Phase-aware resolve mock — replaces the old vault.read mock (XC-secrets-F1).
     secretRefService = { resolve: jest.fn() };
@@ -76,6 +82,8 @@ describe('SignedUrlService', () => {
       providers: [
         SignedUrlService,
         { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead },
+        { provide: getRepositoryToken(ConnectorInstance), useValue: connectorInstancePrimary },
+        CredentialSsrfGuardService,
         { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
         { provide: SecretRefServiceCls, useValue: secretRefService },
       ],
@@ -83,11 +91,15 @@ describe('SignedUrlService', () => {
 
     service = module.get<SignedUrlServiceType>(SignedUrlService);
 
-    // Set up happy-path mocks
+    // The shape ConnectorInstanceService.create really writes: accessKeyId is a
+    // `text` field, so the credential split puts it in `metadata`, and the Vault
+    // value holds only the secret. (This fixture used to hold both keys in Vault,
+    // which hid svc-006-01.)
     connectorInstanceRead.findOne.mockResolvedValue({
       connectorInstanceId: CONNECTOR_INSTANCE_ID,
       organizationId: ORG_ID,
       secretRefId: SECRET_REF_ID,
+      metadata: { accessKeyId: 'AKIA123', region: 'us-east-1', bucket: 'test-bucket' },
     });
 
     secretRefRead.findOne.mockResolvedValue({
@@ -96,9 +108,10 @@ describe('SignedUrlService', () => {
       vaultPath: 'kv/org/ci-0001/s3',
     });
 
-    secretRefService.resolve.mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }));
+    secretRefService.resolve.mockResolvedValue(JSON.stringify({ secretAccessKey: 'secret456' }));
 
     getSignedUrl.mockClear();
+    S3ClientMock.mockClear();
   });
 
   describe('mint', () => {
@@ -173,6 +186,61 @@ describe('SignedUrlService', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // svc-006-01 — where the two halves of the key pair live
+  // ---------------------------------------------------------------------------
+
+  describe('credential shape (svc-006-01)', () => {
+    const credentialsUsed = () => (S3ClientMock.mock.calls[0] as [{ credentials: unknown }])[0].credentials;
+
+    it('merges accessKeyId from metadata with secretAccessKey from Vault', async () => {
+      await expect(service.deleteObject(ORG_ID, makeS3Artifact())).resolves.toBe('deleted');
+      expect(credentialsUsed()).toEqual({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' });
+    });
+
+    it('still works for a hand-made secret that holds both keys, with nothing in metadata', async () => {
+      connectorInstanceRead.findOne.mockResolvedValue({ connectorInstanceId: CONNECTOR_INSTANCE_ID, organizationId: ORG_ID, secretRefId: SECRET_REF_ID, metadata: null });
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIAHAND', secretAccessKey: 'hand' }));
+
+      await expect(service.deleteObject(ORG_ID, makeS3Artifact())).resolves.toBe('deleted');
+      expect(credentialsUsed()).toEqual({ accessKeyId: 'AKIAHAND', secretAccessKey: 'hand' });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // svc-006-01 / svc-006-05 — "the connector is gone" vs "I could not read it"
+  // ---------------------------------------------------------------------------
+
+  describe('deleteObject when credentials cannot be resolved', () => {
+    it("answers 'connector_gone' only when the primary has no such connector either", async () => {
+      connectorInstanceRead.findOne.mockResolvedValue(null);
+      await expect(service.deleteObject(ORG_ID, makeS3Artifact())).resolves.toBe('connector_gone');
+      expect(connectorInstancePrimary.findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the primary row when the replica has not caught up', async () => {
+      connectorInstancePrimary.findOne.mockResolvedValue({
+        connectorInstanceId: CONNECTOR_INSTANCE_ID,
+        organizationId: ORG_ID,
+        secretRefId: SECRET_REF_ID,
+        metadata: { accessKeyId: 'AKIA123' },
+      });
+      connectorInstanceRead.findOne.mockResolvedValue(null);
+      await expect(service.deleteObject(ORG_ID, makeS3Artifact())).resolves.toBe('deleted');
+    });
+
+    it.each<[string, () => void]>([
+      ['Vault is down', () => secretRefService.resolve.mockRejectedValue(new Error('vault unavailable'))],
+      ['the secret is not JSON', () => secretRefService.resolve.mockResolvedValue('not json')],
+      ['the secret has no secretAccessKey', () => secretRefService.resolve.mockResolvedValue('{}')],
+      ['the SecretRef row is missing', () => secretRefRead.findOne.mockResolvedValue(null)],
+      ['the connector has no SecretRef', () => connectorInstanceRead.findOne.mockResolvedValue({ connectorInstanceId: CONNECTOR_INSTANCE_ID, organizationId: ORG_ID, secretRefId: null })],
+    ])("answers 'creds_failed' when %s", async (_label, arrange) => {
+      arrange();
+      await expect(service.deleteObject(ORG_ID, makeS3Artifact())).resolves.toBe('creds_failed');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // SVC-PERF-004 — per-batch credential memoization via the optional credsCache
   // ---------------------------------------------------------------------------
 
@@ -218,6 +286,7 @@ describe('SignedUrlService', () => {
           connectorInstanceId: opts.where.connectorInstanceId,
           organizationId: ORG_ID,
           secretRefId: SECRET_REF_ID,
+          metadata: { accessKeyId: 'AKIA123', region: 'us-east-1', bucket: 'test-bucket' },
         }),
       );
 

@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, MethodNotAllowedException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
 import { type FindManyOptions, type Relation } from 'typeorm';
@@ -9,6 +9,7 @@ import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/c
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService } from './signed-url.service.js';
+import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 import { internalArtifactLockKey, RunArtifactService, SWEEP_CROSS_ORG_COMMENT } from './run-artifact.service.js';
 import { CROSS_ORG_MARKER_RX, ORG_PREDICATE_RX } from '../../assist/guards/missing-org-filter.guard.js';
 
@@ -625,15 +626,37 @@ describe('RunArtifactService', () => {
       expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.any(Object));
     });
 
-    it("still removes the row on 'creds_failed' — deliberate carve-out, no retry can ever reach the object (F8)", async () => {
+    it("removes the row on 'connector_gone' — no retry can ever reach the object (F8)", async () => {
       readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.S3 }));
-      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+      signedUrlService.deleteObject.mockResolvedValue('connector_gone');
       writeRepo.delete.mockResolvedValue({ affected: 1 });
 
       await service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1');
 
       expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
       expect(events.emit).toHaveBeenCalledWith('artifact.deleted', expect.any(Object));
+    });
+
+    // Used to assert the opposite. A Vault outage or a locked vault also answers
+    // 'creds_failed', and dropping the row then loses the only pointer to an
+    // object that still exists. (svc-006-01, svc-006-05)
+    it("keeps the row and answers 503 on 'creds_failed'", async () => {
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationKind: DestinationKindENUM.S3 }));
+      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+      expect(writeRepo.delete).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('answers 405 for a platform-stored object and keeps the row', async () => {
+      readRepo.findOne.mockResolvedValue(makeArtifact({ destinationRef: { bucket: 'b', bucketKey: 'k', region: 'us-east-1', connectorInstanceId: PLATFORM_S3_SENTINEL } }));
+
+      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toBeInstanceOf(MethodNotAllowedException);
+
+      expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
+      expect(writeRepo.delete).not.toHaveBeenCalled();
     });
   });
 
@@ -932,10 +955,10 @@ describe('RunArtifactService', () => {
       expect(result.deletedCount).toBe(1);
     });
 
-    it('leaves S3 row in place when creds fail, emits sweep_failed', async () => {
+    it.each(['creds_failed', 'connector_gone'])('leaves S3 row in place on %s, emits sweep_failed', async (outcome) => {
       const s3Artifact = makeArtifact({ expiresAt: new Date(Date.now() - 1000) });
       queuePages(DestinationKindENUM.S3, [[s3Artifact]]);
-      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+      signedUrlService.deleteObject.mockResolvedValue(outcome);
 
       const result = await service.sweepExpired();
 
@@ -944,7 +967,7 @@ describe('RunArtifactService', () => {
         'artifact.sweep_failed',
         expect.objectContaining({
           runArtifactId: ARTIFACT_ID,
-          reason: 'creds_failed',
+          reason: outcome,
         }),
       );
       expect(result.deletedCount).toBe(0);
