@@ -27,18 +27,19 @@ export const REDIS_SOCKET_TIMEOUT_MS = 20_000;
 /** For the client on which browser streams block for up to 30 s. */
 export const STREAM_REDIS_SOCKET_TIMEOUT_MS = 45_000;
 
-/** See `keepSubscriberAlive`. */
-const SUBSCRIBER_PING_INTERVAL_MS = 10_000;
+/** See `startHeartbeat`. */
+const HEARTBEAT_INTERVAL_MS = 10_000;
 
 /**
- * After its SUBSCRIBE a subscriber sends nothing, so no answer is ever overdue and
- * `socketTimeout` cannot notice that the connection is dead: messages would just stop.
- * A PING from time to time (allowed in subscriber mode) gives it something to miss.
+ * `socketTimeout` runs only while an answer is due. A subscriber sends nothing after its
+ * SUBSCRIBE, so its messages would just stop, and any other idle client would notice the
+ * dead connection only from its next command on. A PING from time to time (allowed in
+ * subscriber mode, and queued behind a blocking read) gives every client one to miss.
  */
-function keepSubscriberAlive(client: Redis, intervalMs: number): void {
+function startHeartbeat(client: Redis, intervalMs: number): void {
   const timer = setInterval(() => {
     if (client.status === 'end') clearInterval(timer);
-    else if (client.status === 'ready' && client.mode === 'subscriber') client.ping().catch(() => undefined);
+    else if (client.status === 'ready') client.ping().catch(() => undefined);
   }, intervalMs);
   timer.unref();
 }
@@ -90,12 +91,12 @@ export function attachSampledErrorListener(client: Redis, label: string, interva
  *
  * What the factory DOES guarantee for every client is the `'error'` listener, and that
  * it recovers from a connection that froze: `socketTimeout`, which a client with a
- * blocking read longer than 10 s must raise, and a heartbeat while it is subscribed.
+ * blocking read longer than 10 s must raise, and a heartbeat.
  */
-export function makeRedisClient(label: string, url: string, options: RedisOptions = {}, subscriberPingIntervalMs = SUBSCRIBER_PING_INTERVAL_MS): Redis {
+export function makeRedisClient(label: string, url: string, options: RedisOptions = {}, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS): Redis {
   const client = new Redis(url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, ...options });
   attachSampledErrorListener(client, label);
-  keepSubscriberAlive(client, subscriberPingIntervalMs);
+  startHeartbeat(client, heartbeatIntervalMs);
   return client;
 }
 

@@ -77,6 +77,16 @@ describe('Redis clients after their connection froze — integration', () => {
     expect(await within(4_000, read)).toEqual([[key, [[expect.any(String), ['a', '1']]]]]);
   });
 
+  // Otherwise the time only starts with its next use, and that command is lost to the wait.
+  it('a client that was idle has recovered before it is used again', async () => {
+    const c = makeRedisClient('test', url, { maxRetriesPerRequest: null, commandTimeout: 300, socketTimeout: 1_000 }, 500);
+    open.push(c);
+    await c.set(key, '1');
+    proxy.freezeOpenConnections();
+    await sleep(2_500);
+    expect(await c.get(key)).toBe('1');
+  });
+
   // A subscriber sends nothing after its SUBSCRIBE, so nothing would ever be missing.
   it('an idle subscriber receives again after a freeze', async () => {
     const c = makeRedisClient('test', url, { maxRetriesPerRequest: null, socketTimeout: 1_000 }, 500);
