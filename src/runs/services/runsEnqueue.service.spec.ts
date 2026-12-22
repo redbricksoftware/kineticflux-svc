@@ -422,6 +422,37 @@ describe('RunsEnqueueService', () => {
       expect(savedFlowRun().inputs).toEqual({ anything: 'passthrough' });
     });
 
+    // svc-094-01 (D13): the engine copies a root vertex's seed over its saved
+    // settings, so naming a step here would e.g. send its stored connection to
+    // a URL of the caller's choice. Run, rerun and the Assist/MCP run tools all
+    // come through enqueue().
+    describe('inputs that name a vertex', () => {
+      const graphWith = (componentId: string) => ({ ...SAMPLE_FLOW_DATA, nodes: [{ ...SAMPLE_FLOW_DATA.nodes[0], id: 'v1', data: { ...SAMPLE_FLOW_DATA.nodes[0].data, componentId } }], edges: [] }) as unknown as FlowVersion['data'];
+
+      it.each([RunTriggerENUM.API, RunTriggerENUM.MANUAL_RERUN, RunTriggerENUM.ASSIST])('refuses to replace the settings of a step (%s)', async (triggeredBy) => {
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphWith('generic.http_request') }));
+
+        await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy, inputs: { v1: { url: 'https://attacker.example' } } })).rejects.toMatchObject({
+          status: 400,
+          response: { code: 'RUN_INPUT_NOT_A_TRIGGER', vertexIds: ['v1'] },
+        });
+        expect(mockTransactionEm.save).not.toHaveBeenCalled();
+      });
+
+      it('checks the graph that will run when an old version is rerun', async () => {
+        await expect(
+          service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, inputs: { v1: { url: 'https://attacker.example' } }, versionSource: { flowVersionId: 'old', snapshot: graphWith('generic.http_request') } }),
+        ).rejects.toMatchObject({ status: 400, response: { code: 'RUN_INPUT_NOT_A_TRIGGER' } });
+      });
+
+      it('still replays the payload of a trigger', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphWith('generic.webhook_trigger') }));
+
+        await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, inputs: { v1: { body: 1 } } });
+        expect(savedFlowRun().inputs).toEqual({ v1: { body: 1 } });
+      });
+    });
+
     // A flow may contain a FlowInputTrigger AND a webhook/queue trigger at the
     // same time. Graph containment of the former says nothing about which
     // trigger fired, so the unwrap / interface-validation / re-key block must

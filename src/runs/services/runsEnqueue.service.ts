@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, ComponentKindENUM, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
@@ -73,6 +73,12 @@ export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
     if (effectiveModelSource === ModelSourceENUM.KF_TIER) return true;
   }
   return false;
+}
+
+/** Unknown components are not triggers: the caller may seed only what is known to be one. */
+function isTriggerNode(node: FlowGraph['nodes'][number]): boolean {
+  const { componentId } = node.data as { componentId?: unknown };
+  return typeof componentId === 'string' && MANIFEST_BY_ID.get(componentId)?.kind === ComponentKindENUM.TRIGGER;
 }
 
 /** User-facing message for the KF-tier / on-prem guardrail — shared by every rejection site so the wording never drifts. */
@@ -426,6 +432,21 @@ export class RunsEnqueueService {
     // from any other trigger are ALREADY vertex-keyed by their own ingress and
     // pass through untouched.
     const inputsForRun: Record<string, unknown> = firedFlowInputTrigger && flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
+
+    // SECURITY (svc-094-01, ruling D13): the engine copies a root vertex's seed
+    // over its saved settings. For a trigger that is how the payload arrives; for
+    // any other step it would let a caller who may only run flows replace, say,
+    // the URL a stored connection is sent to. Refused rather than dropped, so
+    // nobody believes the values were used.
+    const nodeById = new Map(version.data.nodes.map((n) => [n.id, n] as const));
+    const seededSteps = Object.keys(inputsForRun).filter((id) => nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
+    if (seededSteps.length > 0) {
+      throw new BadRequestException({
+        code: 'RUN_INPUT_NOT_A_TRIGGER',
+        message: `Run inputs can only be given to a trigger, not to a step. Change the settings of the step in the flow instead: ${seededSteps.join(', ')}`,
+        vertexIds: seededSteps,
+      });
+    }
 
     // Guard ordering (roulette F2): the cheap, deterministic LOCAL guards
     // (KF-tier, artifact) run BEFORE the network budget gate below, so a
