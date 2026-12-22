@@ -88,6 +88,7 @@ export type DiagnosisSkipReason =
   | 'RUN_NOT_FOUND'
   | 'PLATFORM_INCIDENT'
   | 'NO_ERROR_CONTEXT'
+  | 'DELIBERATE_HALT'
   | 'SAME_ERROR'
   | 'COOLDOWN'
   | 'ASSIST_NOT_CONFIGURED'
@@ -237,6 +238,9 @@ export class DiagnosisEligibilityService {
     const failingVertices = vertexResults.filter((v) => v.status === VertexResultStatusENUM.FAILED || v.status === VertexResultStatusENUM.TIMED_OUT);
     const runErr = (run.error ?? null) as RunErrorJson | null;
     if (failingVertices.length === 0 && !hasMeaningfulRunError(runErr)) return { skipped: 'NO_ERROR_CONTEXT' };
+    // A Halt on an error branch fails the run because its author asked for that, so
+    // there is no defect to explain and no reason to spend the org's credits.
+    if (failingVertices.length === 0 && runErrorType === 'Halt') return { skipped: 'DELIBERATE_HALT' };
     const signature = computeErrorSignature({
       errorType: runErrorType,
       errorCode: runErr?.code ?? runErr?.errorCode ?? null,

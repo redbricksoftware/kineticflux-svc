@@ -272,6 +272,21 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(events.emit).not.toHaveBeenCalled();
   });
 
+  // A Halt on an error branch fails the run on purpose: nothing is broken, so it must
+  // not spend the org's credits. The runner reports it as run.error of type 'Halt'.
+  it.each([
+    ['type', { type: 'Halt', message: 'Run halted: customer opted out' }],
+    ['errorType', { errorType: 'Halt', errorMessage: 'Run halted: customer opted out' }],
+  ])('gate 6 DELIBERATE_HALT: a run failed only by a Halt (%s spelling) is not diagnosed', async (_label, error) => {
+    const { service, runRead, vertexResults, diagWrite, events } = build();
+    runRead.findOne.mockResolvedValueOnce(makeRun({ error: error as unknown as FlowRun['error'] }));
+    vertexResults.findByRunId.mockResolvedValueOnce([]);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'DELIBERATE_HALT' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
   it('gate 6 proceeds: no failing vertices but a genuinely-populated run.error still buys a diagnosis', async () => {
     const { service, runRead, vertexResults, diagWrite, events } = build();
     runRead.findOne.mockResolvedValueOnce(makeRun({ error: { type: 'ComponentError' } as unknown as FlowRun['error'] }));
