@@ -16,8 +16,8 @@ import {
   ValidationError,
   VERTEX_SAMPLE_OUTPUTS_KEY,
 } from '@kineticflux/shared-dto';
-import { findDeadSteps } from '@kineticflux/shared-dto/flow-graph/deadSteps';
-import { loopBodies } from '@kineticflux/shared-dto/flow-graph/loopBody';
+import { findDeadSteps, joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
+import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { RESERVED_NOW_REF } from '@kineticflux/shared-dto/template-expressions/date-presets';
@@ -177,16 +177,14 @@ export class FlowGraphValidator {
       }
     }
 
-    // Pre-compute loop nesting depth for each vertex: each Loop whose body contains
-    // the vertex contributes +1.
-    const loopNestingDepth = new Map<string, number>();
+    // How many loops a vertex can count on for $loop: the fewest around any place where it
+    // runs. A handler of a step before the loop and of a body step runs outside too.
     const loops = graph.nodes.flatMap(({ id, data }) => (data.componentId === 'core.loop' && typeof data.endVertexId === 'string' && data.endVertexId ? [{ loopId: id, endId: data.endVertexId }] : []));
-    for (const { steps } of loopBodies(
+    const scopes = loopScopes(
       loops,
-      graph.edges.map((e) => ({ from: e.source, output: e.sourceHandle ?? '', to: e.target })),
-    ).values()) {
-      for (const id of steps) loopNestingDepth.set(id, (loopNestingDepth.get(id) ?? 0) + 1);
-    }
+      joinEdgesOf(graph, (id) => this.manifestById.get(id)),
+    );
+    const loopNestingDepth = (id: string): number => Math.min(...scopes.scopesOf(id).map((scope) => scopes.loopsAround(scope).length));
 
     // BFS reachability: can we reach `targetId` from `startId` following edges forward?
     const canReach = (startId: string, targetId: string): boolean => {
@@ -246,7 +244,7 @@ export class FlowGraphValidator {
         for (const ref of refSegments) {
           // $loop virtual variable — special handling before node-ref check
           if (ref.nodeId === '$loop') {
-            const depth = loopNestingDepth.get(node.id) ?? 0;
+            const depth = loopNestingDepth(node.id);
             if (depth === 0) {
               errors.push({ code: 'TEMPLATE_LOOP_REF_OUTSIDE_BODY', nodeId: node.id, inputName: input.name });
               continue;
