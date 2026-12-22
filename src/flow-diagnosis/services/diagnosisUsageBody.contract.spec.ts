@@ -44,7 +44,7 @@ function diagnosisUsageBody(overrides: Record<string, unknown> = {}) {
     name: 'auto_diagnosis',
     occurredAt: '2026-07-26T00:00:00.000Z',
     llm: 'anthropic',
-    model: 'claude-sonnet-4-6',
+    model: 'claude-sonnet-5-6',
     inputTokens: '30000',
     outputTokens: '1500',
     cacheWriteTokens: '0',

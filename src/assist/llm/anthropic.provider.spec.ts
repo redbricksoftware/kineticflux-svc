@@ -25,15 +25,15 @@ describe('AnthropicProvider.streamTurn', () => {
       { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 't1', name: 'add_node', input: {} } },
       { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"x":1}' } },
       { type: 'content_block_stop', index: 1 },
-      { type: 'message_delta', usage: { output_tokens: 2 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
       { type: 'message_stop' },
     ]);
     const p = new AnthropicProvider(client);
     const events: LlmStreamEvent[] = [];
-    for await (const ev of p.streamTurn({ modelId: 'claude-x', system: { text: 's', cacheable: true }, messages: [], tools: [], maxOutputTokens: 4096 }, new AbortController().signal)) {
-      events.push(ev);
+    for await (const ev of p.streamTurn({ modelId: 'claude-x', system: { text: 's', cacheable: true }, messages: [], tools: [], maxOutputTokens: 4096, effort: 'low' }, new AbortController().signal)) {
+      if (ev.type !== 'activity') events.push(ev);
     }
-    expect(events.map((e) => e.type)).toEqual(['text-delta', 'tool-call', 'usage', 'stop']);
+    expect(events.map((e) => e.type)).toEqual(['text-delta', 'usage', 'tool-call', 'stop']);
     const toolCall = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
     expect(toolCall).toEqual({ type: 'tool-call', id: 't1', name: 'add_node', input: { x: 1 } });
     const usage = events.find((e): e is Extract<LlmStreamEvent, { type: 'usage' }> => e.type === 'usage');
@@ -56,7 +56,7 @@ describe('AnthropicProvider.streamTurn', () => {
     ]);
     const p = new AnthropicProvider(client);
     const events: LlmStreamEvent[] = [];
-    for await (const ev of p.streamTurn({ modelId: 'claude-opus-4-8', system: { text: 's', cacheable: true }, messages: [], tools: [], maxOutputTokens: 4096 }, new AbortController().signal)) {
+    for await (const ev of p.streamTurn({ modelId: 'claude-opus-5-6', system: { text: 's', cacheable: true }, messages: [], tools: [], maxOutputTokens: 4096, effort: 'low' }, new AbortController().signal)) {
       events.push(ev);
     }
     const usage = events.find((e): e is Extract<LlmStreamEvent, { type: 'usage' }> => e.type === 'usage');
@@ -70,12 +70,12 @@ describe('AnthropicProvider.streamTurn', () => {
     const client = fakeStreamClient([
       { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't9', name: 'publish_flow', input: { ready: true } } },
       { type: 'content_block_stop', index: 0 },
-      { type: 'message_delta', usage: { output_tokens: 1 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
       { type: 'message_stop' },
     ]);
     const p = new AnthropicProvider(client);
     const events: LlmStreamEvent[] = [];
-    for await (const ev of p.streamTurn({ modelId: 'claude-x', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 4096 }, new AbortController().signal)) {
+    for await (const ev of p.streamTurn({ modelId: 'claude-x', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 4096, effort: 'low' }, new AbortController().signal)) {
       events.push(ev);
     }
     const toolCall = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
@@ -91,10 +91,12 @@ describe('AnthropicProvider — tool-input parse-fail logging (SVC-XUX-006)', ()
       { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't1', name: 'x', input: {} } },
       { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: secretish } },
       { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } },
+      { type: 'message_stop' },
     ]);
     const p = new AnthropicProvider(client);
     const events: LlmStreamEvent[] = [];
-    for await (const ev of p.streamTurn({ modelId: 'm', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 10 }, new AbortController().signal)) {
+    for await (const ev of p.streamTurn({ modelId: 'm', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 10, effort: 'low' }, new AbortController().signal)) {
       events.push(ev);
     }
     const toolCall = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
@@ -117,12 +119,13 @@ describe('AnthropicProvider.complete', () => {
               { type: 'text', text: 'a' },
               { type: 'text', text: 'b' },
             ],
+            stop_reason: 'end_turn',
             usage: { input_tokens: 3, output_tokens: 1 },
           }),
       },
     } as never;
     const p = new AnthropicProvider(client);
-    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100 }, new AbortController().signal);
+    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
     expect(res.text).toBe('ab');
     expect(res.usage.inputTokens).toBe(3);
     expect(res.usage.outputTokens).toBe(1);
@@ -130,23 +133,24 @@ describe('AnthropicProvider.complete', () => {
   });
 
   it('returns an empty toolCalls array when no tools are requested', async () => {
-    const client = { messages: { create: () => Promise.resolve({ content: [{ type: 'text', text: 'hi' }], usage: {} }) } } as never;
+    const client = { messages: { create: () => Promise.resolve({ content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn', usage: {} }) } } as never;
     const p = new AnthropicProvider(client);
-    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100 }, new AbortController().signal);
+    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
     expect(res.toolCalls).toEqual([]);
   });
 
   // Community-template LLM screen hardening: forced structured-output tool-use
   // (mirrors eval-svc's judge driver `tool_choice: { type: 'any' }`).
-  it('forwards tools + tool_choice:any and extracts tool_use blocks into toolCalls', async () => {
+  it('keeps tool_choice:any for Ollama and extracts tool_use blocks into toolCalls', async () => {
     const create = jest.fn().mockResolvedValue({
       content: [{ type: 'tool_use', id: 'tu_1', name: 'record_verdict', input: { verdict: 'CLEAN' } }],
+      stop_reason: 'tool_use',
       usage: { input_tokens: 5, output_tokens: 2 },
     });
     const client = { messages: { create } } as never;
-    const p = new AnthropicProvider(client);
+    const p = new AnthropicProvider(client, 'ollama');
     const tools = [{ name: 'record_verdict', description: 'd', parametersJsonSchema: { type: 'object' } }];
-    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, tools, forceToolUse: 'ANY' }, new AbortController().signal);
+    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, effort: 'low', tools, forceToolUse: 'ANY' }, new AbortController().signal);
 
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -160,11 +164,11 @@ describe('AnthropicProvider.complete', () => {
   });
 
   it('does not set tool_choice when forceToolUse is omitted, even with tools present', async () => {
-    const create = jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }], usage: {} });
+    const create = jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} });
     const client = { messages: { create } } as never;
     const p = new AnthropicProvider(client);
     const tools = [{ name: 'x', description: 'd', parametersJsonSchema: { type: 'object' } }];
-    await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, tools }, new AbortController().signal);
+    await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, effort: 'low', tools }, new AbortController().signal);
 
     const call = (create.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(call.tool_choice).toBeUndefined();
@@ -172,11 +176,168 @@ describe('AnthropicProvider.complete', () => {
 
   // SVC-PERF-014: complete() now carries a wall-clock timeout (streamTurn already had 90s).
   it('SVC-PERF-014: passes a wall-clock timeout to complete()', async () => {
-    const create = jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }], usage: {} });
+    const create = jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} });
     const client = { messages: { create } } as never;
     const p = new AnthropicProvider(client);
-    await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100 }, new AbortController().signal);
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-x' }), expect.objectContaining({ timeout: 60_000 }));
+    await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-x' }), expect.objectContaining({ timeout: 120_000 }));
+  });
+});
+
+const TURN = { modelId: 'claude-opus-5-6', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100, effort: 'medium' as const };
+
+async function collect(it: AsyncIterable<LlmStreamEvent>): Promise<LlmStreamEvent[]> {
+  const out: LlmStreamEvent[] = [];
+  for await (const ev of it) out.push(ev);
+  return out;
+}
+
+/** One whole message: thinking, then text, then a tool call. */
+function toolMessage(stopReason: string): unknown[] {
+  return [
+    { type: 'message_start', message: { usage: { input_tokens: 4, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig-1' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'On it.' } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 't1', name: 'add_node', input: {} } },
+    { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{"x":1}' } },
+    { type: 'content_block_stop', index: 2 },
+    { type: 'message_delta', delta: { stop_reason: stopReason }, usage: { output_tokens: 9 } },
+    { type: 'message_stop' },
+  ];
+}
+
+describe('AnthropicProvider — how a response ended', () => {
+  it.each([
+    ['refusal', 'refusal'],
+    ['max_tokens', 'max_tokens'],
+    ['model_context_window_exceeded', 'max_tokens'],
+    ['schema_enforcement_failed', 'schema_enforcement_failed'],
+  ])('streamTurn: %s emits usage and the reason, and no tool call', async (stopReason, reason) => {
+    const events = await collect(new AnthropicProvider(fakeStreamClient(toolMessage(stopReason))).streamTurn(TURN, new AbortController().signal));
+    expect(events.some((e) => e.type === 'tool-call')).toBe(false);
+    expect(events.find((e) => e.type === 'usage')).toMatchObject({ usage: { inputTokens: 4, outputTokens: 9 } });
+    expect(events.at(-1)).toEqual({ type: 'stop', reason });
+  });
+
+  it('streamTurn: a stream cut off before its stop reason meters what it saw, then fails without running tools', async () => {
+    const cut = toolMessage('tool_use').slice(0, -2);
+    const events: LlmStreamEvent[] = [];
+    await expect(
+      (async () => {
+        for await (const ev of new AnthropicProvider(fakeStreamClient(cut)).streamTurn(TURN, new AbortController().signal)) events.push(ev);
+      })(),
+    ).rejects.toThrow(/ended without a stop reason/);
+    expect(events.some((e) => e.type === 'tool-call')).toBe(false);
+    expect(events.some((e) => e.type === 'usage')).toBe(true);
+  });
+
+  it('streamTurn: a stream that fails half-way still reports the usage it saw, once', async () => {
+    const stream = () => ({
+      async *[Symbol.asyncIterator]() {
+        await Promise.resolve();
+        yield { type: 'message_start', message: { usage: { input_tokens: 40, output_tokens: 1, cache_read_input_tokens: 7 } } };
+        throw new Error('connection reset');
+      },
+    });
+    const events: LlmStreamEvent[] = [];
+    await expect(
+      (async () => {
+        for await (const ev of new AnthropicProvider({ messages: { stream } } as never).streamTurn(TURN, new AbortController().signal)) events.push(ev);
+      })(),
+    ).rejects.toThrow('connection reset');
+    expect(events.filter((e) => e.type === 'usage')).toMatchObject([{ usage: { inputTokens: 40, outputTokens: 1, cacheReadTokens: 7 } }]);
+  });
+
+  it.each([[null], ['pause_turn']])('complete: a response with stop reason %s is an error that carries its usage', async (stop_reason) => {
+    const create = jest.fn().mockResolvedValue({ content: [], stop_reason, usage: { input_tokens: 5, output_tokens: 2 } });
+    const failed = new AnthropicProvider({ messages: { create } } as never).complete({ modelId: 'm', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
+    await expect(failed).rejects.toMatchObject({ name: 'LlmResponseError', usage: { inputTokens: 5, outputTokens: 2 } });
+  });
+
+  it('streamTurn: thinking and tool-argument events reach the consumer as activity, so a thinking model is not mistaken for a stalled one', async () => {
+    const events = await collect(new AnthropicProvider(fakeStreamClient(toolMessage('tool_use'))).streamTurn(TURN, new AbortController().signal));
+    expect(events[0]).toEqual({ type: 'activity' });
+    expect(JSON.stringify(events.filter((e) => e.type !== 'stop'))).not.toContain('sig-1');
+  });
+
+  it.each(['refusal', 'max_tokens', 'schema_enforcement_failed'])('complete: %s returns usage and the reason, with no tool calls', async (stopReason) => {
+    const create = jest.fn().mockResolvedValue({ content: [{ type: 'tool_use', id: 't', name: 'n', input: {} }], stop_reason: stopReason, usage: { input_tokens: 5, output_tokens: 2 } });
+    const res = await new AnthropicProvider({ messages: { create } } as never).complete({ modelId: 'claude-opus-5-6', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
+    expect(res).toMatchObject({ stopReason, toolCalls: [], usage: { inputTokens: 5, outputTokens: 2 } });
+  });
+});
+
+describe('AnthropicProvider — request rules of the current Claude models', () => {
+  function capture() {
+    const bodies: Array<Record<string, unknown>> = [];
+    const client = {
+      messages: {
+        create: (body: Record<string, unknown>) => {
+          bodies.push(body);
+          return Promise.resolve({ content: [], stop_reason: 'end_turn', usage: {} });
+        },
+        stream: (body: Record<string, unknown>) => {
+          bodies.push(body);
+          return (fakeStreamClient(toolMessage('tool_use')) as { messages: { stream: () => unknown } }).messages.stream();
+        },
+      },
+    } as never;
+    return { bodies, client };
+  }
+  const tools = [{ name: 'v', description: 'd', parametersJsonSchema: { type: 'object', additionalProperties: false }, strict: true }];
+
+  it('never forces a tool: asks with auto and a strict schema instead', async () => {
+    const { bodies, client } = capture();
+    await new AnthropicProvider(client).complete({ modelId: 'claude-opus-5-6', messages: [], maxOutputTokens: 100, effort: 'low', tools, forceToolUse: 'ANY' }, new AbortController().signal);
+    expect(bodies[0].tool_choice).toEqual({ type: 'auto' });
+    expect(bodies[0].tools).toEqual([{ name: 'v', description: 'd', input_schema: { type: 'object', additionalProperties: false }, strict: true }]);
+  });
+
+  it('sends the effort the caller chose', async () => {
+    const { bodies, client } = capture();
+    const p = new AnthropicProvider(client);
+    await collect(p.streamTurn(TURN, new AbortController().signal));
+    await p.complete({ modelId: 'claude-haiku-5-5', messages: [], maxOutputTokens: 100, effort: 'low' }, new AbortController().signal);
+    expect(bodies.map((b) => b.output_config)).toEqual([{ effort: 'medium' }, { effort: 'low' }]);
+  });
+
+  it('sends Ollama neither effort nor strict, which only the Anthropic API knows', async () => {
+    const { bodies, client } = capture();
+    const p = new AnthropicProvider(client, 'ollama');
+    const events = await collect(p.streamTurn({ ...TURN, tools }, new AbortController().signal));
+    expect(bodies[0]).not.toHaveProperty('output_config');
+    expect(JSON.stringify(bodies[0].tools)).not.toContain('strict');
+    expect(events.at(-1)).toEqual({ type: 'stop', reason: 'complete' });
+  });
+
+  it('sends the assistant message back whole within a turn, thinking signature included', async () => {
+    const { bodies, client } = capture();
+    const p = new AnthropicProvider(client);
+    const stop = (await collect(p.streamTurn(TURN, new AbortController().signal))).at(-1) as Extract<LlmStreamEvent, { type: 'stop' }>;
+    const messages: LlmMessage[] = [
+      { role: 'user', content: [{ kind: 'text', text: 'go' }] },
+      { role: 'assistant', content: [{ kind: 'tool_use', id: 't1', name: 'add_node', input: { x: 1 } }], replay: stop.replay },
+      { role: 'user', content: [{ kind: 'tool_result', toolUseId: 't1', content: 'ok' }] },
+    ];
+    await collect(p.streamTurn({ ...TURN, messages }, new AbortController().signal));
+    expect((bodies[1].messages as unknown[])[1]).toEqual({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '', signature: 'sig-1' },
+        { type: 'text', text: 'On it.' },
+        { type: 'tool_use', id: 't1', name: 'add_node', input: { x: 1 } },
+      ],
+    });
+  });
+
+  it('ignores a replay that another vendor produced', () => {
+    const m: LlmMessage = { role: 'assistant', content: [{ kind: 'text', text: 'hi' }], replay: { vendor: 'openai', items: [{ type: 'reasoning' }] } };
+    expect(toAnthropicWire([m])).toEqual([{ role: 'assistant', content: [{ type: 'text', text: 'hi' }] }]);
   });
 });
 

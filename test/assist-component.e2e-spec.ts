@@ -15,7 +15,7 @@ import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
-import { FakeAnthropic, toolUse } from './helpers/anthropic-mock.js';
+import { FakeAnthropic, stop, toolUse } from './helpers/anthropic-mock.js';
 import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 /**
@@ -119,7 +119,7 @@ describe('Component Assist (e2e)', () => {
         resolveForOrg: jest.fn().mockResolvedValue({
           status: 'OK',
           provider: 'ANTHROPIC',
-          modelId: 'claude-opus-4-7',
+          modelId: 'claude-opus-5-6',
           apiKey: 'sk-test',
         }),
       });
@@ -166,6 +166,7 @@ describe('Component Assist (e2e)', () => {
         patch: { [ENABLED_INPUT_NAME]: 'https://example.com' },
         rationale: 'docs example',
       }),
+      stop(),
     ]);
 
     const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/component-assist/stream`).set('Authorization', `Bearer ${token}`).send({ vertexId, userPrompt: 'set the field' });

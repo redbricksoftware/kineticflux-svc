@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { AssistProviderENUM } from '@kineticflux/shared-dto';
-import type { LlmProvider, LlmUsage } from '../llm/types.js';
+import { LlmResponseError, type LlmProvider, type LlmUsage } from '../llm/types.js';
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -60,12 +60,14 @@ export class OrgConversationTitleService {
           modelId: params.modelId,
           system: { text: TITLE_SYSTEM_PROMPT, cacheable: false },
           messages: [{ role: 'user', content: [{ kind: 'text', text: params.userText.slice(0, 2000) }] }],
-          maxOutputTokens: 32,
+          // Mostly for reasoning, which counts towards the cap; a title is a few tokens.
+          maxOutputTokens: 2048,
+          effort: 'low',
         },
-        AbortSignal.timeout(10_000),
+        AbortSignal.timeout(20_000),
       );
       usage = res.usage;
-      const title = sanitizeTitle(res.text);
+      const title = res.stopReason === 'complete' ? sanitizeTitle(res.text) : null;
       if (title) {
         await this.convRepo.update({ id: params.conversationId, organizationId: params.orgId }, { title });
         const inputTokens = res.usage.inputTokens;
@@ -81,6 +83,7 @@ export class OrgConversationTitleService {
         params.sink.emit({ type: 'conversation-title', messageId: '', conversationId: params.conversationId, title });
       }
     } catch (e) {
+      if (e instanceof LlmResponseError) usage = e.usage;
       this.logger.warn(`title generation failed conversation=${params.conversationId}: ${(e as Error).message}`);
     }
     if (usage) await this.meterTitleSpend(params, usage);

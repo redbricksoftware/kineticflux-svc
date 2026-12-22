@@ -3,7 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../llm/provider.factory.js';
-import type { LlmProvider, LlmMessage, LlmBlock, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
+import { stopReasonError } from '../llm/stop-reason-message.js';
+import type { LlmProvider, LlmMessage, LlmBlock, LlmReplay, LlmStopReason, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
   AssistConversationKindENUM,
@@ -163,14 +164,28 @@ function buildFlowSaveRepairNote(e: unknown): string {
   return 'System note: your last change could not be saved (the flow failed validation). Review the flow and fix it, then finish your turn as normal. Do not mention this note to the user.';
 }
 
+/**
+ * Output cap of one model request. It covers the reasoning as well as the text and
+ * tool arguments, so it is far above what an answer needs: too small a cap ends a
+ * request before it says anything. OpenAI advises reserving about 25,000.
+ */
+const TURN_MAX_OUTPUT_TOKENS = 25_000;
+
+/**
+ * Output tokens assumed for all but one request when sizing the credit hold; the
+ * one is assumed to reach the cap above. An expected upper range: a hold sized on
+ * the cap for all 16 iterations would refuse organizations that can easily afford
+ * the turn.
+ */
+const HOLD_OUTPUT_TOKENS_PER_REQUEST = 4096;
+
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
 
 /**
  * RES-SVC-15: server-side wall-clock ceiling on one Assist turn.
  *
- * `MAX_DISPATCH_LOOPS` bounds the turn in ITERATIONS, not in time — and each
- * iteration is a 90s streaming call that the SDK may retry, so the loop's own
- * cap permitted an Assist SSE request to hold a server socket for roughly an
+ * `MAX_DISPATCH_LOOPS` bounds the turn in ITERATIONS, not in time, so the loop's
+ * own cap permitted an Assist SSE request to hold a server socket for roughly an
  * hour. The only thing that ever ended such a turn early was the CLIENT
  * disconnecting; there was no server-initiated deadline at all.
  *
@@ -192,11 +207,12 @@ export const TURN_BUDGET_MS = posIntEnv(process.env.ASSIST_TURN_BUDGET_MS, 10 * 
  * sees a stream that never ends — up to the full turn budget of nothing.
  *
  * This is a GAP, not a total: it re-arms on every event, so a long turn that
- * keeps streaming is never cut. Two minutes of complete silence is well past any
- * legitimate inter-event pause (providers emit pings and thinking events), and
- * comfortably below the turn budget so a stall is reported as a stall.
+ * keeps streaming is never cut. Claude sends an event about every second while it
+ * reasons, but OpenAI may send none until its reasoning is done, so the gap has to
+ * outlast one stretch of medium-effort reasoning. Four minutes does, and is still
+ * well below the turn budget so a stall is reported as a stall.
  */
-export const STREAM_IDLE_TIMEOUT_MS = posIntEnv(process.env.ASSIST_STREAM_IDLE_TIMEOUT_MS, 2 * 60_000, 1_000);
+export const STREAM_IDLE_TIMEOUT_MS = posIntEnv(process.env.ASSIST_STREAM_IDLE_TIMEOUT_MS, 4 * 60_000, 1_000);
 
 /** Error code for a stalled provider stream. Client-safe — carries no provider detail. */
 export const ASSIST_STREAM_STALLED_CODE = 'assist_stream_stalled';
@@ -1022,10 +1038,10 @@ export class AssistService {
       // Q4 (FLOWIO-TYPES-FU): one-shot per dispatch — set the first (and only) time
       // the end-of-turn flow-save repair note fires below (mirrors settleNudgeUsed).
       let flowSaveRepairUsed = false;
-      // Set once the natural-settle branch has attempted the end-of-turn persist
-      // (success, repair-note-and-retry, or a final non-422 failure) — the
-      // after-loop fallback below then skips a redundant second attempt. Stays
-      // false only when the loop instead exits via the MAX_DISPATCH_LOOPS cap.
+      // Set once the natural-settle branch has finished the end-of-turn persist
+      // (saved, or failed for good) — the after-loop fallback below then skips a
+      // redundant second attempt. False while a repair is still under way, so a
+      // turn that ends before the repair settles still gets its last attempt.
       let endOfTurnPersisted = false;
 
       // ─── Confirmation resume pre-step ───────────────────────────────────────
@@ -1095,6 +1111,7 @@ export class AssistService {
         }
       }
 
+      let endedEarly = false;
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
         this.logger.log(`runTurn[${surface}]: provider stream iter=${loop} pendingMessages=${pendingMessages.length}`);
         // The provider adapter owns wire serialization, tool_use/tool_result
@@ -1107,11 +1124,17 @@ export class AssistService {
           system: { text: systemPrompt, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
           messages: pendingMessages,
           tools: this.buildNeutralToolsManifest(surface),
-          maxOutputTokens: 4096,
+          maxOutputTokens: TURN_MAX_OUTPUT_TOKENS,
+          effort: 'medium',
         };
 
         let currentText = '';
         const toolUsesThisLoop: Array<{ id: string; name: string; input: unknown }> = [];
+        let stopReason: LlmStopReason = 'complete';
+        // This response as the vendor sent it, reasoning included, to hand back on
+        // the next iteration. Lives only in `pendingMessages`: never in `blocks`
+        // (persisted) or on the sink (sent to the browser).
+        let replay: LlmReplay | undefined;
 
         // Idle-gap watchdog. `turnSignal` bounds a turn that is progressing;
         // this bounds one that has stopped. Re-armed after every event, so it
@@ -1169,6 +1192,9 @@ export class AssistService {
                 totalOutputTokens += ev.usage.outputTokens;
                 totalCacheCreationTokens += ev.usage.cacheCreationTokens;
                 totalCacheReadTokens += ev.usage.cacheReadTokens;
+              } else if (ev.type === 'stop') {
+                stopReason = ev.reason;
+                replay = ev.replay;
               }
               armIdle();
             }
@@ -1196,21 +1222,12 @@ export class AssistService {
             // the client is gone and the sink is already closed (emits are no-ops).
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             if (blocks.length > 0) {
+              await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
               await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             } else {
               await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
             }
-            // ASMISC-2 / ASMISC-2-GAP2: the reserved-but-unused holds for this
-            // aborted turn are released by the enclosing finally (covers every
-            // terminal path, success included), so a client disconnect can't
-            // permanently shrink the org's remaining cap.
-            //
-            // KNOWN GAP: whatever tokens the completed iterations burned before
-            // the disconnect are NOT metered — an aborted turn posts nothing, so
-            // that spend goes unbilled. Diagnosis takes the same posture (only
-            // successful work is metered), and closing it needs a decision about
-            // what a half-turn's idempotency key is, not a patch here.
-            this.logger.log(`runTurn[${surface}]: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s); usage NOT metered`);
+            this.logger.log(`runTurn[${surface}]: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
             return;
           }
           // ASMISC-2 / ASMISC-2-GAP2: the enclosing finally releases both holds
@@ -1220,13 +1237,12 @@ export class AssistService {
           // after earlier dispatch iterations COMPLETED must not orphan the placeholder
           // assistant row empty. Persist whatever was produced (+ an error block) and
           // finalize with the accumulated totals BEFORE rethrowing to the controller.
+          // That includes the flow: the conversation keeps the calls of the finished
+          // iterations, so their edits have to be saved with it.
           // Best-effort: a finalize failure must not mask the original provider error.
-          //
-          // The token counts land on the assist_messages row, but — like the abort
-          // branch above — this path does NOT post them to token-svc, so the burn
-          // is recorded and not billed. Same accepted gap, same reason.
           try {
             if (currentText) blocks.push({ kind: 'text', text: currentText });
+            await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
             blocks.push({ kind: 'error', code: 'provider_stream_error', message: redactSecretsFromText(err.message) });
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
           } catch (finalizeErr) {
@@ -1236,6 +1252,19 @@ export class AssistService {
         }
 
         this.logger.log(`runTurn[${surface}]: iter=${loop} done text=${currentText.length}c tools=${toolUsesThisLoop.length}` + (toolUsesThisLoop.length > 0 ? ` toolNames=[${toolUsesThisLoop.map((t) => t.name).join(',')}]` : ''));
+        // The adapter already withheld any tool call. Keep a cut-off answer's text,
+        // drop a refused or malformed one, say what happened, and let the normal
+        // end of the turn save, finalize and meter what earlier iterations did.
+        if (stopReason !== 'complete') {
+          if (currentText && stopReason === 'max_tokens') blocks.push({ kind: 'text', text: currentText });
+          const { code, message } = stopReasonError(stopReason);
+          this.logger.warn(`runTurn[${surface}]: response ended with ${stopReason} iter=${loop} model=${resolved.modelId}`);
+          blocks.push({ kind: 'error', code, message });
+          this.stream.emitError(sink, assistantMsg.id, code, message);
+          endedEarly = true;
+          break;
+        }
+
         if (currentText) blocks.push({ kind: 'text', text: currentText });
         for (const tu of toolUsesThisLoop) {
           blocks.push({
@@ -1259,7 +1288,7 @@ export class AssistService {
           if (surface === 'flow' && !settleNudgeUsed && endsInterrogative(currentText)) {
             settleNudgeUsed = true;
             this.logger.log('assist settle-nudge fired', { conversationId: conv.id, organizationId: orgId, flowId });
-            pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }] }, { role: 'user', content: [{ kind: 'text', text: SETTLE_NUDGE_TEXT }] }];
+            pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }], replay }, { role: 'user', content: [{ kind: 'text', text: SETTLE_NUDGE_TEXT }] }];
             continue;
           }
 
@@ -1272,10 +1301,12 @@ export class AssistService {
           // fires (endOfTurnPersisted) so a cap-exhaustion exit never double-persists.
           if (onEndOfTurn) {
             const repairNote = await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, flowSaveRepairUsed);
-            endOfTurnPersisted = true;
+            endOfTurnPersisted = repairNote === undefined;
             if (repairNote) {
               flowSaveRepairUsed = true;
-              pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }] }, { role: 'user', content: [{ kind: 'text', text: repairNote }] }];
+              // No text means no assistant message to send: vendors reject an empty one.
+              const answer: LlmMessage[] = currentText ? [{ role: 'assistant', content: [{ kind: 'text', text: currentText }], replay }] : [];
+              pendingMessages = [...pendingMessages, ...answer, { role: 'user', content: [{ kind: 'text', text: repairNote }] }];
               continue;
             }
           }
@@ -1306,21 +1337,6 @@ export class AssistService {
             // the resumed form-submission orphans its tool_result → permanent 400.
             await this.persistFlowSafely(onSuspendPersist, blocks, sink, assistantMsg.id);
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
-            // A suspend is COMPLETED work, not an interruption: the model ran,
-            // real tokens burned, and this assistant message is finalized and
-            // durable. The resumed turn writes a NEW message with its own id, so
-            // metering here cannot double-charge. Skipping it would leave every
-            // form-driven Assist turn unbilled.
-            await this.meterTurnSpend({
-              orgId,
-              surface,
-              conv,
-              flowId,
-              assistantMessageId: assistantMsg.id,
-              resolved,
-              holds,
-              usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
-            });
             return;
           }
           toolResults.push({ tool_use_id: tu.id, content: outcome.content, isError: outcome.isError });
@@ -1332,12 +1348,16 @@ export class AssistService {
           ...pendingMessages,
           {
             role: 'assistant',
-            content: toolUsesThisLoop.map((tu) => ({
-              kind: 'tool_use' as const,
-              id: tu.id,
-              name: tu.name,
-              input: tu.input,
-            })),
+            content: [
+              ...(currentText ? [{ kind: 'text' as const, text: currentText }] : []),
+              ...toolUsesThisLoop.map((tu) => ({
+                kind: 'tool_use' as const,
+                id: tu.id,
+                name: tu.name,
+                input: tu.input,
+              })),
+            ],
+            replay,
           },
           {
             role: 'user',
@@ -1354,7 +1374,7 @@ export class AssistService {
       // still had pending tool uses, the assistant message has N tool-call blocks
       // but no final text. Log a warning so ops can detect runaway tool loops.
       // The message is still finalized below so the turn closes cleanly.
-      if (blocks.length > 0 && !blocks.some((b) => b.kind === 'text')) {
+      if (!endedEarly && blocks.length > 0 && !blocks.some((b) => b.kind === 'text')) {
         this.logger.warn(`dispatch loop cap hit after ${MAX_DISPATCH_LOOPS} iterations without final text`, { surface, flowId, conversationId: conv.id, organizationId: orgId });
       }
 
@@ -1364,8 +1384,8 @@ export class AssistService {
       // (which would lose the whole assistant message from history) — surface it
       // as an error block instead and still close the turn cleanly. Skipped when
       // the natural-settle branch above already attempted it (endOfTurnPersisted)
-      // — this fallback only fires on a MAX_DISPATCH_LOOPS cap exit, which never
-      // reaches that branch. `repairAlreadyUsed` is forced `true` here regardless
+      // — this fallback only fires when the turn ends some other way: the
+      // MAX_DISPATCH_LOOPS cap, or a refused or cut-off response. `repairAlreadyUsed` is forced `true` here regardless
       // of `flowSaveRepairUsed`: there is no loop left to continue on a 422, so a
       // repair note would otherwise be silently discarded instead of surfaced —
       // this keeps a cap-exhaustion 422 on today's unchanged error-block path.
@@ -1373,6 +1393,10 @@ export class AssistService {
         await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
       }
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+    } finally {
+      // The one place that meters, so every way out of the turn (settle, suspend,
+      // refusal, stream error, stall, disconnect, failed save) meters once. The
+      // totals hold what the vendor reported for each response, finished or not.
       await this.meterTurnSpend({
         orgId,
         surface,
@@ -1383,16 +1407,13 @@ export class AssistService {
         holds,
         usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
       });
-    } finally {
       // ASMISC-2-GAP2 + R4b: free the pre-turn holds now that the turn has
-      // reached a terminal state. On the success/suspend paths the spend was
-      // just metered, and naming the holds on that POST already consumed them
-      // inside token-svc's own transaction — these releases then answer `noop`,
-      // which is exactly why they can stay unconditional. On every other path
-      // (abort, stream error, budget block) nothing was consumed and this is
-      // what actually hands the capacity back; leaving a hold to its TTL
-      // double-counts the spend and causes false budget blocks for
-      // high-frequency Assist users.
+      // reached a terminal state. Naming the hold on the POST above already
+      // consumed it inside token-svc's own transaction, and the release then
+      // answers `noop`, which is exactly why it can stay unconditional. When
+      // nothing was metered (budget block, a failed post) this is what actually
+      // hands the capacity back; leaving a hold to its TTL double-counts the
+      // spend and causes false budget blocks for high-frequency Assist users.
       //
       // The heartbeat is stopped FIRST: a timer still extending a hold we are
       // about to release is pure load on token-svc, and `stop()` deliberately
@@ -1413,18 +1434,18 @@ export class AssistService {
   }
 
   /**
-   * Meter one completed turn's spend on token-svc, settling the platform holds
-   * against the charge in the same POST.
+   * Meter one turn's spend on token-svc, settling the platform holds against the
+   * charge in the same POST. Called once per turn, from runTurn's `finally`.
    *
-   * Called on the two terminal paths that finalize a durable assistant message
-   * with real token counts — natural settle and form-prompt suspend. NOT on
-   * abort or stream-error: those paths may also have burned tokens, but they are
-   * failed work, and diagnosis sets the precedent that only successful work is
-   * metered. That is a known, accepted under-billing (see the plan's residuals),
-   * not an oversight — revisit it with a decision, not a patch.
+   * It meters what the vendor reported. A response that broke off counts with
+   * what was known by then: Anthropic reports the input at the start, OpenAI
+   * reports nothing until the end.
    *
-   * `assistantMessageId` is the idempotency key: it is the durable PK of the row
-   * this spend produced, so a replay of the same turn can never double-charge.
+   * `assistantMessageId` is the idempotency key, so a replay of the same turn can
+   * never double-charge. The row itself may be gone (a turn that disconnected
+   * before it produced anything).
+   *
+   * Never rejects: a throw here would replace the turn's real outcome.
    */
   private async meterTurnSpend(params: {
     orgId: string;
@@ -1442,18 +1463,22 @@ export class AssistService {
     // the org's ledger for every blocked attempt.
     if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
 
-    await this.usageRecorder.recordAssistUsage({
-      organizationId: orgId,
-      eventName: 'assist_turn',
-      idempotencyKey: assistTurnUsageKey(assistantMessageId),
-      source: resolved.source,
-      provider: resolved.provider,
-      modelId: resolved.modelId,
-      usage,
-      occurredAt: new Date(),
-      creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
-      metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}) },
-    });
+    try {
+      await this.usageRecorder.recordAssistUsage({
+        organizationId: orgId,
+        eventName: 'assist_turn',
+        idempotencyKey: assistTurnUsageKey(assistantMessageId),
+        source: resolved.source,
+        provider: resolved.provider,
+        modelId: resolved.modelId,
+        usage,
+        occurredAt: new Date(),
+        creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
+        metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}) },
+      });
+    } catch (e) {
+      this.logger.warn(`runTurn[${surface}]: usage metering threw for message=${assistantMessageId}: ${(e as Error).message} — the turn stands, the spend is unbilled`);
+    }
   }
 
   /**
@@ -2219,9 +2244,9 @@ export class AssistService {
    * ASMISC-2 — conservative pre-turn cost estimate (integer cents), used to size
    * every turn's credit hold (every funding source, bryced ruling 2026-08-06)
    * after `BudgetGate.reserveCreditsForPlatformCost` converts it at the credit
-   * peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch iterations, each
-   * capped at 4096 output tokens (the `max_tokens` we send); we bound input per
-   * iteration at ~8K tokens (system prompt + history).
+   * peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch iterations: one is
+   * assumed to use the whole output cap, the others 4096 tokens on average; we
+   * bound input per iteration at ~8K tokens (system prompt + history).
    *
    * Over-estimating only reserves headroom for the length of the turn — it never
    * over-CHARGES, because the charge is a separate thing: token-svc prices the
@@ -2236,7 +2261,7 @@ export class AssistService {
       recordPricingMiss(this.logger, 'assist_turn_estimate', modelId);
       return '0';
     }
-    const PER_TURN_OUTPUT_TOKENS = MAX_DISPATCH_LOOPS * 4096;
+    const PER_TURN_OUTPUT_TOKENS = TURN_MAX_OUTPUT_TOKENS + (MAX_DISPATCH_LOOPS - 1) * HOLD_OUTPUT_TOKENS_PER_REQUEST;
     const PER_TURN_INPUT_TOKENS = MAX_DISPATCH_LOOPS * 8192;
     const { costUsd } = this.cost.calculate({
       modelId,
@@ -2282,18 +2307,21 @@ export class AssistService {
     const out: LlmMessage[] = [];
 
     // #9: a request_user_input form uses its own uuid as the form callId, distinct
-    // from the request_user_input tool_use id. The form-prompt block is persisted
-    // immediately after that tool-call in the same ASSISTANT row, so map each form
-    // callId to the preceding tool-call's id; replaying the form-submission's
-    // tool_result under the real tool_use id (TOOL-row branch) pairs it correctly.
+    // from the request_user_input tool_use id. Tools run in the order they were
+    // called, and a row holds all calls of a response before their results, so a
+    // form-prompt belongs to the first request_user_input call still without a
+    // result; replaying the form-submission's tool_result under that id
+    // (TOOL-row branch) pairs it correctly.
     const formCallIdToToolUseId = new Map<string, string>();
     for (const r of rows) {
       if (r.role !== AssistMessageRoleENUM.ASSISTANT) continue;
-      let lastToolCallId: string | undefined;
+      const openFormCalls = new Set<string>();
       for (const b of r.blocks) {
-        if (b.kind === 'tool-call') lastToolCallId = b.callId;
-        else if (b.kind === 'form-prompt' && lastToolCallId !== undefined) {
-          formCallIdToToolUseId.set(b.callId, lastToolCallId);
+        if (b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.REQUEST_USER_INPUT) openFormCalls.add(b.callId);
+        else if (b.kind === 'tool-result') openFormCalls.delete(b.callId);
+        else if (b.kind === 'form-prompt') {
+          const [toolUseId] = openFormCalls;
+          if (toolUseId !== undefined) formCallIdToToolUseId.set(b.callId, toolUseId);
         }
       }
     }

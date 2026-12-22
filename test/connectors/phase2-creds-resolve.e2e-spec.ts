@@ -291,7 +291,7 @@ describeVault('XC-secrets-F1 Suite B: Assist org-key Phase-2 resolve (e2e)', () 
     const res = await request(httpServer(app)).patch(`/organizations/${fixture.org.organizationId}/assist-config`).set('Authorization', `Bearer ${admin.accessToken}`).send({
       mode: AssistModeENUM.ORG_KEY,
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
       apiKey: ASSIST_API_KEY,
     });
     expect(res.status).toBe(200);
@@ -468,7 +468,7 @@ describeVault('W0.12 Suite C: Phase-2 SecretRef write-back round-trips (e2e)', (
     const res = await request(httpServer(app)).patch(`/organizations/${fixture.org.organizationId}/assist-config`).set('Authorization', `Bearer ${admin.accessToken}`).send({
       mode: AssistModeENUM.ORG_KEY,
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
       apiKey: INITIAL_ASSIST_KEY,
     });
     expect(res.status).toBe(200);

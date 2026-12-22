@@ -5,7 +5,7 @@
  * AssistService consumes only three event shapes from that stream:
  *   - `content_block_delta` with `delta.type === 'text_delta'` (token streaming)
  *   - `content_block_start` with `content_block.type === 'tool_use'` (tool calls)
- *   - `message_stop` carrying `usage: { input_tokens, output_tokens }`
+ *   - `message_delta` carrying `stop_reason` and `usage: { input_tokens, output_tokens }`
  *
  * This fake implements the same shape with deterministic scripts queued by the
  * test. `messages.stream` is a `jest.fn` so tests can introspect call args (we
@@ -61,8 +61,9 @@ export const toolUse = (id: string, name: string, input: unknown): Step => ({
   content_block: { type: 'tool_use', id, name, input },
 });
 
-/** Step builder: terminal message_stop with token usage. */
+/** Step builder: terminal message_delta: how the message ended, with token usage. */
 export const stop = (it = 100, ot = 10): Step => ({
-  type: 'message_stop',
+  type: 'message_delta',
+  delta: { stop_reason: 'end_turn' },
   usage: { input_tokens: it, output_tokens: ot },
 });

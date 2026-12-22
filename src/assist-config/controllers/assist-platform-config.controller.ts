@@ -6,30 +6,8 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AssistConfigService } from '../services/assist-config.service.js';
+import { AssistModelRegistryEntryDTO } from '../dto/assist-model-registry-entry.dto.js';
 import { AssistModelRegistryService, type AssistModelEntry } from '../services/assist-model-registry.service.js';
-
-class AssistModelEntryDTO {
-  @ApiProperty({ description: 'Provider this model entry belongs to.', example: 'ANTHROPIC', type: String })
-  provider!: string;
-
-  @ApiProperty({ description: 'Curated model id used in API calls.', example: 'claude-opus-4-8', type: String })
-  modelId!: string;
-
-  @ApiProperty({ description: 'Human-readable label for UI.', example: 'Claude Opus 4.7', type: String })
-  label!: string;
-
-  @ApiProperty({ description: 'Input price per million tokens (USD).', example: 15, type: Number })
-  inputPerMTok!: number;
-
-  @ApiProperty({ description: 'Output price per million tokens (USD).', example: 75, type: Number })
-  outputPerMTok!: number;
-
-  @ApiProperty({ description: 'Cache write (5m) price per million tokens (USD).', example: 18.75, type: Number })
-  cacheWritePerMTok!: number;
-
-  @ApiProperty({ description: 'Cache read price per million tokens (USD).', example: 1.5, type: Number })
-  cacheReadPerMTok!: number;
-}
 
 class OllamaModelsResponseDTO {
   @ApiProperty({
@@ -85,7 +63,7 @@ export class AssistPlatformConfigController {
     summary: 'List supported Assist models with pricing.',
     description: 'Returns the curated registry of provider/model entries with per-million-token pricing. Used to populate the model dropdowns in the platform admin UI. Requires platform-scope ASSIST_PLATFORM_CONFIGURE.',
   })
-  @ApiOkResponse({ type: [AssistModelEntryDTO], description: 'Curated model registry entries.' })
+  @ApiOkResponse({ type: [AssistModelRegistryEntryDTO], description: 'Curated model registry entries.' })
   @Get('models')
   @RequirePermissions(PermissionENUM.ASSIST_PLATFORM_CONFIGURE)
   listModels(): Promise<AssistModelEntry[]> {

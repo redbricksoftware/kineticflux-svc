@@ -59,7 +59,7 @@ const baseManifests: Record<string, ComponentManifestDTO> = {
     { kind: 'llmHandle', modelFrom: 'model' },
     {
       inputs: [
-        { type: InputTypeENUM.DROPDOWN, name: 'model', displayName: 'Model', options: [], value: 'claude-haiku-4-5' },
+        { type: InputTypeENUM.DROPDOWN, name: 'model', displayName: 'Model', options: [], value: 'claude-haiku-5-5' },
         { type: InputTypeENUM.INTEGER, name: 'maxTokens', displayName: 'Max Tokens', value: 1024 },
       ],
       outputs: [{ type: 'HANDLE', name: 'llm', displayName: 'LLM', handleType: 'LlmClient' }],
@@ -67,7 +67,7 @@ const baseManifests: Record<string, ComponentManifestDTO> = {
   ),
 };
 
-function flowAgentLlm(maxIterations: number, inputText: string, modelId: string = 'claude-haiku-4-5'): FlowGraph {
+function flowAgentLlm(maxIterations: number, inputText: string, modelId: string = 'claude-haiku-5-5'): FlowGraph {
   return {
     nodes: [
       { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: modelId, maxTokens: 1024 } },
@@ -96,7 +96,7 @@ describe('CostEstimatorService', () => {
 
   it('returns total of zero for an Llm-only flow', () => {
     const flowData = {
-      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } }],
+      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-5-5' } }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     } as FlowGraph;
@@ -113,7 +113,7 @@ describe('CostEstimatorService', () => {
     expect(parseFloat(r.total.highUsd)).toBeGreaterThan(parseFloat(r.total.expectedUsd));
     expect(parseFloat(r.total.lowUsd)).toBeLessThanOrEqual(parseFloat(r.total.expectedUsd));
     const agentRow = r.perVertex.find((p) => p.vertexId === 'agent');
-    expect(agentRow?.resolvedModelId).toBe('claude-haiku-4-5');
+    expect(agentRow?.resolvedModelId).toBe('claude-haiku-5-5');
   });
 
   it('emits warning when Agent has no upstream Llm', () => {
@@ -192,7 +192,7 @@ describe('CostEstimatorService', () => {
     // back to DEFAULT_MAX_OUT_TOKENS (4096).
     const flowData: FlowGraph = {
       nodes: [
-        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } },
+        { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-5-5' } },
         { id: 'agent', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.agent', input: 'a'.repeat(4000), maxIterations: 5 } },
       ],
       edges: [{ id: 'e1', source: 'llm', target: 'agent', sourceHandle: 'llm', targetHandle: 'llm' }],
@@ -220,7 +220,7 @@ describe('CostEstimatorService', () => {
 
   it('omits llmVendor/inputTokens/outputTokens for non-Agent vertices', () => {
     const flowData = {
-      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-4-5' } }],
+      nodes: [{ id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: 'claude-haiku-5-5' } }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     } as FlowGraph;
@@ -275,7 +275,7 @@ describe('CostEstimatorService — Agent token accounting', () => {
   };
 
   /** llm + agent, with `wires` fanning data sources into named agent inputs. */
-  function agentFlow(wires: Array<{ id: string; componentId: string; targetHandle: string }>, modelId = 'claude-haiku-4-5', maxTokens = 1000): FlowGraph {
+  function agentFlow(wires: Array<{ id: string; componentId: string; targetHandle: string }>, modelId = 'claude-opus-5-6', maxTokens = 1000): FlowGraph {
     return {
       nodes: [
         { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', model: modelId, maxTokens } },
@@ -301,22 +301,22 @@ describe('CostEstimatorService — Agent token accounting', () => {
     expect(agent.cacheableInputTokens).toBe('1000');
     expect(agent.freshInputTokens).toBe('200');
     expect(agent.inputTokens).toBe('1200');
-    // claude-haiku-4-5: in 1.0, out 5.0, cacheCreate 1.25, cacheRead 0.1 per Mtok;
-    // maxTokens 1000 → out cost 0.005/iteration; toolGrowthFactor 0.5 grows fresh.
-    //   i0: 1000×1.25/1e6 + 200×1.0/1e6      + 0.005 = 0.006450
-    //   i1: 1000×0.10/1e6 + 200×1.5×1.0/1e6  + 0.005 = 0.005400
-    //   i2: 1000×0.10/1e6 + 200×2.0×1.0/1e6  + 0.005 = 0.005500
-    expect(agent.lowUsd).toBe('0.006450');
-    expect(agent.expectedUsd).toBe('0.017350');
-    expect(parseFloat(agent.highUsd)).toBeCloseTo(0.01735 * 1.1, 9);
+    // claude-opus-5-6: in 4, out 20, cacheCreate 5, cacheRead 0.2 per Mtok;
+    // maxTokens 1000 → out cost 0.02/iteration; toolGrowthFactor 0.5 grows fresh.
+    //   i0: 1000×5/1e6   + 200×4/1e6      + 0.02 = 0.025800
+    //   i1: 1000×0.2/1e6 + 200×1.5×4/1e6  + 0.02 = 0.021400
+    //   i2: 1000×0.2/1e6 + 200×2.0×4/1e6  + 0.02 = 0.021800
+    expect(agent.lowUsd).toBe('0.025800');
+    expect(agent.expectedUsd).toBe('0.069000');
+    expect(parseFloat(agent.highUsd)).toBeCloseTo(0.069 * 1.1, 9);
   });
 
   it('bills the whole prompt at the input rate when the contract declares no cache support', () => {
     // Negative control for the split above: same graph, same tokens, no
     // providerCacheable/cacheableInputs → every token bills at inputPerMtok.
-    //   i0: 1200×1.0/1e6 + 0.005 = 0.006200
-    //   i1: 1200×1.5/1e6 + 0.005 = 0.006800
-    //   i2: 1200×2.0/1e6 + 0.005 = 0.007400
+    //   i0: 1200×4/1e6     + 0.02 = 0.024800
+    //   i1: 1200×1.5×4/1e6 + 0.02 = 0.027200
+    //   i2: 1200×2.0×4/1e6 + 0.02 = 0.029600
     const svcC = new CostEstimatorService(makeCache(), {
       ...sizeManifests,
       [AGENT]: agentManifest({ cacheableInputs: undefined, providerCacheable: undefined }),
@@ -331,7 +331,7 @@ describe('CostEstimatorService — Agent token accounting', () => {
     const agent = r.perVertex.find((v) => v.vertexId === 'agent')!;
     expect(agent.cacheableInputTokens).toBe('0');
     expect(agent.freshInputTokens).toBe('1200');
-    expect(agent.expectedUsd).toBe('0.020400');
+    expect(agent.expectedUsd).toBe('0.081600');
   });
 
   it('adds tool-emitting vertices at toolGrowthFactor, always on the fresh side', () => {
@@ -348,10 +348,10 @@ describe('CostEstimatorService — Agent token accounting', () => {
     // tool: 2000 chars / 4.0 = 500 tokens × 0.5 growth = 250, added to fresh.
     expect(agent.freshInputTokens).toBe('450');
     expect(agent.cacheableInputTokens).toBe('1000');
-    //   i0: 0.00125 + 450×1.0/1e6     + 0.005 = 0.006700
-    //   i1: 0.00010 + 450×1.5/1e6     + 0.005 = 0.005775
-    //   i2: 0.00010 + 450×2.0/1e6     + 0.005 = 0.006000
-    expect(agent.expectedUsd).toBe('0.018475');
+    //   i0: 0.005  + 450×4/1e6     + 0.02 = 0.026800
+    //   i1: 0.0002 + 450×1.5×4/1e6 + 0.02 = 0.022900
+    //   i2: 0.0002 + 450×2.0×4/1e6 + 0.02 = 0.023800
+    expect(agent.expectedUsd).toBe('0.073500');
   });
 
   it("converts upstream-flowed sample chars with the model's own chars/token ratio", () => {
@@ -361,9 +361,9 @@ describe('CostEstimatorService — Agent token accounting', () => {
     const claude = svcC.estimate({ flowData, sampleSizesByVertexId: { sampled: 4000 } });
     expect(claude.perVertex.find((v) => v.vertexId === 'agent')!.freshInputTokens).toBe('1000');
 
-    // o200k_base (gpt-4o family): 4000 / 3.7 = 1081.08… → 1081.
+    // o200k_base (GPT): 4000 / 3.7 = 1081.08… → 1081.
     const gpt = svcC.estimate({
-      flowData: agentFlow([{ id: 'sampled', componentId: 'core.sampled', targetHandle: 'input' }], 'gpt-4o-mini'),
+      flowData: agentFlow([{ id: 'sampled', componentId: 'core.sampled', targetHandle: 'input' }], 'gpt-6-luna'),
       sampleSizesByVertexId: { sampled: 4000 },
     });
     expect(gpt.perVertex.find((v) => v.vertexId === 'agent')!.freshInputTokens).toBe('1081');
@@ -378,7 +378,7 @@ describe('CostEstimatorService — Agent token accounting', () => {
     flowData.edges[0].targetHandle = 'brain';
     const r = svcC.estimate({ flowData, sampleSizesByVertexId: {} });
     const agent = r.perVertex.find((v) => v.vertexId === 'agent')!;
-    expect(agent.resolvedModelId).toBe('claude-haiku-4-5');
+    expect(agent.resolvedModelId).toBe('claude-opus-5-6');
     expect(r.warnings.some((w) => /no LlmComponent/.test(w))).toBe(false);
   });
 

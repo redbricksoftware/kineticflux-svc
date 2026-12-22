@@ -5,7 +5,7 @@ import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, Ve
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { PostAdminUsageWithHoldsDTO } from '../../token-svc/dto/index.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
-import type { LlmCompleteResult, LlmProvider, LlmUsage } from '../../assist/llm/types.js';
+import { LlmResponseError, type LlmCompleteResult, type LlmProvider, type LlmUsage } from '../../assist/llm/types.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
@@ -234,15 +234,25 @@ export class DiagnosisJobService {
     } catch (err) {
       const reason: DiagnosisFailReason = controller.signal.aborted ? 'LLM_TIMEOUT' : 'LLM_ERROR';
       this.log.warn(`diagnosis ${diagnosisId}: LLM call failed (${reason}): ${err instanceof Error ? err.message : String(err)}`);
+      if (err instanceof LlmResponseError) await this.meterSpend(diagnosis, resolved, err.usage, this.safeCost(resolved.modelId, err.usage), holds, creditHold);
       await this.markFailed(diagnosis, reason);
       return;
     } finally {
       clearTimeout(timer);
     }
 
+    // 4c. A cut-off, refused or empty answer is not a diagnosis. The tokens were
+    //     spent, so meter them, then fail the row instead of showing half an answer.
+    if (result.stopReason !== 'complete' || !result.text.trim()) {
+      this.log.warn(`diagnosis ${diagnosisId}: no usable answer (stop reason ${result.stopReason}, ${result.text.length} chars) → LLM_ERROR`);
+      await this.meterSpend(diagnosis, resolved, result.usage, this.safeCost(resolved.modelId, result.usage), holds, creditHold);
+      await this.markFailed(diagnosis, 'LLM_ERROR');
+      return;
+    }
+
     // 5. Persist COMPLETED. Guard status='RUNNING' so a concurrent sweep can't be
     //    clobbered (and vice-versa). summary = first non-empty markdown-stripped line.
-    const markdown = result.text ?? '';
+    const markdown = result.text;
     // Priced once and reused by the usage post — the row's cost and the amount
     // reported as billed platform spend must be the same number, not two
     // independent calls into a catalog that could be refreshed between them.

@@ -23,13 +23,13 @@ import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 import type { Redis } from 'ioredis';
 
-// BOOTSTRAP_PRICING for claude-sonnet-5: inputPerMtok=3.0, outputPerMtok=15.0
-// 1000 input * 3 + 500 output * 15 = 3000 + 7500 = 10500 micros
-const MODEL = 'claude-sonnet-5';
+// BOOTSTRAP_PRICING for claude-sonnet-5-6: inputPerMtok=2, outputPerMtok=10
+// 1000 input * 2 + 500 output * 10 = 2000 + 5000 = 7000 micros
+const MODEL = 'claude-sonnet-5-6';
 const PROVIDER = 'anthropic';
 const INPUT_TOKENS = 1000;
 const OUTPUT_TOKENS = 500;
-const EXPECTED_COST_MICROS = 10500n; // (1000 * 3) + (500 * 15) — integer math, no rounding needed
+const EXPECTED_COST_MICROS = 7_000n; // (1000 * 2) + (500 * 10) — integer math, no rounding needed
 
 const TOKEN_SVC_USAGE_PATH = '/v1/admin/usage';
 
@@ -190,7 +190,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
 
     beforeAll(async () => {
       // Nock: token-svc returns 201 with a fake event id
-      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_HAPPY_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_HAPPY_01, replayed: false, costCents: '0.7', costUsd: '0.00700000' });
 
       streamId = await pushEvent(buildUsageEvent());
     });
@@ -256,7 +256,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
 
       // Nock two calls: both succeed so the second delivery also hits token-svc
       // but the SQL-level dedup guard prevents double-counting.
-      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).twice().reply(201, { id: EVT_IDEMPOTENT_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).twice().reply(201, { id: EVT_IDEMPOTENT_01, replayed: false, costCents: '0.7', costUsd: '0.00700000' });
 
       const payload = JSON.stringify({
         type: 'vertex-built',
@@ -334,8 +334,8 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       loopRunId = await seedRunningRun(ds, orgId, flowId, 'v-loop', COMPONENT_ID);
 
       // Nock two calls for two distinct token-svc events
-      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_LOOP_01, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
-      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_LOOP_02, replayed: false, costCents: '0.0105', costUsd: '0.00001050' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_LOOP_01, replayed: false, costCents: '0.7', costUsd: '0.00700000' });
+      tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_LOOP_02, replayed: false, costCents: '0.7', costUsd: '0.00700000' });
 
       const payload = (ts: string) =>
         JSON.stringify({

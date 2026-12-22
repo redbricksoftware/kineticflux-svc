@@ -5,6 +5,8 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { AssistModelRegistryEntryDTO } from '../dto/assist-model-registry-entry.dto.js';
+import { AssistModelRegistryService, type AssistModelEntry } from '../services/assist-model-registry.service.js';
 import { AssistUserConfigService } from '../services/assist-user-config.service.js';
 
 @ApiTags('Assist Config — User')
@@ -14,7 +16,22 @@ import { AssistUserConfigService } from '../services/assist-user-config.service.
 @Controller('organizations/:orgId/assist-config/me')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class AssistUserConfigController {
-  constructor(private readonly svc: AssistUserConfigService) {}
+  constructor(
+    private readonly svc: AssistUserConfigService,
+    private readonly models: AssistModelRegistryService,
+  ) {}
+
+  @ApiOperation({
+    summary: 'List the Assist models available for a personal key.',
+    description: 'Same catalog as the org and platform endpoints, readable by any member who can save a personal Assist config.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: [AssistModelRegistryEntryDTO] })
+  @Get('models')
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  listModels(): AssistModelEntry[] {
+    return this.models.list();
+  }
 
   @ApiOperation({
     summary: 'Get my personal Assist config.',

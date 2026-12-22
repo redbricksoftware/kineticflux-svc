@@ -203,7 +203,7 @@ describe('Assist Config (e2e)', () => {
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           provider: AssistProviderENUM.ANTHROPIC,
-          modelId: 'claude-sonnet-4-6',
+          modelId: 'claude-sonnet-5-6',
           apiKey: 'sk-ant-e2e-initial',
         })
         .expect(200);
@@ -211,7 +211,7 @@ describe('Assist Config (e2e)', () => {
       const patchBody = jsonBody<AssistPlatformConfigViewDTO>(patchRes);
       expect(patchBody.hasApiKey).toBe(true);
       expect(patchBody.provider).toBe(AssistProviderENUM.ANTHROPIC);
-      expect(patchBody.modelId).toBe('claude-sonnet-4-6');
+      expect(patchBody.modelId).toBe('claude-sonnet-5-6');
 
       // vault.write should have been called once to store the key
       expect(vaultMock.write).toHaveBeenCalledTimes(1);
@@ -260,7 +260,7 @@ describe('Assist Config (e2e)', () => {
       const res = await request(httpServer(app))
         .patch(`/organizations/${orgAId}/assist-config`)
         .set('Authorization', `Bearer ${ownerA.accessToken}`)
-        .send({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-org-a' })
+        .send({ mode: AssistModeENUM.ORG_KEY, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-5-6', apiKey: 'sk-ant-org-a' })
         .expect(200);
 
       const body = jsonBody<AssistOrgConfigViewDTO>(res);
@@ -272,12 +272,12 @@ describe('Assist Config (e2e)', () => {
       const res = await request(httpServer(app))
         .patch(`/organizations/${orgAId}/assist-config`)
         .set('Authorization', `Bearer ${ownerA.accessToken}`)
-        .send({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-5', apiKey: 'sk-ant-org-a-v2' })
+        .send({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-ant-org-a-v2' })
         .expect(200);
 
       const body = jsonBody<AssistOrgConfigViewDTO>(res);
       expect(body.mode).toBe(AssistModeENUM.ORG_KEY);
-      expect(body.modelId).toBe('claude-opus-4-5');
+      expect(body.modelId).toBe('claude-opus-5-6');
     });
 
     it('ORG_KEY → DISABLED: downward transition succeeds (200)', async () => {

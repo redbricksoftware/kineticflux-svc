@@ -1,6 +1,6 @@
 import { getEncoding, type Tiktoken } from 'js-tiktoken';
 
-// Per spec §5: gpt-4o+/gpt-5/o-series use o200k_base; older OpenAI uses cl100k_base;
+// Per spec §5: OpenAI's GPT models use o200k_base;
 // Anthropic uses cl100k_base as a proxy (Claude 4 BPE is custom but close enough for
 // estimation — ~5-15% off vs. ~25% with chars/4).
 //
@@ -19,14 +19,8 @@ export const CHARS_PER_TOKEN_BY_ENCODING: Record<Encoding, number> = {
 };
 
 export function resolveEncoding(modelId: string): Encoding {
-  if (modelId.startsWith('gpt-5')) return 'o200k_base';
-  if (modelId.startsWith('gpt-4o')) return 'o200k_base';
-  if (modelId.startsWith('gpt-4.1')) return 'o200k_base';
-  if (modelId === 'o3' || modelId.startsWith('o3-')) return 'o200k_base';
-  if (modelId === 'o4-mini' || modelId.startsWith('o4-')) return 'o200k_base';
-  if (modelId === 'o1' || modelId.startsWith('o1-')) return 'o200k_base';
-  // Older GPT (gpt-3.5-*, plain gpt-4 / gpt-4-turbo / etc.) and Claude → cl100k_base.
-  // Unknown models also default to cl100k_base.
+  if (modelId.startsWith('gpt-')) return 'o200k_base';
+  // Claude and unknown models.
   return 'cl100k_base';
 }
 

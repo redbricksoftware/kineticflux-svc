@@ -131,7 +131,7 @@ describe('Assist generate_flow tool (e2e)', () => {
         resolveForOrg: jest.fn().mockResolvedValue({
           status: 'OK',
           provider: 'ANTHROPIC',
-          modelId: 'claude-opus-4-7',
+          modelId: 'claude-opus-5-6',
           apiKey: 'sk-test',
           baseUrl: null,
         }),
@@ -195,7 +195,7 @@ describe('Assist generate_flow tool (e2e)', () => {
       seededUsers.push(actor);
 
       // LLM emits generate_flow with the two-node plan.
-      anthropic.enqueue([toolUse('toolu_gen_01', 'generate_flow', TWO_NODE_PLAN), textDelta('Done! I built your webhook+logger flow.'), stop(100, 12)]);
+      anthropic.enqueue([toolUse('toolu_gen_01', 'generate_flow', TWO_NODE_PLAN), stop()], [textDelta('Done! I built your webhook+logger flow.'), stop(100, 12)]);
 
       const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'build me a webhook flow that logs the body' });
 
@@ -270,7 +270,7 @@ describe('Assist generate_flow tool (e2e)', () => {
 
       // Attempt generate_flow on a flow that already has a node.
       // The handler throws "already has components" before any validation or apply.
-      anthropic.enqueue([toolUse('toolu_gen_decline', 'generate_flow', TWO_NODE_PLAN), textDelta('Sorry, this flow already has components.'), stop(80, 8)]);
+      anthropic.enqueue([toolUse('toolu_gen_decline', 'generate_flow', TWO_NODE_PLAN), stop()], [textDelta('Sorry, this flow already has components.'), stop(80, 8)]);
 
       const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'regenerate the whole flow from scratch' });
 
@@ -302,7 +302,7 @@ describe('Assist generate_flow tool (e2e)', () => {
 
       // Plan has webhook trigger (valid) + made.up.nonexistent (invalid).
       // The tool collects ALL errors and throws one combined message; nothing is applied.
-      anthropic.enqueue([toolUse('toolu_gen_bad', 'generate_flow', INVALID_PLAN), textDelta("I tried building the flow but couldn't recognize one of the components."), stop(80, 8)]);
+      anthropic.enqueue([toolUse('toolu_gen_bad', 'generate_flow', INVALID_PLAN), stop()], [textDelta("I tried building the flow but couldn't recognize one of the components."), stop(80, 8)]);
 
       const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'build me a flow with a made.up.nonexistent component' });
 
