@@ -32,7 +32,7 @@ const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const RUN_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
 const VERSION_ID = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
-const MODEL_ID = 'claude-fable-5';
+const MODEL_ID = 'claude-fable-5-2';
 
 function makeRun(over: Partial<FlowRun> = {}): FlowRun {
   return {
@@ -130,10 +130,7 @@ const PAYLOAD = { organizationId: ORG, flowRunId: RUN_ID };
  * signature arm models the SQL `status: Not(FAILED)` filter — pass `null` there to
  * represent "only a FAILED (or no) same-signature row exists".
  */
-function stubDedupe(
-  repo: { findOne: jest.Mock },
-  arms: { sameSignatureNonFailed?: Partial<FlowDiagnosis> | null; latest?: Partial<FlowDiagnosis> | null },
-): void {
+function stubDedupe(repo: { findOne: jest.Mock }, arms: { sameSignatureNonFailed?: Partial<FlowDiagnosis> | null; latest?: Partial<FlowDiagnosis> | null }): void {
   repo.findOne.mockImplementation((query?: FindOneOptions<FlowDiagnosis>) => {
     const where = query?.where as { errorSignature?: string } | undefined;
     const row = where?.errorSignature !== undefined ? arms.sameSignatureNonFailed : arms.latest;
@@ -260,8 +257,8 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   // from all-null fields ('\n\n\n'). Gate 6 now tests for MEANINGFUL error content.
   // These assert the real gate OUTCOME (skip + no insert + no event), not a mock call.
   it.each([
-    ['an empty {} error object', {} as unknown as FlowRun['error']],
-    ['an error whose only fields are blank strings', { type: '', message: '' } as unknown as FlowRun['error']],
+    ['an empty {} error object', {}],
+    ['an error whose only fields are blank strings', { type: '', message: '' }],
   ])('gate 6 NO_ERROR_CONTEXT: no failing vertices and %s (present but no signature-contributing content)', async (_label, error) => {
     const { service, runRead, vertexResults, diagWrite, events } = build();
     runRead.findOne.mockResolvedValueOnce(makeRun({ error }));

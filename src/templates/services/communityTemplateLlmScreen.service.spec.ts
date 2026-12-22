@@ -297,7 +297,7 @@ describe('CommunityTemplateLlmScreen', () => {
  * a publisher for being screened would read as a bug to whoever got the invoice.
  */
 describe('CommunityTemplateLlmScreen — usage metering', () => {
-  const OK_CONFIG = { status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-sonnet-4-6', apiKey: 'k', baseUrl: null };
+  const OK_CONFIG = { status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-sonnet-5-6', apiKey: 'k', baseUrl: null };
 
   it('books the spend to the platform cost center, never to the publisher', async () => {
     const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }));
@@ -318,7 +318,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     // point of the cost-center arm.
     expect(posted.organizationId).toBe('publisher-org-1');
     expect(posted.usage).toEqual({ inputTokens: 1200, outputTokens: 40, cacheCreationTokens: 0, cacheReadTokens: 900 });
-    expect(posted.modelId).toBe('claude-sonnet-4-6');
+    expect(posted.modelId).toBe('claude-sonnet-5-6');
   });
 
   it('keys each screening pass separately — a re-screen is a second real charge, not a replay', async () => {

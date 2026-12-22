@@ -58,8 +58,8 @@ describe('svc ⟵ token-svc catalog envelope contract', () => {
   const MODEL_FULL = {
     id: 'model-sonnet-4-6',
     llmId: 'llm-anthropic',
-    slug: 'claude-sonnet-4-6',
-    displayName: 'Claude Sonnet 4.6',
+    slug: 'claude-sonnet-5-6',
+    displayName: 'Claude Sonnet 5.6',
     isActive: true,
     retiredAt: null,
     maxContextTokens: 200000,
@@ -90,7 +90,7 @@ describe('svc ⟵ token-svc catalog envelope contract', () => {
     const client = new TokenSvcClient({ baseUrl: 'http://token-svc:3001', orgKey: 'k', adminKey: '', timeoutMs: 5000 });
     const snap = await client.fetchCatalogSnapshot();
 
-    expect(snap.modelsBySlug['claude-sonnet-4-6']).toEqual({
+    expect(snap.modelsBySlug['claude-sonnet-5-6']).toEqual({
       inputPerMtok: 3,
       outputPerMtok: 15,
       cacheCreationPerMtok: 3.75,
@@ -121,6 +121,6 @@ describe('svc ⟵ token-svc catalog envelope contract', () => {
     });
     const client = new TokenSvcClient({ baseUrl: 'http://token-svc:3001', orgKey: 'k', adminKey: '', timeoutMs: 5000 });
     const snap = await client.fetchCatalogSnapshot();
-    expect(Object.keys(snap.modelsBySlug)).toEqual(['claude-sonnet-4-6']);
+    expect(Object.keys(snap.modelsBySlug)).toEqual(['claude-sonnet-5-6']);
   });
 });

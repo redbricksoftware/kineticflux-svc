@@ -116,7 +116,7 @@ describe('Assist Undo (e2e)', () => {
         resolveForOrg: jest.fn().mockResolvedValue({
           status: 'OK',
           provider: 'ANTHROPIC',
-          modelId: 'claude-opus-4-7',
+          modelId: 'claude-opus-5-6',
           apiKey: 'sk-test',
           baseUrl: null,
         }),

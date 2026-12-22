@@ -53,7 +53,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
   let svc: TestProvider;
 
   function resolvedOk(source: 'user' | 'org' | 'platform'): void {
-    resolveForOrg.mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-test', baseUrl: null, source });
+    resolveForOrg.mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-5-6', apiKey: 'sk-test', baseUrl: null, source });
   }
 
   function firstPost(): Record<string, unknown> {
@@ -83,7 +83,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
       eventName: 'pro_service_quote',
       source: 'org',
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
       usage: { inputTokens: 900, outputTokens: 120, cacheCreationTokens: 32, cacheReadTokens: 64 },
       metadata: { flowId: FLOW_ID },
     });

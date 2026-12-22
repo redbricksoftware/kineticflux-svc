@@ -25,7 +25,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { fetchPinned } from '../../shared/network/fetchPinned.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
-import { AssistModelRegistryService } from './assist-model-registry.service.js';
+import { AssistModelRegistryService, assertKeyForProviderChange } from './assist-model-registry.service.js';
 
 export type ResolvedAssistConfig =
   { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
@@ -103,9 +103,12 @@ export class AssistConfigService {
     // every org on PLATFORM_KEY inherits this row. OLLAMA is exempt (F1): its
     // local models legitimately cost $0 and are never in the pricing catalog,
     // so the catalog check would otherwise reject every Ollama save.
-    if (body.modelId && effectiveProvider !== AssistProviderENUM.OLLAMA) {
-      this.modelRegistry.assertKnown(body.modelId);
+    // A provider change re-checks the saved model, which belongs to the old one.
+    const modelToCheck = body.modelId ?? (body.provider !== undefined && body.provider !== existing?.provider ? existing?.modelId : undefined);
+    if (modelToCheck && effectiveProvider !== AssistProviderENUM.OLLAMA) {
+      this.modelRegistry.assertKnown(effectiveProvider ?? AssistProviderENUM.ANTHROPIC, modelToCheck);
     }
+    assertKeyForProviderChange(existing && { provider: existing.provider, hasKey: Boolean(existing.apiKeyVaultPath) }, effectiveProvider, body.apiKey);
 
     // F2 (parity with AssistUserConfigService.upsertMyConfig / SVC-SEC-095):
     // validate an admin-supplied Ollama baseUrl at WRITE time — BEFORE any Vault
@@ -437,9 +440,13 @@ export class AssistConfigService {
       // models legitimately cost $0 and are never catalogued. Shared with
       // updatePlatformConfig + AssistUserConfigService via
       // AssistModelRegistryService.assertKnown so the three paths can't drift.
-      if (body.modelId && effectiveProvider !== AssistProviderENUM.OLLAMA) {
-        this.modelRegistry.assertKnown(body.modelId);
+      // A provider change re-checks the saved model, which belongs to the old one.
+      // A first-time body without a provider is refused further down.
+      const modelToCheck = body.modelId ?? (body.provider !== undefined && body.provider !== existing?.provider ? existing?.modelId : undefined);
+      if (modelToCheck && effectiveProvider && effectiveProvider !== AssistProviderENUM.OLLAMA) {
+        this.modelRegistry.assertKnown(effectiveProvider, modelToCheck);
       }
+      assertKeyForProviderChange(existing && { provider: existing.provider, hasKey: Boolean(existing.apiKeySecretRefId) }, effectiveProvider, body.apiKey);
 
       // F2 (parity with upsertMyConfig / SVC-SEC-095): validate an admin-supplied
       // Ollama baseUrl at WRITE time — BEFORE the Vault write / transaction — so a

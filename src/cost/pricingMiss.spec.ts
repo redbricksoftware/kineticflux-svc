@@ -8,14 +8,14 @@ describe('recordPricingMiss', () => {
     const add = jest.spyOn(KFMetrics.costPricingMiss, 'add').mockImplementation(() => undefined);
     try {
       const logger = new Logger('test');
-      recordPricingMiss(logger, 'assist_turn', 'claude-sonnet-4-6');
+      recordPricingMiss(logger, 'assist_turn', 'claude-sonnet-5-6');
 
       expect(warn).toHaveBeenCalledTimes(1);
       const line = String((warn.mock.calls as unknown as unknown[][])[0][0]);
       expect(line).toContain('assist_turn');
-      expect(line).toContain('claude-sonnet-4-6');
+      expect(line).toContain('claude-sonnet-5-6');
 
-      expect(add).toHaveBeenCalledWith(1, { site: 'assist_turn', model: 'claude-sonnet-4-6' });
+      expect(add).toHaveBeenCalledWith(1, { site: 'assist_turn', model: 'claude-sonnet-5-6' });
     } finally {
       warn.mockRestore();
       add.mockRestore();

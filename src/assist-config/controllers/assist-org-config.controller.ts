@@ -6,6 +6,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AssistConfigService } from '../services/assist-config.service.js';
+import { AssistModelRegistryEntryDTO } from '../dto/assist-model-registry-entry.dto.js';
 import { AssistModelRegistryService, type AssistModelEntry } from '../services/assist-model-registry.service.js';
 
 class OllamaModelsResponseDTO {
@@ -15,20 +16,6 @@ class OllamaModelsResponseDTO {
     type: [String],
   })
   models!: string[];
-}
-
-class AssistModelRegistryEntryDTO {
-  @ApiProperty({ description: 'Curated model id used in API calls.', example: 'claude-opus-4-8', type: String })
-  id!: string;
-
-  @ApiProperty({ description: 'Human-readable label for the model dropdown.', example: 'Claude Opus 4.7', type: String })
-  label!: string;
-
-  @ApiProperty({ description: 'Input price per million tokens (USD), string-encoded numeric(12,6).', example: '15.000000', type: String })
-  inputPricePerMTok!: string;
-
-  @ApiProperty({ description: 'Output price per million tokens (USD), string-encoded numeric(12,6).', example: '75.000000', type: String })
-  outputPricePerMTok!: string;
 }
 
 @ApiTags('Assist Config — Org')

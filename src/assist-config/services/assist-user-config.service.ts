@@ -8,7 +8,7 @@ import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
-import { AssistModelRegistryService } from './assist-model-registry.service.js';
+import { AssistModelRegistryService, assertKeyForProviderChange } from './assist-model-registry.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
@@ -139,9 +139,11 @@ export class AssistUserConfigService {
     // the catalog check would otherwise reject every Ollama user-config save —
     // matching the keyless-Ollama carve-out below (`provider` is the effective
     // provider = body.provider ?? existing?.provider, computed above).
-    if (body.modelId && provider !== AssistProviderENUM.OLLAMA) {
-      this.modelRegistry.assertKnown(body.modelId);
+    // A provider change re-checks the saved model, which belongs to the old one.
+    if ((body.modelId || provider !== existing?.provider) && provider !== AssistProviderENUM.OLLAMA) {
+      this.modelRegistry.assertKnown(provider, modelId);
     }
+    assertKeyForProviderChange(existing && { provider: existing.provider, hasKey: Boolean(existing.apiKeySecretRefId) }, provider, body.apiKey);
 
     // SVC-SEC-095: reject a private/blocked-host BYO baseUrl at WRITE time (defense in
     // depth on top of the provider.factory build-time pin, SVC-SEC-048), BEFORE any

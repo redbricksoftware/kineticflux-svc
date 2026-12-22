@@ -13,7 +13,7 @@ import type { SseSink } from './assist-stream.service.js';
 
 const ORG = 'org-1';
 const CONV = 'conv-1';
-const MODEL = 'claude-haiku-4-5';
+const MODEL = 'claude-haiku-5-5';
 
 function makeCreate(impl: () => Promise<unknown>): jest.Mock {
   return jest.fn(impl);

@@ -269,9 +269,9 @@ function firstCallArg(mock: jest.Mock): Record<string, unknown> {
 
 function makeCache(): PricingCacheService {
   const table: Record<string, { inputPerMtok: number; outputPerMtok: number }> = {
-    'claude-opus-4-7': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
-    'claude-sonnet-4-6': { inputPerMtok: 3.0, outputPerMtok: 15.0 },
-    'claude-haiku-4-5': { inputPerMtok: 1.0, outputPerMtok: 5.0 },
+    'claude-opus-5-6': { inputPerMtok: 5.0, outputPerMtok: 25.0 },
+    'claude-sonnet-5-6': { inputPerMtok: 3.0, outputPerMtok: 15.0 },
+    'claude-haiku-5-5': { inputPerMtok: 1.0, outputPerMtok: 5.0 },
   };
   return {
     lookup: jest.fn((id: string) => table[id] ?? null),
@@ -413,7 +413,7 @@ function fakeUserResolver(result: ResolvedAssistConfig): AssistUserConfigService
 const defaultOkResult: ResolvedAssistConfig = {
   status: 'OK',
   provider: AssistProviderENUM.ANTHROPIC,
-  modelId: 'claude-opus-4-7',
+  modelId: 'claude-opus-5-6',
   apiKey: 'sk-ant-test',
   baseUrl: null,
   source: 'org',
@@ -3483,18 +3483,18 @@ describe('AssistService — config resolver gates', () => {
   });
 
   it('uses the resolved modelId on the Anthropic stream call', async () => {
-    service.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test', baseUrl: null, source: 'org' }));
+    service.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-5-6', apiKey: 'sk-ant-test', baseUrl: null, source: 'org' }));
     const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 0, output_tokens: 0 } }]));
     const mockAnthropicInstance = { messages: { stream: streamSpy } };
     spyBuildClient(service, mockAnthropicInstance);
     const sink: SseSink = { emit: jest.fn(), close: jest.fn() };
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
-    expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }), expect.objectContaining({ timeout: 90_000 }));
+    expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-5-6' }), expect.objectContaining({ timeout: 90_000 }));
   });
 
   it('does not log apiKey length — only logs apiKeyPresent boolean (L6 security fix)', async () => {
     // SECURITY (audit L6): verify the log line never emits key-length metadata.
-    service.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-test-key', baseUrl: null, source: 'org' }));
+    service.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-ant-test-key', baseUrl: null, source: 'org' }));
     const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 0, output_tokens: 0 } }]));
     spyBuildClient(service, { messages: { stream: streamSpy } });
     const logSpy = jest.spyOn((service as unknown as { logger: { log: jest.Mock } }).logger, 'log');
@@ -3563,7 +3563,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     assertCreditsAvailable?: jest.Mock;
   }
 
-  function platformResolver(modelId = 'claude-opus-4-7'): AssistUserConfigService {
+  function platformResolver(modelId = 'claude-opus-5-6'): AssistUserConfigService {
     return fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId, apiKey: 'sk-plat-test', baseUrl: null, source: 'platform' });
   }
 
@@ -3714,7 +3714,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     // falls back to it).
     const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(new BudgetGateUnavailableException('credit_reserve')) };
     const svc = buildSvc(budgetGate, {
-      resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-byo-test', baseUrl: null, source: 'org' }),
+      resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-byo-test', baseUrl: null, source: 'org' }),
     });
     const sink = fakeSink();
 
@@ -3885,7 +3885,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const budgetGate = { reserveCreditsForPlatformCost, releaseCredits, assertCreditsAvailable };
-    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey, baseUrl: null, source }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
 
@@ -3907,7 +3907,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: null });
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const budgetGate = { reserveCreditsForPlatformCost, assertCreditsAvailable, releaseCredits: jest.fn().mockResolvedValue(undefined) };
-    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
 
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, fakeSink());
@@ -3934,7 +3934,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       }),
     );
     const budgetGate = { reserveCreditsForPlatformCost };
-    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey, baseUrl: null, source }) });
     const sink = fakeSink();
 
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo no credits' }, sink);
@@ -3960,7 +3960,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
 
     // buildSvc re-seeds repos + the anthropic mock, so the second arm starts clean.
     const byoHold = jest.fn().mockResolvedValue({ reservationId: 'cr-byo' });
-    const byoSvc = buildSvc({ reserveCreditsForPlatformCost: byoHold }, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
+    const byoSvc = buildSvc({ reserveCreditsForPlatformCost: byoHold }, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-5-6', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     await byoSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, fakeSink());
 
@@ -4050,7 +4050,7 @@ describe('AssistService — turn usage metering (site A)', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-test', baseUrl: null, source: opts.source ?? 'platform' }),
+      fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-5-6', apiKey: 'sk-test', baseUrl: null, source: opts.source ?? 'platform' }),
       {} as unknown as ConnectorRegistryServiceP,
       budgetGate as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
@@ -4088,7 +4088,7 @@ describe('AssistService — turn usage metering (site A)', () => {
       idempotencyKey: assistantMsg?.id,
       source: 'org',
       provider: AssistProviderENUM.ANTHROPIC,
-      modelId: 'claude-sonnet-4-6',
+      modelId: 'claude-sonnet-5-6',
       usage: { inputTokens: 5, outputTokens: 2, cacheCreationTokens: 3, cacheReadTokens: 7 },
     });
   });

@@ -39,7 +39,7 @@ function input(overrides: Partial<AssistUsageInput> = {}): AssistUsageInput {
     idempotencyKey: MESSAGE_ID,
     source: 'org',
     provider: AssistProviderENUM.ANTHROPIC,
-    modelId: 'claude-sonnet-4-6',
+    modelId: 'claude-sonnet-5-6',
     usage: { inputTokens: 30000, outputTokens: 1500, cacheCreationTokens: 0, cacheReadTokens: 0 },
     occurredAt: new Date('2026-08-01T00:00:00.000Z'),
     ...overrides,

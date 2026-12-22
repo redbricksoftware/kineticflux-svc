@@ -194,7 +194,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
         resolveForOrg: jest.fn().mockResolvedValue({
           status: 'OK',
           provider: AssistProviderENUM.ANTHROPIC,
-          modelId: 'claude-sonnet-4-6',
+          modelId: 'claude-sonnet-5-6',
           apiKey: 'sk-ant-e2e-test',
           baseUrl: null,
           source: 'org',
@@ -290,7 +290,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
     expect(done!.status).toBe(FlowDiagnosisStatusENUM.COMPLETED);
     expect(done!.summary).toBeTruthy();
     expect(done!.markdown).toBe(DIAGNOSIS_TEXT);
-    expect(done!.model).toBe('claude-sonnet-4-6');
+    expect(done!.model).toBe('claude-sonnet-5-6');
 
     expect(recordUsageSpy).toHaveBeenCalledWith(
       expect.objectContaining({

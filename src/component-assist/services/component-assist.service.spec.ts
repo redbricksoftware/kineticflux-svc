@@ -93,7 +93,7 @@ describe('ComponentAssistService', () => {
     resolveForOrg: jest.fn().mockResolvedValue({
       status: 'OK',
       provider: 'ANTHROPIC',
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       apiKey: 'sk-test',
       // XC-dos-limits-F1: source field required by the budget-gate check.
       // Default to 'org' so tests exercise the budget gate path.
@@ -543,7 +543,7 @@ describe('ComponentAssistService', () => {
   function creditGateSetup(source: 'user' | 'org' | 'platform', reserveArm: jest.Mock) {
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
     const config = {
-      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-5-6', apiKey: 'sk-test', source }),
     } as unknown as AssistConfigService;
     const budget = {
       assertCanProceed: jest.fn().mockResolvedValue(undefined),
@@ -640,7 +640,7 @@ describe('ComponentAssistService', () => {
   it.each(['user', 'org', 'platform'] as const)('source:%s falls back to the read-only credit gate when no hold could be taken', async (source) => {
     const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
     const config = {
-      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-5-6', apiKey: 'sk-test', source }),
     } as unknown as AssistConfigService;
     const budget = {
       reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null }),
@@ -693,7 +693,7 @@ describe('ComponentAssistService', () => {
       organizationId: 'org-1',
       eventName: 'component_assist',
       source: 'org',
-      modelId: 'claude-opus-4-7',
+      modelId: 'claude-opus-5-6',
       usage: { inputTokens: 300, outputTokens: 40, cacheCreationTokens: 5, cacheReadTokens: 90 },
       metadata: { flowId: 'flow-1', vertexId: 'v-1', componentId: 'http.request' },
     });
@@ -758,7 +758,7 @@ describe('ComponentAssistService', () => {
 
   it('threads the funding source through so a BYO popover is recorded and waived', async () => {
     const userFunded = {
-      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-byo', source: 'user' }),
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-5-6', apiKey: 'sk-byo', source: 'user' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFunded, passingBudget, recorder, cost, heartbeat);
