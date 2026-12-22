@@ -375,6 +375,15 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     expect(usageRecorder.recordAssistUsage).not.toHaveBeenCalled();
   });
 
+  it('svc-910-02: logs a provider error without a secret that it echoes', async () => {
+    const complete = jest.fn().mockRejectedValue(new Error('invalid input: sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS'));
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await screenWithSpies(OK_CONFIG, complete).svc.screen(graph, meta, 'publisher-org-1');
+    const logged = JSON.stringify(warn.mock.calls);
+    warn.mockRestore();
+    expect(logged).toContain('invalid input: [REDACTED]');
+  });
+
   it('meters nothing when the config is unavailable — no provider call happened', async () => {
     const { svc, usageRecorder } = screenWithSpies({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' });
 

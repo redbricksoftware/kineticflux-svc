@@ -60,21 +60,19 @@ export class RunsCancelService {
       });
     }
 
-    const previousStatus = run.status;
-
     // Tell whoever executes the run, before the QUEUED compare-and-swap below, so
     // that an executor which claims the run first still learns of it.
     //  - An on-prem agent reads this record on its next heartbeat. One older than
     //    2026-12 does not act on it. (svc-003-04)
-    //  - A cloud worker subscribes to the run's channel and aborts. If its pod is
-    //    already dead the publish reaches nobody and the run stays RUNNING until
-    //    RunsReconcilerService fails it after the heartbeat threshold (~5 min).
-    //    That window is known and accepted.
+    //  - A cloud worker subscribes to the run's channel, then reads the record, and
+    //    aborts on either. So the record comes first: a worker that subscribes after
+    //    the publish finds it. If the pod is already dead, the run stays RUNNING until
+    //    the reaper ends or requeues it; the worker that takes it then finds the record.
     const onAgent = !!run.executionTargetAgentId;
     let tellError: Error | null = null;
     try {
       if (onAgent) await requestRunCancel(this.sharedRedis, flowRunId);
-      else await withDeadline(this.publishCancel(run), QUEUE_COMMAND_TIMEOUT_MS, 'cancel publish');
+      else await withDeadline(this.tellWorker(run), QUEUE_COMMAND_TIMEOUT_MS, 'cancel request');
     } catch (err) {
       tellError = err as Error;
       this.log.error(`failed to pass on the cancel request for run=${flowRunId}: ${tellError.message}`);
@@ -95,23 +93,23 @@ export class RunsCancelService {
       );
     }
 
-    let nextStatus = previousStatus;
+    let nextStatus: RunStatusENUM;
     let transitioned = false;
-    // An agent run can go back to QUEUED for a retry while we are here.
-    if (previousStatus === RunStatusENUM.QUEUED || onAgent) {
-      // Worker hasn't picked it up — write the terminal state ourselves, but
-      // guard on status=QUEUED so we never clobber a row the worker advanced to
-      // RUNNING between our read and this write (H2 TOCTOU). affected===0 means
-      // the worker won the race and now owns the terminal outcome.
-      const res = await this.runsRepo.update({ flowRunId, organizationId, status: RunStatusENUM.QUEUED }, { status: RunStatusENUM.CANCELLED, finishedAt: new Date() });
-      if (res.affected && res.affected > 0) {
-        nextStatus = RunStatusENUM.CANCELLED;
-        transitioned = true;
-      } else {
-        // Lost the race: the run is RUNNING (or already terminal). Don't write,
-        // don't emit — the worker + terminal bridge own the outcome.
-        nextStatus = RunStatusENUM.RUNNING;
-      }
+    // Whatever we read above: a RUNNING run goes back to QUEUED when its attempt
+    // failed and is repeated. The worker looks for our message a last time after
+    // that, so it is only safe to look here after the message was sent. The job of
+    // the next attempt stays, and the worker drops it because the row is terminal.
+    //
+    // Guard on status=QUEUED so we never clobber a row the worker advanced to
+    // RUNNING between our read and this write (H2 TOCTOU). affected===0 means the
+    // run is RUNNING (or already terminal). Don't write, don't emit — the worker
+    // + terminal bridge own the outcome.
+    const res = await this.runsRepo.update({ flowRunId, organizationId, status: RunStatusENUM.QUEUED }, { status: RunStatusENUM.CANCELLED, finishedAt: new Date() });
+    if (res.affected && res.affected > 0) {
+      nextStatus = RunStatusENUM.CANCELLED;
+      transitioned = true;
+    } else {
+      nextStatus = RunStatusENUM.RUNNING;
     }
     // For RUNNING the worker writes CANCELLED on observing the abort, and an
     // agent reports it after its next heartbeat.
@@ -135,6 +133,16 @@ export class RunsCancelService {
     }
 
     return { flowRunId, status: nextStatus };
+  }
+
+  /** Both are needed for certainty, and one is better than none: a failure is thrown at the end. */
+  private async tellWorker(run: FlowRun): Promise<void> {
+    const recorded = await requestRunCancel(this.sharedRedis, run.flowRunId).then(
+      () => null,
+      (err: Error) => err,
+    );
+    await this.publishCancel(run);
+    if (recorded) throw recorded;
   }
 
   /**

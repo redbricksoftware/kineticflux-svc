@@ -12,7 +12,7 @@ export class StaticTokenProvider implements VaultTokenProvider {
     return Promise.resolve(this.token);
   }
   forceRefresh(): Promise<string> {
-    return Promise.reject(new Error('StaticTokenProvider: cannot refresh a static token'));
+    return Promise.reject(new InternalServerErrorException('StaticTokenProvider: cannot refresh a static token'));
   }
   stop(): Promise<void> {
     // no-op
@@ -23,7 +23,8 @@ export class StaticTokenProvider implements VaultTokenProvider {
 import { readFile } from 'node:fs/promises';
 // Runtime value import; `vault.client.ts`'s reciprocal import of
 // `VaultTokenProvider` is type-only and therefore erased, so there is no ESM cycle.
-import { DEFAULT_VAULT_FETCH_TIMEOUT_MS } from './vault.client.js';
+import { InternalServerErrorException, Logger } from '@nestjs/common';
+import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultUnavailableException } from './vault.client.js';
 
 export interface AppRoleTokenProviderConfig {
   baseUrl: string;
@@ -68,6 +69,8 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
   private inFlightLogin: Promise<string> | null = null;
   /** Consecutive failed renews, for the backoff above. Reset on any success. */
   private renewFailures = 0;
+
+  private readonly logger = new Logger(AppRoleTokenProvider.name);
 
   constructor(private readonly config: AppRoleTokenProviderConfig) {
     if (!config.baseUrl) throw new Error('AppRoleTokenProvider: baseUrl required');
@@ -130,13 +133,22 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
    * reuses this method, so an unbounded hang there would also pin the timer's
    * promise forever.
    *
-   * The TimeoutError is re-thrown as a plain Error with an actionable message
-   * (rather than the opaque platform `DOMException: The operation was aborted
-   * due to timeout`). Name-checked duck-typing, not `instanceof DOMException`,
+   * Failures are the same errors as those of `VaultClient` (svc-910-05), so that a
+   * caller can tell a problem with Vault from any other: an unreachable or failing
+   * Vault is a `VaultUnavailableException`, and a refused login a 500-class
+   * `InternalServerErrorException`. Their messages can reach a client, so Vault's
+   * answer and the path of the secret_id file are only logged. The TimeoutError is
+   * name-checked duck-typing, not `instanceof DOMException`,
    * for the same cross-realm reason `vaultFetch` documents.
    */
   private async exchange(): Promise<string> {
-    const secretId = (await readFile(this.config.secretIdFile, 'utf-8')).trim();
+    let secretId: string;
+    try {
+      secretId = (await readFile(this.config.secretIdFile, 'utf-8')).trim();
+    } catch (err) {
+      this.logger.error(`Vault AppRole secret_id file could not be read: ${(err as Error).message}`);
+      throw new InternalServerErrorException('Vault AppRole login failed (no secret_id)');
+    }
     const timeoutMs = this.config.fetchTimeoutMs ?? DEFAULT_VAULT_FETCH_TIMEOUT_MS;
     let res: Response;
     try {
@@ -149,18 +161,19 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
     } catch (err) {
       const errorName = err !== null && typeof err === 'object' && 'name' in err ? err.name : undefined;
       if (errorName === 'TimeoutError') {
-        throw new Error(`Vault AppRole login timed out after ${timeoutMs}ms`, { cause: err });
+        throw new VaultUnavailableException(`Vault AppRole login timed out after ${timeoutMs}ms`, 0);
       }
-      throw err;
+      throw new VaultUnavailableException(`Vault AppRole login could not reach Vault: ${err instanceof Error ? err.message : String(err)}`, 0);
     }
     if (!res.ok) {
-      // svc-33-F5: truncate the response body before embedding it in the thrown
-      // Error so that an unexpected Vault proxy response cannot flood error logs
-      // or leak surprising upstream content.  The status code is the actionable
-      // signal; the excerpt is for debugging.
+      // svc-33-F5: truncate the response body so that an unexpected Vault proxy
+      // response cannot flood error logs or leak surprising upstream content. The
+      // status code is the actionable signal; the excerpt is for debugging.
       const rawBody = await res.text().catch(() => '');
       const excerpt = rawBody.slice(0, 200);
-      throw new Error(`Vault AppRole login failed (${res.status}): ${excerpt}`);
+      this.logger.warn(`Vault AppRole login failed (${res.status}): ${excerpt}`);
+      const message = `Vault AppRole login failed (${res.status})`;
+      throw res.status >= 500 ? new VaultUnavailableException(message, res.status) : new InternalServerErrorException(message);
     }
     const json = (await res.json()) as { auth: { client_token: string; lease_duration: number } };
     this.currentToken = json.auth.client_token;

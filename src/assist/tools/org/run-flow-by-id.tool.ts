@@ -40,6 +40,7 @@ export const runFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
       triggeredBy: RunTriggerENUM.ASSIST,
       inputs: args.inputs,
       mode: args.mode,
+      autoRetry: false, // the assistant and the person in the chat wait for the result
     });
     return { flowRunId: run.flowRunId, status: run.status };
   },

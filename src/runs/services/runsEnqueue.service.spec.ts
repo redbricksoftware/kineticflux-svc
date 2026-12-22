@@ -639,6 +639,7 @@ describe('RunsEnqueueService', () => {
       expect(run.kind).toBe(FlowRunKindENUM.PARTIAL);
       expect(run.targetVertexId).toBe('vertex-A');
       expect(run.flowSnapshot).toEqual(graphData);
+      expect(savedFlowRun().autoRetry).toBe(false); // the person in the editor waits
       expect(events.sendMessage).toHaveBeenCalledWith('run.partial_enqueued', expect.objectContaining({ flowRunId: run.flowRunId }));
     });
 
@@ -1253,6 +1254,15 @@ describe('RunsEnqueueService', () => {
       const saved = savedFlowRun();
       expect(saved.rootFlowRunId).toBeNull();
       expect(saved.autoRetry).toBe(true);
+    });
+
+    it.each([
+      [{}, false],
+      [{ maxRetries: 2 }, true],
+      [{ autoRetry: true }, true],
+    ])('a test run with %j has autoRetry %s: whoever tests a flow waits for the result', async (asked, autoRetry) => {
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_UI, mode: 'test', ...asked });
+      expect(savedFlowRun().autoRetry).toBe(autoRetry);
     });
   });
 

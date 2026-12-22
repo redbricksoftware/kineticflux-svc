@@ -197,9 +197,7 @@ describe('McpServerDispatchService', () => {
   // used to produce). It maps to an INTERNAL error (-32603, outcome internal_error)
   // and surfaces the schema `detail`, not an empty errors list.
   it('enqueue 422 FLOW_INTERFACE_SCHEMA_ERROR → internal_error (-32603), surfaces detail, NOT -32602/{errors:[]}, NO waiter call', async () => {
-    enqueue.enqueue.mockRejectedValue(
-      new UnprocessableEntityException({ code: 'FLOW_INTERFACE_SCHEMA_ERROR', message: 'Flow interface is malformed and cannot validate inputs', detail: 'interface ENUM field has empty enumValues' }),
-    );
+    enqueue.enqueue.mockRejectedValue(new UnprocessableEntityException({ code: 'FLOW_INTERFACE_SCHEMA_ERROR', message: 'Flow interface is malformed and cannot validate inputs', detail: 'interface ENUM field has empty enumValues' }));
     const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
     // NOT the caller-invalid-params answer.
     expect(res.jsonRpcError?.code).not.toBe(-32602);
@@ -220,6 +218,12 @@ describe('McpServerDispatchService', () => {
     expect(res.isError).toBe(true);
     expect(res.content?.[0].text).toContain('This organization is suspended');
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('starts the run without automatic retry: the caller waits, and gets a failure at once', async () => {
+    waiter.waitForTerminal.mockResolvedValue({ state: 'timeout' });
+    await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ autoRetry: false }));
   });
 
   it('waiter is called with (runId, server.organizationId, server.syncTimeoutMs)', async () => {

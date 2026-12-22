@@ -18,7 +18,9 @@ export const rerunRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, { f
   consequence: 'confirm',
   confirmationSummary: (a) => ({ title: 'Re-run', detail: `Re-run flow run ${a.flowRunId}.` }),
   handler: async (args, ctx) => {
-    const r = await ctx.services.runsRerun.rerun(ctx.organizationId, args.flowRunId, { inputs: args.inputs }, ctx.actorUserId);
+    const r = await ctx.services.runsRerun.rerun(ctx.organizationId, args.flowRunId, { inputs: args.inputs }, ctx.actorUserId, {
+      autoRetry: false, // the assistant and the person in the chat wait for the result
+    });
     return { flowRunId: r.flowRunId, status: r.status };
   },
 };

@@ -4,9 +4,10 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
-import { FlowRun, PostRunTerminalDTO, RunTerminalEventPayload } from '@kineticflux/shared-dto';
+import { FlowRun, PostRunTerminalDTO } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { type RunEndedEventPayload, workerSentRunFinished } from '../runTerminalEvent.js';
 import { mapStatusToEventName } from '../runStatusEvent.util.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -99,13 +100,14 @@ export class InternalRunTerminalController {
     }
 
     const eventName = mapStatusToEventName(body.status);
-    const payload: RunTerminalEventPayload = {
+    const payload: RunEndedEventPayload = {
       organizationId: row.organizationId,
       flowId: row.flowId,
       flowName: row.flow?.name ?? null,
       flowRunId,
       errorType: body.errorType ?? null,
       errorMessage: body.errorMessage ?? null,
+      ...(workerSentRunFinished(body.errorType) ? { runFinishedSent: true } : {}),
     };
 
     // PATTERN-IDEMPOTENT: emit-once marker prevents double-emission on runner
