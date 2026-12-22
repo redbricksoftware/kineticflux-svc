@@ -442,9 +442,17 @@ describe('Token-svc proxy (e2e)', () => {
         .reply(
           200,
           () => {
-            const s = new Readable({ read() {} });
-            s.push('id,cost\n');
-            setTimeout(() => s.destroy(new Error('upstream blew up mid-transfer')), 50);
+            // Fail only once the stream is being read: a timer started here can fire on
+            // a busy machine before anyone listens for the error, which then goes uncaught.
+            let started = false;
+            const s: Readable = new Readable({
+              read() {
+                if (started) return;
+                started = true;
+                s.push('id,cost\n');
+                setTimeout(() => s.destroy(new Error('upstream blew up mid-transfer')), 50);
+              },
+            });
             return s;
           },
           { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="export.csv"` },

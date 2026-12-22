@@ -13,7 +13,7 @@
  * imported and invoked (not a hand-copied SQL string), so a drift between the
  * migration file and this test would fail the drift, not pass around it.
  */
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource } from 'typeorm';
 import { AddChallengeWebhookDeliveryResultEnumValue1780550000000 } from './1780550000000-AddChallengeWebhookDeliveryResultEnumValue.js';
 
@@ -38,7 +38,11 @@ let container: StartedTestContainer;
 let ds: DataSource;
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
+  container = await new GenericContainer('postgres:16-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
+    .start();
 
   ds = new DataSource({
     type: 'postgres',

@@ -1,4 +1,4 @@
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource } from 'typeorm';
 import { CreateOrganizationFirstOwnerClaims1781250000000 } from './1781250000000-CreateOrganizationFirstOwnerClaims.js';
 
@@ -12,7 +12,11 @@ describe('CreateOrganizationFirstOwnerClaims1781250000000', () => {
   let ds: DataSource;
 
   beforeAll(async () => {
-    container = await new GenericContainer('postgres:18-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
+    container = await new GenericContainer('postgres:18-alpine')
+      .withExposedPorts(5432)
+      .withEnvironment({ POSTGRES_PASSWORD: 'password' })
+      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
+      .start();
     ds = await new DataSource({ type: 'postgres', host: container.getHost(), port: container.getMappedPort(5432), username: 'postgres', password: 'password', database: 'postgres' }).initialize();
     await ds.query(`
       CREATE TYPE roles_roleenum_enum AS ENUM ('VIEWER','MEMBER','OPERATOR','ADMIN','OWNER','PLATFORM_ADMIN','SUPER_ADMIN');

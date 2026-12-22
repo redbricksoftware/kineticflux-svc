@@ -19,7 +19,7 @@
  * The REAL controller is driven end-to-end (real signatures, real SQL); only
  * the repos, Vault and the enqueue are doubles.
  */
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource, Repository } from 'typeorm';
 import { createHmac, randomUUID } from 'node:crypto';
 import { ServiceUnavailableException } from '@nestjs/common';
@@ -41,7 +41,11 @@ let container: StartedTestContainer;
 let ds: DataSource;
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
+  container = await new GenericContainer('postgres:16-alpine')
+    .withExposedPorts(5432)
+    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
+    .start();
 
   ds = new DataSource({
     type: 'postgres',

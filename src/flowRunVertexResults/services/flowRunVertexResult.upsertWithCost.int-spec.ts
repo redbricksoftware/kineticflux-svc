@@ -8,7 +8,7 @@
  * graph (Organization, Flow, User, Trigger …) for a focused unit of work.
  */
 import { randomUUID } from 'node:crypto';
-import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource, Repository } from 'typeorm';
 import { VertexResultStatusENUM } from '@kineticflux/shared-dto';
 
@@ -171,7 +171,7 @@ beforeAll(async () => {
       POSTGRES_USER: 'postgres',
       POSTGRES_PASSWORD: 'password',
     })
-    .withStartupTimeout(60_000)
+    .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(60_000))
     .start();
 
   const host = container.getHost();
