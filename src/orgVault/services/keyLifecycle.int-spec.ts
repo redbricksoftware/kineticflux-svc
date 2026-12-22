@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
-import { Connector, ConnectorAuthTypeENUM, FlowRun, OrganizationVault, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, FlowRun, OrganizationVault, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { ConnectorCategoryENUM } from '@kineticflux/shared-dto/enums/connectorCategory.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
@@ -416,13 +416,20 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     await expectAllReadable(o, third.generatedToken!);
   });
 
+  /** An UPDATE past the triggers, which refuse to make a secret unreadable. */
+  const damage = (sql: string, params: unknown[]) =>
+    ds.transaction(async (em) => {
+      await em.query(`SET LOCAL session_replication_role = replica`);
+      await em.query(sql, params);
+    });
+
   it('secrets that cannot be decrypted are all named, whatever is wrong with them, and a new value repairs each (svc-919-06)', async () => {
     const o = await org(4);
     const [refusedByVault, wrongKey, deleted] = [...o.values.keys()];
-    await ds.query(`UPDATE "secret_refs" SET "wrappedDek" = 'vault:v1:bm90IGEga2V5' WHERE "secretRefId" = $1`, [refusedByVault]);
-    await ds.query(`UPDATE "secret_refs" SET "wrappedDek" = $1 WHERE "secretRefId" = $2`, [await a.client.transitEncrypt(`org-kek-${o.orgId}`, Buffer.alloc(60, 7)), wrongKey]);
+    await damage(`UPDATE "secret_refs" SET "wrappedDek" = 'vault:v1:bm90IGEga2V5' WHERE "secretRefId" = $1`, [refusedByVault]);
+    await damage(`UPDATE "secret_refs" SET "wrappedDek" = $1 WHERE "secretRefId" = $2`, [await a.client.transitEncrypt(`org-kek-${o.orgId}`, Buffer.alloc(60, 7)), wrongKey]);
     // Deleted, but a flow still refers to it, so it is kept.
-    await ds.query(`UPDATE "secret_refs" SET "isActive" = false, "wrappedDek" = 'vault:v1:bm90IGEga2V5' WHERE "secretRefId" = $1`, [deleted]);
+    await damage(`UPDATE "secret_refs" SET "isActive" = false, "wrappedDek" = 'vault:v1:bm90IGEga2V5' WHERE "secretRefId" = $1`, [deleted]);
 
     const err = (await a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId).catch((e: unknown) => e)) as { status: number; response: { code: string; message: string; secrets: Array<{ secretRefId: string }> } };
     expect(err).toMatchObject({ status: 422, response: { code: 'SECRET_UNREADABLE' } });
@@ -452,9 +459,9 @@ describeVault('the keys of an organization through rotate, resume, recover and m
   it('a secret that cannot be decrypted stops the rotation before anything is given up, and names itself', async () => {
     const o = await org(3);
     const [bad, ...good] = [...o.values.keys()];
-    await ds.query(`UPDATE "secret_refs" SET "wrappedDek" = (SELECT "wrappedDek" FROM "secret_refs" WHERE "secretRefId" = $1) WHERE "secretRefId" = $2`, [good[0], bad]);
+    await damage(`UPDATE "secret_refs" SET "wrappedDek" = (SELECT "wrappedDek" FROM "secret_refs" WHERE "secretRefId" = $1) WHERE "secretRefId" = $2`, [good[0], bad]);
     // Made unreadable for real: the key of the first is now that of another, encrypted with a key nobody has.
-    await ds.query(`UPDATE "secret_refs" SET "wrappedDek" = $1 WHERE "secretRefId" = $2`, [await a.client.transitEncrypt(`org-kek-${o.orgId}`, Buffer.alloc(60, 7)), bad]);
+    await damage(`UPDATE "secret_refs" SET "wrappedDek" = $1 WHERE "secretRefId" = $2`, [await a.client.transitEncrypt(`org-kek-${o.orgId}`, Buffer.alloc(60, 7)), bad]);
     await expect(a.vault.rotate(o.orgId, { currentToken: OLD, newToken: NEW }, o.userId)).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_UNREADABLE', secrets: [expect.objectContaining({ secretRefId: bad })] } });
     o.values.delete(bad);
     await expectAllReadable(o, OLD);
@@ -794,17 +801,81 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       expect((await b.secrets.findActiveInOrg(o.orgId, id))!.migrationState).toBe('PHASE2');
     });
 
-    it('its update counts as a newer value for a write of the present version (svc-921-01)', async () => {
+    it('its update is refused also when nothing else has changed, so that it cannot come between the statements of another write (svc-928-01)', async () => {
       const o = await org(1);
       const [id] = [...o.values.keys()];
       let first = true;
       c.setHook(async ({ kind, what }, when) => {
         if (!first || kind !== 'vault' || what !== 'kvWriteVersion' || when !== 'after') return;
         first = false;
-        await oldUpdate(o, id, 'newer');
+        await expect(oldUpdate(o, id, 'late')).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
       });
-      await expect(c.secrets.update(o.orgId, id, { value: 'late' }, o.userId)).rejects.toMatchObject({ response: { code: 'SECRET_VALUE_SUPERSEDED' } });
+      await c.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
       o.values.set(id, 'newer');
+      await expectAllReadable(o, OLD);
+    });
+
+    /** Both wait for the row of the secret, which a third connection holds, in this order. */
+    async function atOnce(o: { orgId: string }, secretRefId: string, ...writes: Array<() => Promise<unknown>>) {
+      const waiting = async () => (await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).length;
+      const holder = ds.createQueryRunner();
+      const running: Array<Promise<unknown>> = [];
+      try {
+        await holder.startTransaction();
+        await holder.query(`SELECT 1 FROM "secret_refs" WHERE "secretRefId" = $1 AND "organizationId" = $2 FOR UPDATE`, [secretRefId, o.orgId]);
+        for (const [i, write] of writes.entries()) {
+          running.push(
+            write().then(
+              () => 'done',
+              (err: Error) => err.message,
+            ),
+          );
+          while ((await waiting()) <= i) await new Promise((r) => setTimeout(r, 10));
+        }
+      } finally {
+        await holder.commitTransaction();
+        await holder.release();
+      }
+      return Promise.all(running);
+    }
+
+    it.each(['the present one first', 'the earlier one first'])('both store a value at the same moment, %s: the secret stays readable (svc-928-01)', async (order) => {
+      const o = await org(1);
+      const [id] = [...o.values.keys()];
+      const present = () => a.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
+      const earlier = () => oldUpdate(o, id, 'of the earlier one');
+      const refused = expect.stringContaining('VAULT_KEY_CHANGE_REFUSED') as string;
+      if (order.startsWith('the present')) expect(await atOnce(o, id, present, earlier)).toEqual(['done', refused]);
+      else expect(await atOnce(o, id, earlier, present)).toEqual([refused, 'done']);
+      o.values.set(id, 'newer');
+      await expectAllReadable(o, OLD);
+    });
+
+    it.each(['the write first', 'the deletion first'])('it deletes a secret while the present version stores a value, %s: no value stays in Vault (svc-928-01)', async (order) => {
+      const o = await org(1);
+      const [id] = [...o.values.keys()];
+      const ref = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: id, organizationId: o.orgId });
+      const write = () => a.secrets.update(o.orgId, id, { value: 'newer' }, o.userId);
+      const remove = async () => {
+        await ds.getRepository(SecretRef).delete({ secretRefId: id });
+        await b.client.kvDeleteMetadata(ref.vaultPath, { organizationId: o.orgId, actorType: SecretAccessActorTypeENUM.USER, actorId: o.userId, source: SecretAccessSourceENUM.SVC });
+      };
+      if (order.startsWith('the write')) expect(await atOnce(o, id, write, remove)).toEqual(['done', 'done']);
+      else expect(await atOnce(o, id, remove, write)).toEqual(['done', 'SecretRef not found']);
+      await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [o.orgId]);
+      await b.sweeper.sweep();
+      const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${o.orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });
+      expect(res.status).toBe(404);
+    });
+
+    it.each([
+      ['begin', { migrationState: SecretRefMigrationStateENUM.MIGRATING }],
+      ['end', { migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'of the value it has read' }],
+      ['undo', { migrationState: SecretRefMigrationStateENUM.PHASE1, wrappedDek: () => 'NULL', kekVersion: () => 'NULL' }],
+    ])('its migration cannot %s with a secret that the present version has encrypted meanwhile (svc-928-01)', async (_step, changes) => {
+      const o = await org(1);
+      const [id] = [...o.values.keys()];
+      await expect(ds.getRepository(SecretRef).update({ secretRefId: id, organizationId: o.orgId }, changes)).rejects.toThrow(/VAULT_KEY_CHANGE_REFUSED/);
       await expectAllReadable(o, OLD);
     });
 
@@ -1171,6 +1242,28 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     const res = await fetch(`${process.env.VAULT_ADDR}/v1/secret/metadata/orgs/${o.orgId}?list=true`, { headers: { 'X-Vault-Token': process.env.VAULT_TOKEN! } });
     const { vaultPath } = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: id, organizationId: o.orgId });
     expect(((await res.json()) as { data: { keys: string[] } }).data.keys.map((k) => `orgs/${o.orgId}/${k}`)).toEqual([vaultPath]);
+    await expectAllReadable(o, OLD);
+  });
+
+  it('a reconnect and the last step of a key change do not wait for each other (svc-928-02)', async () => {
+    const o = await org(1);
+    const [id] = [...o.values.keys()];
+    const { name } = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: id, organizationId: o.orgId });
+    let lastStep: Promise<unknown> | undefined;
+    c.setHook(async ({ kind, what }, when) => {
+      if (lastStep || kind !== 'sql' || when !== 'after' || !what.startsWith('UPDATE "secret_refs"')) return;
+      // It has the secret now. The other one takes the vault, and then the secrets that are left.
+      lastStep = ds.transaction(async (em) => {
+        await em.query(`SELECT 1 FROM "organization_vaults" WHERE "organizationId" = $1 FOR UPDATE`, [o.orgId]);
+        await em.query(`UPDATE "secret_refs" SET "updatedDate" = now() WHERE "organizationId" = $1`, [o.orgId]);
+      });
+      lastStep.catch(() => undefined);
+      while ((await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).length === 0) await new Promise((r) => setTimeout(r, 10));
+    });
+    const reissued = await c.secrets.reissueActive(o.orgId, { name, kind: SecretKindENUM.API_KEY, value: 'newer' }, o.userId, (_em, secret) => Promise.resolve(secret.secretRefId));
+    await lastStep;
+    o.values.clear();
+    o.values.set(reissued, 'newer');
     await expectAllReadable(o, OLD);
   });
 

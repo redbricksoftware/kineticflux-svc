@@ -249,6 +249,7 @@ export class SecretRefService {
    *
    * So `body` can run more than once: it must use `em` for all it does, open no
    * other connection, and change nothing outside that a second run cannot repeat.
+   * The vault row is locked before it begins, so it may lock any other row.
    */
   async transactionWithNewSecrets<T>(organizationId: string, wanted: Record<string, CreateSecretRefDTO>, actorUserId: string, body: (em: EntityManager, secrets: NewSecrets) => Promise<T>, ipAddress?: string): Promise<T> {
     const wantedNow = new Map(Object.entries(wanted));
@@ -277,7 +278,12 @@ export class SecretRefService {
           },
         });
         try {
-          const result = await this.dataSource.transaction((em) => body(em, secretsOf(em)));
+          const result = await this.dataSource.transaction(async (em) => {
+            // The end of a key change takes the vault row and then the secrets. Take them
+            // in that order here too, whatever `body` does first (svc-928-02).
+            await this.lockVault(em, organizationId);
+            return body(em, secretsOf(em));
+          });
           // secretrefser-1-3: consumers run synchronously on connections of their own, so only after the commit.
           for (const { vaultPath } of created) unused.delete(vaultPath);
           for (const { secretRefId } of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
@@ -334,8 +340,11 @@ export class SecretRefService {
    * connections and refused all writes during a key change (svc-101-03).
    */
   private async vaultUnchanged(em: EntityManager, orgVault: OrganizationVault | null, organizationId: string): Promise<boolean> {
-    const now = await em.findOne(OrganizationVault, { where: { organizationId }, lock: { mode: 'pessimistic_read' } });
-    return isSameVault(now, orgVault);
+    return isSameVault(await this.lockVault(em, organizationId), orgVault);
+  }
+
+  private async lockVault(em: EntityManager, organizationId: string): Promise<OrganizationVault | null> {
+    return em.findOne(OrganizationVault, { where: { organizationId }, lock: { mode: 'pessimistic_read' } });
   }
 
   /** The value, or the vault, kept changing while it was being written. Nothing was written. */

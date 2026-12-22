@@ -23,7 +23,7 @@ const KEY_CHANGE_WAIT = '2min';
  * that comes late does not replace a newer value (svc-919-02). Encrypting a
  * value or its key again does not count.
  *
- * THE TWO TRIGGERS (svc-919-03, svc-921-01). During a deployment an earlier
+ * THE TRIGGERS (svc-919-03, svc-921-01, svc-928-01). During a deployment an earlier
  * version of svc runs next to this one. It knows nothing of handovers, writes a
  * new value to the path the secret has, and then stores the row as it had read
  * it. The database itself therefore refuses what would lose a secret; the
@@ -34,10 +34,18 @@ const KEY_CHANGE_WAIT = '2min';
  *  - another path, unless the writer says that it follows the rules of
  *    SecretValuePurgeService (`kf.secret_value_move`): it could be one that the
  *    secret has left and that is destroyed;
- *  - another key for the same value, unless the writer says that it follows
- *    those of a key change (`kf.vault_key_change`) and there is a handover to it;
+ *  - another key at the same path, unless the writer says that it follows those
+ *    of a key change (`kf.vault_key_change`) and there is a handover to it. That
+ *    is also how the earlier version stores a new value. It writes only the
+ *    columns that differ from what it read before, so that its key could come to
+ *    stand next to a path that the present version has set since. So it cannot
+ *    replace an encrypted value any more; it then brings back what was at the
+ *    path. None of its own locks would do instead: it reads the secret before it
+ *    takes one;
+ *  - the start of its migration, and any other way back from an encrypted value;
  *  - a key that is older than the one in use, which nobody has any more.
- * And it counts a value that the earlier version stores.
+ * And a value whose secret is deleted, by whomever, is listed to be destroyed:
+ * the earlier version destroys only what is at the path that it had read.
  */
 export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements MigrationInterface {
   name = 'CreateVaultHandoversAndSecretValuePurges1781290000000';
@@ -109,15 +117,18 @@ export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements Mi
             IF current_setting('kf.secret_value_move', true) IS DISTINCT FROM NEW."organizationId"::text THEN
               RAISE EXCEPTION 'VAULT_KEY_CHANGE_REFUSED: secret % has its value at another path by now', NEW."secretRefId";
             END IF;
+          ELSIF (NEW."migrationState" = 'MIGRATING' AND OLD."migrationState" <> 'MIGRATING') OR (NEW."migrationState" <> 'PHASE2' AND OLD."migrationState" = 'PHASE2') THEN
+            RAISE EXCEPTION 'VAULT_KEY_CHANGE_REFUSED: secret % is not migrated at the path it has', NEW."secretRefId";
           ELSIF NEW."kekVersion" > OLD."kekVersion" THEN
             IF current_setting('kf.vault_key_change', true) IS DISTINCT FROM NEW."organizationId"::text OR NOT EXISTS (
               SELECT 1 FROM "organization_vault_handovers" h WHERE h."organizationId" = NEW."organizationId" AND h."toKekVersion" = NEW."kekVersion" AND h."completedAt" IS NULL
             ) THEN
               RAISE EXCEPTION 'VAULT_KEY_CHANGE_REFUSED: secret % was not re-encrypted through a handover', NEW."secretRefId";
             END IF;
-          ELSIF NEW."wrappedDek" IS DISTINCT FROM OLD."wrappedDek" THEN
-            -- A new value at the same path: that is how an earlier version of svc stores one.
-            NEW."valueVersion" := OLD."valueVersion" + 1;
+          ELSIF (NEW."wrappedDek" IS DISTINCT FROM OLD."wrappedDek" OR NEW."kekVersion" IS DISTINCT FROM OLD."kekVersion")
+            -- The sweep gives up a migration that has stopped half-way.
+            AND NOT (OLD."migrationState" = 'MIGRATING' AND NEW."migrationState" = 'PHASE1' AND NEW."wrappedDek" IS NULL AND NEW."kekVersion" IS NULL) THEN
+            RAISE EXCEPTION 'VAULT_KEY_CHANGE_REFUSED: secret % cannot get another value at the path it has', NEW."secretRefId";
           END IF;
         END IF;
         IF NEW."migrationState" = 'PHASE2' THEN
@@ -129,8 +140,18 @@ export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements Mi
         END IF;
         RETURN NEW;
       END $$`);
-    await queryRunner.query(`CREATE OR REPLACE TRIGGER "TRG_secret_refs_value_change" BEFORE INSERT OR UPDATE OF "vaultPath", "wrappedDek", "kekVersion" ON "secret_refs" FOR EACH ROW
+    await queryRunner.query(`CREATE OR REPLACE TRIGGER "TRG_secret_refs_value_change" BEFORE INSERT OR UPDATE OF "vaultPath", "wrappedDek", "kekVersion", "migrationState" ON "secret_refs" FOR EACH ROW
       EXECUTE FUNCTION "check_secret_value_change"()`);
+
+    // The present version lists the value itself, with the time that is configured; this is for all others, and for what an organization takes with it.
+    await queryRunner.query(`CREATE OR REPLACE FUNCTION "list_value_of_deleted_secret"() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO "secret_value_purges" ("vaultPath", "organizationId", "plaintext", "destroyAfter")
+        VALUES (OLD."vaultPath", OLD."organizationId", OLD."migrationState" <> 'PHASE2', now() + interval '7 days')
+        ON CONFLICT ("vaultPath") DO NOTHING;
+        RETURN NULL;
+      END $$`);
+    await queryRunner.query(`CREATE OR REPLACE TRIGGER "TRG_secret_refs_deleted" AFTER DELETE ON "secret_refs" FOR EACH ROW EXECUTE FUNCTION "list_value_of_deleted_secret"()`);
   }
 
   /**
@@ -153,6 +174,8 @@ export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements Mi
     if (open.values > 0 || open.keys > 0) {
       throw new Error(`Not reverted: ${open.values} old secret value(s) and ${open.keys} old key version(s) still have to be destroyed. Let POST /organizations/:orgId/vault/destroy-old-data do it, or wait for the sweep.`);
     }
+    await queryRunner.query(`DROP TRIGGER IF EXISTS "TRG_secret_refs_deleted" ON "secret_refs"`);
+    await queryRunner.query(`DROP FUNCTION IF EXISTS "list_value_of_deleted_secret"()`);
     await queryRunner.query(`DROP TRIGGER IF EXISTS "TRG_secret_refs_value_change" ON "secret_refs"`);
     await queryRunner.query(`DROP FUNCTION IF EXISTS "check_secret_value_change"()`);
     await queryRunner.query(`DROP TRIGGER IF EXISTS "TRG_organization_vaults_key_change" ON "organization_vaults"`);

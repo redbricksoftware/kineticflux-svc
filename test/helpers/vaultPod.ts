@@ -56,6 +56,27 @@ export interface VaultPod {
   restart: (control: DataSource) => Promise<void>;
 }
 
+/**
+ * The first statement of every transaction that `run` makes on this pod. Whoever
+ * creates secrets must lock the vault row before anything else (svc-928-02).
+ */
+export async function firstStatements(pod: VaultPod, run: () => Promise<unknown>): Promise<string[]> {
+  const first: string[] = [];
+  let begun = false;
+  pod.setHook(({ kind, what }, when) => {
+    if (kind !== 'sql' || when !== 'before') return;
+    if (begun) first.push(what);
+    begun = what.startsWith('START TRANSACTION');
+  });
+  try {
+    await run();
+  } finally {
+    pod.setHook(undefined);
+  }
+  return first;
+}
+export const LOCKS_THE_VAULT = expect.stringMatching(/FROM "organization_vaults".*FOR SHARE$/s) as string;
+
 /** A connection of the test itself, for fixtures and checks. */
 export function startControl(): Promise<DataSource> {
   return new DataSource({ type: 'postgres', ...buildPgConnection('primary'), entities: [...ENTITIES], synchronize: false, logging: false }).initialize();
