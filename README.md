@@ -45,13 +45,15 @@ a step of its own that runs before the new instances start:
 npm run migration:run:prod   # the same build and DB_* variables as svc
 ```
 
-It needs no dev dependencies. Its database user must be allowed to change the
+It needs no dev dependencies, and has been tried in a plain `node:24-bookworm-slim`
+container as a user without root rights. Its database user must be allowed to change the
 schema. If your connection goes through a pooler in transaction mode, give this
 step a direct connection, because it holds a session lock.
 
 - **While the previous version runs:** fine, as long as the migration itself keeps
-  it working. A migration waits at most 5 seconds for a busy table, so that it does
-  not hold up traffic, and is tried 6 times.
+  it working. A migration waits at most 5 seconds for a busy table and is tried 6
+  times. Requests that need the table wait during each try, and for as long as the
+  migration itself then holds it.
 - **Twice at once:** the second run waits, then finds nothing to do.
 - **When it fails:** the exit code is 1. Migrations that finished are kept. Fix the
   cause and run it again.
