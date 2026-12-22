@@ -19,6 +19,7 @@
 // no-op in CI, which has no .env and supplies DB creds via the workflow env).
 import 'dotenv/config';
 import pg from 'pg';
+import { migrateDatabase } from './helpers/migrateDatabase.js';
 import { startVault, type VaultHandle } from './helpers/vaultTestcontainer.js';
 
 declare global {
@@ -31,9 +32,8 @@ declare global {
  * setupFile, so `process.env.DB_NAME` here is still the un-suffixed base — the
  * worker suffix is applied later, per worker, in setup-env-vars.ts.
  *
- * Drop-and-recreate every run = a deterministic clean slate; app.module.ts's
- * `migrationsRun: true` rebuilds the schema on each worker's first AppModule
- * boot. Connects to the admin `postgres` database using the exact DB_* env
+ * Drop-and-recreate every run = a deterministic clean slate. The first one is
+ * migrated with the command that a deployment uses, the others are copies of it. Connects to the admin `postgres` database using the exact DB_* env
  * defaults app.module.ts reads (DB_HOST/DB_PORT/DB_USER/DB_PASSWORD). Four DBs
  * cover jest-e2e.json's `maxWorkers: 4`; the serial residual pass uses `_w1`.
  */
@@ -53,7 +53,8 @@ async function createWorkerDatabases(): Promise<void> {
       // FORCE terminates any lingering connections (e.g. a pool a prior run
       // failed to drain) so the DROP can't hang. Requires Postgres 13+.
       await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-      await admin.query(`CREATE DATABASE "${name}"`);
+      await admin.query(w === 1 ? `CREATE DATABASE "${name}"` : `CREATE DATABASE "${name}" TEMPLATE "${base}_w1"`);
+      if (w === 1) await migrateDatabase({ DB_NAME: name });
     }
     console.log(`[e2e-dbs] (re)created ${base}_w1..${base}_w4`);
   } finally {

@@ -24,16 +24,14 @@ import './helpers/assertTestDb.js';
 // BullMQ queue prefix, so the e2e suites can run at maxWorkers > 1 without
 // sharing DB rows / Redis streams / queue keys (the shared-state contention that
 // forced maxWorkers:1). test/global-setup-vault.ts pre-creates the _w1.._w4
-// databases before any worker boots; app.module.ts's migrationsRun:true migrates
-// each on the worker's first AppModule boot. JEST_WORKER_ID is always set (it is
+// databases, migrated, before any worker boots. JEST_WORKER_ID is always set (it is
 // '1' even at maxWorkers:1).
 //
 // E2E-ONLY. The int tier (jest-integration.cjs, KF_INT_TIER=1) loads this SAME
 // file but stays at maxWorkers:1, and its service-level int-specs connect to the
-// configured DB via a minimal TestingModule WITHOUT migrationsRun — they require
+// configured DB via a minimal TestingModule — they require
 // a PRE-MIGRATED DB (the base kineticflux_svc_test: migrated by CI's
-// `migration:run` step, persistent locally). A freshly-created empty `_wN` DB has
-// no schema, so those specs would fail `relation "…" does not exist`. Int
+// `migration:run` step, persistent locally). The int tier creates no `_wN` DBs. Int
 // therefore keeps the base DB / default BullMQ prefix / base run-events keys.
 const kfIsIntTier = process.env.KF_INT_TIER === '1';
 const kfWorker = process.env.JEST_WORKER_ID;

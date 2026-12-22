@@ -32,6 +32,7 @@
  */
 import net from 'node:net';
 import { GenericContainer, getContainerRuntimeClient, type StartedTestContainer, Wait } from 'testcontainers';
+import { migrateDatabase } from '../../helpers/migrateDatabase.js';
 
 /** Image tags are pinned so a chaos run never depends on `:latest` drifting. */
 const POSTGRES_IMAGE = process.env.KF_CHAOS_PG_IMAGE ?? 'postgres:18-alpine';
@@ -174,12 +175,9 @@ async function startOnFreePort(start: (hostPort: number) => Promise<StartedTestC
 }
 
 /**
- * Starts Postgres on a FIXED host port with an empty `kf_chaos_test` database.
+ * Starts Postgres on a FIXED host port with a migrated `kf_chaos_test` database.
  *
- * No schema is created here: the caller boots `AppModule`, whose writer
- * DataSource carries `migrationsRun: true`, so the tier exercises svc's OWN
- * migration chain against a genuinely fresh database — the same code path a
- * new deployment runs.
+ * svc's own `migration:run` creates the schema, as in a new deployment.
  */
 export async function startChaosPostgres(): Promise<ChaosContainer> {
   const [started, hostPort] = await startOnFreePort((port) =>
@@ -192,6 +190,18 @@ export async function startChaosPostgres(): Promise<ChaosContainer> {
       .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(120_000))
       .start(),
   );
+  try {
+    await migrateDatabase({
+      DB_HOST: started.getHost(),
+      DB_PORT: String(hostPort),
+      DB_USER: CHAOS_PG_USER,
+      DB_PASSWORD: CHAOS_PG_PASSWORD,
+      DB_NAME: CHAOS_PG_DB,
+    });
+  } catch (err) {
+    await started.stop();
+    throw err;
+  }
   return wrap(started, hostPort, 5432);
 }
 

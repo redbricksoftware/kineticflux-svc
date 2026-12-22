@@ -36,6 +36,23 @@ You will also need to add a matching `SVC_INTERNAL_TOKEN` to both
 `openssl rand -hex 32` and set it identically in both files. See CLAUDE.md
 "`SVC_INTERNAL_TOKEN` rotation" for the rotation procedure.
 
+## Database migrations
+
+svc does not migrate at start-up. Every deployment has a step of its own that runs
+once, before any new instance starts:
+
+```bash
+npm run migration:run:prod   # uses dist/, and the same DB_* variables as svc
+```
+
+An instance checks at start-up that every migration of its build has run. If not,
+it tries again for half a minute and then exits with the name of the first one
+that is missing. Instances of the previous version keep running during the step,
+so a migration must not break them.
+
+Locally, `npm run start`, `start:dev` and `start:debug` run `migration:run` first. The
+e2e and chaos tiers migrate their own databases.
+
 ## Required Postgres extensions
 
 This service requires the following Postgres extensions enabled on every deployment (local, staging, prod). Each is enabled by a migration; you don't need to run anything manually, but DBAs reviewing the migration set should be aware:
