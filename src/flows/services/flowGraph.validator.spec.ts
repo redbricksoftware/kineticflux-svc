@@ -1235,6 +1235,24 @@ describe('FlowGraphValidator — dynamic-handle carve-out (flow-as-MCP-tool)', (
     expect(errs).toContainEqual(expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' }));
   });
 
+  // svc-924-04: the caller of the flow would choose the connection, and a static output is refused here too.
+  it.each([
+    ['blank', {}],
+    ['filled', { conn: '11111111-1111-4111-8111-111111111111' }],
+  ])('rejects an edge from a dynamic FlowInputTrigger output into a connection input that is %s', (_name, data) => {
+    const consumer = {
+      ...FLOW_RETURN_MANIFEST,
+      componentId: 'test.connected',
+      inputs: [{ type: InputTypeENUM.CONNECTOR_INSTANCE, name: 'conn', displayName: 'Connection', vendor: 'slack', required: true }],
+    } as unknown as ComponentManifestDTO;
+    const v = new FlowGraphValidator([FLOW_INPUT_TRIGGER_MANIFEST, consumer]);
+    const g = emptyGraph();
+    const step = node('c', 'test.connected');
+    g.nodes = [triggerNode('trig', 'callerArg'), { ...step, data: { ...step.data, ...data } }];
+    g.edges = [{ id: 'e', source: 'trig', target: 'c', sourceHandle: 'callerArg', targetHandle: 'conn' }];
+    expect(v.validateStructure(g)).toEqual([{ code: 'HANDLE_TYPE_MISMATCH', edgeId: 'e', sourceHandleType: 'json', targetAccepts: [] }]);
+  });
+
   it('regression: dynamic FlowInputTrigger output into a normal (non-secret, non-noHandle) input remains valid', async () => {
     const consumer: ComponentManifestDTO = {
       componentId: 'test.normalConsumer',

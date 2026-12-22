@@ -749,9 +749,16 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       }
     }
 
-    // Dynamic FlowInput→FlowReturn edges: both ends are 'json' data type.
-    // Skip the detailed type-compatibility check — runtime Zod handles it.
-    if (isDynamicFlowInputSource || isDynamicFlowReturnTarget) continue;
+    // A dynamic handle carries 'json'. Runtime Zod checks the value, so the detailed
+    // type-compatibility check is skipped, but an input that takes no edge at all (a
+    // connection, a schema) takes none from here either: the caller of the flow would
+    // choose the connection (svc-924-04).
+    if (isDynamicFlowInputSource || isDynamicFlowReturnTarget) {
+      if (inp && inp.type !== InputTypeENUM.HANDLE && effectiveAcceptsForNonHandleInput(inp.type).length === 0) {
+        errors.push({ code: 'HANDLE_TYPE_MISMATCH', edgeId: edge.id, sourceHandleType: 'json', targetAccepts: [] });
+      }
+      continue;
+    }
 
     // At this point both out and inp are guaranteed defined: any path where
     // either was absent has already continued above.
