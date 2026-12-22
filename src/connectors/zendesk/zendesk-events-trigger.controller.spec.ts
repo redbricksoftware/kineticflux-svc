@@ -48,6 +48,8 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
       // filter (empty array = accept-all).
       componentId: 'zendesk.zendesk_events_trigger',
       eventTypes: ['ticket.created'],
+      secretProvenance: 'VENDOR_MINTED',
+      signingSecretSupplied: true,
     },
     signingSecretRefId: SECRET_REF_ID,
     pollingSecretRefId: null,
@@ -66,23 +68,26 @@ function makeRawBodyRequest(body: string): RawBodyRequest<Request> {
   return { rawBody: Buffer.from(body, 'utf8'), headers: {} } as unknown as RawBodyRequest<Request>;
 }
 
-function ticketCreatedBody(ticketId = 42): string {
+/** The documented delivery: developer.zendesk.com/api-reference/webhooks/event-types/ticket-events/ */
+function ticketEventBody(type = 'ticket.created', ticketId = 42): string {
   return JSON.stringify({
-    type: 'zen:event-type:ticket.created',
-    event_id: 'evt-001',
-    ticket_event: {
-      ticket: {
-        id: ticketId,
-        created_at: NOW_ISO,
-        updated_at: NOW_ISO,
-      },
-    },
+    account_id: 12514403,
+    detail: { created_at: NOW_ISO, id: String(ticketId), priority: 'LOW', status: 'OPEN', subject: 'Help', updated_at: NOW_ISO },
+    event: {},
+    id: 'cbe4028c-7239-495d-b020-f22348516046',
+    subject: `zen:ticket:${ticketId}`,
+    time: NOW_ISO,
+    type: `zen:event-type:${type}`,
+    zendesk_event_version: '2022-11-06',
   });
 }
 
 // ---------------------------------------------------------------------------
 // Module setup
 // ---------------------------------------------------------------------------
+
+/** Dedup keys that are in Redis. */
+const claims = new Set<string>();
 
 describe('ZendeskEventsTriggerController', () => {
   let controller: ZendeskEventsTriggerController;
@@ -95,6 +100,7 @@ describe('ZendeskEventsTriggerController', () => {
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
 
+    claims.clear();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ZendeskEventsTriggerController],
       providers: [
@@ -119,6 +125,8 @@ describe('ZendeskEventsTriggerController', () => {
           provide: IB_REDIS_CLIENT,
           useValue: {
             eval: jest.fn().mockResolvedValue(1),
+            set: jest.fn((key: string) => (claims.has(key) ? Promise.resolve(null) : Promise.resolve(claims.add(key) && 'OK'))),
+            del: jest.fn((key: string) => Promise.resolve(Number(claims.delete(key)))),
           },
         },
       ],
@@ -136,7 +144,7 @@ describe('ZendeskEventsTriggerController', () => {
       ['accepts a delivery whose run was committed but not queued — a redelivery would run it twice', new PostCommitEnqueueError('run-002', new Error('redis down')), undefined],
       ['fails a delivery that created no run, so Zendesk redelivers it', new Error('db down'), 'db down'],
     ])('%s', async (_name, error, rejection) => {
-      const body = ticketCreatedBody(42);
+      const body = ticketEventBody();
       const timestamp = new Date().toISOString();
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
@@ -148,11 +156,42 @@ describe('ZendeskEventsTriggerController', () => {
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
     });
 
-    it('returns 204 and calls enqueue once with normalized payload', async () => {
+    describe('the same delivery again', () => {
+      const deliver = (body: string, timestamp = new Date().toISOString()) => controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(timestamp, body), timestamp);
+
+      beforeEach(() => {
+        triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+        secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      });
+
+      it('starts one run for a retry with a new timestamp', async () => {
+        const body = ticketEventBody();
+        await deliver(body);
+        await deliver(body, new Date(Date.now() + 5_000).toISOString());
+        expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('starts one run for a replay of a body without an id', async () => {
+        const { id: _id, ...withoutId } = JSON.parse(ticketEventBody()) as Record<string, unknown>;
+        const timestamp = new Date().toISOString();
+        await deliver(JSON.stringify(withoutId), timestamp);
+        await deliver(JSON.stringify(withoutId), timestamp);
+        expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('starts a run for the redelivery when the first one failed', async () => {
+        runs.enqueue.mockRejectedValueOnce(new Error('db down'));
+        await expect(deliver(ticketEventBody())).rejects.toThrow('db down');
+        await deliver(ticketEventBody());
+        expect(runs.enqueue).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it('returns 204 and enqueues the delivery once', async () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));
 
-      const body = ticketCreatedBody(42);
+      const body = ticketEventBody();
       const timestamp = NOW_ISO;
       const signature = makeSignature(timestamp, body);
 
@@ -177,14 +216,9 @@ describe('ZendeskEventsTriggerController', () => {
       expect(call.flowId).toBe(FLOW_ID);
       expect(call.triggeredBy).toBe(RunTriggerENUM.WEBHOOK);
 
-      // Vertex inputs carry normalized payload as JSON string.
+      // The vertex gets the delivery as Zendesk sent it; the runner normalizes.
       const inputs = call.inputs as Record<string, { data: string }>;
-      const vertexInput = inputs[VERTEX_ID];
-      const parsed = JSON.parse(vertexInput.data) as { eventType: string; ticketId: number; eventId: string; subject: string };
-      expect(parsed.eventType).toBe('ticket.created');
-      expect(parsed.ticketId).toBe(42);
-      expect(parsed.eventId).toBe('evt-001');
-      expect(parsed.subject).toBe('ticket:42');
+      expect(inputs[VERTEX_ID].data).toBe(body);
     });
   });
 
@@ -216,7 +250,7 @@ describe('ZendeskEventsTriggerController', () => {
     it('throws UnauthorizedException when trigger row does not exist', async () => {
       triggersRead.findOne.mockResolvedValue(null);
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body);
 
@@ -238,7 +272,7 @@ describe('ZendeskEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { eventType: 'ticket.created' } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body);
 
@@ -257,7 +291,7 @@ describe('ZendeskEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'stripe.stripe_events_trigger', eventType: 'ticket.created' } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body);
 
@@ -284,7 +318,7 @@ describe('ZendeskEventsTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({ flowRunId: 'run-101', status: 'QUEUED', enqueuedAt: new Date() });
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body);
 
@@ -302,18 +336,14 @@ describe('ZendeskEventsTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({ flowRunId: 'run-102', status: 'QUEUED', enqueuedAt: new Date() });
 
-      const body = JSON.stringify({
-        type: 'zen:event-type:comment.created',
-        event_id: 'evt-002',
-        ticket_event: { ticket: { id: 5, created_at: NOW_ISO } },
-      });
+      const body = ticketEventBody('ticket.comment_added');
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body);
 
       await expect(controller.ingress(TRIGGER_ID, req, signature, NOW_ISO)).resolves.toBeUndefined();
       expect(runs.enqueue).toHaveBeenCalledTimes(1);
       const inputs = runs.enqueue.mock.calls[0][0].inputs as Record<string, { data: string }>;
-      expect((JSON.parse(inputs[VERTEX_ID].data) as { eventType: string }).eventType).toBe('comment.created');
+      expect(inputs[VERTEX_ID].data).toBe(body);
 
       jest.useRealTimers();
     });
@@ -328,7 +358,7 @@ describe('ZendeskEventsTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({ flowRunId: 'run-103', status: 'QUEUED', enqueuedAt: new Date() });
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body);
 
@@ -341,18 +371,14 @@ describe('ZendeskEventsTriggerController', () => {
     it('honors a LEGACY single eventType alongside an empty eventTypes array (web 6d12c010 shape)', async () => {
       // `{ eventTypes: [], eventType: 'ticket.created' }` is exactly what the
       // interim single-value UI produces. The author narrowed to ticket.created,
-      // so a comment.created delivery must be accepted (204) WITHOUT enqueuing.
+      // so a ticket.comment_added delivery must be accepted (204) WITHOUT enqueuing.
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));
 
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger', eventTypes: [], eventType: 'ticket.created' } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const body = JSON.stringify({
-        type: 'zen:event-type:comment.created',
-        event_id: 'evt-003',
-        ticket_event: { ticket: { id: 7, created_at: NOW_ISO } },
-      });
+      const body = ticketEventBody('ticket.comment_added');
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body);
 
@@ -370,7 +396,7 @@ describe('ZendeskEventsTriggerController', () => {
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
       runs.enqueue.mockResolvedValue({ flowRunId: 'run-104', status: 'QUEUED', enqueuedAt: new Date() });
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const signature = makeSignature(NOW_ISO, body);
       const req = makeRawBodyRequest(body);
 
@@ -387,7 +413,7 @@ describe('ZendeskEventsTriggerController', () => {
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ config: { componentId: 'zendesk.zendesk_events_trigger' } }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const badSignature = Buffer.from('not-the-right-digest-at-all-000000').toString('base64');
       const req = makeRawBodyRequest(body);
 
@@ -407,7 +433,7 @@ describe('ZendeskEventsTriggerController', () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const timestamp = NOW_ISO;
       // Sign the original body, then send a tampered body.
       const signature = makeSignature(timestamp, body);
@@ -427,7 +453,7 @@ describe('ZendeskEventsTriggerController', () => {
   describe('expired timestamp', () => {
     it('throws UnauthorizedException when timestamp is >60s in the past', async () => {
       const oldTimestamp = '2026-05-22T11:58:00.000Z'; // 120s before NOW_ISO
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const signature = makeSignature(oldTimestamp, body);
 
       triggersRead.findOne.mockResolvedValue(makeTriggerRow());
@@ -462,7 +488,7 @@ describe('ZendeskEventsTriggerController', () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       try {
         await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSignature(NOW_ISO, body), NOW_ISO);
         return null;
@@ -508,21 +534,7 @@ describe('ZendeskEventsTriggerController', () => {
       expect(awaiting.getResponse()).toEqual(unknown.getResponse());
     });
 
-    it('leaves the platform-minted rows this vendor actually provisions alone (negative control)', async () => {
-      // Zendesk declares no `secretProvenance` in
-      // CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES, so the gate is inert for every
-      // row it provisions today. This is what proves it did not break the live
-      // path.
-      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
-      runs.enqueue.mockResolvedValue({ flowRunId: 'run-1', status: 'QUEUED', enqueuedAt: new Date() });
-
-      const err = await deliverCorrectlySignedAndCatch();
-
-      expect(err).toBeNull();
-      expect(runs.enqueue).toHaveBeenCalledTimes(1);
-    });
-
-    it('lets a VENDOR_MINTED row through once the secret IS supplied (negative control)', async () => {
+    it('lets the row through once the secret IS supplied (negative control)', async () => {
       triggersRead.findOne.mockResolvedValue(awaitingRow({ signingSecretSupplied: true }));
       runs.enqueue.mockResolvedValue({ flowRunId: 'run-1', status: 'QUEUED', enqueuedAt: new Date() });
 
@@ -539,12 +551,8 @@ describe('ZendeskEventsTriggerController', () => {
 
   describe('event-type mismatch', () => {
     it('returns without enqueuing when payload event type differs from config', async () => {
-      // Trigger is configured for 'ticket.created' but payload is 'comment.created'.
-      const body = JSON.stringify({
-        type: 'zen:event-type:comment.created',
-        event_id: 'evt-002',
-        ticket_event: { ticket: { id: 5, created_at: NOW_ISO } },
-      });
+      // Trigger is configured for 'ticket.created' but payload is 'ticket.comment_added'.
+      const body = ticketEventBody('ticket.comment_added');
       const timestamp = NOW_ISO;
       const signature = makeSignature(timestamp, body);
 
@@ -573,7 +581,7 @@ describe('ZendeskEventsTriggerController', () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       const timestamp = NOW_ISO;
       const signature = makeSignature(timestamp, body);
 
@@ -595,7 +603,7 @@ describe('ZendeskEventsTriggerController', () => {
       jest.useFakeTimers();
       jest.setSystemTime(new Date(NOW_ISO));
 
-      const body = ticketCreatedBody();
+      const body = ticketEventBody();
       // Bad signature: correct signing string format but wrong secret — must be rejected.
       const badSignature = createHmac('sha256', 'wrong-secret').update(`${NOW_ISO}${body}`).digest('base64');
 

@@ -585,6 +585,9 @@ export class SecretRefService {
    */
   async reissueActive(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, em?: EntityManager): Promise<SecretRef> {
     const run = async (mgr: EntityManager): Promise<SecretRef> => {
+      // Two reconnects at once would both find the same prior ref, or none, and the second
+      // insert would fail with "A secret with that name already exists". Held to the end of the txn.
+      await mgr.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`secret-ref-reissue:${organizationId}`]);
       // Locate any prior ACTIVE ref for this exact (org, name) slot — the columns
       // of the partial unique index. Read through the txn manager so it sees the
       // latest committed state on the write connection.

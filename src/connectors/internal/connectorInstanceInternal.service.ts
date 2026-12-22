@@ -28,6 +28,7 @@ import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
+import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
 import { SUPPORTED_AUTH_TYPES, type ResolvedConnectorCredentialsEnvelope } from './credentials/envelope.js';
 import { readMetadataString } from './credentials/helpers.js';
 import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
@@ -37,6 +38,7 @@ import { resolveMaterialiser } from './credentials/registry.js';
 import { readingForRun } from '../../orgVault/vaultRunContext.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
+import { RotatedSecretStore } from './credentials/rotatedSecret.store.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
 import type { MaterialiserDeps } from './credentials/context.js';
 
@@ -114,12 +116,14 @@ export class ConnectorInstanceInternalService {
     private readonly yotpoToken: YotpoTokenService,
     private readonly gustoToken: GustoTokenService,
     private readonly squareToken: SquareTokenService,
+    private readonly oauthRefreshToken: OauthRefreshTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
     // RES-SVC-12r: primary fallback for a replica miss on the bootstrap lookup.
     @InjectRepository(FlowRun)
     private readonly flowRunPrimary: Repository<FlowRun>,
     private readonly ssrfGuard: CredentialSsrfGuardService,
+    private readonly rotatedSecrets: RotatedSecretStore,
     // Single-flight lease over credential materialisation. Deliberately LAST so
     // adding a vendor token service above it stays a one-line change.
     private readonly refreshLease: ConnectorRefreshLeaseService,
@@ -151,6 +155,7 @@ export class ConnectorInstanceInternalService {
       yotpoToken,
       gustoToken,
       squareToken,
+      oauthRefreshToken,
     };
   }
 
@@ -343,7 +348,7 @@ export class ConnectorInstanceInternalService {
     // Fail-open on Redis unavailability, argued on ConnectorRefreshLeaseService:
     // this sits on the run critical path, and failing closed would trade a rare
     // token race for every connector-using run failing during a Redis blip.
-    return this.refreshLease.runExclusive(connectorInstanceId, () => this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor));
+    return this.refreshLease.runExclusive(secretRefId, () => this.materialiseFromVault(connectorInstanceId, instance, secretRefId, authType, vendor));
   }
 
   /**
@@ -374,9 +379,9 @@ export class ConnectorInstanceInternalService {
     // which handles both Phase 1 (plaintext KV read) and Phase 2 (Transit-wrapped
     // DEK + AES-GCM). Calling vault.read() directly would return ciphertext for
     // Phase-2 orgs, causing JSON.parse to throw "is not valid JSON" (XC-secrets-F1).
-    let rawValue: string;
+    let resolved: string;
     try {
-      rawValue = await this.secretRefService.resolve(instance.organizationId, secretRefId, 'runner-credential-resolver');
+      resolved = await this.secretRefService.resolve(instance.organizationId, secretRefId, 'runner-credential-resolver');
     } catch (err) {
       // Log a category string + error class/status (never err.message — the Vault
       // client may embed a response body or token in its message string and
@@ -385,6 +390,13 @@ export class ConnectorInstanceInternalService {
       this.logger.error('Failed to read Vault secret for ConnectorInstance', { connectorInstanceId, errClass });
       throw err;
     }
+
+    // A token renewed earlier may not have reached the vault.
+    const { value: rawValue, stored } = await this.rotatedSecrets.latest(instance.organizationId, secretRefId, resolved);
+    const deps: MaterialiserDeps = {
+      ...this.materialiserDeps,
+      secretRefService: { update: (organizationId, refId, { value }, actor) => this.rotatedSecrets.save(organizationId, refId, stored, value, actor) },
+    };
 
     // Parse Vault JSON (common — each auth-type does its own shape check below)
     let parsed: Record<string, unknown>;
@@ -428,7 +440,7 @@ export class ConnectorInstanceInternalService {
           return {
             vendor: 'generic_http',
             authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
-            creds: await materialiseGenericHttpOAuth2(connectorInstanceId, instance, parsed, this.materialiserDeps),
+            creds: await materialiseGenericHttpOAuth2(connectorInstanceId, instance, parsed, deps),
           };
         default:
           throw new BadRequestException(`generic_http does not support authType='${authType}'`);
@@ -474,7 +486,7 @@ export class ConnectorInstanceInternalService {
       secretRef,
       vendor,
       authType,
-      deps: this.materialiserDeps,
+      deps,
     });
   }
 }

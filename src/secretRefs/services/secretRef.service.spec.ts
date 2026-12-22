@@ -158,6 +158,7 @@ async function createHarness(): Promise<Harness> {
   // save echoes the payload (defaulting a secretRefId when the row is new);
   // update reports one affected row; findOne defaults to "no prior active ref".
   const em = {
+    query: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(null),
     update: jest.fn().mockResolvedValue({ affected: 1 }),
     save: jest.fn().mockImplementation((_entity: unknown, payload: { secretRefId?: string }) => Promise.resolve({ ...payload, secretRefId: payload?.secretRefId ?? 'new-ref-id' })),
@@ -2266,7 +2267,7 @@ describe('SecretRefService', () => {
       const callerFindOne = jest.fn().mockResolvedValue(null);
       const callerUpdate = jest.fn().mockResolvedValue({ affected: 1 });
       const callerSave = jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' }));
-      const callerEm = { findOne: callerFindOne, update: callerUpdate, save: callerSave } as unknown as EntityManager;
+      const callerEm = { query: jest.fn(), findOne: callerFindOne, update: callerUpdate, save: callerSave } as unknown as EntityManager;
 
       await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, callerEm);
 
@@ -2324,6 +2325,7 @@ describe('SecretRefService', () => {
 
     it('caller-em path (em supplied): does NOT emit secretref.created — the caller owns the post-commit emit', async () => {
       const callerEm = {
+        query: jest.fn(),
         findOne: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({ affected: 1 }),
         save: jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' })),
@@ -2535,7 +2537,7 @@ describe('SecretRefService', () => {
       expect(createSpy).toHaveBeenCalledWith(
         ORG_ID,
         expect.objectContaining({
-          name: expect.stringMatching(/^KF_VAR_api_secret_[0-9a-f]{8}$/) as unknown as string,
+          name: expect.stringMatching(/^KF_VAR_api_secret_[0-9a-f]{8}$/),
           kind: SecretKindENUM.GENERIC,
           value: 'plaintext-value',
         }),
@@ -2550,7 +2552,7 @@ describe('SecretRefService', () => {
 
       await h.service.createFromForm(ORG_ID, 'flow-1', USER_ID, 'plaintext-value');
 
-      expect(createSpy).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ name: expect.stringMatching(/^KF_VAR_secret_[0-9a-f]{8}$/) as unknown as string }), USER_ID);
+      expect(createSpy).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ name: expect.stringMatching(/^KF_VAR_secret_[0-9a-f]{8}$/) }), USER_ID);
     });
 
     it('slugifies a displayName with punctuation/spaces into lowercase-underscore form', async () => {
@@ -2558,7 +2560,7 @@ describe('SecretRefService', () => {
 
       await h.service.createFromForm(ORG_ID, 'flow-1', USER_ID, 'v', 'HubSpot API Key!!');
 
-      expect(createSpy).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ name: expect.stringMatching(/^KF_VAR_hubspot_api_key_[0-9a-f]{8}$/) as unknown as string }), USER_ID);
+      expect(createSpy).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ name: expect.stringMatching(/^KF_VAR_hubspot_api_key_[0-9a-f]{8}$/) }), USER_ID);
     });
   });
 

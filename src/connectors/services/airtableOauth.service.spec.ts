@@ -51,6 +51,7 @@ function build() {
     manager: {
       transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
         cb({
+          find: () => Promise.resolve([]),
           findOne: (_t: unknown, opts: FindOneOptions<ConnectorInstance>) => instanceWrite.findOne(opts),
           create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
           save: (e: ConnectorInstance) => instanceWrite.save(e),
@@ -152,6 +153,21 @@ describe('AirtableOauthService', () => {
       expect(redis.get).toHaveBeenCalled();
     });
 
+    it('svc-032-01: authenticates the token request with HTTP Basic, as Airtable requires for a client with a secret', async () => {
+      const { svc } = build();
+      const state = new URL(await svc.buildAuthorizeUrl(ORG, USER)).searchParams.get('state')!;
+      stubFetch({ ok: true, status: 200, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt' }) }, { ok: true, status: 200, json: () => Promise.resolve({ id: 'usr1' }) });
+
+      await svc.completeCallback('auth-code', state);
+
+      const [url, init] = (global.fetch as unknown as jest.Mock).mock.calls[0] as [string, { headers: Record<string, string>; body: string }];
+      expect(url).toBe('https://airtable.com/oauth2/v1/token');
+      const basic = Buffer.from(`${process.env.AIRTABLE_OAUTH_CLIENT_ID}:${process.env.AIRTABLE_OAUTH_CLIENT_SECRET}`).toString('base64');
+      expect(init.headers.Authorization).toBe(`Basic ${basic}`);
+      const body = new URLSearchParams(init.body);
+      expect([...body.keys()].sort()).toEqual(['code', 'code_verifier', 'grant_type', 'redirect_uri']);
+    });
+
     it('deletes the verifier (single-use) after a successful exchange', async () => {
       const { svc, redis, store } = build();
 
@@ -163,7 +179,7 @@ describe('AirtableOauthService', () => {
       const state = mintState({ organizationId: ORG, userId: USER, nonce });
 
       // 2) Token exchange succeeds.
-      stubFetch({ ok: true, status: 200, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'data.records:read' }) });
+      stubFetch({ ok: true, status: 200, json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'data.records:read' }) }, { ok: true, status: 200, json: () => Promise.resolve({ id: 'usr1' }) });
 
       const result = await svc.completeCallback('auth-code', state);
       expect(result.connectorInstanceId).toBe('new-instance-id');

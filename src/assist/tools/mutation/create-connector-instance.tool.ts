@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { ConflictException } from '@nestjs/common';
+import type { ConnectorInstanceService } from '../../../connectors/services/connectorInstance.service.js';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
 import { resolveCredsRefs, type VariableRefResolverLike } from './resolve-creds-refs.js';
@@ -37,15 +38,8 @@ const Output = z.union([
   }),
 ]);
 
-interface ConnectorInstanceRow {
-  connectorInstanceId: string;
-  name: string;
-  connector: { vendor: string };
-}
-
-interface ConnectorInstancesServiceLike {
-  create(organizationId: string, dto: Omit<z.infer<typeof Input>, 'vendor'> & { connectorId: string }, actorUserId: string): Promise<ConnectorInstanceRow>;
-  resolveConnectorIdByVendor(vendor: string): Promise<string | null>;
+interface ConnectorInstancesServiceLike extends Pick<ConnectorInstanceService, 'resolveConnectorIdByVendor'> {
+  create(organizationId: string, dto: Omit<z.infer<typeof Input>, 'vendor'> & { connectorId: string }, actorUserId: string): ReturnType<ConnectorInstanceService['create']>;
 }
 
 function extractConflictCode(err: unknown): string | undefined {

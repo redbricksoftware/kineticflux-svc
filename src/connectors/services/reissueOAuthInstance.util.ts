@@ -17,20 +17,47 @@ export interface ReissueOAuthInstanceDeps {
   events: KFEventEmitterV2;
 }
 
+/** Metadata key with the vendor's own id of the account. `null` when the credentials were changed by hand, so the account is unknown. */
+export const OAUTH_ACCOUNT_ID_KEY = 'oauthAccountId';
+
+export interface OAuthAccount {
+  /** The vendor's own id, never a name, an email address or anything else that can change or be shared. */
+  id: string;
+  /** Metadata that already held the id before {@link OAUTH_ACCOUNT_ID_KEY} was stored, if there was any. */
+  storedAs?: Record<string, string>;
+}
+
 export interface ReissueOAuthInstanceParams {
   organizationId: string;
   userId: string;
   connectorId: string;
-  /** Deterministic secret name for the (org, vendor-identity) slot — reissueActive retires the prior active ref. */
+  /** Which account at the vendor the user signed in to. */
+  account: OAuthAccount;
+  /** Must end with the account id, so that two accounts never share a secret. */
   secretName: string;
   /** JSON-stringified vault payload (access/refresh tokens, etc.). */
   secretValue: string;
-  /** Deterministic instance name for the (org, connector) slot — upserted in place. */
+  /** Name for a new instance; gets a number when it is taken. An existing instance is found by its account and keeps its name. */
   instanceName: string;
   authType: ConnectorAuthTypeENUM;
   metadata: Record<string, unknown>;
   /** Non-secret source tag for the connector_instance.created/updated event. */
   eventSource: string;
+}
+
+function isOfAccount(instance: ConnectorInstance, { account, secretName }: ReissueOAuthInstanceParams): boolean {
+  const stored = instance.metadata ?? {};
+  if (stored[OAUTH_ACCOUNT_ID_KEY] !== undefined) return stored[OAUTH_ACCOUNT_ID_KEY] === account.id;
+  // Made before the id was stored. Its other metadata counts only while it still has a secret of the OAuth callback.
+  if (!account.storedAs || !instance.secretRef?.name.startsWith(secretName.slice(0, secretName.indexOf(' — ') + 3))) return false;
+  return Object.entries(account.storedAs).every(([key, value]) => stored[key] === value);
+}
+
+function freeName(name: string, instances: ConnectorInstance[]): string {
+  const taken = new Set(instances.map((i) => i.name));
+  let free = name;
+  for (let n = 2; taken.has(free); n += 1) free = `${name} (${n})`;
+  return free;
 }
 
 /**
@@ -47,33 +74,48 @@ export interface ReissueOAuthInstanceParams {
  * working). Mirrors slackOauth's fully-single-txn template. Vault KV writes stay
  * external (a rollback orphans only a harmless KV entry, never the live secret).
  *
+ * The connection to update is the one of the same account at the vendor, whatever the
+ * user calls it now (svc-040-02). Names do not identify an account: two workspaces can
+ * have the same name. A connection whose account is not known is left alone, and the
+ * account gets a new connection. Everything else on the secret of this account moves to
+ * the new one too, also instances of another connector, because the old secret stops
+ * working for each of them.
+ *
  * The `connector_instance.created/updated` event is emitted AFTER commit so a
  * rolled-back reconnect never emits a phantom event.
  */
 export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInstanceDeps, params: ReissueOAuthInstanceParams): Promise<ConnectorInstance> {
-  const { instance, wasExisting, newSecretRefId } = await deps.instanceWrite.manager.transaction(async (em): Promise<{ instance: ConnectorInstance; wasExisting: boolean; newSecretRefId: string }> => {
-    const secret = await deps.secretRefService.reissueActive(params.organizationId, { name: params.secretName, kind: SecretKindENUM.GENERIC, value: params.secretValue }, params.userId, em);
+  const { organizationId, connectorId, userId } = params;
+  const { instances, created, newSecretRefId } = await deps.instanceWrite.manager.transaction(async (em): Promise<{ instances: ConnectorInstance[]; created: boolean; newSecretRefId: string }> => {
+    const secret = await deps.secretRefService.reissueActive(organizationId, { name: params.secretName, kind: SecretKindENUM.GENERIC, value: params.secretValue }, userId, em);
+    const secretRefId = secret.secretRefId;
 
-    const existing = await em.findOne(ConnectorInstance, {
-      where: { organizationId: params.organizationId, connectorId: params.connectorId, name: params.instanceName },
-    });
-    if (existing) {
-      existing.secretRefId = secret.secretRefId;
-      existing.enabled = true;
-      existing.metadata = params.metadata;
-      return { instance: await em.save(existing), wasExisting: true, newSecretRefId: secret.secretRefId };
+    // reissueActive holds the lock on the reconnects of this organization, so this list is current.
+    const all = await em.find(ConnectorInstance, { where: { organizationId }, relations: { secretRef: true }, order: { connectorInstanceId: 'ASC' } });
+    const ofAccount = all.filter((i) => i.connectorId === connectorId && isOfAccount(i, params));
+    const retired = new Set(ofAccount.flatMap((i) => i.secretRefId ?? []));
+    const onSecret = all.filter((i) => i.secretRefId && (retired.has(i.secretRefId) || i.secretRef?.name === params.secretName));
+    const own = all.filter((i) => i.connectorId === connectorId && (ofAccount.includes(i) || onSecret.includes(i)));
+    const stillActive = new Set(ofAccount.flatMap((i) => (i.secretRef?.isActive ? i.secretRef.secretRefId : [])));
+    const metadata = { ...params.metadata, [OAUTH_ACCOUNT_ID_KEY]: params.account.id };
+
+    // The loaded `secretRef` is replaced along with its id: TypeORM saves the object, not the id, when they differ.
+    const saved: ConnectorInstance[] = [];
+    for (const instance of own) {
+      Object.assign(instance, { secretRef: secret, secretRefId, authType: params.authType, enabled: true, metadata });
+      saved.push(await em.save(instance));
     }
-
-    const created = em.create(ConnectorInstance, {
-      organizationId: params.organizationId,
-      connectorId: params.connectorId,
-      name: params.instanceName,
-      secretRefId: secret.secretRefId,
-      authType: params.authType,
-      enabled: true,
-      metadata: params.metadata,
-    });
-    return { instance: await em.save(created), wasExisting: false, newSecretRefId: secret.secretRefId };
+    const isNew = own.length === 0;
+    if (isNew) {
+      saved.push(await em.save(em.create(ConnectorInstance, { organizationId, connectorId, name: freeName(params.instanceName, all), secretRefId, authType: params.authType, enabled: true, metadata })));
+    }
+    for (const instance of onSecret.filter((i) => i.connectorId !== connectorId)) {
+      Object.assign(instance, { secretRef: secret, secretRefId });
+      saved.push(await em.save(instance));
+    }
+    // The name can have changed with the label of the account; reissueActive retired only its own name.
+    for (const oldRefId of stillActive) await deps.secretRefService.markInactive(em, organizationId, oldRefId, userId);
+    return { instances: saved, created: isNew, newSecretRefId: secretRefId };
   });
 
   // secretrefser-1-3: reissueActive ran on the em path, so it DEFERRED its
@@ -83,14 +125,16 @@ export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInst
   // `emit` (not sendMessage) matches this util's existing dispatch convention and
   // is behaviourally identical for the @OnEvent('secretref.created') consumer —
   // both funnel through EventEmitter2.emit('secretref.created', …).
-  deps.events.emit('secretref.created', { secretRefId: newSecretRefId, organizationId: params.organizationId });
+  deps.events.emit('secretref.created', { secretRefId: newSecretRefId, organizationId });
 
-  deps.events.emit(wasExisting ? 'connector_instance.updated' : 'connector_instance.created', {
-    organizationId: params.organizationId,
-    connectorInstanceId: instance.connectorInstanceId,
-    actorUserId: params.userId,
-    source: params.eventSource,
+  instances.forEach((instance, i) => {
+    deps.events.emit(created && i === 0 ? 'connector_instance.created' : 'connector_instance.updated', {
+      organizationId,
+      connectorInstanceId: instance.connectorInstanceId,
+      actorUserId: userId,
+      source: params.eventSource,
+    });
   });
 
-  return instance;
+  return instances[0];
 }

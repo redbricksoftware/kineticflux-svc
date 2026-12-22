@@ -139,7 +139,10 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const accountEmail = await this.fetchUserEmail(tokens.access_token);
+    const { sub, email: accountEmail } = await this.fetchUser(tokens.access_token);
+    if (!sub) {
+      throw new BadRequestException({ code: 'GOOGLE_OAUTH_NO_ACCOUNT_ID', message: 'Google did not say which account was connected. Try connecting again.' });
+    }
     const grantedScopes = (tokens.scope ?? '').split(/\s+/).filter(Boolean);
 
     const connector = await this.connectorRead.findOne({ where: { vendor: 'google' } });
@@ -168,20 +171,18 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
     const credsJson = {
       refreshToken: tokens.refresh_token,
     };
-    // reissueActive (not create): secretName is deterministic per account email,
-    // so a reconnect must retire the prior active ref + insert the new one
-    // atomically or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
     // repoint failure can't strand the instance on the now-inactive old secret
-    // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
-    // account email, so a reconnect retires the prior ref + upserts the instance in place.
+    // (SVC-BUG-244 WS-E follow-up). The id of the account decides which
+    // instance is updated, never a name.
     const saved = await reissueOAuthSecretAndUpsertInstance(
       { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,
         connectorId: connector.connectorId,
-        secretName: `Google OAuth — ${accountEmail}`,
+        account: { id: sub },
+        secretName: `Google OAuth — ${accountEmail} (${sub})`,
         secretValue: JSON.stringify(credsJson),
         instanceName: `Google — ${accountEmail}`,
         authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
@@ -237,7 +238,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
       });
     }
 
-    const accountEmail = await this.fetchUserEmail(json.access_token);
+    const { email: accountEmail } = await this.fetchUser(json.access_token);
     const grantedScopes = (json.scope ?? '').split(/\s+/).filter(Boolean);
 
     return {
@@ -302,19 +303,14 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
     return (await resp.json()) as GoogleTokenExchangeResponse;
   }
 
-  private async fetchUserEmail(accessToken: string): Promise<string> {
+  private async fetchUser(accessToken: string): Promise<{ sub?: string; email: string }> {
     const resp = await fetch(GOOGLE_USERINFO_URL, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(30_000),
     });
-    if (!resp.ok) {
-      // Non-fatal — fall back to "unknown" so the instance is still created.
-      // The user can rename in Settings → Connectors.
-      this.logger.warn(`Google userinfo returned HTTP ${resp.status} — using "unknown account"`);
-      return 'unknown account';
-    }
-    const data = (await resp.json()) as GoogleUserinfoResponse;
-    return data.email && data.email.length > 0 ? data.email : 'unknown account';
+    if (!resp.ok) this.logger.warn(`Google userinfo returned HTTP ${resp.status}`);
+    const { sub, email } = resp.ok ? ((await resp.json()) as GoogleUserinfoResponse) : {};
+    return { sub, email: email || 'unknown account' };
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────

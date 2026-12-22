@@ -251,6 +251,7 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       'stripe.stripe_events_trigger',
       'typeform.typeform_webhook_trigger',
       'whatsapp.whatsapp_messages_trigger',
+      'zendesk.zendesk_events_trigger',
       'zoom.zoom_events_trigger',
     ];
 
@@ -377,6 +378,7 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       // Meta generates the App Secret on App Settings → Basic and the
       // app-subscription call takes no secret parameter.
       'whatsapp.whatsapp_messages_trigger',
+      'zendesk.zendesk_events_trigger',
       'zoom.zoom_events_trigger',
     ];
 
