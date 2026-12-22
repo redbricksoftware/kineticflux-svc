@@ -1,0 +1,164 @@
+import { INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import request from 'supertest';
+import { PermissionENUM, PlatformAuditLog, RefreshTokenSession, User } from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module.js';
+import { MailService, type SendMailParams } from '../src/mail/mail.service.js';
+import { bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer, jsonBody } from './helpers/http.js';
+import { prodValidationPipe } from './helpers/validationPipe.js';
+
+/** New accounts get an emailed link to choose their own password; staff never see one (ruling D35). */
+describe('The link to set a first password (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let staff: BootstrappedUser;
+  const mails: SendMailParams[] = [];
+  const send = jest.fn<Promise<void>, [SendMailParams]>();
+  const emails: string[] = [];
+  const PASSWORD = 'correct-horse-battery-staple-92';
+
+  const post = (path: string, body: object = {}): request.Test => request(httpServer(app)).post(path).set('Authorization', `Bearer ${staff.accessToken}`).send(body);
+  const newEmail = (): string => {
+    const email = `invited-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@e2e.test`;
+    emails.push(email);
+    return email;
+  };
+  const invite = async (email = newEmail()): Promise<{ userId: string; email: string; token: string; body: Record<string, unknown> }> => {
+    const res = await post('/admin/users', { emailOrUserName: email, name: 'Invited' }).expect(201);
+    const body = jsonBody<Record<string, unknown>>(res);
+    return { userId: body.userId as string, email, token: tokenIn(mails.at(-1)!), body };
+  };
+  const tokenIn = (mail: SendMailParams): string => /\/reset\?token=(\S+)/.exec(mail.body)![1];
+  const confirm = (token: string, newPassword = PASSWORD): request.Test => request(httpServer(app)).post('/auth/password-reset/confirm').send({ token, newPassword });
+  const login = (email: string, password = PASSWORD): request.Test => request(httpServer(app)).post('/auth/login').send({ emailOrUserName: email, password });
+  const row = (userId: string): Promise<User> => ds.getRepository(User).findOneByOrFail({ userId });
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MailService)
+      .useValue({ send, sendTemplate: jest.fn() })
+      .compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(prodValidationPipe());
+    await app.init();
+    ds = module.get(DataSource);
+    staff = await bootstrapPlatformUser(ds, module.get(JwtService), [PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
+  });
+  beforeEach(() => {
+    mails.length = 0;
+    send.mockReset().mockImplementation((mail) => {
+      mails.push(mail);
+      return Promise.resolve();
+    });
+  });
+  afterAll(async () => {
+    for (const emailOrUserName of emails) {
+      const user = await ds.getRepository(User).findOneBy({ emailOrUserName });
+      if (!user) continue;
+      await ds.getRepository(RefreshTokenSession).createQueryBuilder().delete().where('"userId" = :id', { id: user.userId }).execute();
+      await ds.getRepository(User).delete({ userId: user.userId });
+    }
+    await ds.getRepository(PlatformAuditLog).delete({ actorUserId: staff.user.userId });
+    await deleteBootstrappedUser(ds, staff);
+    await app.close();
+  });
+
+  it('goes to the person, not to staff, and lets them sign in with a password of their own', async () => {
+    const { userId, email, token, body } = await invite();
+    expect(mails).toHaveLength(1);
+    expect(mails[0].to).toBe(email);
+    expect(body).toMatchObject({ emailOrUserName: email, setPasswordLinkSent: true, mustChangePassword: false });
+    expect(JSON.stringify(body)).not.toContain(token.split('.')[1]);
+
+    // Stored hashed, limited to three days, and no password until the person picks one.
+    const before = await row(userId);
+    expect(before.hashedPassword).toBeNull();
+    expect(before.passwordResetCodeHash).toMatch(/^\$2[aby]\$/);
+    const hours = (before.passwordResetCodeExpiresAt!.getTime() - Date.now()) / 3_600_000;
+    expect(hours).toBeGreaterThan(71);
+    expect(hours).toBeLessThanOrEqual(72);
+    await login(email).expect(401);
+
+    await confirm(token).expect(204);
+    await login(email).expect(200);
+    expect((await row(userId)).userVerified).toBe(true);
+  });
+
+  it('works once, also when it is used twice at the same moment', async () => {
+    for (let i = 0; i < 5; i++) {
+      const { email, token } = await invite();
+      const passwords = [`${PASSWORD}-first`, `${PASSWORD}-second`];
+      const answers = await Promise.all(passwords.map((p) => confirm(token, p)));
+      expect(answers.map((a) => a.status).sort()).toEqual([204, 400]);
+      const winner = passwords[answers.findIndex((a) => a.status === 204)];
+      await login(email, winner).expect(200);
+      await confirm(token).expect(400);
+    }
+  });
+
+  it('survives a password that is too weak, and a scanner that opens it', async () => {
+    const { token } = await invite();
+    await request(httpServer(app)).get('/auth/password-reset/confirm').query({ token }).expect(404);
+    await request(httpServer(app)).head(`/auth/password-reset/confirm?token=${token}`).expect(404);
+    await confirm(token, 'aaaaaaaaaaaa').expect(400);
+    await confirm(token).expect(204);
+  });
+
+  it('stops working when it expires, or when the account is closed', async () => {
+    const expired = await invite();
+    await ds.getRepository(User).update({ userId: expired.userId }, { passwordResetCodeExpiresAt: new Date(Date.now() - 1000) });
+    await confirm(expired.token).expect(400);
+    const closed = await invite();
+    await ds.getRepository(User).update({ userId: closed.userId }, { isAccountActive: false });
+    await confirm(closed.token).expect(400);
+  });
+
+  it('can be sent again, which ends the earlier link, but only until a password is set', async () => {
+    const { userId, token } = await invite();
+    const again = await post(`/admin/users/${userId}/set-password-link`).expect(200);
+    expect(again.body).toEqual({ setPasswordLinkSent: true });
+    const second = tokenIn(mails[1]);
+    await confirm(token).expect(400);
+    await confirm(second).expect(204);
+    const refused = await post(`/admin/users/${userId}/set-password-link`).expect(409);
+    expect(refused.body).toMatchObject({ code: 'PASSWORD_ALREADY_SET' });
+    await post('/admin/users/01a00000-0000-7000-8000-000000000000/set-password-link').expect(404);
+  });
+
+  it('is reported when the mail could not be sent, and the account can be sent another', async () => {
+    send.mockRejectedValueOnce(new Error('SES is down'));
+    const res = await post('/admin/users', { emailOrUserName: newEmail(), name: 'X' }).expect(201);
+    expect(res.body).toMatchObject({ setPasswordLinkSent: false });
+    await post(`/admin/users/${jsonBody<{ userId: string }>(res).userId}/set-password-link`).expect(200);
+    expect(mails).toHaveLength(1);
+  });
+
+  it('replaces the password that callers used to send, and they are told so', async () => {
+    const emailOrUserName = newEmail();
+    const refused = await post('/admin/users', { emailOrUserName, name: 'X', temporaryPassword: PASSWORD }).expect(400);
+    expect(JSON.stringify(refused.body)).toContain('temporaryPassword is no longer accepted');
+    expect(await ds.getRepository(User).countBy({ emailOrUserName })).toBe(0);
+    expect(mails).toHaveLength(0);
+  });
+
+  it('a person who lost it can ask for a new one without staff; an unknown address gets the same answer', async () => {
+    const { email } = await invite();
+    const ask = (emailOrUserName: string): request.Test => request(httpServer(app)).post('/auth/password-reset/request').send({ emailOrUserName });
+    const known = await ask(email);
+    const unknown = await ask(`nobody-${Date.now()}@e2e.test`);
+    expect([known.status, known.text]).toEqual([unknown.status, unknown.text]);
+    for (let i = 0; i < 50 && mails.length < 2; i++) await new Promise((r) => setTimeout(r, 40));
+    await confirm(tokenIn(mails[1])).expect(204);
+    await login(email).expect(200);
+  });
+
+  it('an account whose password staff still know cannot be named first owner', async () => {
+    const { userId, email } = await invite();
+    await ds.getRepository(User).update({ userId }, { mustChangePassword: true, hashedPassword: 'chosen-by-staff' });
+    const refused = await post('/organizations', { name: `Known password ${Date.now()}`, firstOwnerEmail: email }).expect(422);
+    expect(refused.body).toMatchObject({ code: 'FIRST_OWNER_HAS_STAFF_PASSWORD' });
+  });
+});

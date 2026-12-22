@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
 import { QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { keepAnAdministrator } from '../../auth/helpers/keepAnAdministrator.js';
 import { PLATFORM_EXCLUDED_PERMISSIONS } from '../../auth/services/platformExcludedPermissions.js';
 
 /**
@@ -261,16 +262,18 @@ export class MembershipService {
 
     // PATTERN-ORGSCOPE: org-scope the write itself — a bare-PK update could
     // touch another org's row if the read-replica pre-check is stale/raced.
-    await this.membershipRepo.update({ roleMembershipId, organizationId }, patch).catch(rethrowDuplicateAsConflict);
-
+    //
     // RBAC revocation (H1/W3/W14): a role change OR a deactivation alters the
     // target user's effective permissions. Bump their tokenVersion so existing
     // access tokens are rejected on the user's NEXT request (they re-derive
     // permissions via /auth/refresh_token rather than waiting out the access TTL).
     // Mirrors AdminUserService.revokePlatformRole's increment.
-    if (roleChanged || deactivated) {
-      await this.userRepo.increment({ userId: m.userId }, 'tokenVersion', 1);
-    }
+    await this.userRepo.manager.transaction((em) =>
+      keepAnAdministrator(em, m.userId, organizationId, async () => {
+        await em.update(RoleMembership, { roleMembershipId, organizationId }, patch).catch(rethrowDuplicateAsConflict);
+        if (roleChanged || deactivated) await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
+      }),
+    );
 
     const refreshed = await this.membershipReadRepo.findOne({
       where: { roleMembershipId, organizationId },
@@ -407,13 +410,15 @@ export class MembershipService {
     // hard DELETE: preserves the audit trail of who held what, and keeps the row
     // for downstream consumers — consistent with revokePlatformRole. The write is
     // org-scoped so a bare-PK update can't touch another org's row.
-    await this.membershipRepo.update({ roleMembershipId, organizationId }, { isActive: false, deactivatedAt: new Date() });
     // RBAC revocation: removing a membership strips the user's access in this
     // org; bump tokenVersion so outstanding access tokens are rejected on the
     // next request. Only meaningful when the membership was still active.
-    if (m.isActive) {
-      await this.userRepo.increment({ userId: m.userId }, 'tokenVersion', 1);
-    }
+    await this.userRepo.manager.transaction((em) =>
+      keepAnAdministrator(em, m.userId, organizationId, async () => {
+        await em.update(RoleMembership, { roleMembershipId, organizationId }, { isActive: false, deactivatedAt: new Date() });
+        if (m.isActive) await em.increment(User, { userId: m.userId }, 'tokenVersion', 1);
+      }),
+    );
     // PATTERN-EVENT
     await this.events.sendMessage('membership.deleted', {
       roleMembershipId: m.roleMembershipId,

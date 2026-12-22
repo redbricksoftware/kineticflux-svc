@@ -53,6 +53,16 @@ function repoStub<T extends ObjectLiteral>(rows: T[]): RepoStub<T> {
   return { rows, find, findOne, save, create, update, delete: del, increment };
 }
 
+/** Gives `userRepo` a transaction whose writes show up on the two stubs. */
+function withTransaction(userRepo: RepoStub<User>, membershipRepo: RepoStub<RoleMembership>): Repository<User> {
+  const em = {
+    query: jest.fn(() => Promise.resolve([])), // no organization at stake: test/last-administrator.e2e-spec.ts covers that
+    update: (_entity: unknown, ...args: unknown[]): unknown => membershipRepo.update(...args),
+    increment: (_entity: unknown, ...args: unknown[]): unknown => userRepo.increment(...args),
+  };
+  return Object.assign(asRepo(userRepo), { manager: { transaction: (run: (m: typeof em) => unknown) => run(em) } });
+}
+
 function asRepo<T extends ObjectLiteral>(stub: RepoStub<T>): Repository<T> {
   return stub as unknown as Repository<T>;
 }
@@ -94,7 +104,7 @@ describe('MembershipService', () => {
     const userReadRepo = repoStub<User>(users);
     const roleReadRepo = repoStub<Role>(roles);
     const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
-    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
     return { sut, membershipRepo, userRepo, events };
   }
 
@@ -364,7 +374,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
     const userReadRepo = repoStub<User>([...users]);
     const roleReadRepo = repoStub<Role>([...allRoles]);
     const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
-    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
     return { sut, membershipRepo, events };
   }
 
@@ -414,7 +424,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
     const userReadRepo = repoStub<User>([...users]);
     const roleReadRepo = repoStub<Role>([...allRoles]);
     const events = { sendMessage: jest.fn(() => Promise.reject(new Error('emitter down'))), emit: jest.fn(() => true) };
-    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
     await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.save).not.toHaveBeenCalled();
   });
@@ -476,7 +486,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
     const userReadRepo = repoStub<User>([...users]);
     const roleReadRepo = repoStub<Role>(roleReadRepoRows);
     const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
-    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
 
     await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.save).not.toHaveBeenCalled();
@@ -506,7 +516,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
       const userReadRepo = repoStub<User>([...users]);
       const roleReadRepo = repoStub<Role>(roleReadRepoRows);
       const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
-      const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+      const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
       return { sut, membershipRepo, events };
     })();
 
@@ -533,7 +543,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
     const userReadRepo = repoStub<User>([...users]);
     const roleReadRepo = repoStub<Role>(roleReadRepoRows);
     const events = { sendMessage: jest.fn(() => Promise.reject(new Error('emitter down'))), emit: jest.fn(() => true) };
-    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
     const warnSpy = jest.spyOn((sut as unknown as { logger: { warn: (...a: unknown[]) => void } }).logger, 'warn').mockImplementation(() => undefined);
 
     await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);

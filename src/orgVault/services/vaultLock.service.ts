@@ -26,8 +26,12 @@ const SWEEP_INTERVAL_MS = 30_000;
  * were RUNNING, in the same transaction that sets the status, together with the
  * sealed key they need. The key leaves `organization_vaults`, so nothing else
  * can unseal it, and is deleted when the last of those runs has ended or the
- * vault is unlocked. An org without a sealed key (auto-unseal off) has nothing
- * to hand over: its runs in progress are refused at their next encrypted secret.
+ * vault is unlocked.
+ *
+ * WITH AUTO-UNSEAL OFF there is no sealed key to hand over, so a run in progress
+ * fails at its next encrypted secret. What it did before that stays done. This is
+ * accepted (ruling D36), not a gap to close: keeping such a run alive would take
+ * storing a key that the organization chose not to have stored.
  */
 @Injectable()
 export class VaultLockService implements OnApplicationBootstrap, OnApplicationShutdown {
@@ -73,7 +77,8 @@ export class VaultLockService implements OnApplicationBootstrap, OnApplicationSh
       await em.update(OrganizationVault, { organizationId }, { status: OrgVaultStatusENUM.LOCKED, sealedKDerived: () => 'NULL', sealedKekVersion: () => 'NULL' });
     });
     this.evict(organizationId);
-    await this.bus.publish(VAULT_LOCK_FANOUT_CHANNEL, { organizationId });
+    // Not awaited: the lock holds already, and without Redis this only fails after a while.
+    void this.bus.publish(VAULT_LOCK_FANOUT_CHANNEL, { organizationId });
   }
 
   /**
@@ -108,7 +113,8 @@ export class VaultLockService implements OnApplicationBootstrap, OnApplicationSh
 
   /**
    * The key for a run that {@link mayStillRead}. It never enters the shared
-   * cache; the caller owns the buffer and zeroes it.
+   * cache; the caller owns the buffer and zeroes it. Undefined when auto-unseal
+   * was off at the lock: the run then fails at this secret (ruling D36).
    */
   async keyForRunInProgress(orgVault: OrganizationVault, kekVersion: number): Promise<Buffer | undefined> {
     const rows: Array<{ sealTransitKeyName: string | null; sealedKDerived: string | null }> = await this.dataSource.query(

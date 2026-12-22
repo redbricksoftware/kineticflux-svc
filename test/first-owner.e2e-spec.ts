@@ -136,11 +136,9 @@ describe('The first owner of an organization (e2e)', () => {
   it.each(['removed', 'demoted'])('is not named a second time by staff after the owner was %s', async (how) => {
     const owner = await account();
     const org = await createOrg({ firstOwnerEmail: owner.emailOrUserName });
-    const { roleMembershipId } = await ds.getRepository(RoleMembership).findOneByOrFail({ organizationId: org.organizationId, userId: owner.userId });
-    const membership = `/organizations/${org.organizationId}/memberships/${roleMembershipId}`;
-    const as = `Bearer ${staff.accessToken}`;
-    if (how === 'removed') await request(httpServer(app)).delete(membership).set('Authorization', as).expect(204);
-    else await request(httpServer(app)).patch(membership).set('Authorization', as).send({ roleENUM: RoleENUM.MEMBER }).expect(200);
+    // An organization cannot lose its last administrator any more (D34), but it could before.
+    const member = await ds.getRepository(Role).findOneByOrFail({ roleENUM: RoleENUM.MEMBER });
+    await ds.getRepository(RoleMembership).update({ organizationId: org.organizationId, userId: owner.userId }, how === 'removed' ? { isActive: false } : { roleId: member.roleId });
 
     const refused = await post(`/organizations/${org.organizationId}/first-owner`, { email: (await account()).emailOrUserName }).expect(409);
     expect(refused.body).toMatchObject({ code: 'FIRST_OWNER_ALREADY_NAMED' });

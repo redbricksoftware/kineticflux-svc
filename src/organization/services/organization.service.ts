@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
-import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, type EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
@@ -230,6 +230,7 @@ export class OrganizationService {
     // races past the replica-lag read above surfaces as a 409, not a 500.
     await this.dataSource
       .transaction(async (mgr) => {
+        if (dto.isActive !== undefined) await this.applySuspension(mgr, organizationId, dto.isActive, actorPlatformRole !== undefined);
         await mgr.update(Organization, { organizationId }, patch);
 
         await this.platformAuditLog.auditPlatformAction(
@@ -272,6 +273,24 @@ export class OrganizationService {
     });
 
     return this.get(organizationId);
+  }
+
+  /**
+   * An organization may suspend itself and lift that again, but a suspension made
+   * by platform staff is lifted by staff only (ruling D33, svc-903-02). Staff who
+   * suspend an organization that had suspended itself take the suspension over.
+   * Both statements lock the row, so the later of two requests sees the earlier.
+   */
+  private async applySuspension(mgr: EntityManager, organizationId: string, isActive: boolean, byStaff: boolean): Promise<void> {
+    if (byStaff) {
+      await mgr.query(`UPDATE "organizations" SET "staffSuspendedAt" = CASE WHEN $2 THEN NULL ELSE COALESCE("staffSuspendedAt", now()) END WHERE "organizationId" = $1`, [organizationId, isActive]);
+      return;
+    }
+    if (!isActive) return;
+    const [row]: Array<{ byStaff: boolean } | undefined> = await mgr.query(`SELECT "staffSuspendedAt" IS NOT NULL AS "byStaff" FROM "organizations" WHERE "organizationId" = $1 FOR NO KEY UPDATE`, [organizationId]);
+    if (row?.byStaff) {
+      throw new ForbiddenException({ code: 'SUSPENDED_BY_STAFF', message: 'This organization was suspended by the platform. Contact support to have it reactivated.' });
+    }
   }
 
   // SECURITY (audit svc-platform-proxies HIGH-3 + LOW): added `actorUserId` param so

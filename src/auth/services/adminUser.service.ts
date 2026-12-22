@@ -1,11 +1,14 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, CreateUserDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
-import * as bcrypt from 'bcrypt';
+import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { DataSource, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
+import { newPasswordLinkCode, type PasswordLinkCode, passwordLinkUrl } from '../utils/passwordLink.util.js';
+import { MailService } from '../../mail/mail.service.js';
+import type { CreateAccountDTO, CreatedAccountDTO, SetPasswordLinkResultDTO } from '../dto/createAccount.dto.js';
+import { WEB_BASE_URL_INJECT } from './auth.service.js';
 import { StringUtil } from '../../utils/string.util.js';
+import { keepAnAdministrator } from '../helpers/keepAnAdministrator.js';
 import { auditActorFields, type AuditActor } from '../helpers/auditActor.js';
 
 /** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
@@ -14,8 +17,8 @@ function isPgUniqueViolation(err: unknown): boolean {
 }
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
-// SECURITY (audit svc-M2): bumped from 10 → 12 per OWASP recommendation.
-const PASSWORD_BCRYPT_ROUNDS = 12;
+/** Long enough for a weekend. A person who comes later asks for a reset, which works without a password. */
+const SET_PASSWORD_LINK_TTL_MS = 72 * 60 * 60 * 1000;
 const DEFAULT_PAGE_SIZE = 20;
 const PLATFORM_ROLE_VALUES = [RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN] as const;
 
@@ -66,6 +69,8 @@ function toUserSummary(u: User): UserSummaryDTO {
 
 @Injectable()
 export class AdminUserService {
+  private readonly logger = new Logger(AdminUserService.name);
+
   constructor(
     @InjectRepository(User) private readonly userRepo: Repository<User>,
     @InjectRepository(User, 'read')
@@ -79,6 +84,8 @@ export class AdminUserService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly events: KFEventEmitterV2,
+    private readonly mailer: MailService,
+    @Inject(WEB_BASE_URL_INJECT) private readonly webBaseUrl: string,
   ) {}
 
   async list(query: ListUsersQueryDTO = {}): Promise<ListUsersResponseDTO> {
@@ -192,32 +199,50 @@ export class AdminUserService {
     }));
   }
 
-  async create(dto: CreateUserDTO, actor?: AuditActor): Promise<UserSummaryDTO> {
+  async create(dto: CreateAccountDTO, actor?: AuditActor): Promise<CreatedAccountDTO> {
     // Case-insensitive duplicate check (H3): catch Jane@acme.com vs jane@acme.com
     // at the precheck (friendly 409) rather than only at the functional unique
     // index on INSERT. Matches LOWER(emailOrUserName) → uses UQ_users_emailOrUserName.
     const existing = await this.userReadRepo.createQueryBuilder('u').where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: dto.emailOrUserName }).getOne();
     if (existing) throw new ConflictException(`User with email ${dto.emailOrUserName} already exists.`);
 
-    assertPasswordStrength(dto.temporaryPassword, [dto.emailOrUserName, dto.name]);
-    const hashedPassword = await bcrypt.hash(dto.temporaryPassword, PASSWORD_BCRYPT_ROUNDS);
-    const entity = this.userRepo.create({
-      emailOrUserName: dto.emailOrUserName,
-      name: dto.name,
-      hashedPassword,
-      userVerified: true,
-      isAccountActive: true,
-      tokenVersion: 0,
-      // PL-1: admin-created accounts always start with a temporary password —
-      // force a change on first sign-in rather than letting the admin-chosen
-      // password persist indefinitely.
-      mustChangePassword: true,
-    });
-    const saved = await this.userRepo.save(entity);
+    const code = await newPasswordLinkCode(SET_PASSWORD_LINK_TTL_MS);
+    const saved = await this.userRepo.save(this.userRepo.create({ emailOrUserName: dto.emailOrUserName, name: dto.name, userVerified: false, isAccountActive: true, tokenVersion: 0, mustChangePassword: false, ...code.stored }));
     // SECURITY/AUDIT (audit M4): admin user mutations must emit domain events so
     // the platform audit log and downstream consumers see who/what changed.
-    this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName, mustChangePassword: true, ...auditActorFields(actor) });
-    return toUserSummary(saved);
+    this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName, mustChangePassword: false, ...auditActorFields(actor) });
+    return { ...toUserSummary(saved), setPasswordLinkSent: await this.mailSetPasswordLink(saved, code) };
+  }
+
+  /** Send the link again, for a person who has no password of their own yet. The earlier link stops working. */
+  async sendSetPasswordLink(userId: string, actor?: AuditActor): Promise<SetPasswordLinkResultDTO> {
+    const user = await this.userRepo.findOne({ where: { userId } });
+    if (!user) throw new NotFoundException(`User not found: ${userId}`);
+    if (user.hashedPassword && !user.mustChangePassword) {
+      throw new ConflictException({ code: 'PASSWORD_ALREADY_SET', message: 'This person has set a password. They can choose a new one with "Forgot password" on the sign-in page.' });
+    }
+    const code = await newPasswordLinkCode(SET_PASSWORD_LINK_TTL_MS);
+    await this.userRepo.update({ userId }, code.stored);
+    const setPasswordLinkSent = await this.mailSetPasswordLink(user, code);
+    this.events.emit('user.set_password_link.sent', { userId, setPasswordLinkSent, ...auditActorFields(actor) });
+    return { setPasswordLinkSent };
+  }
+
+  /** The link goes to the person only: never into a response, a log or an event. */
+  private async mailSetPasswordLink(user: User, code: PasswordLinkCode): Promise<boolean> {
+    try {
+      await this.mailer.send({
+        to: user.emailOrUserName,
+        subject: 'Set your Kinetic Flux password',
+        body:
+          `An account was created for you. Choose your password here: ${passwordLinkUrl(this.webBaseUrl, user.userId, code)}\n\n` +
+          `The link works once and expires in 3 days. After that, use "Forgot password" on the sign-in page to get a new one. If you didn't expect this, ignore this email.`,
+      });
+      return true;
+    } catch (err) {
+      this.logger.warn(`set-password link not sent for userId=${user.userId}: ${err instanceof Error ? err.message : 'unknown error'}`);
+      return false;
+    }
   }
 
   async update(userId: string, dto: UpdateUserDTO, actor?: AuditActor): Promise<UserSummaryDTO> {
@@ -225,13 +250,19 @@ export class AdminUserService {
     const patch: { name?: string; isAccountActive?: boolean } = {};
     if (dto.name !== undefined) patch.name = dto.name;
     if (dto.isAccountActive !== undefined) patch.isAccountActive = dto.isAccountActive;
-    await this.userRepo.update({ userId }, patch);
     // Deactivating an account must invalidate its outstanding access tokens —
     // findActiveById already filters inactive users, but bumping tokenVersion
     // makes the cutover explicit and forces a refresh round-trip for every
     // device immediately (H1).
     if (dto.isAccountActive === false) {
-      await this.userRepo.increment({ userId }, 'tokenVersion', 1);
+      await this.dataSource.transaction((em) =>
+        keepAnAdministrator(em, userId, null, async () => {
+          await em.update(User, { userId }, patch);
+          await em.increment(User, { userId }, 'tokenVersion', 1);
+        }),
+      );
+    } else {
+      await this.userRepo.update({ userId }, patch);
     }
     // SVC-BUG-006: reload from the WRITER repo, not the read replica — under
     // replica lag a read-your-write here would return pre-update state, so
