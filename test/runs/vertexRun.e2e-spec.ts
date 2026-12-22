@@ -2,7 +2,7 @@ import { JwtService } from '@nestjs/jwt';
 import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { Test } from '@nestjs/testing';
-import { FlowRun } from '@kineticflux/shared-dto';
+import { FlowRun, PermissionENUM } from '@kineticflux/shared-dto';
 import { defaultRegistry } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
@@ -52,7 +52,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
 
   it('runs a single vertex inline and returns the output (no FlowRun row)', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
-    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
+    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
     try {
       const before = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId } });
@@ -76,7 +76,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
   it('rejects with 404 when the flow is in a different org', async () => {
     const { org: orgA } = await seedOrgAndFlow(ds);
     const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
-    const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt);
+    const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT]);
 
     try {
       await request(httpServer(app))

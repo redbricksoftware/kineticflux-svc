@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Not, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -98,7 +98,6 @@ export class OAuthAuthorizationService {
     @InjectRepository(OAuthPendingAuthorization, 'read') private readonly pendingRead: Repository<OAuthPendingAuthorization>,
     @InjectRepository(OAuthAuthorizationCode) private readonly codes: Repository<OAuthAuthorizationCode>,
     @InjectRepository(OAuthConsentGrant) private readonly grants: Repository<OAuthConsentGrant>,
-    @InjectRepository(OAuthConsentGrant, 'read') private readonly grantsRead: Repository<OAuthConsentGrant>,
     private readonly serverLookup: McpServerLookupService,
     @Inject('MembershipService') private readonly membership: MembershipServiceLike,
     private readonly audit: OauthAuditService,
@@ -315,21 +314,40 @@ export class OAuthAuthorizationService {
     return evaluateUserPermissions(user, organizationId, { requireAll: [CONSENT_PERMISSION] });
   }
 
-  /** True iff an unrevoked (user,client,server) grant already covers `requested` scopes. */
+  /**
+   * True iff an unrevoked (user,client,server) grant already covers `requested`
+   * scopes. Reads the WRITER: a replica that has not seen a revocation yet would
+   * let the consent page approve by itself, right after the user said no.
+   */
   private async hasCoveringGrant(userId: string, clientId: string, mcpServerId: string, requested: string[]): Promise<boolean> {
-    const grant = await this.grantsRead.findOne({ where: { userId, clientId, mcpServerId } });
+    const grant = await this.grants.findOne({ where: { userId, clientId, mcpServerId } });
     return grant != null && grant.revokedAt == null && scopesCover(grant.scopes, requested);
   }
 
   /**
-   * True iff a standing, unrevoked consent grant exists for the exact
-   * (user, client, server) triple — the liveness check the token endpoint
-   * (Task 8 `exchangeRefreshToken`) runs before rotating a refresh token, so a
-   * user who revoked consent cannot keep refreshing off an old grant.
+   * The id of the consent in force for this user, client and server, or null
+   * when there is none or it was revoked. The token endpoint calls it before it
+   * issues anything, and AGAIN after it stored the refresh token.
+   *
+   * `FOR SHARE` on the writer is what closes the race with a revocation
+   * (ConnectedAppsService.revoke), which takes the row first and then deletes
+   * the refresh tokens. Either this read waits for the revocation and sees it,
+   * or the revocation waits for this read, and its delete then finds the refresh
+   * token that was just stored.
    */
-  async hasUnrevokedConsent(userId: string, clientId: string, mcpServerId: string): Promise<boolean> {
-    const grant = await this.grantsRead.findOne({ where: { userId, clientId, mcpServerId } });
-    return grant != null && grant.revokedAt == null;
+  async consentInForce(p: { userId: string; clientId: string; mcpServerId: string; organizationId: string }): Promise<string | null> {
+    const rows: { consentGrantId: string }[] = await this.grants.query(
+      `SELECT "consentGrantId" FROM "oauth_consent_grants"
+        WHERE "userId" = $1 AND "clientId" = $2 AND "mcpServerId" = $3 AND "organizationId" = $4 AND "revokedAt" IS NULL
+          FOR SHARE`,
+      [p.userId, p.clientId, p.mcpServerId, p.organizationId],
+    );
+    return rows[0]?.consentGrantId ?? null;
+  }
+
+  /** Whether the consent an access token was issued under still holds. Reads the writer: a revocation counts at once. */
+  async isConsentStanding(p: { consentGrantId: string; userId: string; clientId: string; mcpServerId: string; organizationId: string }): Promise<boolean> {
+    return this.grants.existsBy({ ...p, revokedAt: IsNull() });
   }
 
   /**
@@ -362,10 +380,13 @@ export class OAuthAuthorizationService {
    * (via TypeORM `upsert` on the existing composite unique index) — NOT a
    * read-then-write — so two tickets for the same triple approved
    * concurrently can't both read "none" and both INSERT (unique-constraint
-   * 500). On conflict it refreshes `scopes` + `grantedAt` and clears
-   * `revokedAt`, so re-consent reactivates a previously revoked grant.
+   * 500). On conflict it refreshes `scopes` + `grantedAt`.
    */
   private async upsertConsentGrant(p: { userId: string; clientId: string; mcpServerId: string; organizationId: string; scopes: string[] }): Promise<void> {
+    // A revoked consent is over. The new one gets an id of its own, because access
+    // tokens name the consent they belong to, and the old ones must stay dead.
+    await this.grants.delete({ userId: p.userId, clientId: p.clientId, mcpServerId: p.mcpServerId, organizationId: p.organizationId, revokedAt: Not(IsNull()) });
+
     // NOTE: no `as Partial<OAuthConsentGrant>` cast here (unlike `save`): `upsert`
     // takes the stricter `QueryDeepPartialEntity`, which rejects an object typed
     // to carry the entity's relation properties. This scalar/FK-only literal

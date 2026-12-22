@@ -1,15 +1,18 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { validate } from 'class-validator';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { ZendeskOauthController } from './zendeskOauth.controller.js';
 import { ZendeskOauthService } from '../services/zendeskOauth.service.js';
 import { ZendeskOauthStartDTO } from './zendeskOauthController.start.dto.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { requestFromStartingBrowser } from '../../../test-support/oauthBinding.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
 interface ResMock {
+  req: Request;
+  clearCookie: jest.Mock;
   status: jest.Mock;
   type: jest.Mock;
   send: jest.Mock<unknown, [string]>;
@@ -23,6 +26,9 @@ interface SvcMock {
 
 function mockRes(): ResMock {
   return {
+    // svc-038-01: these cases finish in the browser that started the flow.
+    req: requestFromStartingBrowser('the-state', 's', 'state'),
+    clearCookie: jest.fn().mockReturnThis(),
     status: jest.fn().mockReturnThis(),
     type: jest.fn().mockReturnThis(),
     send: (jest.fn() as jest.Mock<unknown, [string]>).mockReturnThis(),

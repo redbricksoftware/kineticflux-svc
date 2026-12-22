@@ -6,6 +6,7 @@ import { DataSource, In, IsNull, LessThanOrEqual, Repository } from 'typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
+import { onlyClaimable } from '../../runs/services/runAdmission.js';
 import { PLATFORM_INCIDENT_RUN_ERROR } from '../../runs/platformIncidentError.util.js';
 import type { Response } from 'express';
 import type { Pool, PoolClient, Notification } from 'pg';
@@ -650,10 +651,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
             executionTargetAgentId: In(connectedIds),
             retryAvailableAt: LessThanOrEqual(now),
           },
-        ],
+        ].flatMap(onlyClaimable),
         select: {
           flowRunId: true,
           executionTargetAgentId: true,
+          enqueuedAt: true, // TypeORM cannot sort a joined search by a column it did not select
         },
         // The sweep dispatches for every connected agent regardless of org, so
         // this read carries no organizationId predicate. Without the marker the

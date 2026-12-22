@@ -28,6 +28,7 @@ import type { AccessContext } from './vault.client.js';
 import { SecretRefService } from './secretRef.service.js';
 import { KDerivedCacheService } from '../../orgVault/services/kDerivedCache.service.js';
 import { ResolvedSecretCacheService } from '../../orgVault/services/resolvedSecretCache.service.js';
+import { VaultLockService } from '../../orgVault/services/vaultLock.service.js';
 import { OrgVaultUnsealService } from '../../orgVault/services/orgVaultUnseal.service.js';
 import { aesGcmEncrypt, packAesGcm } from '../../orgVault/utils/aesGcm.util.js';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
@@ -191,6 +192,7 @@ async function createHarness(): Promise<Harness> {
       // Real instance — its deps (repos, VaultClient, KDerivedCacheService) are
       // all provided below already, same pattern as the two caches above.
       OrgVaultUnsealService,
+      { provide: VaultLockService, useValue: { mayStillRead: jest.fn().mockResolvedValue(false) } },
       { provide: VaultClient, useValue: vault },
       { provide: KFEventEmitterV2, useValue: events },
       { provide: getRepositoryToken(SecretRef), useValue: secretRefWrite },

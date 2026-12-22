@@ -11,6 +11,7 @@ import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
+import { VaultLockService } from './vaultLock.service.js';
 import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
 import { OrgVaultUnsealService } from './orgVaultUnseal.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
@@ -249,6 +250,7 @@ export class OrgVaultService {
     // (see orgVault.rotationLock.int-spec.ts) needs only one extra trailing stub
     // rather than a full re-index.
     private readonly orgVaultUnseal: OrgVaultUnsealService,
+    private readonly vaultLock: VaultLockService,
   ) {}
 
   /**
@@ -1155,6 +1157,12 @@ export class OrgVaultService {
 
       // Success path — populate cache and clear the brute-force counter.
       this.unlockAttemptTracker.recordSuccess(orgId);
+
+      // SVC-SEC-129: a successful verify on a LOCKED vault must return it to ACTIVE.
+      // Before the seal below, which is only ever written to an ACTIVE vault.
+      const wasLocked = orgVault.status === OrgVaultStatusENUM.LOCKED;
+      if (wasLocked) await this.vaultLock.unlock(orgId);
+
       this.kDerivedCache.setCurrent(orgId, {
         kDerived,
         kekVersion: orgVault.kekVersion,
@@ -1171,15 +1179,6 @@ export class OrgVaultService {
         sealedKekVersion: orgVault.sealedKekVersion,
         pendingKekVersion: orgVault.pendingKekVersion,
       });
-
-      // SVC-SEC-129: a successful verify on a LOCKED vault must return it to ACTIVE.
-      // Previously verifyToken warmed the cache + published vault.unlocked but never
-      // updated the status, so getStatus reported LOCKED forever and rotate/preview/
-      // migrate 409'd until a full recover(). Flip LOCKED→ACTIVE here (writer).
-      const wasLocked = orgVault.status === OrgVaultStatusENUM.LOCKED;
-      if (wasLocked) {
-        await this.orgVaultWrite.update({ organizationId: orgId }, { status: OrgVaultStatusENUM.ACTIVE });
-      }
 
       this.vaultEventBus.publish(orgId, 'vault.unlocked', {});
 
@@ -1264,25 +1263,26 @@ export class OrgVaultService {
   }
 
   /**
-   * Lock the org vault: evict K_derived from the in-process cache.
-   * Spec §4.10.
+   * Lock the org vault, for every svc instance and durably, until somebody
+   * presents T_org or enough recovery shares (ruling D14). Runs in progress may
+   * finish; see {@link VaultLockService}. Spec §4.10.
    *
    * RES-X-4 C1 (spec §5.4, ruling §8.5): under auto-unseal, evicting only the
    * in-process cache is a no-op reversed by the next restart — or simply
    * bypassed entirely by a different, still-warm pod. /lock must durably
    * revoke, not just evict, or it stops meaning "locked" the moment a second
-   * replica exists. Null the seal blob so a fresh pod cannot recover it, then
-   * drop the cache and audit — the same sequential update-then-audit shape
-   * `adminLock` already uses (no mutation+single-audit-row pair in this file
-   * is wrapped in an explicit SQL transaction; the multi-row Shamir-share
-   * replace in `addRecoveryShares` is the one place that pattern is actually
-   * used, for a genuinely different reason — no partial N-of-N write). Restoring
-   * service afterward requires T_org again — exactly what lock has always
-   * meant, now actually true fleet-wide.
+   * replica exists.
    */
   async lock(orgId: string, userId: string): Promise<{ status: 'LOCKED' }> {
-    await this.orgVaultWrite.update({ organizationId: orgId }, { sealedKDerived: () => 'NULL', sealedKekVersion: () => 'NULL' });
-    this.kDerivedCache.drop(orgId);
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
+    // Never answer LOCKED for something that cannot be locked: without a vault,
+    // secrets stay readable whatever this returns.
+    if (!orgVault || orgVault.status === OrgVaultStatusENUM.UNINITIALIZED) {
+      throw new NotFoundException('No vault for this org');
+    }
+    this.assertNotStranded(orgVault);
+
+    await this.vaultLock.lock(orgId);
     this.vaultEventBus.publish(orgId, 'vault.locked', { actorType: 'ORG_ADMIN', actorId: userId });
     await this.secretAccessLogWrite.save({
       organizationId: orgId,
@@ -1323,15 +1323,13 @@ export class OrgVaultService {
       return { status: 'LOCKED' };
     }
 
-    this.kDerivedCache.drop(orgId);
-
     // RES-X-4 C2 (spec §5.4, ruling §8.5): adminLock must delete the seal blob
     // too, not merely set status=LOCKED — a status flag alone is reversible by
     // anyone with Postgres write access, but the ciphertext is not. This is
     // what preserves the documented "the platform admin cannot unlock"
-    // invariant against an attacker who has the DB. Same UPDATE statement as
-    // the status change, so the two land atomically.
-    await this.orgVaultWrite.update({ organizationId: orgId }, { status: OrgVaultStatusENUM.LOCKED, sealedKDerived: () => 'NULL', sealedKekVersion: () => 'NULL' });
+    // invariant against an attacker who has the DB. The same transaction hands
+    // the blob to the runs in progress, if any, and it is deleted when they end.
+    await this.vaultLock.lock(orgId);
 
     this.vaultEventBus.publish(orgId, 'vault.locked', { actorType: 'PLATFORM_ADMIN', actorId });
 
@@ -1530,6 +1528,14 @@ export class OrgVaultService {
       // SECURITY (svc-21-F1): successful canary verification resets the
       // per-org consecutive-failure counter.
       this.unlockAttemptTracker.recordSuccess(orgId);
+
+      // Enough shares are as good as the org token (D14), so they unlock too.
+      // Here rather than at the end: the new key and its seal are only written
+      // to an ACTIVE vault.
+      if (orgVault.status === OrgVaultStatusENUM.LOCKED) {
+        await this.vaultLock.unlock(orgId);
+        this.vaultEventBus.publish(orgId, 'vault.unlocked', {});
+      }
 
       // Step 5 — Append KEK_RECOVER success audit log FIRST.
       await this.secretAccessLogWrite.save({
@@ -2036,7 +2042,9 @@ export class OrgVaultService {
     // ref resolved everywhere, making the lock advisory for the precise incident it
     // exists for. Reject here, before any decrypt or plaintext KV read. (A null
     // orgVault is a Phase-1-only org with no vault row — legitimately resolvable.)
-    if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
+    // D14: a run that was in progress when the vault was locked may finish.
+    const locked = orgVault?.status === OrgVaultStatusENUM.LOCKED;
+    if (locked && !(await this.vaultLock.mayStillRead(orgId, runId))) {
       await this.appendAuditLog({
         organizationId: orgId,
         actorType: SecretAccessActorTypeENUM.WORKER,
@@ -2107,7 +2115,7 @@ export class OrgVaultService {
 
     const runOne = async (ref: SecretRef, index: number): Promise<void> => {
       try {
-        secrets[ref.secretRefId] = await this.resolveOneRef(ref, { orgId, runId, orgVault });
+        secrets[ref.secretRefId] = await this.resolveOneRef(ref, { orgId, runId, orgVault, locked });
       } catch (err) {
         failures[index] = err;
       }
@@ -2130,15 +2138,17 @@ export class OrgVaultService {
    * loop in {@link resolveSecretsForRun}; the audit rows, typed errors and
    * zeroization ordering are unchanged.
    */
-  private async resolveOneRef(ref: SecretRef, ctx: { orgId: string; runId: string; orgVault: OrganizationVault | null }): Promise<string> {
-    const { orgId, runId, orgVault } = ctx;
+  private async resolveOneRef(ref: SecretRef, ctx: { orgId: string; runId: string; orgVault: OrganizationVault | null; locked: boolean }): Promise<string> {
+    const { orgId, runId, orgVault, locked } = ctx;
 
     // A cached value short-circuits the whole Vault chain. The key carries
     // kekVersion, so a rotation or migration misses rather than serving stale
     // (see ResolvedSecretCacheService). A cache HIT still writes its audit row:
     // the row records that this run READ this secret, which is true either way,
     // and an access log with holes is worse than one with a cheap hit in it.
-    const cached = this.resolvedSecretCache.get(orgId, ref.secretRefId, ref.kekVersion ?? null);
+    // Under a lock nothing may be left in memory for others, so neither this
+    // cache nor the key cache is used.
+    const cached = locked ? undefined : this.resolvedSecretCache.get(orgId, ref.secretRefId, ref.kekVersion ?? null);
     if (cached !== undefined) {
       await this.appendAuditLog({
         organizationId: orgId,
@@ -2193,19 +2203,19 @@ export class OrgVaultService {
           secretRefId: ref.secretRefId,
           succeeded: true,
         });
-        this.resolvedSecretCache.set(orgId, ref.secretRefId, null, value);
+        if (!locked) this.resolvedSecretCache.set(orgId, ref.secretRefId, null, value);
         return value;
       }
 
       // Step 4c: Phase 2 chain decrypt.
       const refKekVersion = this.assertCryptoField(ref.kekVersion, 'SECRETREF_KEK_VERSION_MISSING');
-      let kDerivedShared = this.kDerivedCache.getForKekVersion(orgId, refKekVersion);
+      let kDerivedShared = locked ? await this.vaultLock.keyForRunInProgress(orgVault!, refKekVersion) : this.kDerivedCache.getForKekVersion(orgId, refKekVersion);
       // RES-X-4 spec §5.3: a cold-pod cache miss tries the Transit-sealed blob
       // BEFORE giving up. ensureUnsealed is single-flighted per org (safe
       // under this method's bounded-concurrency fan-out) and returns undefined
       // on ANY refusal or failure, so the VAULT_LOCKED path below is unchanged
       // when auto-unseal doesn't apply — no new failure mode.
-      if (!kDerivedShared) {
+      if (!kDerivedShared && !locked) {
         kDerivedShared = await this.orgVaultUnseal.ensureUnsealed(orgId, refKekVersion);
       }
       if (!kDerivedShared) {
@@ -2228,7 +2238,7 @@ export class OrgVaultService {
       // against an all-zero key → a corrupt/failed resolve for a legitimate
       // concurrent run. Own a copy for the decrypt's duration; the copy is zeroed in
       // the finally below (the cache's shared buffer is deliberately never zeroed here).
-      const kDerived = Buffer.from(kDerivedShared);
+      const kDerived = locked ? kDerivedShared : Buffer.from(kDerivedShared);
 
       // Guard the load-bearing crypto fields before the decrypt chain (replaces
       // the `orgVault!` / `ref.wrappedDek!` non-null assertions): a PHASE2 ref
@@ -2309,7 +2319,7 @@ export class OrgVaultService {
           secretRefId: ref.secretRefId,
           succeeded: true,
         });
-        this.resolvedSecretCache.set(orgId, ref.secretRefId, refKekVersion, value);
+        if (!locked) this.resolvedSecretCache.set(orgId, ref.secretRefId, refKekVersion, value);
         return value;
       } finally {
         // Best-effort zero of sensitive intermediates (runs on success AND error
@@ -2545,17 +2555,18 @@ export class OrgVaultService {
         })
       : {};
 
-    await this.orgVaultWrite.update(
-      { organizationId: orgId },
-      {
-        kekVersion: newKekVersion,
-        canaryCiphertext: pendingCanaryCiphertext,
-        pendingCanaryCiphertext: () => 'NULL',
-        pendingKekVersion: () => 'NULL',
-        rotatedAt,
-        ...sealFields,
-      },
-    );
+    const rotated = {
+      kekVersion: newKekVersion,
+      canaryCiphertext: pendingCanaryCiphertext,
+      pendingCanaryCiphertext: () => 'NULL',
+      pendingKekVersion: () => 'NULL',
+      rotatedAt,
+    };
+    // The key is already rewrapped, so the new version must be recorded even if
+    // the vault was locked meanwhile. A locked vault must not get a new seal
+    // though: that would undo the lock for anyone who can unseal it.
+    const { affected } = await this.orgVaultWrite.update({ organizationId: orgId, status: OrgVaultStatusENUM.ACTIVE }, { ...rotated, ...sealFields });
+    if (affected === 0) await this.orgVaultWrite.update({ organizationId: orgId }, rotated);
     this.kDerivedCache.dropPrevious(orgId);
     return rotatedAt;
   }

@@ -34,6 +34,7 @@ import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
 import { materialiseGenericHttpApiKey, materialiseGenericHttpBasic, materialiseGenericHttpBearer, materialiseGenericHttpOAuth2 } from './credentials/vendors/generic-http.credentials.js';
 import type { ResolvedMcpBearerCredentials, ResolvedMcpNoneCredentials } from './credentials/vendors/mcp.credentials.js';
 import { resolveMaterialiser } from './credentials/registry.js';
+import { readingForRun } from '../../orgVault/vaultRunContext.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import { ConnectorRefreshLeaseService } from './credentials/refreshLease.service.js';
@@ -241,7 +242,7 @@ export class ConnectorInstanceInternalService {
       // unauthenticated webhook-ingress paths, not this internal one.
       throw new NotFoundException(`Run ${flowRunId} not found`);
     }
-    return this.resolveCredentialsEnvelope(connectorInstanceId, run.organizationId);
+    return readingForRun(flowRunId, () => this.resolveCredentialsEnvelope(connectorInstanceId, run.organizationId));
   }
 
   /**

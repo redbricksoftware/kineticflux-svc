@@ -4,7 +4,7 @@ import { FlowRun, PermissionENUM, RunStatusENUM, RunTriggerENUM } from '@kinetic
 import type { VertexRunResponse } from '../services/vertexRun.service.js';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { RequireAllPermissions, RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';
@@ -69,7 +69,7 @@ export class FlowExecutionController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id to execute' })
   @ApiCreatedResponse({ type: EnqueuedRunResponseDTO, description: 'The newly-enqueued flow run.' })
-  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body, or inputs that name a step that is not a trigger (RUN_INPUT_NOT_A_TRIGGER).' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization or no published version when mode=prod.' })
   @ApiTooManyRequestsResponse({ description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED).' })
   async runFlow(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: EnqueueRunRequestDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string }> {
@@ -87,6 +87,9 @@ export class FlowExecutionController {
     return { flowRunId: run.flowRunId };
   }
 
+  // SECURITY (svc-094-01, ruling D13): the inputs replace the saved settings of a
+  // draft step while its stored connection stays, so this is editing as well.
+  @RequireAllPermissions([PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT])
   @Post('vertices/:vertexId/runs')
   // SECURITY (SVC-SEC-050/SVC-BUG-268): same per-org token bucket as runFlow
   // (weight=1 per call). Originally added because this route executed a
@@ -97,7 +100,7 @@ export class FlowExecutionController {
   @ApiOperation({
     summary: 'Run a single vertex synchronously (test execution)',
     description:
-      'Executes one component vertex with the provided inputs and returns its output synchronously. Used by the editor to test a node in isolation. Execution is delegated to the runner worker (svc is not an execution host): a SINGLE_VERTEX FlowRun is enqueued against the draft graph — exactly that vertex, no upstream, seeded from the supplied inputs — and this request blocks until it reaches a terminal state. A component failure comes back as DATA (status=FAILED plus an error body), not as an HTTP error status. Requires FLOW_EXECUTE.',
+      'Executes one component vertex with the provided inputs and returns its output synchronously. Used by the editor to test a node in isolation. Execution is delegated to the runner worker (svc is not an execution host): a SINGLE_VERTEX FlowRun is enqueued against the draft graph — exactly that vertex, no upstream, seeded from the supplied inputs — and this request blocks until it reaches a terminal state. A component failure comes back as DATA (status=FAILED plus an error body), not as an HTTP error status. Requires both FLOW_EXECUTE and FLOW_EDIT.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id the vertex belongs to' })

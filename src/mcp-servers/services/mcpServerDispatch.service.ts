@@ -10,6 +10,7 @@ import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.ent
 import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { UserService } from '../../auth/services/user.service.js';
+import { refusalOf } from '../../runs/services/runAdmission.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
 import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
@@ -169,6 +170,13 @@ export class McpServerDispatchService {
           ctx.outcome = 'internal_error';
           const detail = classified.detail === null ? undefined : (this.scrubEmbeddedSecrets(classified.detail) as string);
           return this.rpc(-32603, 'flow interface schema error', { kind: 'internal', errorId: ctx.errorId, detail });
+        }
+        const refusal = refusalOf(err);
+        if (refusal) {
+          // The organization's own state forbids runs. The person at the other end
+          // can act on that, so say it instead of answering "internal error".
+          ctx.outcome = 'failed';
+          return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(refusal) }] };
         }
         throw err;
       }

@@ -6,6 +6,7 @@ import { OAuthTokenInvalidError } from '../oauth.types.js';
 import type { OAuthTokenService } from '../services/oauthToken.service.js';
 import type { McpServerLookupService } from '../services/mcpServerLookup.service.js';
 import type { OAuthClientService } from '../services/oauthClient.service.js';
+import type { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
 import type { UserService } from '../../auth/services/user.service.js';
 
 const ORG_ID = '018f1a2b-3c4d-7e5f-8b9c-0d1e2f3a4b5c';
@@ -14,6 +15,7 @@ const SERVER_ID = 'srv-1';
 const CLIENT_ID = 'client_deadbeef';
 const USER_ID = 'user-uuid-1';
 const TOKEN_VERSION = 7;
+const CONSENT_ID = 'consent-1';
 
 // PRM URL the guard advertises on the 401 bootstrap (RFC 9728) — mirrors the
 // ProtectedResourceMetadataController route; base is the dev default (test env
@@ -30,6 +32,7 @@ function userClaims(over: Partial<McpOAuthClaims> = {}): McpOAuthClaims {
     mcpServerId: SERVER_ID,
     scope: 'mcp read',
     tokenVersion: TOKEN_VERSION,
+    consentGrantId: CONSENT_ID,
     jti: 'jti-1',
     iat: 0,
     exp: 0,
@@ -39,8 +42,9 @@ function userClaims(over: Partial<McpOAuthClaims> = {}): McpOAuthClaims {
 
 function clientClaims(over: Partial<McpOAuthClaims> = {}): McpOAuthClaims {
   const base = userClaims({ sub: `client:${CLIENT_ID}`, ...over });
-  // client-subject tokens never carry a tokenVersion
+  // client-subject tokens never carry a tokenVersion or a consent
   delete base.tokenVersion;
+  delete base.consentGrantId;
   return base;
 }
 
@@ -49,6 +53,7 @@ interface Fakes {
   serverLookup: { findEnabled: jest.Mock };
   clientService: { getClientRow: jest.Mock };
   userService: { findActiveById: jest.Mock };
+  authorization: { isConsentStanding: jest.Mock };
 }
 
 function makeGuard(): { guard: McpOAuthGuard } & Fakes {
@@ -56,8 +61,15 @@ function makeGuard(): { guard: McpOAuthGuard } & Fakes {
   const serverLookup = { findEnabled: jest.fn() };
   const clientService = { getClientRow: jest.fn() };
   const userService = { findActiveById: jest.fn() };
-  const guard = new McpOAuthGuard(tokenService as unknown as OAuthTokenService, serverLookup as unknown as McpServerLookupService, clientService as unknown as OAuthClientService, userService as unknown as UserService);
-  return { guard, tokenService, serverLookup, clientService, userService };
+  const authorization = { isConsentStanding: jest.fn().mockResolvedValue(true) };
+  const guard = new McpOAuthGuard(
+    tokenService as unknown as OAuthTokenService,
+    serverLookup as unknown as McpServerLookupService,
+    clientService as unknown as OAuthClientService,
+    userService as unknown as UserService,
+    authorization as unknown as OAuthAuthorizationService,
+  );
+  return { guard, tokenService, serverLookup, clientService, userService, authorization };
 }
 
 interface Ctx {
@@ -226,6 +238,38 @@ describe('McpOAuthGuard', () => {
 
       expect(await statusOf(() => guard.canActivate(context))).toBe(403);
       expect(f.userService.findActiveById).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── Step 8: the consent behind a user token (svc-071-01) ──────────────────
+  describe('step 8 — a user token is only as good as the consent it was issued under', () => {
+    it('answers 401 invalid_token when that consent was revoked', async () => {
+      const { guard, ...f } = makeGuard();
+      primeHappyPath(f, userClaims());
+      f.authorization.isConsentStanding.mockResolvedValue(false);
+      const { context, req, setHeader } = makeCtx({ authorization: 'Bearer t' });
+
+      expect(await statusOf(() => guard.canActivate(context))).toBe(401);
+      expect(f.authorization.isConsentStanding).toHaveBeenCalledWith({ consentGrantId: CONSENT_ID, userId: USER_ID, clientId: CLIENT_ID, mcpServerId: SERVER_ID, organizationId: ORG_ID });
+      expect(setHeader).toHaveBeenCalledWith('WWW-Authenticate', expect.stringContaining('error="invalid_token"'));
+      expect(req.mcpActor).toBeUndefined();
+    });
+
+    it('refuses a user token that names no consent', async () => {
+      const { guard, ...f } = makeGuard();
+      const claims = userClaims();
+      delete claims.consentGrantId;
+      primeHappyPath(f, claims);
+
+      expect(await statusOf(() => guard.canActivate(makeCtx({ authorization: 'Bearer t' }).context))).toBe(401);
+    });
+
+    it('asks nothing for a client token: no user consented to it', async () => {
+      const { guard, ...f } = makeGuard();
+      primeHappyPath(f, clientClaims());
+
+      await expect(guard.canActivate(makeCtx({ authorization: 'Bearer t' }).context)).resolves.toBe(true);
+      expect(f.authorization.isConsentStanding).not.toHaveBeenCalled();
     });
   });
 

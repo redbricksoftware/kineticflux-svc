@@ -1,11 +1,27 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, PermissionENUM, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
+import {
+  ApiBadRequestResponse,
+  ApiConflictResponse,
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiTags,
+  ApiUnauthorizedResponse,
+  ApiUnprocessableEntityResponse,
+} from '@nestjs/swagger';
+import { ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { NoPermissionCheck, RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { CreateOrganizationWithOwnerDTO, NameFirstOwnerDTO } from '../dto/firstOwner.dto.js';
+import { FirstOwnerService } from '../services/firstOwner.service.js';
 import { OrganizationService } from '../services/organization.service.js';
 import { auditActorOf } from '../../auth/helpers/auditActor.js';
 
@@ -14,7 +30,10 @@ import { auditActorOf } from '../../auth/helpers/auditActor.js';
 @Controller('organizations')
 @UseGuards(AccessTokenGuard)
 export class OrganizationController {
-  constructor(private readonly service: OrganizationService) {}
+  constructor(
+    private readonly service: OrganizationService,
+    private readonly firstOwner: FirstOwnerService,
+  ) {}
 
   // SECURITY (audit svc-H4): GET /organizations is intentionally auth-only,
   // not gated by PermissionsRESTGuard. The route is not org-scoped (no
@@ -47,15 +66,35 @@ export class OrganizationController {
   @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
   @ApiOperation({
     summary: 'Create an organization',
-    description: 'Creates a new tenant organization. Slug auto-derived from name when omitted. Requires SUPER_ADMIN_SUPER_ADMIN.',
+    description: 'Creates a new tenant organization. Slug auto-derived from name when omitted. May name the first owner by email. Requires SUPER_ADMIN_SUPER_ADMIN.',
   })
   @ApiCreatedResponse({ type: Organization, description: 'The newly created organization.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
-  @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN, or the first owner is platform staff.' })
   @ApiConflictResponse({ description: 'Slug already in use.' })
-  create(@Body() dto: CreateOrganizationDTO, @CurrentUser() user: RequestUser): Promise<Organization> {
+  @ApiUnprocessableEntityResponse({ description: 'No active account has the email address of the first owner.' })
+  create(@Body() dto: CreateOrganizationWithOwnerDTO, @CurrentUser() user: RequestUser): Promise<Organization> {
     return this.service.create(dto, auditActorOf(user));
+  }
+
+  @Post(':orgId/first-owner')
+  @UseGuards(PermissionsRESTGuard)
+  @RequirePermissions(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Name the first owner of an organization',
+    description: 'Makes the holder of an existing account the OWNER. Works once, and only for an organization that never had an owner or admin. Requires SUPER_ADMIN_SUPER_ADMIN.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'UUID of the organization.' })
+  @ApiCreatedResponse({ type: RoleMembership, description: 'The membership of the owner.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
+  @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN, or the person is platform staff.' })
+  @ApiNotFoundResponse({ description: 'No organization with the given ID.' })
+  @ApiConflictResponse({ description: 'The organization has, or once had, an owner or admin.' })
+  @ApiUnprocessableEntityResponse({ description: 'No active account has this email address.' })
+  nameFirstOwner(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: NameFirstOwnerDTO, @CurrentUser() user: RequestUser): Promise<RoleMembership> {
+    return this.firstOwner.name(orgId, dto.email, auditActorOf(user));
   }
 
   @Get(':orgId')

@@ -1,4 +1,4 @@
-import { UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
 import { SpanStatusCode } from '@opentelemetry/api';
 import type { FindOperator } from 'typeorm';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -211,6 +211,15 @@ describe('McpServerDispatchService', () => {
     expect(data.detail).toContain('ENUM');
     expect(waiter.waitForTerminal).not.toHaveBeenCalled();
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error' }));
+  });
+
+  it('a suspended organization is named in the answer, not hidden behind "internal error" (svc-073-03)', async () => {
+    enqueue.enqueue.mockRejectedValue(new ConflictException({ code: 'ORG_SUSPENDED', message: 'This organization is suspended' }));
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(res.jsonRpcError).toBeUndefined();
+    expect(res.isError).toBe(true);
+    expect(res.content?.[0].text).toContain('This organization is suspended');
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
   });
 
   it('waiter is called with (runId, server.organizationId, server.syncTimeoutMs)', async () => {

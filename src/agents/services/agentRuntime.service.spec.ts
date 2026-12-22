@@ -93,11 +93,12 @@ describe('AgentRuntimeService', () => {
   let flowRunsWrite: jest.Mocked<{ findOne: jest.Mock; update: jest.Mock<Promise<{ affected: number }>, [unknown, unknown]>; createQueryBuilder: jest.Mock }>;
   let flowRunsRead: jest.Mocked<{ findOne: jest.Mock<Promise<FlowRun | null>, [unknown]>; find: jest.Mock<Promise<FlowRun[]>, [unknown]> }>;
   let flowsRead: jest.Mocked<{ findOne: jest.Mock<Promise<Flow | null>, [unknown]> }>;
-  let dsManager: jest.Mocked<{ findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
+  let dsManager: jest.Mocked<{ findOne: jest.Mock; createQueryBuilder: jest.Mock; existsBy: jest.Mock }>;
   let qbMock: {
     update: jest.Mock;
     set: jest.Mock;
     where: jest.Mock<unknown, [string, Record<string, unknown>]>;
+    andWhere: jest.Mock;
     execute: jest.Mock;
   };
   // Plain jest.Mock so `expect(events.emit)` does not trip unbound-method.
@@ -117,6 +118,7 @@ describe('AgentRuntimeService', () => {
       update: jest.fn().mockReturnThis(),
       set: jest.fn().mockReturnThis(),
       where: jest.fn<unknown, [string, Record<string, unknown>]>().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
       execute: jest.fn().mockResolvedValue({ affected: 1 }),
     };
 
@@ -133,6 +135,7 @@ describe('AgentRuntimeService', () => {
     flowsRead = { findOne: jest.fn<Promise<Flow | null>, [unknown]>() };
     dsManager = {
       findOne: jest.fn(),
+      existsBy: jest.fn().mockResolvedValue(false), // the organization is not suspended
       createQueryBuilder: jest.fn().mockReturnValue(qbMock),
     };
     events = { emit: jest.fn() };
@@ -237,8 +240,9 @@ describe('AgentRuntimeService', () => {
       // A NULL `retryAvailableAt` fails every SQL comparison operator, so a
       // single `LessThanOrEqual` arm would return ONLY runs that had already
       // failed once — i.e. silently drop every first-attempt run, which is most
-      // of them. Two arms is the fix; this pins it.
-      expect(where).toHaveLength(2);
+      // of them. Two arms is the fix; this pins it. Each arm is there twice: for
+      // an active organization, and for a retry in a suspended one (svc-073-03).
+      expect(where).toHaveLength(4);
       const nullArm = where.find((arm) => (arm.retryAvailableAt as { type?: string })?.type === 'isNull');
       const dueArm = where.find((arm) => (arm.retryAvailableAt as { type?: string })?.type === 'lessThanOrEqual');
       expect(nullArm).toBeDefined();
@@ -246,11 +250,11 @@ describe('AgentRuntimeService', () => {
       expect((dueArm?.retryAvailableAt as { value?: unknown })?.value).toBeInstanceOf(Date);
     });
 
-    it('selects only flowRunId, oldest-first, bounded by the batch cap', async () => {
+    it('selects only flowRunId and what it sorts by, oldest-first, bounded by the batch cap', async () => {
       await svc.listAssignedRuns(agentCtx);
 
       const criteria = findCriteria();
-      expect(criteria.select).toEqual({ flowRunId: true });
+      expect(criteria.select).toEqual({ flowRunId: true, enqueuedAt: true });
       expect(criteria.order).toEqual({ enqueuedAt: 'ASC' });
       expect(criteria.take).toBe(AGENT_ASSIGNED_RUNS_LIMIT);
     });

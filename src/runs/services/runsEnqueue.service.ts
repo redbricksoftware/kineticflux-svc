@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, ComponentKindENUM, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { assertNotSuspended, ORG_SUSPENDED, runRefusal } from './runAdmission.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -73,6 +74,12 @@ export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
     if (effectiveModelSource === ModelSourceENUM.KF_TIER) return true;
   }
   return false;
+}
+
+/** Unknown components are not triggers: the caller may seed only what is known to be one. */
+function isTriggerNode(node: FlowGraph['nodes'][number]): boolean {
+  const { componentId } = node.data as { componentId?: unknown };
+  return typeof componentId === 'string' && MANIFEST_BY_ID.get(componentId)?.kind === ComponentKindENUM.TRIGGER;
 }
 
 /** User-facing message for the KF-tier / on-prem guardrail — shared by every rejection site so the wording never drifts. */
@@ -307,6 +314,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -426,6 +434,22 @@ export class RunsEnqueueService {
     // from any other trigger are ALREADY vertex-keyed by their own ingress and
     // pass through untouched.
     const inputsForRun: Record<string, unknown> = firedFlowInputTrigger && flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
+
+    // SECURITY (svc-094-01, ruling D13): the engine copies a root vertex's seed
+    // over its saved settings. For a trigger that is how the payload arrives; for
+    // any other step it would let a caller who may only run flows replace, say,
+    // the URL a stored connection is sent to. Refused rather than dropped, so
+    // nobody believes the values were used. An ingress names the vertex that its
+    // stored trigger row belongs to, and that row takes FLOW_EDIT to create.
+    const nodeById = new Map(version.data.nodes.map((n) => [n.id, n] as const));
+    const seededSteps = Object.keys(inputsForRun).filter((id) => id !== input.triggerVertexId && nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
+    if (seededSteps.length > 0) {
+      throw new BadRequestException({
+        code: 'RUN_INPUT_NOT_A_TRIGGER',
+        message: `Run inputs can only be given to a trigger, not to a step. Change the settings of the step in the flow instead: ${seededSteps.join(', ')}`,
+        vertexIds: seededSteps,
+      });
+    }
 
     // Guard ordering (roulette F2): the cheap, deterministic LOCAL guards
     // (KF-tier, artifact) run BEFORE the network budget gate below, so a
@@ -572,10 +596,7 @@ export class RunsEnqueueService {
     // enqueuePartial's pre-transaction guard and enqueueSingleVertex (runsenq-4).
     // Full / single-vertex / schedule / template runs carry a snapshot that already
     // IS the unit of execution, so they validate it whole (unchanged).
-    const guardGraph =
-      input.kind === FlowRunKindENUM.PARTIAL && input.targetVertexId
-        ? sliceToUpstreamCone(input.flowSnapshot as FlowGraph, input.targetVertexId)
-        : (input.flowSnapshot as FlowGraph);
+    const guardGraph = input.kind === FlowRunKindENUM.PARTIAL && input.targetVertexId ? sliceToUpstreamCone(input.flowSnapshot as FlowGraph, input.targetVertexId) : (input.flowSnapshot as FlowGraph);
     if (violatesKfTierOnPremGuard(input.executionTargetAgentId, guardGraph)) {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
@@ -601,6 +622,9 @@ export class RunsEnqueueService {
         message: 'Flow contains artifact destinations incompatible with the target runner.',
       });
     }
+
+    const refusal = await runRefusal(em, input.organizationId, guardGraph);
+    if (refusal) throw new ConflictException(refusal);
 
     // Offload timing (runsenq-3): the S3 PUT (up to a 15s timeout) must run BEFORE
     // the transaction opens so it never extends a FOR-UPDATE lock hold / holds a
@@ -692,6 +716,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -860,6 +885,7 @@ export class RunsEnqueueService {
       where: { organizationId: input.organizationId },
     });
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+    assertNotSuspended(org);
 
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -1149,6 +1175,7 @@ export class RunsEnqueueService {
   ): Promise<{ fire: true; input: KickoffTransactionInput } | { fire: false; reason: string }> {
     const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
     if (!org) return { fire: false, reason: 'ORG_NOT_FOUND' };
+    if (org.isActive === false) return { fire: false, reason: ORG_SUSPENDED.code };
 
     const flow = await em.getRepository(Flow).findOne({ where: { flowId, organizationId } });
     if (!flow) return { fire: false, reason: 'FLOW_NOT_FOUND' };
@@ -1219,6 +1246,11 @@ export class RunsEnqueueService {
       if (!derived.ok) return { fire: false, reason: 'FLOW_INTERFACE_SCHEMA_ERROR' };
       if (!derived.zod.safeParse({}).success) return { fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' };
     }
+
+    // Reported, not thrown, like every other reason here: kickoffWithinTransaction
+    // would throw it and roll back the claim, so the tick would fire again and again.
+    const refusal = await runRefusal(em, organizationId, version.data);
+    if (refusal) return { fire: false, reason: refusal.code };
 
     // Same unconditional credits gate as enqueue(), but a scheduled tick reports
     // rather than throws: an exhausted balance skips this fire and lets the next

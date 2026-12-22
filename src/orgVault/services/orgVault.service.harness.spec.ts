@@ -23,6 +23,7 @@ import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secre
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
+import { VaultLockService } from './vaultLock.service.js';
 import { OrgVaultService } from './orgVault.service.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
 import { VaultUnlockAttemptTrackerService } from './vaultUnlockAttemptTracker.service.js';
@@ -154,6 +155,9 @@ export interface OrgVaultTestHarness {
     flowRunPrimary: RepoMock<FlowRun>;
   };
 
+  /** VaultLockService mock: no run is in progress unless a test says so. */
+  vaultLock: ReturnType<typeof makeVaultLockMock>;
+
   /** VaultClient mock. */
   vaultClient: VaultClientMock;
 
@@ -224,6 +228,15 @@ export interface OrgVaultTestHarness {
 // Factory
 // ---------------------------------------------------------------------------
 
+function makeVaultLockMock() {
+  return {
+    lock: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
+    unlock: jest.fn<Promise<boolean>, [string]>().mockResolvedValue(true),
+    mayStillRead: jest.fn<Promise<boolean>, [string, string | undefined]>().mockResolvedValue(false),
+    keyForRunInProgress: jest.fn<Promise<Buffer | undefined>, [OrganizationVault, number]>().mockResolvedValue(undefined),
+  };
+}
+
 export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   const orgVaultWrite = makeRepoMock<OrganizationVault>();
   const orgVaultRead = makeRepoMock<OrganizationVault>();
@@ -243,6 +256,8 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   (flowRunPrimary as unknown as { manager: unknown }).manager = { connection: { name: 'default' } };
 
   const vaultClient = makeVaultClientMock();
+  // Locking is SQL across instances: vaultLock.int-spec.ts covers it for real.
+  const vaultLock = makeVaultLockMock();
 
   const vaultEventBus = {
     publish: jest.fn() as jest.MockedFunction<VaultEventBusService['publish']>,
@@ -291,6 +306,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       // Real instance — its own deps (repos, VaultClient, KDerivedCacheService)
       // are all mocked/provided below already, same pattern as the caches above.
       OrgVaultUnsealService,
+      { provide: VaultLockService, useValue: vaultLock },
       { provide: VaultClient, useValue: vaultClient },
       { provide: getRepositoryToken(OrganizationVault), useValue: orgVaultWrite },
       { provide: getRepositoryToken(OrganizationVault, 'read'), useValue: orgVaultRead },
@@ -434,6 +450,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       flowRunRead,
       flowRunPrimary,
     },
+    vaultLock,
     vaultClient,
     dataSource,
     seedActiveOrg,
