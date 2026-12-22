@@ -2,6 +2,9 @@ import { Repository } from 'typeorm';
 import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
+import type { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
+import type { VaultHandoverService } from './vaultHandover.service.js';
+import type { KekRetirementService } from './kekRetirement.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ABANDON_AFTER_MS, COLD_RETRY_INTERVAL_MS, MigrationSweeperService } from './migrationSweeper.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
@@ -72,7 +75,11 @@ interface MockQueryBuilder {
   getMany: jest.Mock;
 }
 
+/** The rows of the last scans, which the sweeper reads again under a lock. */
+let rows: SecretRef[] = [];
+
 function makeQueryBuilderMock(results: SecretRef[]): MockQueryBuilder {
+  rows.push(...results);
   return {
     comment: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
@@ -93,11 +100,17 @@ function makeVaultClientMock(): MockVaultClient {
     kvReadVersion: jest.fn(),
     kvRollback: jest.fn(),
     kvDestroyVersions: jest.fn(),
-    // Default: no recorded pre-migration version → sweeper falls back to the
-    // legacy `latest - 1` path that the existing cases assert.
+    // Default: no recorded pre-migration version, so the sweeper compares the
+    // last two versions.
     kvReadCustomMetadata: jest.fn().mockResolvedValue({}),
   };
 }
+
+const PLAINTEXT = 'plain';
+/** What the old migration stored: nonce, ciphertext of the same length, tag. */
+const ENCRYPTED = Buffer.alloc(12 + PLAINTEXT.length + 16, 7).toString('base64');
+/** The answers of Vault for a path whose latest version is the encrypted form of the one before. */
+const encryptedAt = (version: number) => (_path: string, asked?: number) => Promise.resolve(asked === undefined ? { value: ENCRYPTED, version } : { value: PLAINTEXT, version: asked });
 
 // ---------------------------------------------------------------------------
 // Suite
@@ -109,13 +122,26 @@ describe('MigrationSweeperService', () => {
   let secretAccessLogWrite: MockRepo;
   let vaultClient: MockVaultClient;
   let leaderLock: { acquire: jest.Mock; release: jest.Mock };
+  let handovers: { sweep: jest.Mock };
+  let values: { sweep: jest.Mock };
+  let keks: { sweep: jest.Mock };
   let sweeper: MigrationSweeperService;
 
   beforeEach(() => {
+    rows = [];
     secretRefRead = makeRepoMock();
     secretRefWrite = makeRepoMock();
     secretAccessLogWrite = makeRepoMock();
     vaultClient = makeVaultClientMock();
+    handovers = { sweep: jest.fn().mockResolvedValue(undefined) };
+    values = { sweep: jest.fn().mockResolvedValue(undefined) };
+    keks = { sweep: jest.fn().mockResolvedValue(undefined) };
+    const em = {
+      findOne: (_e: unknown, { where }: { where: Partial<SecretRef> }) => Promise.resolve(rows.find((r) => r.secretRefId === where.secretRefId && r.migrationState === where.migrationState && r.vaultPath === where.vaultPath) ?? null),
+      update: (_e: unknown, ...args: unknown[]) => secretRefWrite.update(...args) as Promise<unknown>,
+      save: (_e: unknown, row: unknown) => secretAccessLogWrite.save(row) as Promise<unknown>,
+    };
+    (secretRefWrite as unknown as { manager: unknown }).manager = { transaction: (work: (m: unknown) => Promise<unknown>) => work(em) };
     leaderLock = { acquire: jest.fn().mockResolvedValue(true), release: jest.fn().mockResolvedValue(undefined) };
 
     sweeper = new MigrationSweeperService(
@@ -124,6 +150,9 @@ describe('MigrationSweeperService', () => {
       secretAccessLogWrite as unknown as Repository<SecretAccessLog>,
       vaultClient as unknown as VaultClient,
       leaderLock as unknown as RedisLeaderLockService,
+      handovers as unknown as VaultHandoverService,
+      values as unknown as SecretValuePurgeService,
+      keks as unknown as KekRetirementService,
     );
   });
 
@@ -163,9 +192,7 @@ describe('MigrationSweeperService', () => {
     const qb = makeQueryBuilderMock([ref]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
-    // kvReadVersion returns current version 3 (migration wrote v2, previous is v1... or
-    // migration wrote v3, rollback target is v2). Spec says rollback to prevVersion = latest - 1.
-    vaultClient.kvReadVersion.mockResolvedValue({ value: 'current-ciphertext', version: 3 });
+    vaultClient.kvReadVersion.mockImplementation(encryptedAt(3));
     vaultClient.kvRollback.mockResolvedValue(undefined);
     secretRefWrite.update.mockResolvedValue({ affected: 1 });
     secretAccessLogWrite.save.mockResolvedValue({});
@@ -210,29 +237,46 @@ describe('MigrationSweeperService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Case 2a (V1): prefers the durably-recorded pre-migration version from Vault
-  // custom_metadata over the `latest - 1` guess, so a drifted version count
-  // can't restore the wrong ciphertext.
+  // Case 2a: only the version that the migration itself wrote is undone. This
+  // spec once asserted a rollback to a recorded version 4 from version 7, which
+  // would replace the current value by an old one.
   // -------------------------------------------------------------------------
 
-  it('rolls back to the pre-migration version recorded in custom_metadata, not latest-1', async () => {
+  it.each([
+    ['the migration recorded the version before the latest', { kf_pre_migration_version: '2' }, encryptedAt(3), 2],
+    ['it recorded the latest and died before it wrote', { kf_pre_migration_version: '3' }, () => Promise.resolve({ value: PLAINTEXT, version: 3 }), undefined],
+    ['the path was rolled back or written since', { kf_pre_migration_version: '1' }, () => Promise.resolve({ value: PLAINTEXT, version: 3 }), undefined],
+    ['nothing is recorded, and the latest is the encrypted form of the one before', {}, encryptedAt(3), 2],
+    ['nothing is recorded, and the latest is another value', {}, () => Promise.resolve({ value: PLAINTEXT, version: 3 }), undefined],
+  ])('%s', async (_, metadata, read, restored) => {
     const ref = makeRef();
-    const qb = makeQueryBuilderMock([ref]);
-    secretRefRead.createQueryBuilder.mockReturnValue(qb);
-
-    // The migration recorded that the pre-migration version was 4, even though
-    // the current latest is 7 (so `latest - 1` would wrongly target 6).
-    vaultClient.kvReadCustomMetadata.mockResolvedValue({ kf_pre_migration_version: '4' });
-    vaultClient.kvReadVersion.mockResolvedValue({ value: 'current-ciphertext', version: 7 });
-    vaultClient.kvRollback.mockResolvedValue(undefined);
-    secretRefWrite.update.mockResolvedValue({ affected: 1 });
-    secretAccessLogWrite.save.mockResolvedValue({});
+    secretRefRead.createQueryBuilder.mockReturnValue(makeQueryBuilderMock([ref]));
+    vaultClient.kvReadCustomMetadata.mockResolvedValue(metadata);
+    vaultClient.kvReadVersion.mockImplementation(read);
 
     await sweeper.sweep();
 
-    // Rolls back to the RECORDED version 4 — not 6 (latest-1).
-    expect(vaultClient.kvRollback).toHaveBeenCalledWith(ref.vaultPath, 4);
-    expect(vaultClient.kvRollback).not.toHaveBeenCalledWith(ref.vaultPath, 6);
+    expect(vaultClient.kvRollback.mock.calls).toEqual(restored === undefined ? [] : [[ref.vaultPath, restored]]);
+    expect(secretRefWrite.update).toHaveBeenCalledWith({ secretRefId: ref.secretRefId, organizationId: ref.organizationId }, expect.objectContaining({ migrationState: SecretRefMigrationStateENUM.PHASE1 }));
+  });
+
+  it('leaves a ref alone that got a new value or was deleted since the scan', async () => {
+    secretRefRead.createQueryBuilder.mockReturnValue(makeQueryBuilderMock([makeRef()]));
+    rows = [];
+
+    await sweeper.sweep();
+
+    expect(vaultClient.kvRollback).not.toHaveBeenCalled();
+    expect(secretRefWrite.update).not.toHaveBeenCalled();
+    expect(secretAccessLogWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('also sweeps the values and the KEK versions that nothing uses', async () => {
+    secretRefRead.createQueryBuilder.mockReturnValue(makeQueryBuilderMock([]));
+    await sweeper.sweep();
+    expect(handovers.sweep).toHaveBeenCalledTimes(1);
+    expect(values.sweep).toHaveBeenCalledTimes(1);
+    expect(keks.sweep).toHaveBeenCalledTimes(1);
   });
 
   // -------------------------------------------------------------------------
@@ -286,7 +330,7 @@ describe('MigrationSweeperService', () => {
     const qb = makeQueryBuilderMock([ref]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
-    vaultClient.kvReadVersion.mockResolvedValue({ value: 'current-ciphertext', version: 3 });
+    vaultClient.kvReadVersion.mockImplementation(encryptedAt(3));
     vaultClient.kvRollback.mockResolvedValue(undefined);
     secretRefWrite.update.mockResolvedValue({ affected: 1 });
     secretAccessLogWrite.save.mockResolvedValue({});
@@ -350,7 +394,7 @@ describe('MigrationSweeperService', () => {
 
       await sweeper.sweep();
 
-      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref.vaultPath, [3]);
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref.vaultPath, [1, 2, 3]);
 
       // Marker cleared via the raw-SQL NULL form (TypeORM update() skips
       // `undefined` — svc-22-F1), org-scoped predicate.
@@ -380,7 +424,7 @@ describe('MigrationSweeperService', () => {
 
       await sweeper.sweep();
 
-      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref.vaultPath, [3]);
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref.vaultPath, [1, 2, 3]);
       expect(secretRefWrite.update).toHaveBeenCalledTimes(1);
     });
 
@@ -416,7 +460,7 @@ describe('MigrationSweeperService', () => {
 
       await sweeper.sweep();
 
-      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref2.vaultPath, [5]);
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref2.vaultPath, [1, 2, 3, 4, 5]);
       expect(secretRefWrite.update).toHaveBeenCalledTimes(1);
       expect(secretRefWrite.update).toHaveBeenCalledWith({ secretRefId: 'sr-2', organizationId: ref2.organizationId }, expect.objectContaining({ pendingKvDestroyVersion: expect.any(Function) as unknown }));
 
@@ -450,7 +494,7 @@ describe('MigrationSweeperService', () => {
     const qb = makeQueryBuilderMock([ref1, ref2, ref3]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
-    vaultClient.kvReadVersion.mockResolvedValue({ value: 'ciphertext', version: 2 });
+    vaultClient.kvReadVersion.mockImplementation(encryptedAt(2));
     vaultClient.kvRollback.mockResolvedValue(undefined);
     secretRefWrite.update.mockResolvedValue({ affected: 1 });
     secretAccessLogWrite.save.mockResolvedValue({});
@@ -458,7 +502,6 @@ describe('MigrationSweeperService', () => {
     await sweeper.sweep();
 
     // All three refs processed
-    expect(vaultClient.kvReadVersion).toHaveBeenCalledTimes(3);
     expect(vaultClient.kvRollback).toHaveBeenCalledTimes(3);
     expect(secretRefWrite.update).toHaveBeenCalledTimes(3);
     expect(secretAccessLogWrite.save).toHaveBeenCalledTimes(3);
@@ -478,7 +521,7 @@ describe('MigrationSweeperService', () => {
     const qb = makeQueryBuilderMock([ref]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
-    vaultClient.kvReadVersion.mockResolvedValue({ value: 'ciphertext', version: 2 });
+    vaultClient.kvReadVersion.mockImplementation(encryptedAt(2));
     vaultClient.kvRollback.mockRejectedValue(new Error('Vault unavailable'));
     secretAccessLogWrite.save.mockResolvedValue({});
 
@@ -510,7 +553,7 @@ describe('MigrationSweeperService', () => {
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
     // First ref throws; second succeeds
-    vaultClient.kvReadVersion.mockRejectedValueOnce(new Error('network error')).mockResolvedValueOnce({ value: 'ciphertext', version: 2 });
+    vaultClient.kvReadVersion.mockImplementation(encryptedAt(2)).mockRejectedValueOnce(new Error('network error'));
 
     vaultClient.kvRollback.mockResolvedValue(undefined);
     secretRefWrite.update.mockResolvedValue({ affected: 1 });

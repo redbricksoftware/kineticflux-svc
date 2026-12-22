@@ -34,7 +34,8 @@
  */
 export function requirePosIntEnv(name: string, raw: string | undefined, fallback: number, min = 1): number {
   if (raw === undefined) return fallback;
-  const n = Number(raw);
+  // Number('') is 0, which a caller with `min: 0` would take for a real value (svc-925-03).
+  const n = raw.trim() === '' ? NaN : Number(raw);
   if (!Number.isInteger(n) || n < min) {
     throw new Error(`Invalid ${name}="${raw}": expected an integer >= ${min}. ` + `Refusing to start rather than run with a silently-wrong value.`);
   }

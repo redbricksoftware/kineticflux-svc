@@ -7,6 +7,7 @@ import { SquareOauthService } from './squareOauth.service.js';
 import { SquareTokenService, parseSquareExpiresAt } from './squareToken.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -70,7 +71,7 @@ function build() {
     },
   } as unknown as Repository<ConnectorInstance>;
 
-  const secretRefCreate = jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Square OAuth' });
+  const secretRefCreate = fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id', name: 'Square OAuth' });
   const secretRefService = { reissueActive: secretRefCreate } as unknown as SecretRefService;
 
   const events = {
@@ -84,7 +85,7 @@ function build() {
   // the exchange wire shape is exercised rather than mocked away.
   const squareToken = new SquareTokenService();
 
-  const svc = new SquareOauthService(connectorRead, instanceWrite, secretRefService, events, squareToken, redis as unknown as Redis);
+  const svc = new SquareOauthService(connectorRead, secretRefService, events, squareToken, redis as unknown as Redis);
   return { svc, connectorRead, instanceWrite, instanceCreate, secretRefCreate, events, redis, squareToken };
 }
 
@@ -312,7 +313,7 @@ describe('SquareOauthService', () => {
 
       expect(result).toEqual({ connectorInstanceId: 'new-instance-id' });
 
-      const secretValue = JSON.parse((secretRefCreate.mock.calls[0] as [string, { value: string }])[1].value) as Record<string, unknown>;
+      const secretValue = JSON.parse(secretRefCreate.mock.calls[0][1].value) as Record<string, unknown>;
       expect(secretValue.accessToken).toBe('at-1');
       expect(secretValue.refreshToken).toBe('rt-1');
       expect(typeof secretValue.accessTokenExpiresAt).toBe('number');

@@ -162,7 +162,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
     // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
     // tenantId, so a reconnect retires the prior ref + upserts the instance in place.
     const saved = await reissueOAuthSecretAndUpsertInstance(
-      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      { secretRefService: this.secretRefService, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,

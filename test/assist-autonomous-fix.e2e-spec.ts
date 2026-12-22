@@ -184,6 +184,7 @@ describe('Assist autonomous-fix loop (e2e)', () => {
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         writePolicy: jest.fn().mockResolvedValue(undefined),
       })

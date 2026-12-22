@@ -364,7 +364,7 @@ function build(
   const ssrfGuard = { enforceSchemaRegisteredUrlSsrfGuard: ssrfGuardFn } as unknown as CredentialSsrfGuardService;
 
   // Without a renewal that failed to reach the vault it only passes on; see rotatedSecret.store.spec.ts.
-  const rotatedSecrets = new RotatedSecretStore({ get: () => Promise.resolve(null), set: () => Promise.resolve('OK'), del: () => Promise.resolve(1) } as unknown as Redis, secretRefService);
+  const rotatedSecrets = new RotatedSecretStore({ mget: () => Promise.resolve([null, null]), set: () => Promise.resolve('OK'), eval: () => Promise.resolve(1) } as unknown as Redis, secretRefService);
 
   // Single-flight lease over materialisation. Pass-through by default (run the
   // work, no Redis) so every pre-existing test in this file is unaffected; the

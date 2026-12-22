@@ -34,11 +34,17 @@ import { randomUUID } from 'node:crypto';
 import { ConflictException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
-import { COMPONENT_NODE_TYPE, CreateSecretRefDTO, Flow, FlowVersion, Organization, SecretRef, SecretRefMigrationStateENUM, Trigger, TriggerKindENUM, User, type FlowGraph } from '@kineticflux/shared-dto';
+import { DataSource, Repository } from 'typeorm';
+import { COMPONENT_NODE_TYPE, Flow, FlowVersion, Organization, SecretRef, Trigger, TriggerKindENUM, User, type FlowGraph } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { firstStatements, LOCKS_THE_VAULT, startVaultPod, type VaultPod } from '../../../test/helpers/vaultPod.js';
+import { FlowService } from '../../flows/services/flow.service.js';
+import type { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
+import type { FlowGraphValidator } from '../../flows/services/flowGraph.validator.js';
+import { FlowVersionService } from '../../flows/services/flowVersion.service.js';
+import type { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { TriggerSyncService } from './triggerSync.service.js';
 
@@ -59,29 +65,9 @@ let events: { sendMessage: jest.Mock; emit: jest.Mock };
 let crud: TriggerCrudService;
 let sync: TriggerSyncService;
 
-/**
- * SecretRefService.create → a REAL `secret_refs` INSERT, routed through the
- * caller's `em` exactly as the production implementation does
- * (`em ? em.save(SecretRef, …) : this.repo.save(…)`), with Vault skipped.
- *
- * That branch IS the fix under test: drop the `em` and the row commits on its
- * own connection and survives the rollback. Replicating the branch rather than
- * hard-coding `em.save` is what keeps the rollback assertions honest.
- */
-const realSecretRefService = {
-  create: async (organizationId: string, dto: CreateSecretRefDTO, _actorUserId: string, _ipAddress?: string, em?: EntityManager): Promise<SecretRef> => {
-    const payload = {
-      organizationId,
-      name: dto.name,
-      kind: dto.kind,
-      vaultPath: `orgs/${organizationId}/int-spec-${randomUUID()}`,
-      migrationState: SecretRefMigrationStateENUM.PHASE1,
-      isActive: true,
-    };
-    return em ? em.save(SecretRef, payload) : secretRefRepo.save(payload);
-  },
-  softDelete: () => Promise.resolve({ hardDeleted: false }),
-} as unknown as SecretRefService;
+/** The service that the application has, on this database and the Vault of the tier. */
+let pod: VaultPod;
+let realSecretRefService: SecretRefService;
 
 const webhookGraph = (vertexIds: string[]): FlowGraph => ({
   nodes: vertexIds.map((id) => ({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } })),
@@ -116,6 +102,8 @@ beforeAll(async () => {
   }).compile();
 
   ds = moduleRef.get(DataSource);
+  pod = await startVaultPod();
+  realSecretRefService = pod.secrets;
   orgRepo = moduleRef.get(getRepositoryToken(Organization));
   userRepo = moduleRef.get(getRepositoryToken(User));
   flowRepo = moduleRef.get(getRepositoryToken(Flow));
@@ -163,6 +151,7 @@ afterAll(async () => {
     await ds.query(`DELETE FROM "users" WHERE "userId" = $1`, [userId]).catch(() => undefined);
     await ds.query(`DELETE FROM "organizations" WHERE "organizationId" = $1`, [orgId]).catch(() => undefined);
   }
+  await pod?.close();
   await moduleRef?.close();
 });
 
@@ -173,8 +162,8 @@ describe('createForVertex — rollback leaves nothing behind (roulette 2-1/2-2, 
     const secretsBefore = await secretRefRepo.count({ where: { organizationId: orgId } });
 
     await expect(
-      ds.transaction(async (em) => {
-        await crud.createForVertex(em, orgId, flowId, 'v-rollback', userId);
+      realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, async (em, secrets) => {
+        await crud.createForVertex(em, secrets, orgId, flowId, 'v-rollback', userId);
         throw new Error('later step in the graph save failed');
       }),
     ).rejects.toThrow('later step in the graph save failed');
@@ -188,8 +177,8 @@ describe('createForVertex — rollback leaves nothing behind (roulette 2-1/2-2, 
 
   it('emits NOTHING when the enclosing transaction rolls back', async () => {
     await expect(
-      ds.transaction(async (em) => {
-        await crud.createForVertex(em, orgId, flowId, 'v-rollback-evt', userId);
+      realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, async (em, secrets) => {
+        await crud.createForVertex(em, secrets, orgId, flowId, 'v-rollback-evt', userId);
         throw new Error('boom');
       }),
     ).rejects.toThrow('boom');
@@ -202,8 +191,8 @@ describe('createForVertex — rollback leaves nothing behind (roulette 2-1/2-2, 
     const secretsBefore = await secretRefRepo.count({ where: { organizationId: orgId } });
 
     await expect(
-      ds.transaction(async (em) => {
-        await sync.rebuildForFlow(em, orgId, flowId, webhookGraph(['wh-a', 'wh-b']), userId);
+      realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, async (em, secrets) => {
+        await sync.rebuildForFlow(em, secrets, orgId, flowId, webhookGraph(['wh-a', 'wh-b']), userId);
         // Stands in for anything that can fail later in FlowService.update's
         // transaction (the response reload, a bad schedule vertex, …).
         throw new Error('graph save failed after trigger sync');
@@ -218,13 +207,64 @@ describe('createForVertex — rollback leaves nothing behind (roulette 2-1/2-2, 
   it('NEGATIVE CONTROL — the same sync on a COMMITTED transaction does persist rows and secrets', async () => {
     // Without this, the three rollback assertions above would pass just as well
     // against a createForVertex that silently wrote nothing at all.
-    const reconcile = await ds.transaction((em) => sync.rebuildForFlow(em, orgId, flowId, webhookGraph(['wh-c']), userId));
+    const reconcile = await realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, (em, secrets) => sync.rebuildForFlow(em, secrets, orgId, flowId, webhookGraph(['wh-c']), userId));
 
     expect(await allTriggerRows()).toHaveLength(1);
     expect(await secretRefRepo.count({ where: { organizationId: orgId } })).toBe(2); // signing + polling
     // The event exists — it is simply the CALLER's to flush, post-commit.
     expect(reconcile.events).toEqual([expect.objectContaining({ name: 'trigger.created' })]);
     expect(events.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('every transaction that makes secrets locks the vault before anything else (svc-928-02, real Postgres)', () => {
+  it('create, rotate, a supplied secret, and the sync of a graph', async () => {
+    let triggerId = '';
+    const made = await firstStatements(pod, async () => {
+      ({ triggerId } = await crud.create(orgId, flowId, { vertexId: 'v-order', kind: TriggerKindENUM.WEBHOOK }, userId));
+    });
+    expect(made).toEqual([LOCKS_THE_VAULT]);
+    // The others are the deletions of the secrets before, which need no vault.
+    const rotated = await firstStatements(pod, () => crud.update(orgId, flowId, triggerId, { rotateSecret: true, rotatePollingSecret: true }, userId));
+    expect(rotated[0]).toEqual(LOCKS_THE_VAULT);
+    await triggerRepo.update({ triggerId, organizationId: orgId }, { config: { signatureStrategy: 'HMAC_SHA256', secretProvenance: 'VENDOR_MINTED' } });
+    const supplied = await firstStatements(pod, () => crud.setSigningSecret(orgId, flowId, triggerId, 'of the vendor', userId));
+    expect(supplied[0]).toEqual(LOCKS_THE_VAULT);
+    // It finds out that it needs secrets, and begins again.
+    const synced = await firstStatements(pod, () => realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, (em, secrets) => sync.rebuildForFlow(em, secrets, orgId, flowId, webhookGraph(['v-order', 'v-new']), userId)));
+    expect(synced).toEqual([LOCKS_THE_VAULT, LOCKS_THE_VAULT]);
+  });
+});
+
+describe('FlowService on real secrets (svc-928-02, svc-919-08, real Postgres)', () => {
+  it('create, duplicate, update, publish and revert lock the vault before anything else, and name the secrets after the flow', async () => {
+    const validator = { validateStructure: () => [], validateCompleteness: () => Promise.resolve([]), validate: () => Promise.resolve([]), sanitizeForTemplate: (d: unknown) => d, findWarnings: () => [] } as unknown as FlowGraphValidator;
+    const artifacts = { validateForSave: () => Promise.resolve({ errors: [], warnings: [] }) } as unknown as ArtifactValidationService;
+    const staticNeeds = { validateForPublish: () => Promise.resolve([]) } as unknown as StaticNeedValidationService;
+    const flows = new FlowService(flowRepo, versionRepo, ds, validator, events as unknown as KFEventEmitterV2, new FlowVersionService(versionRepo, versionRepo), artifacts, sync, staticNeeds, realSecretRefService);
+    const statements = async <T>(run: () => Promise<T>): Promise<T> => {
+      let result!: T;
+      const first = await firstStatements(pod, async () => {
+        result = await run();
+      });
+      expect(first.length).toBeGreaterThan(0);
+      expect(first).toEqual(first.map(() => LOCKS_THE_VAULT));
+      return result;
+    };
+    const namedAfter = async (id: string) => {
+      const names = (await secretRefRepo.find({ where: { organizationId: orgId } })).map((r) => r.name).filter((n) => n.includes(id));
+      expect(names.length).toBeGreaterThan(0);
+    };
+
+    const flow = await statements(() => flows.create(orgId, { name: 'of the order', data: webhookGraph(['v1']) }, userId));
+    await namedAfter(flow.flowId);
+    const copy = await statements(() => flows.duplicate(orgId, flow.flowId, userId));
+    expect(copy.flowId).not.toBe(flow.flowId);
+    await namedAfter(copy.flowId);
+    await statements(() => flows.update(orgId, flow.flowId, { data: webhookGraph(['v1', 'v2']) }, userId));
+    await statements(() => flows.publish(orgId, flow.flowId, userId));
+    const { flowVersionId } = await versionRepo.findOneByOrFail({ flowId: flow.flowId, organizationId: orgId, versionNumber: 1 });
+    await statements(() => flows.revert(orgId, flow.flowId, flowVersionId, userId));
   });
 });
 
@@ -286,7 +326,7 @@ describe('softDelete — the vertex is released for a fresh trigger (roulette 2-
     // with no trigger row and provisions a fresh one — the failure mode a TOTAL
     // unique constraint would have produced here is a 23505 aborting the whole
     // graph save.
-    const reconcile = await ds.transaction((em) => sync.rebuildForFlow(em, orgId, flowId, webhookGraph(['v-resync']), userId));
+    const reconcile = await realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, (em, secrets) => sync.rebuildForFlow(em, secrets, orgId, flowId, webhookGraph(['v-resync']), userId));
 
     expect(reconcile.secrets).toHaveLength(1);
     const live = await triggerRepo.find({ where: { organizationId: orgId, flowId } });
@@ -303,7 +343,7 @@ describe('duplicate vertex — a REAL unique violation surfaces as 409 (roulette
 
     // Bypasses the precheck to reach the INSERT exactly as the loser of a race
     // does — the window the precheck can never close on its own.
-    await expect(ds.transaction((em) => crud.createForVertex(em, orgId, flowId, 'v-race', userId))).rejects.toBeInstanceOf(ConflictException);
+    await expect(realSecretRefService.transactionWithNewSecrets(orgId, {}, userId, (em, secrets) => crud.createForVertex(em, secrets, orgId, flowId, 'v-race', userId))).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('the precheck itself still answers 409 for the ordinary (non-raced) duplicate', async () => {

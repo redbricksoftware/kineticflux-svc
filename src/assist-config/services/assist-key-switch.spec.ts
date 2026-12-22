@@ -95,7 +95,7 @@ function world(level: Level) {
     secretRefs as never,
     registry,
   );
-  const user = new AssistUserConfigService(repo as never, repo as never, secretRefRepo as never, secretRefRepo as never, vault as never, secretRefs as never, config, dataSource as unknown as DataSource, orgRepo as never, events as never, registry);
+  const user = new AssistUserConfigService(repo as never, repo as never, secretRefRepo as never, secretRefs as never, config, dataSource as unknown as DataSource, orgRepo as never, events as never, registry);
 
   const save = (body: Body): Promise<unknown> => {
     if (level === 'user') return user.upsertMyConfig(ORG, USER, body);

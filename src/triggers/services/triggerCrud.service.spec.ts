@@ -7,6 +7,7 @@ import type { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { MAX_EVENT_TYPES, MAX_EVENT_TYPE_LENGTH, SecretProvenanceENUM, awaitsVendorSecret } from './connectorWebhookTriggers.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { cronNext } from './scheduleCron.util.js';
+import { fakeNewSecrets, fakeTransactionWithNewSecrets } from '../../../test/helpers/newSecrets.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -53,8 +54,10 @@ type RepoMock<T extends object> = {
 };
 type EmMock = { save: jest.Mock<Promise<Trigger>, unknown[]>; softDelete: jest.Mock<Promise<unknown>, unknown[]> };
 type SecretRefsMock = {
+  /** Stands in for the insert of a new secret. */
   create: jest.Mock<Promise<{ secretRefId: string }>, unknown[]>;
   softDelete: jest.Mock<Promise<{ hardDeleted: boolean }>, unknown[]>;
+  transactionWithNewSecrets: jest.Mock;
 };
 type EventsMock = { sendMessage: jest.Mock<Promise<void>, unknown[]> };
 type DataSourceMock = { transaction: jest.Mock };
@@ -93,6 +96,7 @@ describe('TriggerCrudService', () => {
   let em: EmMock;
 
   const existingRow = makeRow();
+  const newSecrets = () => fakeNewSecrets(secretRefsService.create, {}, ORG_ID, ACTOR_ID);
 
   beforeEach(() => {
     em = {
@@ -118,15 +122,17 @@ describe('TriggerCrudService', () => {
       save: jest.fn<Promise<Flow>, unknown[]>(),
     };
 
-    secretRefsService = {
-      create: jest.fn<Promise<{ secretRefId: string }>, unknown[]>().mockResolvedValue({ secretRefId: 'new-ref-1' }),
-      softDelete: jest.fn<Promise<{ hardDeleted: boolean }>, unknown[]>().mockResolvedValue({ hardDeleted: false }),
-    };
-
     events = { sendMessage: jest.fn<Promise<void>, unknown[]>().mockResolvedValue(undefined) };
 
     dataSource = {
       transaction: jest.fn((cb: (em: EntityManager) => Promise<unknown>) => cb(em as unknown as EntityManager)),
+    };
+
+    const create = jest.fn<Promise<{ secretRefId: string }>, unknown[]>().mockResolvedValue({ secretRefId: 'new-ref-1' });
+    secretRefsService = {
+      create,
+      transactionWithNewSecrets: fakeTransactionWithNewSecrets((work) => dataSource.transaction(work) as Promise<unknown>, create),
+      softDelete: jest.fn<Promise<{ hardDeleted: boolean }>, unknown[]>().mockResolvedValue({ hardDeleted: false }),
     };
 
     service = new TriggerCrudService(
@@ -143,7 +149,7 @@ describe('TriggerCrudService', () => {
     it('mints both signing AND polling secrets when signatureStrategy is API_KEY', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
 
       expect(result.signingSecret).toMatch(/^[0-9a-f]{64}$/);
       expect(result.pollingSecret).toMatch(/^[0-9a-f]{64}$/);
@@ -158,7 +164,7 @@ describe('TriggerCrudService', () => {
 
     it('mints NEITHER secret when signatureStrategy is NONE', async () => {
       const config = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, signatureStrategy: SignatureStrategyENUM.NONE };
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
       expect(result.signingSecret).toBeNull();
       expect(result.pollingSecret).toBeNull();
       expect(secretRefsService.create).not.toHaveBeenCalled();
@@ -179,7 +185,7 @@ describe('TriggerCrudService', () => {
         secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
       } as unknown as WebhookTriggerConfig;
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
 
       expect(result.signingSecret).toBeNull();
       expect(result.row.signingSecretRefId).toBeNull();
@@ -198,7 +204,7 @@ describe('TriggerCrudService', () => {
         secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
       } as unknown as WebhookTriggerConfig;
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
 
       const saved = result.row.config;
       expect(saved['signatureStrategy']).toBe(SignatureStrategyENUM.STRIPE_V1);
@@ -216,7 +222,7 @@ describe('TriggerCrudService', () => {
         signatureHeader: 'X-Gitlab-Token',
       };
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
 
       expect(result.signingSecret).toMatch(/^[0-9a-f]{64}$/);
       expect(result.row.signingSecretRefId).toBe('signing-ref-1');
@@ -225,7 +231,7 @@ describe('TriggerCrudService', () => {
     it('RETURNS trigger.created as a pending emit with actorUserId in payload', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
 
       expect(result.events).toEqual([
         {
@@ -245,7 +251,7 @@ describe('TriggerCrudService', () => {
     it('emits NOTHING itself — the caller owns the transaction and flushes after commit', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
 
-      await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+      await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
 
       // An inline emit here would let a synchronous @OnEvent consumer (the audit
       // writer) durably record a trigger.created for a row the caller's
@@ -255,22 +261,21 @@ describe('TriggerCrudService', () => {
 
     // ─── roulette 2-1: the SecretRef rows join the caller's transaction ────────
 
-    it('routes BOTH SecretRef inserts through the caller EntityManager (no orphan on rollback)', async () => {
+    it('creates BOTH secrets in the caller’s transaction with new secrets, and requires both before the first (no orphan on rollback)', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
+      const secrets = newSecrets();
+      const required = jest.spyOn(secrets, 'require');
+      const created = jest.spyOn(secrets, 'create');
 
-      await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+      await service.createForVertex(em as unknown as EntityManager, secrets, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
 
-      // SecretRefService.create(orgId, dto, actor, ipAddress, em) — the em is the
-      // 5th arg. Without it the rows commit on their own connection and SURVIVE
-      // a rollback of the trigger insert, pointing at live Vault material with
-      // no owning trigger (svc-35-F1's orphan, which the rotate arm already avoids).
-      expect(secretRefsService.create).toHaveBeenCalledTimes(2);
-      for (const call of secretRefsService.create.mock.calls) {
-        expect(call[4]).toBe(em);
-      }
+      expect(required).toHaveBeenCalledTimes(1);
+      expect(Object.keys(required.mock.calls[0][0]).sort()).toEqual(created.mock.calls.map(([key]) => key).sort());
+      expect(required.mock.invocationCallOrder[0]).toBeLessThan(created.mock.invocationCallOrder[0]);
+      expect(dataSource.transaction).not.toHaveBeenCalled(); // none of its own
     });
 
-    it('threads the em on the VENDOR_MINTED path too (polling-only, still transactional)', async () => {
+    it('only the polling secret on the VENDOR_MINTED path', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
       const config = {
         ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
@@ -278,10 +283,9 @@ describe('TriggerCrudService', () => {
         secretProvenance: SecretProvenanceENUM.VENDOR_MINTED,
       } as unknown as WebhookTriggerConfig;
 
-      await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
 
       expect(secretRefsService.create).toHaveBeenCalledTimes(1);
-      expect(secretRefsService.create.mock.calls[0][4]).toBe(em);
     });
 
     // ─── roulette 2-5: eventTypes is bounded on the create path too (LOW-1) ────
@@ -290,7 +294,7 @@ describe('TriggerCrudService', () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
       const config = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, eventTypes: Array.from({ length: 5000 }, (_, i) => `evt.${i}`) } as unknown as WebhookTriggerConfig;
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
 
       expect(result.row.config['eventTypes']).toHaveLength(MAX_EVENT_TYPES);
     });
@@ -299,7 +303,7 @@ describe('TriggerCrudService', () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
       const config = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, eventTypes: ['push', 'z'.repeat(MAX_EVENT_TYPE_LENGTH + 1)] } as unknown as WebhookTriggerConfig;
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
 
       expect(result.row.config['eventTypes']).toEqual(['push']);
     });
@@ -308,7 +312,7 @@ describe('TriggerCrudService', () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
       const config = { ...DEFAULT_WEBHOOK_TRIGGER_CONFIG, eventTypes: ['push', 'issue'] } as unknown as WebhookTriggerConfig;
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID, config);
 
       expect(result.row.config['eventTypes']).toEqual(['push', 'issue']);
     });
@@ -316,7 +320,7 @@ describe('TriggerCrudService', () => {
     it('leaves a config with no eventTypes key alone (does not invent an empty array)', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
 
-      const result = await service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
+      const result = await service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID);
 
       expect(result.row.config['eventTypes']).toBeUndefined();
     });
@@ -327,14 +331,14 @@ describe('TriggerCrudService', () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
       em.save.mockRejectedValueOnce(uniqueViolation('ux_triggers_flow_vertex_live'));
 
-      await expect(service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toMatchObject({ response: { code: 'TRIGGER_VERTEX_TAKEN' } });
+      await expect(service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toMatchObject({ response: { code: 'TRIGGER_VERTEX_TAKEN' } });
     });
 
     it('matches on the index NAME even when the driver reports no table', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
       em.save.mockRejectedValueOnce(uniqueViolation('ux_triggers_flow_vertex_live', undefined));
 
-      await expect(service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toMatchObject({ response: { code: 'TRIGGER_VERTEX_TAKEN' } });
+      await expect(service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toMatchObject({ response: { code: 'TRIGGER_VERTEX_TAKEN' } });
     });
 
     it('NEGATIVE CONTROL — a unique violation on ANOTHER table is not disguised as a vertex conflict', async () => {
@@ -343,14 +347,14 @@ describe('TriggerCrudService', () => {
       // dedicated error and must not be reported as "vertex already has a trigger".
       em.save.mockRejectedValueOnce(uniqueViolation('UQ_secret_refs_org_name', 'secret_refs'));
 
-      await expect(service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.not.toBeInstanceOf(ConflictException);
+      await expect(service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.not.toBeInstanceOf(ConflictException);
     });
 
     it('NEGATIVE CONTROL — a non-23505 database error propagates untouched', async () => {
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'signing-ref-1' }).mockResolvedValueOnce({ secretRefId: 'polling-ref-1' });
       em.save.mockRejectedValueOnce(new Error('connection terminated'));
 
-      await expect(service.createForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toThrow('connection terminated');
+      await expect(service.createForVertex(em as unknown as EntityManager, newSecrets(), ORG_ID, FLOW_ID, 'v1', ACTOR_ID)).rejects.toThrow('connection terminated');
     });
   });
 
@@ -438,11 +442,10 @@ describe('TriggerCrudService', () => {
 
       // dataSource.transaction should have been called (rotation path).
       expect(dataSource.transaction).toHaveBeenCalledTimes(1);
-      // secretRefs.create is called inside the tx callback (with em as the last arg).
-      const createCall = secretRefsService.create.mock.calls[0];
-      // The last argument passed to secretRefs.create is the EntityManager from the tx.
-      const emArg = createCall[createCall.length - 1];
-      expect(emArg).toBe(em);
+      // ... and it is the one that inserts the new secret and saves the row.
+      expect(secretRefsService.transactionWithNewSecrets).toHaveBeenCalledTimes(1);
+      expect(secretRefsService.create).toHaveBeenCalledTimes(1);
+      expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ signingSecretRefId: 'sig-new' }));
     });
 
     it('non-rotation scalar updates still use the transaction (trigger save is always inside it)', async () => {
@@ -755,8 +758,8 @@ describe('TriggerCrudService', () => {
       await service.setSigningSecret(ORG_ID, FLOW_ID, TRIGGER_ID, VENDOR_SECRET, ACTOR_ID);
 
       expect(dataSource.transaction).toHaveBeenCalledTimes(1);
-      const createCall = secretRefsService.create.mock.calls[0];
-      expect(createCall[createCall.length - 1]).toBe(em);
+      expect(secretRefsService.transactionWithNewSecrets).toHaveBeenCalledTimes(1);
+      expect(em.save).toHaveBeenCalledWith(Trigger, expect.objectContaining({ signingSecretRefId: 'sig-vendor' }));
     });
 
     // ── The refusals that keep the generic server-minted path strong ───────

@@ -5,6 +5,7 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { SecretProvenanceENUM } from './connectorWebhookTriggers.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
+import { fakeTransactionWithNewSecrets } from '../../../test/helpers/newSecrets.js';
 
 const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -122,7 +123,13 @@ describe('TriggerCrudService — stored-config merge does not wipe unsent fields
       triggers as unknown as Repository<Trigger>,
       { findOne: jest.fn().mockResolvedValue(null), find: jest.fn().mockResolvedValue([]) } as unknown as Repository<Trigger>,
       flowsRead as unknown as Repository<Flow>,
-      { create: jest.fn().mockResolvedValue({ secretRefId: 'new-ref-1' }), softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }) } as unknown as SecretRefService,
+      {
+        transactionWithNewSecrets: fakeTransactionWithNewSecrets(
+          (work) => work(em),
+          () => Promise.resolve({ secretRefId: 'new-ref-1' }),
+        ),
+        softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
+      } as unknown as SecretRefService,
       { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2,
       { transaction: jest.fn((cb: (em: EntityManager) => Promise<unknown>) => cb(em as unknown as EntityManager)) } as unknown as DataSource,
     );

@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
+import { Connector } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -61,14 +61,8 @@ function normaliseDataverseUrl(input: string): string {
 export class Dynamics365OauthService extends MicrosoftOauthBaseService<Dynamics365StatePayload> {
   protected readonly resource = DYNAMICS365_RESOURCE;
 
-  constructor(
-    @InjectRepository(Connector, 'read') connectorRead: Repository<Connector>,
-    @InjectRepository(ConnectorInstance) instanceWrite: Repository<ConnectorInstance>,
-    secretRefService: SecretRefService,
-    events: KFEventEmitterV2,
-    @Inject(IB_REDIS_CLIENT) redis: Redis,
-  ) {
-    super(connectorRead, instanceWrite, secretRefService, events, redis);
+  constructor(@InjectRepository(Connector, 'read') connectorRead: Repository<Connector>, secretRefService: SecretRefService, events: KFEventEmitterV2, @Inject(IB_REDIS_CLIENT) redis: Redis) {
+    super(connectorRead, secretRefService, events, redis);
   }
 
   /**

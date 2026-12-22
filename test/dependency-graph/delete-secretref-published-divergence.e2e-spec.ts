@@ -64,6 +64,7 @@ describe('Dependency Graph E2E — SVC-BUG-289 published-vs-draft divergence (se
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         writePolicy: jest.fn().mockResolvedValue(undefined),
       })

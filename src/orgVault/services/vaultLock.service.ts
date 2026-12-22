@@ -8,6 +8,7 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { verifyCanary } from '../utils/canary.util.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { ResolvedSecretCacheService } from './resolvedSecretCache.service.js';
+import { VaultHandoverService } from './vaultHandover.service.js';
 
 const SWEEP_INTERVAL_MS = 30_000;
 
@@ -45,6 +46,7 @@ export class VaultLockService implements OnApplicationBootstrap, OnApplicationSh
     private readonly kDerivedCache: KDerivedCacheService,
     private readonly resolvedSecretCache: ResolvedSecretCacheService,
     private readonly bus: RedisFanoutBus,
+    private readonly handovers: VaultHandoverService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -83,13 +85,15 @@ export class VaultLockService implements OnApplicationBootstrap, OnApplicationSh
 
   /**
    * LOCKED to ACTIVE. Only for a caller that has just proved possession of the
-   * org token or of enough recovery shares. Returns whether it was locked.
+   * org token or of enough recovery shares, for the key of this version, with the
+   * seal of that key if there is one. Returns whether it was locked.
    */
-  async unlock(organizationId: string): Promise<boolean> {
+  async unlock(organizationId: string, kekVersion: number, seal: Partial<Pick<OrganizationVault, 'sealedKDerived' | 'sealedKekVersion' | 'sealTransitKeyName'>> = {}): Promise<boolean> {
     return this.dataSource.transaction(async (em) => {
-      const { affected } = await em.update(OrganizationVault, { organizationId, status: OrgVaultStatusENUM.LOCKED }, { status: OrgVaultStatusENUM.ACTIVE });
+      const { affected } = await em.update(OrganizationVault, { organizationId, kekVersion, status: OrgVaultStatusENUM.LOCKED }, { status: OrgVaultStatusENUM.ACTIVE, ...seal });
+      if (affected !== 1) return false;
       await em.query(`DELETE FROM "organization_vault_run_grants" WHERE "organizationId" = $1`, [organizationId]);
-      return affected === 1;
+      return true;
     });
   }
 
@@ -117,17 +121,25 @@ export class VaultLockService implements OnApplicationBootstrap, OnApplicationSh
    * was off at the lock: the run then fails at this secret (ruling D36).
    */
   async keyForRunInProgress(orgVault: OrganizationVault, kekVersion: number): Promise<Buffer | undefined> {
-    const rows: Array<{ sealTransitKeyName: string | null; sealedKDerived: string | null }> = await this.dataSource.query(
-      `SELECT "sealTransitKeyName", "sealedKDerived" FROM "organization_vault_run_grants" WHERE "organizationId" = $1 AND "kekVersion" = $2`,
-      [orgVault.organizationId, kekVersion],
+    const rows: Array<{ kekVersion: number; sealTransitKeyName: string | null; sealedKDerived: string | null }> = await this.dataSource.query(
+      `SELECT "kekVersion", "sealTransitKeyName", "sealedKDerived" FROM "organization_vault_run_grants" WHERE "organizationId" = $1`,
+      [orgVault.organizationId],
     );
-    const { sealTransitKeyName, sealedKDerived } = rows[0] ?? {};
+    const { kekVersion: sealedVersion, sealTransitKeyName, sealedKDerived } = rows[0] ?? {};
     if (!sealTransitKeyName || !sealedKDerived || !orgVault.canaryCiphertext) return undefined;
     const key = await this.vault.transitDecryptServiceToken(sealTransitKeyName, sealedKDerived);
-    if (verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, key)) return key;
-    key.fill(0);
-    this.logger.error(`sealed key for the runs in progress of org ${orgVault.organizationId} failed canary verification`);
-    return undefined;
+    if (!verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, key)) {
+      key.fill(0);
+      this.logger.error(`sealed key for the runs in progress of org ${orgVault.organizationId} failed canary verification`);
+      return undefined;
+    }
+    if (kekVersion === sealedVersion) return key;
+    // Locked in the middle of a key change: some secrets are under the new key already.
+    try {
+      return kekVersion === orgVault.pendingKekVersion ? await this.handovers.pendingKey(orgVault, key) : undefined;
+    } finally {
+      key.fill(0);
+    }
   }
 
   /** Drop what this instance missed, and the keys of runs that have ended. A run that is queued again between attempts is still in progress. */

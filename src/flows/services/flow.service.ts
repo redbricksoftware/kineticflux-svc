@@ -21,6 +21,7 @@ import {
   type FlowInterfaceDTO,
   type FlowIoFieldDTO,
   type ValidationError,
+  uuidv7,
 } from '@kineticflux/shared-dto';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
@@ -28,6 +29,7 @@ import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
+import { type NewSecrets, SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { graphForTriggers, type TriggerReconcile, TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import { TEMPLATE_INSTALLED } from '../../templates/events/template.events.js';
 import { FlowGraphValidator } from './flowGraph.validator.js';
@@ -116,19 +118,24 @@ export class FlowService {
     private readonly artifactValidation: ArtifactValidationService,
     private readonly triggerSync: TriggerSyncService,
     private readonly staticNeedValidation: StaticNeedValidationService,
+    private readonly secretRefs: SecretRefService,
   ) {}
 
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<FlowWithTriggerSecretsDTO> {
+    // The secrets of its triggers are named after it, before the transaction that creates it.
+    const flowId = uuidv7();
     const {
       created: flow,
       triggerSecrets,
       events,
-    } = await this.dataSource.transaction(async (em) => {
+    } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
       const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
 
       return this.insertFlowWithV1(
         em,
+        secrets,
         {
+          flowId,
           organizationId,
           name: dto.name,
           description: dto.description ?? null,
@@ -241,14 +248,18 @@ export class FlowService {
     const existingNames = new Set(existing.map((f) => f.name));
     const newName = computeDuplicateName(source.name, existingNames);
 
+    // The secrets of its triggers are named after it, before the transaction that creates it.
+    const flowId = uuidv7();
     const {
       created: flow,
       triggerSecrets,
       events,
-    } = await this.dataSource.transaction(async (em) => {
+    } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
       return this.insertFlowWithV1(
         em,
+        secrets,
         {
+          flowId,
           organizationId,
           name: newName,
           description: source.description ?? null,
@@ -298,7 +309,9 @@ export class FlowService {
    */
   private async insertFlowWithV1(
     em: EntityManager,
+    secrets: NewSecrets,
     fields: {
+      flowId: string;
       organizationId: string;
       name: string;
       description: string | null;
@@ -321,6 +334,7 @@ export class FlowService {
     if (fields.publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
 
     const created: Flow = await em.save(Flow, {
+      flowId: fields.flowId,
       organizationId: fields.organizationId,
       name: fields.name,
       description: fields.description,
@@ -361,7 +375,7 @@ export class FlowService {
     // copy — the strict active-membership throw is for newly-authored graphs
     // (create/update), where a dangling ref is a real user error to reject.
     const bindingEvents = await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate);
-    const triggers = await this.triggerSync.rebuildForFlow(em, fields.organizationId, created.flowId, graphData, actorUserId);
+    const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, graphData, actorUserId);
     // Whoever installs a template can set its schedule only afterwards; publishing that change checks it.
     if (fields.publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
 
@@ -519,7 +533,7 @@ export class FlowService {
    * patches). Callers MUST treat the plaintext as reveal-once.
    */
   async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>): Promise<UpdateFlowResult> {
-    const { result, events } = await this.dataSource.transaction(async (em) => {
+    const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId ?? 'system', async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
@@ -649,7 +663,7 @@ export class FlowService {
         // events join `pending` and flush with ours after this transaction
         // commits.
         const published = flow.publishedVersionId ? await em.findOne(FlowVersion, { where: { flowVersionId: flow.publishedVersionId, organizationId } }) : null;
-        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, organizationId, flow.flowId, graphForTriggers(published?.data, patch.data), resolvedCreatedBy);
+        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flow.flowId, graphForTriggers(published?.data, patch.data), resolvedCreatedBy);
         triggerSecrets = triggerReconcile.secrets;
 
         pending.push(...bindingEvents, ...triggerReconcile.events);
@@ -717,7 +731,7 @@ export class FlowService {
   }
 
   async publish(organizationId: string, flowId: string, actorUserId: string): Promise<PublishResult> {
-    const { result, events } = await this.dataSource.transaction(async (em) => {
+    const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
@@ -735,7 +749,7 @@ export class FlowService {
           where: { flowVersionId: flow.publishedVersionId, organizationId },
         });
         // A flow published before triggers followed the published version may lack their rows (svc-924-06).
-        const triggers = version ? await this.publishTriggers(em, organizationId, flowId, version.data, actorUserId) : undefined;
+        const triggers = version ? await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId) : undefined;
         return {
           result: {
             flowId: flow.flowId,
@@ -774,7 +788,7 @@ export class FlowService {
       const pruneEvents = await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]);
 
       // Only now do the triggers of the version before give way: saving the draft left them alone.
-      const triggers = await this.publishTriggers(em, organizationId, flowId, draftVersion.data, actorUserId);
+      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, draftVersion.data, actorUserId);
 
       // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
       const version = await em.findOne(FlowVersion, {
@@ -820,10 +834,10 @@ export class FlowService {
    * Applies the graph that goes live, by publish or revert, to the triggers. A schedule that cannot run is
    * refused: its trigger would stay on the schedule before, unnoticed (svc-924-05).
    */
-  private async publishTriggers(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
-    const { secrets, events, invalidSchedules, switchedOff } = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, graph, actorUserId);
+  private async publishTriggers(em: EntityManager, secrets: NewSecrets, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<Pick<TriggerReconcile, 'secrets' | 'events'> & { warnings: PublishWarning[] }> {
+    const { secrets: triggerSecrets, events, invalidSchedules, switchedOff } = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flowId, graph, actorUserId);
     this.refuseInvalidSchedules(invalidSchedules);
-    return { secrets, events, warnings: [...this.validator.findWarnings(graph), ...switchedOff.map((nodeId) => ({ code: 'TRIGGER_SWITCHED_OFF' as const, nodeId }))] };
+    return { secrets: triggerSecrets, events, warnings: [...this.validator.findWarnings(graph), ...switchedOff.map((nodeId) => ({ code: 'TRIGGER_SWITCHED_OFF' as const, nodeId }))] };
   }
 
   private refuseInvalidSchedules(invalidSchedules: TriggerReconcile['invalidSchedules']): void {
@@ -835,7 +849,7 @@ export class FlowService {
   }
 
   async revert(organizationId: string, flowId: string, flowVersionId: string, actorUserId: string): Promise<RevertResult> {
-    const { result, events } = await this.dataSource.transaction(async (em) => {
+    const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
@@ -880,7 +894,7 @@ export class FlowService {
       // NOT version-scoped, so they reflect the version that was live until now.
       // Mirror publish()'s call so a trigger vertex the revert REMOVES gets disabled
       // and any vertex the revert reintroduces is switched on again or gets its row.
-      const triggers = await this.publishTriggers(em, organizationId, flowId, version.data, actorUserId);
+      const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, version.data, actorUserId);
 
       // F2 (roulette): binding diffs + trigger reconcile events + the domain
       // event, all emitted after commit.

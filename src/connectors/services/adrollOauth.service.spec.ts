@@ -6,6 +6,7 @@ import type { Redis } from 'ioredis';
 import { AdrollOauthService } from './adrollOauth.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -73,7 +74,7 @@ function build() {
   } as unknown as Repository<ConnectorInstance>;
 
   // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
-  const secretRefCreate = jest.fn().mockResolvedValue({
+  const secretRefCreate = fakeReissueActive(instanceWrite.manager.transaction, {
     secretRefId: 'new-secret-id',
     name: `AdRoll OAuth — ${ADVERTISABLE_NAME}`,
   });
@@ -312,7 +313,7 @@ describe('AdrollOauthService', () => {
       const result = await svc.completeCallback('good-code', validState);
 
       expect(result.connectorInstanceId).toBeTruthy();
-      expect(secretRefCreate).toHaveBeenCalledWith(ORG, expect.objectContaining({ kind: 'GENERIC' }), USER, expect.anything());
+      expect(secretRefCreate).toHaveBeenCalledWith(ORG, expect.objectContaining({ kind: 'GENERIC' }), USER, expect.any(Function));
       expect(instanceCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: ORG,

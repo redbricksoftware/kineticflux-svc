@@ -16,9 +16,20 @@ export class VaultOperationError extends InternalServerErrorException {
   constructor(
     message: string,
     readonly vaultStatus: number,
+    /** What Vault refused: the access to a stored value, or something else, like using a key or a policy. */
+    readonly about: 'value' | 'other' = 'value',
   ) {
     super(message);
   }
+}
+
+/**
+ * Vault answered, and there is no value at the path. Not true for a 404 to
+ * anything else, like a Transit engine that is not mounted: callers go on without
+ * the value, and some of them then store what they have in its place.
+ */
+export function isVaultValueMissing(err: unknown): boolean {
+  return err instanceof VaultOperationError && err.vaultStatus === 404 && err.about === 'value';
 }
 
 /** How long a caller should wait before retrying a Vault-unavailable 503. */
@@ -138,12 +149,12 @@ export class VaultClient {
    * 5xx means Vault is not serving — indistinguishable from unreachable as far
    * as the caller is concerned — so it becomes a retryable 503. 4xx is a
    * DECISION (404 no such secret, 403 denied, 400 bad request): retrying will
-   * not change it, so it stays the 500-class error every existing caller and
-   * `vaultStatus === 404` check already expects.
+   * not change it, so it is a 500-class {@link VaultOperationError} with the status,
+   * from which a caller can tell what Vault decided (svc-925-01).
    */
   private statusFailure(op: string, status: number): Error {
     if (status >= 500) return new VaultUnavailableException(`Vault ${op} failed (${status})`, status);
-    return new InternalServerErrorException(`Vault ${op} failed (${status})`);
+    return new VaultOperationError(`Vault ${op} failed (${status})`, status, 'other');
   }
 
   /**
@@ -463,21 +474,30 @@ export class VaultClient {
    * that cannot learn the true version must not proceed to guess one.
    */
   async transitReadLatestVersion(keyName: string): Promise<number> {
+    return this.readTransitKeyVersion(keyName, 'latest_version', 'transitReadLatestVersion');
+  }
+
+  /** The lowest version of a Transit key that Vault still decrypts with. */
+  async transitReadMinDecryptionVersion(keyName: string): Promise<number> {
+    return this.readTransitKeyVersion(keyName, 'min_decryption_version', 'transitReadMinDecryptionVersion');
+  }
+
+  private async readTransitKeyVersion(keyName: string, field: 'latest_version' | 'min_decryption_version', op: string): Promise<number> {
     const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}`,
       (token) => ({
         method: 'GET',
         headers: { 'X-Vault-Token': token },
       }),
-      'transitReadLatestVersion',
+      op,
     );
-    if (!res.ok) throw this.statusFailure('transitReadLatestVersion', res.status);
-    const data = this.assertObject(this.assertObject(await res.json(), 'transitReadLatestVersion', 'root').data, 'transitReadLatestVersion', 'data');
-    const latest = this.assertNumber(data.latest_version, 'transitReadLatestVersion', 'data.latest_version');
-    if (!Number.isInteger(latest) || latest < 1) {
-      throw new InternalServerErrorException('Vault transitReadLatestVersion returned a malformed response (expected a positive integer at data.latest_version)');
+    if (!res.ok) throw this.statusFailure(op, res.status);
+    const data = this.assertObject(this.assertObject(await res.json(), op, 'root').data, op, 'data');
+    const version = this.assertNumber(data[field], op, `data.${field}`);
+    if (!Number.isInteger(version) || version < 1) {
+      throw new InternalServerErrorException(`Vault ${op} returned a malformed response (expected a positive integer at data.${field})`);
     }
-    return latest;
+    return version;
   }
 
   async transitConfigKey(keyName: string, opts: { minDecryptionVersion?: number }): Promise<void> {
@@ -624,6 +644,15 @@ export class VaultClient {
       'kvWriteCustomMetadata',
     );
     if (!res.ok) throw this.statusFailure('kvWriteCustomMetadata', res.status);
+  }
+
+  /** The number of the last version written to a KV-v2 path, 0 when there is none. Does not read the value. */
+  async kvCurrentVersion(path: string): Promise<number> {
+    const res = await this.serviceTokenFetch(`${this.deps.baseUrl}/v1/secret/metadata/${this.encodePath(path)}`, (token) => ({ method: 'GET', headers: { 'X-Vault-Token': token } }), 'kvCurrentVersion');
+    if (res.status === 404) return 0;
+    if (!res.ok) throw this.statusFailure('kvCurrentVersion', res.status);
+    const data = this.assertObject(this.assertObject(await res.json(), 'kvCurrentVersion', 'root').data, 'kvCurrentVersion', 'data');
+    return this.assertNumber(data.current_version, 'kvCurrentVersion', 'data.current_version');
   }
 
   /**

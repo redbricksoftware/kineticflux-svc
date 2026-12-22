@@ -7,6 +7,7 @@ import { MondayOauthService } from './mondayOauth.service.js';
 import { MondayTokenService } from './mondayToken.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 /**
  * MondayOauthService — the authorization-code handshake.
@@ -54,8 +55,8 @@ type FetchStubResponse = { ok: boolean; status?: number; json: () => Promise<unk
 function stubFetch(...responses: FetchStubResponse[]): jest.Mock {
   const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
   for (const r of responses) fn.mockResolvedValueOnce({ status: 200, ...r } as unknown as Response);
-  global.fetch = fn as unknown as typeof fetch;
-  return fn as unknown as jest.Mock;
+  global.fetch = fn;
+  return fn;
 }
 const ORIGINAL_FETCH = global.fetch;
 
@@ -81,7 +82,7 @@ function build() {
     },
   } as unknown as Repository<ConnectorInstance>;
 
-  const secretRefCreate = jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Monday.com OAuth' });
+  const secretRefCreate = fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id', name: 'Monday.com OAuth' });
   const secretRefService = { reissueActive: secretRefCreate } as unknown as SecretRefService;
 
   const events = {
@@ -95,7 +96,7 @@ function build() {
   // exchange wire shape is exercised rather than mocked away.
   const mondayToken = new MondayTokenService();
 
-  const svc = new MondayOauthService(connectorRead, instanceWrite, secretRefService, events, mondayToken, redis as unknown as Redis);
+  const svc = new MondayOauthService(connectorRead, secretRefService, events, mondayToken, redis as unknown as Redis);
   return { svc, connectorRead, instanceWrite, instanceCreate, secretRefCreate, events, redis };
 }
 

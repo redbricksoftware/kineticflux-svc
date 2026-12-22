@@ -158,7 +158,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
     // (else UQ_secret_refs_org_name / UQ_connector_instances_org_name 500 the reconnect).
     // cloudId is non-sensitive metadata so the resolver can build the per-site API host.
     const saved = await reissueOAuthSecretAndUpsertInstance(
-      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      { secretRefService: this.secretRefService, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,

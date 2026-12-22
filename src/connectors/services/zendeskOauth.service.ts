@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -62,8 +62,6 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
   constructor(
     @InjectRepository(Connector, 'read')
     private readonly connectorRead: Repository<Connector>,
-    @InjectRepository(ConnectorInstance)
-    private readonly instanceWrite: Repository<ConnectorInstance>,
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
@@ -139,7 +137,7 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
     // subdomain, so a reconnect retires the prior active ref (else UQ_secret_refs_org_name
     // 500s) and upserts the instance in place (else UQ_connector_instances_org_name 500s).
     const saved = await reissueOAuthSecretAndUpsertInstance(
-      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      { secretRefService: this.secretRefService, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,

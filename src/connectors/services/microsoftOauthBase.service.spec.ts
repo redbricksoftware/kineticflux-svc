@@ -1,6 +1,6 @@
 import type { Redis } from 'ioredis';
 import type { Repository } from 'typeorm';
-import type { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
+import type { Connector } from '@kineticflux/shared-dto';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { MicrosoftOauthBaseService, type MicrosoftOauthResourceConfig, type MicrosoftOauthStatePayload } from './microsoftOauthBase.service.js';
@@ -48,7 +48,7 @@ class ProbeService extends MicrosoftOauthBaseService {
   protected readonly resource: MicrosoftOauthResourceConfig;
 
   constructor(statePrefix: string, redis: Redis) {
-    super(undefined as unknown as Repository<Connector>, undefined as unknown as Repository<ConnectorInstance>, undefined as unknown as SecretRefService, undefined as unknown as KFEventEmitterV2, redis);
+    super(undefined as unknown as Repository<Connector>, undefined as unknown as SecretRefService, undefined as unknown as KFEventEmitterV2, redis);
     this.resource = resourceFor(statePrefix);
   }
 

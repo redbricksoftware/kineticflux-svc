@@ -7,6 +7,7 @@ import { GustoOauthService } from './gustoOauth.service.js';
 import { GustoTokenService } from './gustoToken.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -70,7 +71,7 @@ function build() {
     },
   } as unknown as Repository<ConnectorInstance>;
 
-  const secretRefCreate = jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Gusto OAuth' });
+  const secretRefCreate = fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id', name: 'Gusto OAuth' });
   const secretRefService = { reissueActive: secretRefCreate } as unknown as SecretRefService;
 
   const events = {
@@ -84,7 +85,7 @@ function build() {
   // the exchange/refresh wire shape is exercised rather than mocked away.
   const gustoToken = new GustoTokenService();
 
-  const svc = new GustoOauthService(connectorRead, instanceWrite, secretRefService, events, gustoToken, redis as unknown as Redis);
+  const svc = new GustoOauthService(connectorRead, secretRefService, events, gustoToken, redis as unknown as Redis);
   return { svc, connectorRead, instanceWrite, instanceCreate, secretRefCreate, events, redis, gustoToken };
 }
 
@@ -300,7 +301,7 @@ describe('GustoOauthService', () => {
 
       expect(result).toEqual({ connectorInstanceId: 'new-instance-id' });
 
-      const secretValue = JSON.parse((secretRefCreate.mock.calls[0] as [string, { value: string }])[1].value) as Record<string, unknown>;
+      const secretValue = JSON.parse(secretRefCreate.mock.calls[0][1].value) as Record<string, unknown>;
       expect(secretValue.accessToken).toBe('at-1');
       expect(secretValue.refreshToken).toBe('rt-1');
       // The expiry marker is what lets the resolve path's gate avoid burning the

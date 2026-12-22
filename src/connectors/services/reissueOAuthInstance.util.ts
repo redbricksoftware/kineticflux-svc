@@ -1,19 +1,12 @@
-import { Repository } from 'typeorm';
+import type { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
-/**
- * Dependencies every OAuth callback service already injects. The transaction is
- * opened on `instanceWrite.manager` (the ConnectorInstance repo's EntityManager),
- * so NO extra DataSource injection is needed — the SecretRef repos and the
- * ConnectorInstance repo share the default writer connection, so the em threaded
- * into `reissueActive` and the instance repoint below commit together.
- */
+/** Dependencies every OAuth callback service already injects. */
 export interface ReissueOAuthInstanceDeps {
   secretRefService: SecretRefService;
-  instanceWrite: Repository<ConnectorInstance>;
   events: KFEventEmitterV2;
 }
 
@@ -86,11 +79,11 @@ function freeName(name: string, instances: ConnectorInstance[]): string {
  * every vendor callback then did the instance repoint (`instanceWrite.save`) OUTSIDE
  * that txn — so a repoint failure AFTER the reissue commit left the instance
  * transiently pointing at the now-inactive OLD secret (resolve 404s until the next
- * reconnect self-heals). Threading one em through `reissueActive` + the instance
- * upsert makes the whole reconnect atomic: a repoint failure rolls the reissue back,
+ * reconnect self-heals). The instance upsert in the transaction of `reissueActive`
+ * makes the whole reconnect atomic: a repoint failure rolls the reissue back,
  * leaving the OLD secret active and the instance still pointing at it (resolve keeps
  * working). Mirrors slackOauth's fully-single-txn template. Vault KV writes stay
- * external (a rollback orphans only a harmless KV entry, never the live secret).
+ * external, before the transaction (a value whose secret never commits is swept).
  *
  * The connection to update is the one of the same account at the vendor, whatever the
  * user calls it now (svc-040-02). Names do not identify an account: two workspaces can
@@ -104,8 +97,8 @@ function freeName(name: string, instances: ConnectorInstance[]): string {
  */
 export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInstanceDeps, params: ReissueOAuthInstanceParams): Promise<ConnectorInstance> {
   const { organizationId, connectorId, userId } = params;
-  const { instances, created, newSecretRefId } = await deps.instanceWrite.manager.transaction(async (em): Promise<{ instances: ConnectorInstance[]; created: boolean; newSecretRefId: string }> => {
-    const secret = await deps.secretRefService.reissueActive(organizationId, { name: params.secretName, kind: SecretKindENUM.GENERIC, value: params.secretValue }, userId, em);
+  const newSecret = { name: params.secretName, kind: SecretKindENUM.GENERIC, value: params.secretValue };
+  const { instances, created } = await deps.secretRefService.reissueActive(organizationId, newSecret, userId, async (em, secret): Promise<{ instances: ConnectorInstance[]; created: boolean }> => {
     const secretRefId = secret.secretRefId;
 
     // reissueActive holds the lock on the reconnects of this organization, so this list is current.
@@ -133,17 +126,8 @@ export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInst
     }
     // The name can have changed with the label of the account; reissueActive retired only its own name.
     for (const oldRefId of stillActive) await deps.secretRefService.markInactive(em, organizationId, oldRefId, userId);
-    return { instances: saved, created: isNew, newSecretRefId: secretRefId };
+    return { instances: saved, created: isNew };
   });
-
-  // secretrefser-1-3: reissueActive ran on the em path, so it DEFERRED its
-  // secretref.created emission to the transaction owner (us). Emit it AFTER commit,
-  // alongside the connector_instance.* event, so a rolled-back reconnect fires
-  // NEITHER a phantom secretref.created nor a phantom connector_instance event.
-  // `emit` (not sendMessage) matches this util's existing dispatch convention and
-  // is behaviourally identical for the @OnEvent('secretref.created') consumer —
-  // both funnel through EventEmitter2.emit('secretref.created', …).
-  deps.events.emit('secretref.created', { secretRefId: newSecretRefId, organizationId });
 
   instances.forEach((instance, i) => {
     deps.events.emit(created && i === 0 ? 'connector_instance.created' : 'connector_instance.updated', {

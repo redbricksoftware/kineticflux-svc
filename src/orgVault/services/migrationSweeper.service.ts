@@ -1,11 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 import { Cron } from '@nestjs/schedule';
 import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
+import { SecretValuePurgeService } from '../../secretRefs/services/secretValuePurge.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { KekRetirementService } from './kekRetirement.service.js';
+import { VaultHandoverService } from './vaultHandover.service.js';
 import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -43,17 +46,21 @@ type SweepLoop = 'rollback' | 'destroy';
 /**
  * MigrationSweeperService
  *
- * Runs every 5 minutes to detect SecretRef rows that became stuck in the
- * MIGRATING state (i.e. updatedAt is older than STALE_THRESHOLD_MS). This
- * can happen when the migrate RPC crashed mid-flight after writing the new
- * Vault KV version but before committing the DB update.
+ * Runs every 5 minutes and finishes what an operation on an organization's
+ * vault left behind when Vault or this process failed:
+ *  - values in Vault KV that no secret uses (SecretValuePurgeService);
+ *  - KEK versions that no secret uses (KekRetirementService);
+ *  - the two leftovers of the migration of EARLIER versions of svc, below. It
+ *    overwrote the plaintext in place, so it had states in between; the present
+ *    one has none.
  *
- * Recovery strategy (spec §8.5):
- *  Roll the Vault KV path back to the pre-migration version, reset the row to
- *  PHASE1, and write a MIGRATION_ROLLBACK audit-log entry. The rollback is
- *  crypto-free (SVC-BUG-315) — it needs no K_derived, so it runs even while the
- *  org vault is locked; a MIGRATING row (kekVersion NULL) in a since-rotated org
- *  is no longer wedged behind a stale version-1 cache probe.
+ * Stuck MIGRATING refs (spec §8.5): bring the path back to the plaintext, reset
+ * the row to PHASE1, and write a MIGRATION_ROLLBACK audit-log entry. This is
+ * crypto-free (SVC-BUG-315) — it needs no K_derived, so it runs even while the
+ * org vault is locked.
+ *
+ * Both work under the lock of the row they are about, and look at it again
+ * first: it may have been deleted or got a new value since the scan.
  *
  * Cron infrastructure: uses @nestjs/schedule (@Cron decorator). ScheduleModule
  * is already registered in app.module.ts — no additional wiring needed here.
@@ -105,6 +112,9 @@ export class MigrationSweeperService {
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
     private readonly vaultClient: VaultClient,
     private readonly leaderLock: RedisLeaderLockService,
+    private readonly handovers: VaultHandoverService,
+    private readonly values: SecretValuePurgeService,
+    private readonly keks: KekRetirementService,
   ) {}
 
   @Cron('*/5 * * * *')
@@ -126,6 +136,41 @@ export class MigrationSweeperService {
     const cutoff = new Date(now - MigrationSweeperService.STALE_THRESHOLD_MS);
     await this.rollbackStuckMigrating(cutoff, now);
     await this.retryPendingPlaintextDestroys(cutoff, now);
+    await this.handovers.sweep();
+    await this.keks.sweep();
+    await this.values.sweep();
+  }
+
+  /** Run `work` with the row as it is now, locked. False when it is no longer in `state` at the path it was seen at. */
+  private async withLockedRef(seen: SecretRef, state: SecretRefMigrationStateENUM, work: (ref: SecretRef, em: EntityManager) => Promise<void>): Promise<boolean> {
+    const { secretRefId, organizationId, vaultPath } = seen;
+    return this.secretRefWrite.manager.transaction(async (em) => {
+      const ref = await em.findOne(SecretRef, { where: { secretRefId, organizationId, migrationState: state, vaultPath }, lock: { mode: 'pessimistic_write' } });
+      if (!ref) return false;
+      await work(ref, em);
+      return true;
+    });
+  }
+
+  /**
+   * The version to bring back, or undefined when the latest one already is the
+   * plaintext: the migration died before it wrote, or an earlier rollback wrote
+   * but could not reset the row. Rolling back then would replace the value by an
+   * older one.
+   */
+  private async plaintextVersionToRestore(vaultPath: string): Promise<number | undefined> {
+    const latest = await this.vaultClient.kvReadVersion(vaultPath);
+    const before = latest.version - 1;
+    if (before < 1) return undefined;
+    // The migration recorded the version it was about to overwrite.
+    const recorded = Number.parseInt((await this.vaultClient.kvReadCustomMetadata(vaultPath))[PRE_MIGRATION_VERSION_META_KEY] ?? '', 10);
+    if (Number.isInteger(recorded)) return recorded === before ? before : undefined;
+    // No record. The latest is the encrypted form of the one before when it is
+    // base64 of exactly that length plus a nonce and a tag.
+    const previous = await this.vaultClient.kvReadVersion(vaultPath, before);
+    const packed = Buffer.from(latest.value, 'base64');
+    const encrypted = packed.toString('base64') === latest.value && packed.length === Buffer.byteLength(previous.value, 'utf8') + 12 + 16;
+    return encrypted ? before : undefined;
   }
 
   /**
@@ -218,69 +263,25 @@ export class MigrationSweeperService {
     this.logger.log(`MigrationSweeper: found ${stuck.length} stuck MIGRATING ref(s)`);
 
     for (const ref of due) {
-      // SVC-BUG-315: the rollback below is entirely CRYPTO-FREE — a Vault KV
-      // version rollback + a DB reset to PHASE1 (NULLing wrappedDek/kekVersion).
-      // It needs NO K_derived. The previous `getForKekVersion(org, ref.kekVersion
-      // ?? 1)` gate wedged rows forever: a MIGRATING row has kekVersion NULL, so
-      // the probe asked for version 1, which in an org that has since rotated
-      // (current kekVersion > 1) is never cached — the ref stayed MIGRATING and
-      // resolve() 503'd indefinitely. Proceed straight to the rollback.
+      // SVC-BUG-315: this needs NO K_derived, so there is no gate on the key cache.
       try {
-        // Prefer the pre-migration version the migration task durably recorded in
-        // Vault custom_metadata BEFORE it overwrote the path. That is the EXACT
-        // version to restore; falling back to `latest - 1` (the historical guess)
-        // only for legacy rows stuck before this metadata was written. The guess
-        // is wrong whenever the version count drifted (e.g. a concurrent write).
-        const customMetadata = await this.vaultClient.kvReadCustomMetadata(ref.vaultPath);
-        const recordedRaw = customMetadata[PRE_MIGRATION_VERSION_META_KEY];
-        const recorded = recordedRaw !== undefined ? Number.parseInt(recordedRaw, 10) : NaN;
-
-        let prevVersion: number;
-        if (Number.isInteger(recorded) && recorded >= 1) {
-          prevVersion = recorded;
-        } else {
-          // Discover the latest Vault KV version for this path. The migration
-          // wrote a new version; prevVersion = latest - 1 is the pre-migration
-          // ciphertext that we want to restore as the current version.
-          const latest = await this.vaultClient.kvReadVersion(ref.vaultPath);
-          prevVersion = latest.version - 1;
-        }
-
-        if (prevVersion >= 1) {
-          await this.vaultClient.kvRollback(ref.vaultPath, prevVersion);
-        }
-        // If prevVersion < 1 (i.e. the migration wrote the very first version),
-        // there is nothing meaningful to roll back to; skip the Vault write but
-        // still reset the DB row so the next migrate attempt starts clean.
-
-        // Org-scope the recovery UPDATE (PATTERN-ORGSCOPE): even though
-        // secretRefId is a unique PK, a tenant-scoped mutation must carry the
-        // organizationId predicate so it can never touch another org's row, and
-        // the missing-org-filter guard rejects PK-only writes on tenant tables.
-        // Use the raw-SQL NULL form, not `undefined`.  TypeORM's update()
-        // SKIPS properties whose value is undefined — they are not emitted into
-        // the SET clause — so the columns would stay populated with stale
-        // MIGRATING-era values even after the state is reset to PHASE1.
-        // The orgVault.service.ts migrate-path rollback (orgVault.service.ts
-        // ~1619-1621) uses the same pattern as the correct reference (svc-22-F1).
-        await this.secretRefWrite.update(
-          { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
-          {
-            migrationState: SecretRefMigrationStateENUM.PHASE1,
-            wrappedDek: () => 'NULL',
-            kekVersion: () => 'NULL',
-          },
-        );
-
-        await this.secretAccessLogWrite.save({
-          organizationId: ref.organizationId,
-          actorType: SecretAccessActorTypeENUM.SYSTEM,
-          actorId: 'migration-sweeper',
-          action: SecretAccessActionENUM.MIGRATION_ROLLBACK,
-          source: SecretAccessSourceENUM.SVC,
-          secretRefId: ref.secretRefId,
-          succeeded: true,
+        const done = await this.withLockedRef(ref, SecretRefMigrationStateENUM.MIGRATING, async ({ secretRefId, organizationId, vaultPath }, em) => {
+          const version = await this.plaintextVersionToRestore(vaultPath);
+          if (version !== undefined) await this.vaultClient.kvRollback(vaultPath, version);
+          // Org-scoped (PATTERN-ORGSCOPE), and with the raw-SQL NULL form:
+          // TypeORM's update() skips properties whose value is undefined (svc-22-F1).
+          await em.update(SecretRef, { secretRefId, organizationId }, { migrationState: SecretRefMigrationStateENUM.PHASE1, wrappedDek: () => 'NULL', kekVersion: () => 'NULL' });
+          await em.save(SecretAccessLog, {
+            organizationId,
+            actorType: SecretAccessActorTypeENUM.SYSTEM,
+            actorId: 'migration-sweeper',
+            action: SecretAccessActionENUM.MIGRATION_ROLLBACK,
+            source: SecretAccessSourceENUM.SVC,
+            secretRefId,
+            succeeded: true,
+          });
         });
+        if (!done) continue;
 
         this.logger.log(`MigrationSweeper: rolled back ref ${ref.secretRefId} (org=${ref.organizationId}) to PHASE1`);
       } catch (err) {
@@ -343,21 +344,25 @@ export class MigrationSweeperService {
       }
 
       try {
-        await this.vaultClient.kvDestroyVersions(ref.vaultPath, [retainedVersion]);
-
-        // Org-scope the marker clear (PATTERN-ORGSCOPE) and use the raw-SQL
-        // NULL form — TypeORM update() skips `undefined` values (svc-22-F1).
-        await this.secretRefWrite.update({ secretRefId: ref.secretRefId, organizationId: ref.organizationId }, { pendingKvDestroyVersion: () => 'NULL' });
-
-        await this.secretAccessLogWrite.save({
-          organizationId: ref.organizationId,
-          actorType: SecretAccessActorTypeENUM.SYSTEM,
-          actorId: 'migration-sweeper',
-          action: SecretAccessActionENUM.MIGRATION_DESTROY,
-          source: SecretAccessSourceENUM.SVC,
-          secretRefId: ref.secretRefId,
-          succeeded: true,
+        const done = await this.withLockedRef(ref, SecretRefMigrationStateENUM.PHASE2, async ({ secretRefId, organizationId, vaultPath, pendingKvDestroyVersion }, em) => {
+          if (pendingKvDestroyVersion == null) return;
+          // The versions before it are older plaintexts (svc-101-05).
+          await this.vaultClient.kvDestroyVersions(
+            vaultPath,
+            Array.from({ length: pendingKvDestroyVersion }, (_, i) => i + 1),
+          );
+          await em.update(SecretRef, { secretRefId, organizationId }, { pendingKvDestroyVersion: () => 'NULL' });
+          await em.save(SecretAccessLog, {
+            organizationId,
+            actorType: SecretAccessActorTypeENUM.SYSTEM,
+            actorId: 'migration-sweeper',
+            action: SecretAccessActionENUM.MIGRATION_DESTROY,
+            source: SecretAccessSourceENUM.SVC,
+            secretRefId,
+            succeeded: true,
+          });
         });
+        if (!done) continue;
 
         this.logger.log(`MigrationSweeper: destroyed retained plaintext KV version ${retainedVersion} for ref ${ref.secretRefId} (org=${ref.organizationId})`);
       } catch (err) {

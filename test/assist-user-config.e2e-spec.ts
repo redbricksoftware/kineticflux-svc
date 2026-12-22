@@ -35,7 +35,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
-  let vaultMock: { write: jest.Mock; read: jest.Mock; delete: jest.Mock; kvDeleteMetadata: jest.Mock; writePolicy: jest.Mock };
+  let vaultMock: { write: jest.Mock; read: jest.Mock; delete: jest.Mock; kvCurrentVersion: jest.Mock; kvDeleteMetadata: jest.Mock; writePolicy: jest.Mock };
 
   let orgId: string;
 
@@ -51,6 +51,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
       write: jest.fn().mockResolvedValue(undefined),
       read: jest.fn().mockResolvedValue('fake-api-key-value'),
       delete: jest.fn().mockResolvedValue(undefined),
+      kvCurrentVersion: jest.fn().mockResolvedValue(1),
       kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
       // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
       writePolicy: jest.fn().mockResolvedValue(undefined),
@@ -94,6 +95,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
     vaultMock.write.mockClear();
     vaultMock.read.mockClear();
     vaultMock.delete.mockClear();
+    vaultMock.kvDeleteMetadata.mockClear();
     vaultMock.writePolicy.mockClear();
   });
 
@@ -151,10 +153,15 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
 
   describe('DELETE /me → GET /me shows empty state (userA)', () => {
     it('DELETE returns 204 and subsequent GET shows hasApiKey:false', async () => {
+      const { apiKeySecretRefId } = await ds.getRepository(AssistUserConfig).findOneByOrFail({ organizationId: orgId, userId: userA.user.userId });
+      const { vaultPath } = await ds.getRepository(SecretRef).findOneByOrFail({ organizationId: orgId, secretRefId: apiKeySecretRefId! });
       await request(httpServer(app)).delete(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userA.accessToken}`).expect(204);
 
-      // vault.delete should have been called to revoke the key
-      expect(vaultMock.delete).toHaveBeenCalledTimes(1);
+      // The key is destroyed in all its versions after the time for which old values
+      // are kept (svc-919-05); `delete` would only hide the last one.
+      expect(await ds.query(`SELECT "wasInUse", "destroyAfter" > now() + interval '6 days' AS "kept" FROM "secret_value_purges" WHERE "organizationId" = $1 AND "vaultPath" = $2`, [orgId, vaultPath])).toEqual([{ wasInUse: true, kept: true }]);
+      expect(vaultMock.kvDeleteMetadata).not.toHaveBeenCalled();
+      expect(vaultMock.delete).not.toHaveBeenCalled();
 
       // Subsequent GET shows empty state
       const getRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userA.accessToken}`).expect(200);

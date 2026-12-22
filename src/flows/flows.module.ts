@@ -5,6 +5,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { ComponentsModule } from '../components/components.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { TriggersModule } from '../triggers/triggers.module.js';
+import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { TiersModule } from '../tiers/tiers.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { FlowController } from './controllers/flow.controller.js';
@@ -20,7 +21,7 @@ import { LastRunOutputService } from './services/last-run-output.service.js';
 const ENTITIES = [Flow, FlowSecretBinding, FlowVersion, RoleMembership, SecretRef, FlowRun, FlowRunVertexResult];
 
 @Module({
-  imports: [AuthModule, ComponentsModule, ArtifactsModule, TriggersModule, TiersModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, ComponentsModule, ArtifactsModule, TriggersModule, SecretRefsModule, TiersModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowController, FlowVersionController, LastRunOutputController],
   providers: [FlowService, FlowVersionService, FlowLockService, FlowGraphValidator, KFEventEmitterV2, FlowRetentionService, LastRunOutputService],
   exports: [FlowService, FlowVersionService],

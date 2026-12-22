@@ -153,7 +153,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
     // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
     // advertisable; advertisableEid/clientId are non-sensitive metadata for the runner.
     const saved = await reissueOAuthSecretAndUpsertInstance(
-      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      { secretRefService: this.secretRefService, events: this.events },
       {
         organizationId: payload.organizationId,
         userId: payload.userId,

@@ -45,6 +45,7 @@ function makeVaultMock() {
     write: jest.fn((path: string, value: string) => Promise.resolve(void values.set(path, value))),
     read: jest.fn((path: string) => Promise.resolve(values.get(path))),
     delete: jest.fn().mockResolvedValue(undefined),
+    kvCurrentVersion: jest.fn().mockResolvedValue(1),
     kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
     writePolicy: jest.fn().mockResolvedValue(undefined),
     // Phase-2 methods — unused on the no-vault Phase-1 path, present defensively.

@@ -3,6 +3,8 @@ import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, Trigger
 import type { EntityManager, Repository } from 'typeorm';
 import type { TriggerCrudService } from './triggerCrud.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { NewSecrets } from '../../secretRefs/services/secretRef.service.js';
+import { fakeNewSecrets } from '../../../test/helpers/newSecrets.js';
 
 /**
  * Zero-edit extensibility, proven end to end through the real `rebuildForFlow`.
@@ -58,16 +60,18 @@ function graphWith(nodes: Array<{ id: string; componentId: string; extraData?: R
 // real service module graph in; `events` is part of the contract since 2-2.
 type CreateForVertexResult = { row: Trigger; signingSecret: string | null; pollingSecret: string | null; events: { via: 'send' | 'emit'; name: string; payload: unknown }[] };
 
+const secrets: NewSecrets = fakeNewSecrets(() => Promise.reject(new Error('createForVertex is a mock here')));
+
 describe('TriggerSyncService — a webhook trigger that does not exist yet', () => {
   let sync: InstanceType<typeof TriggerSyncService>;
-  let createForVertex: jest.Mock<Promise<CreateForVertexResult>, [EntityManager, string, string, string, string, WebhookTriggerConfig?]>;
+  let createForVertex: jest.Mock<Promise<CreateForVertexResult>, [EntityManager, NewSecrets, string, string, string, string, WebhookTriggerConfig]>;
   let em: EntityManager;
   let existingRows: Trigger[];
 
   beforeEach(() => {
     existingRows = [];
 
-    createForVertex = jest.fn((_em, _org, _flow, vertexId, _actor, config) => {
+    createForVertex = jest.fn((_em, _secrets, _org, _flow, vertexId, _actor, config) => {
       const row = {
         triggerId: `tr-${vertexId}`,
         organizationId: ORG_A,
@@ -93,7 +97,7 @@ describe('TriggerSyncService — a webhook trigger that does not exist yet', () 
       save: jest.fn((_cls: unknown, row: Trigger) => Promise.resolve(row)),
     } as unknown as EntityManager;
 
-    sync = new TriggerSyncService({} as unknown as Repository<Trigger>, { createForVertex } as unknown as TriggerCrudService, { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2);
+    sync = new TriggerSyncService({} as unknown as Repository<Trigger>, { createForVertex, secretsForVertex: () => ({}) } as unknown as TriggerCrudService, { sendMessage: jest.fn().mockResolvedValue(undefined) } as unknown as KFEventEmitterV2);
   });
 
   it('the fabricated manifest reaches the derived id set (guards the module mock itself)', () => {
@@ -105,13 +109,13 @@ describe('TriggerSyncService — a webhook trigger that does not exist yet', () 
   });
 
   it('provisions a Trigger row + signing secret with zero svc code changes', async () => {
-    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme1', componentId: 'acmecorp.acme_events_trigger' }]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graphWith([{ id: 'acme1', componentId: 'acmecorp.acme_events_trigger' }]), ACTOR_ID);
 
     expect(res).toHaveLength(1);
     expect(res[0].vertexId).toBe('acme1');
     expect(res[0].signingSecret).toMatch(/^[0-9a-f]{64}$/);
 
-    const config = createForVertex.mock.calls[0][5] as unknown as Record<string, unknown>;
+    const config = createForVertex.mock.calls[0][6] as unknown as Record<string, unknown>;
     expect(config).toEqual({
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
       signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
@@ -124,22 +128,22 @@ describe('TriggerSyncService — a webhook trigger that does not exist yet', () 
   });
 
   it('carries the canvas event filter through, in either config shape', async () => {
-    await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme1', componentId: 'acmecorp.acme_events_trigger', extraData: { eventTypes: ['thing.created'], eventType: 'thing.created' } }]), ACTOR_ID);
+    await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graphWith([{ id: 'acme1', componentId: 'acmecorp.acme_events_trigger', extraData: { eventTypes: ['thing.created'], eventType: 'thing.created' } }]), ACTOR_ID);
 
-    const config = createForVertex.mock.calls[0][5] as unknown as Record<string, unknown>;
+    const config = createForVertex.mock.calls[0][6] as unknown as Record<string, unknown>;
     expect(config['eventTypes']).toEqual(['thing.created']);
     expect(config['eventType']).toBe('thing.created');
   });
 
   it('ignores a trigger whose manifest omits webhookSignature (the GitHub/Zendesk defect)', async () => {
-    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme2', componentId: 'acmecorp.acme_unflagged_trigger' }]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graphWith([{ id: 'acme2', componentId: 'acmecorp.acme_unflagged_trigger' }]), ACTOR_ID);
 
     expect(res).toEqual([]);
     expect(createForVertex).not.toHaveBeenCalled();
   });
 
   it('ignores ordinary action components from the same vendor', async () => {
-    const { secrets: res } = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'acme3', componentId: 'acmecorp.acme_do_thing' }]), ACTOR_ID);
+    const { secrets: res } = await sync.rebuildForFlow(em, secrets, ORG_A, FLOW_ID, graphWith([{ id: 'acme3', componentId: 'acmecorp.acme_do_thing' }]), ACTOR_ID);
 
     expect(res).toEqual([]);
     expect(createForVertex).not.toHaveBeenCalled();

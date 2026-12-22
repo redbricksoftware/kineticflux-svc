@@ -40,6 +40,7 @@ describe('connector instance lifecycle (e2e)', () => {
         write: (path: string, value: string) => (vaultIsDown ? Promise.reject(new Error('vault is down')) : Promise.resolve(void vault.set(path, value))),
         read: (path: string) => Promise.resolve(vault.get(path)),
         writePolicy: () => Promise.resolve(),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: (path: string) => Promise.resolve(void vault.delete(path)),
       })
       .compile();
@@ -200,6 +201,7 @@ describe('connector instance lifecycle (e2e)', () => {
     const credsJson = { tenantId: randomUUID(), clientId: randomUUID(), clientSecret: 's', accessToken: 'access-0', refreshToken: 'refresh-0' };
     const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'Office, slow server', credsJson } as never, actor);
     const { secretRefId } = (await reload(connectorInstanceId)).instance;
+    const newer = { clientSecret: 's', accessToken: 'access-newer', refreshToken: 'refresh-newer', accessTokenExpiresAt: Date.now() + 3_600_000 };
 
     // The first server stands still between the vendor's answer and Vault; its lease passes to
     // another one, which stores a newer token.
@@ -210,12 +212,14 @@ describe('connector instance lifecycle (e2e)', () => {
       const answer = await set(...args);
       if (String(args[0]).includes('rotated-secret') && minted === 1) {
         await set(connectorRefreshLeaseKey(secretRefId!), 'other-server', 'PX', 5_000);
-        await secrets.update(orgId, secretRefId!, { value: JSON.stringify({ refreshToken: 'refresh-newer' }) }, 'system-oauth-refresh');
+        await secrets.update(orgId, secretRefId!, { value: JSON.stringify(newer) }, 'system-oauth-refresh');
       }
       return answer;
     });
-    await app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(connectorInstanceId, orgId);
-    expect((await reload(connectorInstanceId)).stored).toEqual({ refreshToken: 'refresh-newer' });
+    // It uses the newer token too, and does not redeem it once more.
+    await expect(app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(connectorInstanceId, orgId)).resolves.toMatchObject({ creds: { accessToken: 'access-newer' } });
+    expect(minted).toBe(1);
+    expect((await reload(connectorInstanceId)).stored).toEqual(newer);
   });
 
   describe('the secret of an OAuth connection', () => {

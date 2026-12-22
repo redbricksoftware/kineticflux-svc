@@ -1,6 +1,6 @@
 import { InternalServerErrorException, ServiceUnavailableException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultClient, VaultOperationError, VaultUnavailableException, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
+import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultClient, VaultOperationError, isVaultValueMissing, VaultUnavailableException, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
 /** A `recordAccess` mock typed to the real `VaultClientDeps.recordAccess` signature. */
@@ -1167,6 +1167,34 @@ describe('VaultClient', () => {
       expect(provider.calls.refresh).toBe(0); // service-token refresh can't fix a child token
       expect(provider.calls.get).toBe(0); // the service token is never consulted
       expect(fetchSpy).toHaveBeenCalledTimes(1); // no retry
+    });
+  });
+
+  // Callers decide by the status what a refusal means, so every method must give it.
+  describe('what Vault has refused (svc-925-01)', () => {
+    const client = () => new VaultClient({ baseUrl: 'http://v', tokenProvider: makeProvider(['t']), recordAccess: makeRecordAccess() });
+    const refused = (status: number, run: (c: VaultClient) => Promise<unknown>) => {
+      mockJson(status, {});
+      return run(client()).catch((err: unknown) => err);
+    };
+
+    it.each([400, 404])('a %i to a use of a key carries the status, and does not say that a value is missing', async (status) => {
+      const err = await refused(status, (c) => c.transitDecrypt('kek', 'vault:v1:x', { childToken: 'child' }));
+      expect(err).toBeInstanceOf(VaultOperationError);
+      expect(err).toMatchObject({ vaultStatus: status, status: 500, message: `Vault transitDecrypt failed (${status})` });
+      expect(isVaultValueMissing(err)).toBe(false);
+    });
+
+    it('a 404 to reading a value does say so', async () => {
+      expect(isVaultValueMissing(await refused(404, (c) => c.read('orgs/o/r', baseCtx)))).toBe(true);
+    });
+
+    it('kvCurrentVersion reads the number of the last version without the value, 0 when there is none', async () => {
+      mockJson(200, { data: { current_version: 3 } });
+      await expect(client().kvCurrentVersion('orgs/o/r')).resolves.toBe(3);
+      expect(fetchSpy).toHaveBeenCalledWith('http://v/v1/secret/metadata/orgs/o/r', expect.objectContaining({ method: 'GET' }));
+      mockJson(404, {});
+      await expect(client().kvCurrentVersion('orgs/o/r')).resolves.toBe(0);
     });
   });
 });

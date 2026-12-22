@@ -20,7 +20,7 @@ import {
   uuidv7,
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { fetchPinned } from '../../shared/network/fetchPinned.js';
@@ -247,7 +247,7 @@ export class AssistConfigService {
   private isVaultSecretMissing(err: unknown): boolean {
     // Phase-1 plaintext KV read (vault.read → execute): a missing secret is a
     // VaultOperationError carrying Vault's 404.
-    if (err instanceof VaultOperationError && err.vaultStatus === 404) return true;
+    if (isVaultValueMissing(err)) return true;
     // Phase-2 (F3): the Transit-wrapped read reaches vault.kvReadVersion(), which
     // throws a NestJS NotFoundException with a FIXED message on a 404 — NOT a
     // VaultOperationError — so a Phase-2 org whose KV value was wiped previously

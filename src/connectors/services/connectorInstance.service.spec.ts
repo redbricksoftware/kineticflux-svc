@@ -13,6 +13,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { GoogleOauthService } from './googleOauth.service.js';
+import { fakeTransactionWithNewSecrets } from '../../../test/helpers/newSecrets.js';
 
 // Minimal value-object stub; the SUT never reads embedded standardFields.
 const EMPTY_STANDARD_FIELDS = {} as unknown as StandardFields;
@@ -422,6 +423,11 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   } as unknown as KFEventEmitterV2 & { sendMessage: jest.Mock; emit: jest.Mock };
 
   const secretRefService = {
+    // Its transactions are those of `dataSource` below; `create` stands in for the insert of a new secret.
+    transactionWithNewSecrets: fakeTransactionWithNewSecrets(
+      (work) => transactionMock(work) as Promise<unknown>,
+      (...args): Promise<{ secretRefId: string }> => secretRefService.create(...args),
+    ),
     create: jest.fn().mockResolvedValue(buildSecretRefRow()),
     softDelete: jest.fn().mockResolvedValue({ hardDeleted: false }),
     // Default stub returns an empty JSON object; tests that exercise credsJsonPatch
@@ -523,6 +529,8 @@ const VAULT_REFUSALS: Array<[string, Error]> = [
   ['another 4xx', new VaultOperationError('Vault failed (400)', 400)],
   ['a login that is refused', new InternalServerErrorException('Vault AppRole login failed (403)')],
   ['a login that Vault cannot serve', new VaultUnavailableException('Vault AppRole login failed (503)', 503)],
+  // The value is there, but Vault does not know its key (svc-925-01).
+  ['404 to a use of the key', new VaultOperationError('Vault transitDecrypt failed (404)', 404, 'other')],
 ];
 const CREDENTIALS_503 = (code: string) => ({ status: 503, response: { code, message: expect.stringMatching(/nothing was saved.*try again/i) as string, retryAfterSeconds: expect.any(Number) as number } });
 
@@ -3022,8 +3030,6 @@ describe('ConnectorInstanceService', () => {
             value: JSON.stringify({ token: 'sk_test_abc123' }),
           }),
           ACTOR,
-          undefined,
-          expect.anything(), // EntityManager — create() now writes ref + row in one txn (CONNECTORINS-1-4)
         );
         expect(instanceWrite.save).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -3073,8 +3079,6 @@ describe('ConnectorInstanceService', () => {
             value: JSON.stringify({ password: 'hunter2' }),
           }),
           ACTOR,
-          undefined,
-          expect.anything(), // EntityManager — create() now writes ref + row in one txn (CONNECTORINS-1-4)
         );
         const basicSaved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(basicSaved.authType).toBe(ConnectorAuthTypeENUM.BASIC);
@@ -3102,8 +3106,6 @@ describe('ConnectorInstanceService', () => {
             value: JSON.stringify({ value: 'sk_live_xyz' }),
           }),
           ACTOR,
-          undefined,
-          expect.anything(), // EntityManager — create() now writes ref + row in one txn (CONNECTORINS-1-4)
         );
         const apiKeySaved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(apiKeySaved.metadata).toMatchObject({ headerName: 'X-API-Key' });
@@ -3159,8 +3161,6 @@ describe('ConnectorInstanceService', () => {
             value: JSON.stringify({ clientSecret: 'app-secret-very-very-secret' }),
           }),
           ACTOR,
-          undefined,
-          expect.anything(), // EntityManager — create() now writes ref + row in one txn (CONNECTORINS-1-4)
         );
         const oauthSaved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(oauthSaved.authType).toBe(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS);
@@ -4547,10 +4547,11 @@ describe('ConnectorInstanceService', () => {
       await svc.create(ORG_A, s3Dto(), ACTOR);
 
       expect(transactionMock).toHaveBeenCalledTimes(1);
-      // The SecretRef insert is threaded through the txn's EntityManager, so a
-      // later instance-save failure rolls the ref row back with it.
-      const em = callArg<unknown>(secretRefService.create, 4);
-      expect(em).toBeDefined();
+      // It is the one that inserts the SecretRef, so a later instance-save
+      // failure rolls the ref row back with it.
+      expect(secretRefService.transactionWithNewSecrets).toHaveBeenCalledTimes(1);
+      expect(secretRefService.create.mock.invocationCallOrder[0]).toBeGreaterThan(transactionMock.mock.invocationCallOrder[0]);
+      expect(secretRefService.create.mock.invocationCallOrder[0]).toBeLessThan(instanceWrite.save.mock.invocationCallOrder[0]);
     });
 
     it('maps a UQ_connector_instances_org_name violation to the documented 409 (not a raw 500)', async () => {

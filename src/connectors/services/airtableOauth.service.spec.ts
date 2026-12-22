@@ -6,6 +6,7 @@ import type { Redis } from 'ioredis';
 import { AirtableOauthService } from './airtableOauth.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { fakeReissueActive } from '../../../test/helpers/newSecrets.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -61,7 +62,7 @@ function build() {
   } as unknown as Repository<ConnectorInstance>;
 
   // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
-  const secretRefService = { reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }) } as unknown as SecretRefService;
+  const secretRefService = { reissueActive: fakeReissueActive(instanceWrite.manager.transaction, { secretRefId: 'new-secret-id' }) } as unknown as SecretRefService;
   const events = { emit: jest.fn().mockReturnValue(true) } as unknown as KFEventEmitterV2;
 
   // Redis stub backed by an in-memory map so the PKCE verifier round-trips and
@@ -87,7 +88,7 @@ function build() {
     }),
   };
 
-  const svc = new AirtableOauthService(connectorRead, instanceWrite, secretRefService, events, redis as unknown as Redis);
+  const svc = new AirtableOauthService(connectorRead, secretRefService, events, redis as unknown as Redis);
   return { svc, connectorRead, instanceWrite, secretRefService, events, redis, store };
 }
 

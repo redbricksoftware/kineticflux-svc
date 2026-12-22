@@ -36,6 +36,7 @@ describe('SecretRef CRUD (e2e)', () => {
         write: jest.fn().mockResolvedValue(undefined),
         read: jest.fn().mockResolvedValue('value'),
         delete: jest.fn().mockResolvedValue(undefined),
+        kvCurrentVersion: jest.fn().mockResolvedValue(1),
         kvDeleteMetadata: jest.fn().mockResolvedValue(undefined),
         // VaultPolicyProvisionerService.onApplicationBootstrap calls writePolicy
         writePolicy: jest.fn().mockResolvedValue(undefined),
@@ -173,7 +174,9 @@ describe('SecretRef CRUD (e2e)', () => {
     // The service passes the suffix-only path to VaultClient.write(); the
     // client internally prepends `secret/data/` when calling the Vault HTTP API.
     // The mock sits at the VaultClient boundary, so it receives the suffix only.
-    expect(vaultWriteMock).toHaveBeenCalledWith(`orgs/${org.org.organizationId}/${created.secretRefId}`, 'plaintext', expect.any(Object));
+    // Every value has a path of its own, which the row points to.
+    expect(created.vaultPath).toMatch(new RegExp(`^orgs/${org.org.organizationId}/[0-9a-f-]{36}$`));
+    expect(vaultWriteMock).toHaveBeenCalledWith(created.vaultPath, 'plaintext', expect.any(Object));
   });
 
   it('POST creates a SecretRef and writes a SecretAccessLog WRITE row', async () => {
