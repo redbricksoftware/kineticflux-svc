@@ -1516,11 +1516,14 @@ describe('FlowGraphValidator — template validation', () => {
     expect(pathErrs).toEqual([]);
   });
 
-  it('DATA input in embedded mode with invalid JSON -> TEMPLATE_DATA_JSON_INVALID', async () => {
-    // Embedded mode: template has literal text around the ref, not a single whole-value ref
-    const g = upstreamThenConsumer({ dataInput: '{"key": {{up.result}}, bad json}' });
-    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_DATA_JSON_INVALID', nodeId: 'con', inputName: 'dataInput' }));
+  it.each(['Order {{up.result}} is ready', '<a>{{up.result}}</a>', '{"name": "{{up.result}}"}', '{"n": {{up.result}}}'])('text around an expression in a DATA input is allowed: %s (runner-161-02)', async (dataInput) => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput }), ORG, buildEntityManager([]));
+    expect(errs.filter((e) => 'inputName' in e && e.inputName === 'dataInput')).toEqual([]);
+  });
+
+  it('an unknown step in text in a DATA input is still reported', async () => {
+    const errs = await v.validateCompleteness(upstreamThenConsumer({ dataInput: 'Order {{nobody.result}}' }), ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_UNKNOWN_NODE_REF', inputName: 'dataInput' }));
   });
 
   it('DATA input in whole-value mode (single ref only) -> no TEMPLATE_DATA_JSON_INVALID', async () => {
