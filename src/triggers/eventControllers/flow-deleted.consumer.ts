@@ -2,7 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { FlowRun, RunStatusENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { FlowRun, RUN_QUEUE_BY_TIER, RunStatusENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -71,9 +71,9 @@ export class FlowDeletedTriggerConsumer {
     @InjectRepository(Trigger) private readonly triggers: Repository<Trigger>,
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     @InjectRepository(FlowRun, 'read') private readonly flowRunsRead: Repository<FlowRun>,
-    @InjectQueue('runs-default') private readonly defaultQueue: Queue,
-    @InjectQueue('runs-high') private readonly highQueue: Queue,
-    @InjectQueue('runs-low') private readonly lowQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.DEFAULT) private readonly defaultQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.HIGH) private readonly highQueue: Queue,
+    @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
     // W14: inject the poll scheduler so POLLING triggers can be unscheduled
     // when their flow is deleted.  Optional so tests and non-scheduler

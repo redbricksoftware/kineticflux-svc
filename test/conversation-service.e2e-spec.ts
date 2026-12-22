@@ -257,6 +257,52 @@ describe('ConversationService (real-DB e2e)', () => {
     });
   });
 
+  // ── Test 3b: reading forward (runner-020-01) ───────────────────────────────
+
+  describe('ConversationService.loadWindow — afterSeq', () => {
+    const load = (sessionId: string, afterSeq: number, n: number, order: 'ASC' | 'DESC' = 'ASC') => service.loadWindow({ organizationId: orgId, sessionId, flowId, n, order, afterSeq });
+
+    async function conversationOf(count: number, watermark: number): Promise<string> {
+      const sessionId = `forward-${count}-${Date.now()}`;
+      let conversationId = '';
+      for (let i = 0; i < count; i += 1) {
+        ({ conversationId } = await service.append(makeAppendInput(orgId, flowId, flowRunId, sessionId, { messages: [{ role: ConversationRoleENUM.USER, text: `msg-${i + 1}` }] })));
+      }
+      await service.saveSummary({ organizationId: orgId, conversationId, summary: 'so far', summarizedThroughSeq: watermark });
+      return sessionId;
+    }
+
+    it('returns the oldest n later messages, ascending, whatever order says and also below the watermark', async () => {
+      const sessionId = await conversationOf(7, 3);
+      for (const order of ['ASC', 'DESC'] as const) {
+        const win = await load(sessionId, 1, 3, order);
+        expect(win.messages.map((m) => m.seq)).toEqual([2, 3, 4]);
+        expect(win).toMatchObject({ hasMore: true, afterSeq: 1, summary: 'so far', summarizedThroughSeq: 3 });
+      }
+    });
+
+    it('hasMore is false exactly at the end', async () => {
+      const sessionId = await conversationOf(4, 0);
+      expect(await load(sessionId, 1, 3)).toMatchObject({ hasMore: false, messages: [{ seq: 2 }, { seq: 3 }, { seq: 4 }] });
+      expect(await load(sessionId, 4, 3)).toMatchObject({ hasMore: false, messages: [], afterSeq: 4 });
+    });
+
+    it('walks through the whole conversation without a gap', async () => {
+      const sessionId = await conversationOf(7, 0);
+      const seen: number[] = [];
+      for (let after = 0, more = true; more; after = seen.at(-1) ?? after) {
+        const win = await load(sessionId, after, 2);
+        seen.push(...win.messages.map((m) => m.seq));
+        more = win.hasMore;
+      }
+      expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    });
+
+    it('answers for an unknown conversation, too', async () => {
+      expect(await load('never-seen', 0, 5)).toEqual({ conversationId: '', summary: null, summarizedThroughSeq: 0, messages: [], hasMore: false, afterSeq: 0 });
+    });
+  });
+
   // ── Test 4: org isolation ──────────────────────────────────────────────────
 
   describe('ConversationService — org isolation', () => {

@@ -709,7 +709,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId'])
         .where('run.status = :status', { status: RunStatusENUM.RUNNING })
         .andWhere('run."executionTargetAgentId" IS NOT NULL')
-        .andWhere('(run."heartbeatAt" IS NOT NULL AND run."heartbeatAt" < :threshold) OR (run."heartbeatAt" IS NULL AND run."startedAt" < :threshold)', { threshold: staleThreshold })
+        .andWhere('((run."heartbeatAt" IS NOT NULL AND run."heartbeatAt" < :threshold) OR (run."heartbeatAt" IS NULL AND run."startedAt" < :threshold))', { threshold: staleThreshold })
         .limit(AgentDispatcherService.SWEEP_BATCH_LIMIT)
         .getMany();
 
