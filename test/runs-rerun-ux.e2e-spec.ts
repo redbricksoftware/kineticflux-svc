@@ -30,12 +30,17 @@ import request from 'supertest';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 import { Flow, FlowIoTypeENUM, FlowRun, FlowVersion, PermissionENUM, RerunInputModeENUM, RerunVersionModeENUM, RoleENUM, RunChainEntryDTO, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { FlowInterfaceDTO } from '@kineticflux/shared-dto/runs/flowInterface.dto';
+import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
+import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 import { EMPTY_FLOW_GRAPH, seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
-import { disableUpstreamNet, tokenSvcAdminNock, tokenSvcMeteringCatchAll } from './helpers/tokenSvcNock.js';
+import { billingAnswers } from './helpers/billingStandIn.js';
+import { disableUpstreamNet, tokenSvcMeteringCatchAll } from './helpers/tokenSvcNock.js';
 
 /** POST :flowRunId/rerun response. */
 interface RerunCreated {
@@ -385,12 +390,12 @@ describe('Rerun-UX (e2e)', () => {
     // FLUX-UX-1 C3: the cents gate this used to drive is gone, so the rejection
     // now comes from the credit verdict — which is also why the flow no longer
     // has to be cost-incurring for the gate to bind (flow-compute is billable).
-    const rejectVerdict = {
+    const rejectVerdict: CreditVerdictDTO = {
       configured: true,
       canProceed: false,
-      blockedBy: 'CREDITS',
-      boundWindow: 'PERIOD',
-      billingMode: 'PREPAID',
+      blockedBy: TokenBudgetBlockerENUM.CREDITS,
+      boundWindow: CreditCapWindowENUM.PERIOD,
+      billingMode: BillingModeENUM.PREPAID,
       allotmentCredits: '1000',
       grantedCredits: '1000',
       spentCredits: '1000',
@@ -399,12 +404,12 @@ describe('Rerun-UX (e2e)', () => {
       effectiveLimitCredits: '1000',
     };
 
+    billingAnswers(rejectVerdict);
+
     // Fresh enqueue.
-    tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/credit/check`, {}).reply(200, rejectVerdict);
     const freshRes = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${billingFixture.flow.flowId}/runs`).set('Authorization', `Bearer ${billingOwner.accessToken}`).send({});
 
     // Rerun — same gate, same rejection.
-    tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/credit/check`, {}).reply(200, rejectVerdict);
     const rerunRes = await request(httpServer(app)).post(`/organizations/${orgId}/runs/${original.flowRunId}/rerun`).set('Authorization', `Bearer ${billingOwner.accessToken}`).send({});
 
     expect(freshRes.status).toBe(422);
