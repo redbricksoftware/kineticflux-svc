@@ -8,7 +8,7 @@ import { applySetField } from './apply-set-field.js';
 import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
 import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
-import { rewriteRefsInConfigValue } from './rewrite-refs.js';
+import { isStepIdInput, rewriteRefsInConfigValue } from './rewrite-refs.js';
 import { stampFlowReturnFields } from './dynamic-handles.js';
 
 const MAX_NODES = 40;
@@ -100,6 +100,7 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
     'Build an ENTIRE flow in one call from a plan: nodes (each with a local `ref` alias, a componentId, and optional non-secret config) plus edges (by ref + handle). ' +
     'ONLY valid on an EMPTY flow. The plan MUST include exactly one supported trigger. Use local `ref`s (e.g. "trigger","n1") — the server assigns real ids. ' +
     'For a recurring/scheduled flow, use generic.schedule_trigger and put its cadence in `config` (frequency, atTime "HH:MM", timezone IANA, plus daysOfWeek/dayOfMonth/interval as relevant) — no secret needed; the schedule fires only after the flow is published. ' +
+    'The two ends of a loop name each other by ref: core.loop has endVertexId, core.loop-end has loopId. ' +
     'NEVER put secret values in config — leave secret/connector inputs unset; the returned setupChecklist tells you which components still need credentials, which you then collect ONE AT A TIME via request_user_input (kind: secret / connectorInstance) and wire with set_field_value. ' +
     'On any validation error the whole plan is rejected and nothing is applied — fix the reported issues and call again. Prefer this over add_node/add_edge when building a new flow from a description. ' +
     'The result includes a `refs` map (your plan ref → the real vertex id) — use those ids for any follow-up add_edge/set_field_value.',
@@ -177,7 +178,11 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
           // Rewrite plan `ref` aliases inside {{…}} templates to the minted
           // UUIDs (same refToId map used for edges) so inline templates resolve
           // to real node ids — not the dangling alias the validator rejects.
-          const rewritten = rewriteRefsInConfigValue(value, refToId);
+          let rewritten = rewriteRefsInConfigValue(value, refToId);
+          if (isStepIdInput(n.componentId, fieldName)) {
+            rewritten = refToId.get(value as string);
+            if (rewritten === undefined) throw new Error(`"${fieldName}" must be the \`ref\` of another node of this plan; there is no ref ${JSON.stringify(value)}.`);
+          }
           applySetField(scratchGraph, components, { vertexId: id, fieldName, value: rewritten });
         } catch (err) {
           errors.push(`node "${n.ref}" (${n.componentId}): ${err instanceof Error ? err.message : String(err)}`);

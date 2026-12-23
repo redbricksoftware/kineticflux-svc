@@ -37,6 +37,24 @@ const manifests = [
     outputs: [],
   },
   { componentId: 'kineticflux.http_request', displayName: 'HTTP Request', inputs: [{ name: 'url', type: InputTypeENUM.STRING, displayName: 'URL', accepts: 'json' }], outputs: [{ name: 'body', type: 'DATA' }] },
+  {
+    componentId: 'core.loop',
+    displayName: 'Loop',
+    inputs: [
+      { name: 'items', type: InputTypeENUM.HANDLE, accepts: 'json' },
+      { name: 'endVertexId', type: InputTypeENUM.STRING },
+    ],
+    outputs: [{ name: 'currentItem', type: 'DATA' }],
+  },
+  {
+    componentId: 'core.loop-end',
+    displayName: 'Loop End',
+    inputs: [
+      { name: 'bodyResult', type: InputTypeENUM.HANDLE, accepts: 'json' },
+      { name: 'loopId', type: InputTypeENUM.STRING },
+    ],
+    outputs: [{ name: 'results', type: 'DATA' }],
+  },
   { componentId: 'core.flow_return', displayName: 'Return', inputs: [{ name: '__fields', type: InputTypeENUM.DATA, noHandle: true, displayName: 'Output fields' }], outputs: [] },
 ];
 
@@ -79,6 +97,34 @@ describe('generate_flow', () => {
     expect(c.workingFlowData!.edges[0].source).toBe(c.workingFlowData!.nodes[0].id);
     expect(c.workingFlowData!.nodes[0].position.x).not.toBe(c.workingFlowData!.nodes[1].position.x);
     expect(out.setupChecklist).toEqual([expect.objectContaining({ componentId: 'slack.post', missingConnector: { vendor: 'slack' } })]);
+  });
+
+  const loopPlan = (endVertexId: string) => ({
+    nodes: [
+      { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+      { ref: 'loop', componentId: 'core.loop', config: { endVertexId } },
+      { ref: 'http', componentId: 'kineticflux.http_request' },
+      { ref: 'end', componentId: 'core.loop-end', config: { loopId: 'loop' } },
+    ],
+    edges: [
+      { sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'loop', targetInput: 'items' },
+      { sourceRef: 'loop', sourceOutput: 'currentItem', targetRef: 'http', targetInput: 'url' },
+      { sourceRef: 'http', sourceOutput: 'body', targetRef: 'end', targetInput: 'bodyResult' },
+    ],
+  });
+
+  it('gives the two ends of a loop the real ids of each other (svc-015-05)', async () => {
+    const c = ctx();
+    const { refs } = (await generateFlowTool.handler(loopPlan('end'), c)) as { refs: Record<string, string> };
+    const dataOf = (ref: string) => c.workingFlowData!.nodes.find((n) => n.id === refs[ref])!.data as Record<string, unknown>;
+    expect(dataOf('loop').endVertexId).toBe(refs.end);
+    expect(dataOf('end').loopId).toBe(refs.loop);
+  });
+
+  it('refuses a loop whose end is no node of the plan', async () => {
+    const c = ctx();
+    await expect(generateFlowTool.handler(loopPlan('finish'), c)).rejects.toThrow(/"endVertexId" must be the `ref`.*"finish"/);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('declines on a non-empty flow without mutating', async () => {
