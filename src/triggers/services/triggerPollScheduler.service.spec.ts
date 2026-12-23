@@ -67,15 +67,13 @@ describe('TriggerPollScheduler', () => {
   let scheduler: TriggerPollSchedulerType;
 
   let triggersRead: jest.Mocked<Pick<Repository<Trigger>, 'find' | 'findOne' | 'createQueryBuilder' | 'manager'>>;
-  let triggersWrite: jest.Mocked<Pick<Repository<Trigger>, 'save'>>;
+  let triggersWrite: jest.Mocked<Pick<Repository<Trigger>, 'save' | 'createQueryBuilder'>>;
   let cursorsRead: jest.Mocked<Pick<Repository<TriggerPollCursor>, 'findOne'>>;
   let cursorsWrite: jest.Mocked<Pick<Repository<TriggerPollCursor>, 'upsert'>>;
-  // `add(name, data, opts)` — opts carries the BullMQ repeat config the clamp
-  // tests assert on; type the args so `mock.calls[i][2]` is typed, not `any`.
-  type AddOpts = { repeat?: { every: number } };
   let pollQueue: {
-    add: jest.Mock<unknown, [string, Record<string, unknown>, AddOpts]>;
-    getRepeatableJobs: jest.Mock;
+    upsertJobScheduler: jest.Mock;
+    removeJobScheduler: jest.Mock;
+    getJobSchedulers: jest.Mock;
     removeRepeatableByKey: jest.Mock;
   };
   let connectorInternal: jest.Mocked<Pick<ConnectorInstanceInternalService, 'resolveCredentialsEnvelope'>>;
@@ -103,13 +101,14 @@ describe('TriggerPollScheduler', () => {
       manager: { existsBy: jest.fn().mockResolvedValue(true) } as unknown as EntityManager,
     };
 
-    triggersWrite = { save: jest.fn() };
+    triggersWrite = { save: jest.fn(), createQueryBuilder: jest.fn().mockReturnValue(mockQb) };
     cursorsRead = { findOne: jest.fn().mockResolvedValue(null) };
     cursorsWrite = { upsert: jest.fn() };
 
     pollQueue = {
-      add: jest.fn<Promise<unknown>, [string, Record<string, unknown>, AddOpts]>().mockResolvedValue({}),
-      getRepeatableJobs: jest.fn().mockResolvedValue([]),
+      upsertJobScheduler: jest.fn().mockResolvedValue({}),
+      removeJobScheduler: jest.fn().mockResolvedValue(true),
+      getJobSchedulers: jest.fn().mockResolvedValue([]),
       removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -144,37 +143,39 @@ describe('TriggerPollScheduler', () => {
     // Clear mocks between tests.
     jest.clearAllMocks();
     triggersRead.createQueryBuilder = jest.fn().mockReturnValue(mockQb);
+    triggersWrite.createQueryBuilder = jest.fn().mockReturnValue(mockQb);
     mockQb.getRawMany.mockResolvedValue([]);
     ingestService.ingest.mockResolvedValue('ENQUEUED');
   });
 
-  describe('onApplicationBootstrap / reconcileRepeatableJobs', () => {
-    it('adds a repeatable job for each active POLLING trigger not yet in queue', async () => {
+  describe('onApplicationBootstrap / reconcileSchedules', () => {
+    it('schedules each active POLLING trigger not yet in the queue', async () => {
       mockQb.getRawMany.mockResolvedValue([{ trigger_triggerId: TRIGGER_ID, trigger_organizationId: ORG_A, trigger_config: { pollIntervalMs: 60000 } }]);
-      pollQueue.getRepeatableJobs.mockResolvedValue([]);
+      pollQueue.getJobSchedulers.mockResolvedValue([]);
 
       await scheduler.onApplicationBootstrap();
 
-      expect(pollQueue.add).toHaveBeenCalledWith(TRIGGER_ID, { triggerId: TRIGGER_ID, organizationId: ORG_A }, expect.objectContaining({ repeat: { every: 60000 } }));
+      expect(pollQueue.upsertJobScheduler).toHaveBeenCalledWith(TRIGGER_ID, { every: 60_000 }, { name: TRIGGER_ID, data: { triggerId: TRIGGER_ID, organizationId: ORG_A }, opts: { removeOnComplete: { age: 3600 }, removeOnFail: { age: 86400 } } });
     });
 
-    it('removes orphaned repeatable jobs for triggers no longer active', async () => {
+    it('removes the schedules of triggers no longer active, new and old', async () => {
       mockQb.getRawMany.mockResolvedValue([]); // no active triggers
-      pollQueue.getRepeatableJobs.mockResolvedValue([{ name: TRIGGER_ID, key: 'orphan-key', every: '30000' }]);
+      pollQueue.getJobSchedulers.mockResolvedValue([{ name: TRIGGER_ID, key: 'orphan-key', every: '30000' }]);
 
       await scheduler.onApplicationBootstrap();
 
       expect(pollQueue.removeRepeatableByKey).toHaveBeenCalledWith('orphan-key');
-      expect(pollQueue.add).not.toHaveBeenCalled();
+      expect(pollQueue.removeJobScheduler).toHaveBeenCalledWith(TRIGGER_ID);
+      expect(pollQueue.upsertJobScheduler).not.toHaveBeenCalled();
     });
 
-    it('skips adding a job when the trigger already has a repeatable job', async () => {
+    it('leaves a schedule alone that is as it should be', async () => {
       mockQb.getRawMany.mockResolvedValue([{ trigger_triggerId: TRIGGER_ID, trigger_organizationId: ORG_A, trigger_config: {} }]);
-      pollQueue.getRepeatableJobs.mockResolvedValue([{ name: TRIGGER_ID, key: 'existing-key', every: '30000' }]);
+      pollQueue.getJobSchedulers.mockResolvedValue([{ name: TRIGGER_ID, key: TRIGGER_ID, every: 30_000 }]);
 
       await scheduler.onApplicationBootstrap();
 
-      expect(pollQueue.add).not.toHaveBeenCalled();
+      expect(pollQueue.upsertJobScheduler).not.toHaveBeenCalled();
       expect(pollQueue.removeRepeatableByKey).not.toHaveBeenCalled();
     });
 
@@ -189,14 +190,14 @@ describe('TriggerPollScheduler', () => {
   });
 
   describe('scheduleTrigger', () => {
-    it('adds a repeatable job and emits trigger.poll_scheduled event', async () => {
+    it('schedules the polls and emits trigger.poll_scheduled event', async () => {
       await scheduler.scheduleTrigger({
         triggerId: TRIGGER_ID,
         organizationId: ORG_A,
         config: { pollIntervalMs: 15000 },
       });
 
-      expect(pollQueue.add).toHaveBeenCalledWith(TRIGGER_ID, { triggerId: TRIGGER_ID, organizationId: ORG_A }, expect.objectContaining({ repeat: { every: 15000 } }));
+      expect(pollQueue.upsertJobScheduler).toHaveBeenCalledWith(TRIGGER_ID, { every: 15_000 }, { name: TRIGGER_ID, data: { triggerId: TRIGGER_ID, organizationId: ORG_A }, opts: { removeOnComplete: { age: 3600 }, removeOnFail: { age: 86400 } } });
       expect(events.sendMessage).toHaveBeenCalledWith('trigger.poll_scheduled', {
         triggerId: TRIGGER_ID,
         organizationId: ORG_A,
@@ -206,30 +207,29 @@ describe('TriggerPollScheduler', () => {
     it('clamps pollIntervalMs below MIN to 10 000 ms', async () => {
       await scheduler.scheduleTrigger({ triggerId: TRIGGER_ID, organizationId: ORG_A, config: { pollIntervalMs: 1000 } });
 
-      const call = pollQueue.add.mock.calls[0];
-      expect(call[2].repeat?.every).toBe(10_000);
+      expect(pollQueue.upsertJobScheduler).toHaveBeenCalledWith(TRIGGER_ID, { every: 10_000 }, expect.anything());
     });
 
     it('clamps pollIntervalMs above MAX to 300 000 ms', async () => {
       await scheduler.scheduleTrigger({ triggerId: TRIGGER_ID, organizationId: ORG_A, config: { pollIntervalMs: 999999 } });
 
-      const call = pollQueue.add.mock.calls[0];
-      expect((call[2] as { repeat: { every: number } }).repeat.every).toBe(300_000);
+      expect(pollQueue.upsertJobScheduler).toHaveBeenCalledWith(TRIGGER_ID, { every: 300_000 }, expect.anything());
     });
   });
 
   describe('unscheduleTrigger', () => {
-    it('removes the repeatable job and emits trigger.poll_unscheduled event', async () => {
-      pollQueue.getRepeatableJobs.mockResolvedValue([{ name: TRIGGER_ID, key: 'job-key', every: '30000' }]);
+    it('removes the schedule, and an old one, and emits trigger.poll_unscheduled event', async () => {
+      pollQueue.getJobSchedulers.mockResolvedValue([{ name: TRIGGER_ID, key: 'job-key', every: '30000' }]);
 
       await scheduler.unscheduleTrigger(TRIGGER_ID);
 
       expect(pollQueue.removeRepeatableByKey).toHaveBeenCalledWith('job-key');
+      expect(pollQueue.removeJobScheduler).toHaveBeenCalledWith(TRIGGER_ID);
       expect(events.sendMessage).toHaveBeenCalledWith('trigger.poll_unscheduled', { triggerId: TRIGGER_ID });
     });
 
     it('emits event even when no job exists for the trigger', async () => {
-      pollQueue.getRepeatableJobs.mockResolvedValue([]);
+      pollQueue.getJobSchedulers.mockResolvedValue([]);
 
       await scheduler.unscheduleTrigger(TRIGGER_ID);
 

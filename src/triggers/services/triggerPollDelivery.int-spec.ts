@@ -62,6 +62,8 @@ describe('queue trigger delivery — integration', () => {
   let alertRepo: Repository<Alert>;
   const budgetGate = { assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) };
 
+  const pollQueue = { getJobSchedulers: jest.fn().mockResolvedValue([]), upsertJobScheduler: jest.fn().mockResolvedValue({}), removeJobScheduler: jest.fn().mockResolvedValue(true) };
+
   let organizationId: string;
   let userId: string;
   let flowId: string;
@@ -109,7 +111,7 @@ describe('queue trigger delivery — integration', () => {
         { provide: BudgetGate, useValue: budgetGate },
         { provide: IB_REDIS_CLIENT, useValue: redis },
         { provide: ConnectorInstanceInternalService, useValue: {} },
-        { provide: getQueueToken(TRIGGER_POLL_QUEUE), useValue: { getRepeatableJobs: () => Promise.resolve([]) } },
+        { provide: getQueueToken(TRIGGER_POLL_QUEUE), useValue: pollQueue },
       ],
     }).compile();
     // init() connects the @OnEvent handler that raises the alert.
@@ -169,6 +171,23 @@ describe('queue trigger delivery — integration', () => {
     await scheduler.executePoll(triggerId, organizationId);
     expect(await messagesWithRuns()).toEqual(['m1', 'm2']);
     expect(queue).toEqual([]);
+  });
+
+  it('the poll of a trigger that is switched off or deleted removes its schedule; one that is on keeps it', async () => {
+    await scheduler.syncSchedule(triggerId);
+    expect(pollQueue.upsertJobScheduler).toHaveBeenCalledWith(triggerId, { every: 30_000 }, expect.objectContaining({ data: { triggerId, organizationId } }));
+    expect(pollQueue.removeJobScheduler).not.toHaveBeenCalledWith(triggerId);
+
+    await triggerRepo.update({ triggerId, organizationId }, { enabled: false });
+    await scheduler.executePoll(triggerId, organizationId);
+    expect(pollQueue.removeJobScheduler).toHaveBeenCalledWith(triggerId);
+
+    pollQueue.removeJobScheduler.mockClear();
+    await triggerRepo.update({ triggerId, organizationId }, { enabled: true });
+    await flowRepo.softDelete({ flowId, organizationId });
+    await scheduler.syncSchedule(triggerId);
+    expect(pollQueue.removeJobScheduler).toHaveBeenCalledWith(triggerId);
+    await flowRepo.restore({ flowId, organizationId });
   });
 
   it('a disabled flow keeps its messages; they run once it is enabled again', async () => {
