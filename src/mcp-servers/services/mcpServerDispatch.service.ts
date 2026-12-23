@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import { SpanStatusCode, trace } from '@opentelemetry/api';
@@ -10,7 +10,7 @@ import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.ent
 import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { UserService } from '../../auth/services/user.service.js';
-import { refusalOf } from '../../runs/services/runAdmission.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
@@ -182,10 +182,10 @@ export class McpServerDispatchService {
         }
         const refusal = refusalOf(err);
         if (refusal) {
-          // The organization's own state forbids runs. The person at the other end
-          // can act on that, so say it instead of answering "internal error".
+          // No run was started, for a reason that somebody can act on: say it instead of
+          // answering "internal error" (svc-073-03, svc-063-03).
           ctx.outcome = 'failed';
-          return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(refusal) }] };
+          return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(this.scrubEmbeddedSecrets(refusal)) }] };
         }
         throw err;
       }
@@ -579,6 +579,17 @@ function classifyEnqueueError(err: unknown): EnqueueErrorClassification | null {
     return { kind: 'interface_schema', detail: typeof detail === 'string' ? detail : null };
   }
   return null;
+}
+
+/**
+ * Why the enqueue refused to start the run: the flow is disabled, the organization is
+ * suspended or has no credits, and so on. svc writes these texts for people. Null for
+ * a failure of svc itself; that the credits could not be checked is no such failure.
+ */
+function refusalOf(err: unknown): { code: string; message: string } | null {
+  if (!(err instanceof HttpException) || (err.getStatus() >= 500 && !(err instanceof BudgetGateUnavailableException))) return null;
+  const body = err.getResponse() as { code?: unknown };
+  return { code: typeof body.code === 'string' ? body.code : 'RUN_REFUSED', message: err.message };
 }
 
 /** Narrow one raw enqueue-error issue to the `{ field, message }` per-field shape. */

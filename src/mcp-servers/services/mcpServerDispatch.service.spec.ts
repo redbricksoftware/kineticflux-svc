@@ -1,4 +1,4 @@
-import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, InternalServerErrorException, UnprocessableEntityException } from '@nestjs/common';
 import { SpanStatusCode } from '@opentelemetry/api';
 import type { FindOperator } from 'typeorm';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -10,6 +10,8 @@ import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { MCP_OUTPUT_REDACTION_MARKER } from '../../mcp/shared/outputSecretScan.js';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import type { ResolvedTool } from './mcpServerToolset.service.js';
 import { McpServerDispatchService, NO_FLOW_RETURN_NOTE } from './mcpServerDispatch.service.js';
 
@@ -219,6 +221,25 @@ describe('McpServerDispatchService', () => {
     expect(res.isError).toBe(true);
     expect(res.content?.[0].text).toContain('This organization is suspended');
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it.each([
+    ['FLOW_DISABLED', new ConflictException({ code: 'FLOW_DISABLED', message: 'The flow is disabled' }), 'The flow is disabled'],
+    ['BUDGET_EXCEEDED', new BudgetExceededException({ code: 'BUDGET_EXCEEDED', message: 'Credit balance exhausted' } as never), 'Credit balance exhausted'],
+    ['BUDGET_CHECK_UNAVAILABLE', new BudgetGateUnavailableException('credit_check'), 'Billing service is temporarily unavailable — your credit balance could not be checked. Please try again in a moment.'],
+    ['RUN_REFUSED', new BadRequestException('Set that step to BYO'), 'Set that step to BYO'],
+  ])('says why no run was started: %s (svc-063-03)', async (code, err, message) => {
+    enqueue.enqueue.mockRejectedValue(err);
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(res).toEqual({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code, message }) }] });
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('keeps a failure of svc itself an internal error', async () => {
+    enqueue.enqueue.mockRejectedValue(new InternalServerErrorException('relation "x" does not exist'));
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(res.jsonRpcError).toMatchObject({ code: -32000, message: 'internal error' });
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error' }));
   });
 
   it('starts the run without automatic retry: the caller waits, and gets a failure at once', async () => {

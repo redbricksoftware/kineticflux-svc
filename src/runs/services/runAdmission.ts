@@ -28,12 +28,6 @@ export function assertNotSuspended(org: Pick<Organization, 'isActive'>): void {
   if (org.isActive === false) throw new ConflictException(ORG_SUSPENDED);
 }
 
-/** The refusal that a failed enqueue carries, if it is one of the above. */
-export function refusalOf(err: unknown): RunRefusal | null {
-  const body = err instanceof ConflictException ? (err.getResponse() as Partial<RunRefusal>) : null;
-  return (body?.code === 'ORG_SUSPENDED' || body?.code === 'VAULT_LOCKED') && body.message ? { code: body.code, message: body.message } : null;
-}
-
 /**
  * Whether the organization's state forbids starting a new run, whoever or
  * whatever asks for it. Every way to create a run ends in
