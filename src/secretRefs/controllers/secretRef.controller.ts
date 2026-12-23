@@ -5,7 +5,8 @@ import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { type ActingPerson, ActingUser, CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { DependencyGraphService } from '../../dependency-graph/services/dependencyGraph.service.js';
 import { SetAllowedOnAgentsDTO } from '../dtos/setAllowedOnAgents.dto.js';
 import { SetSecretValueDTO } from '../dtos/setSecretValue.dto.js';
@@ -132,8 +133,8 @@ export class SecretRefController {
   @ApiBadRequestResponse({ description: 'Validation failure (missing value, value too long, etc.).' })
   @ApiNotFoundResponse({ description: 'Secret ref not found in this organization.' })
   @ApiConflictResponse({ description: 'The vault is locked or stranded, or the secret has got another value at the same moment (SECRET_VALUE_SUPERSEDED).' })
-  async setValue(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Body() body: SetSecretValueDTO, @CurrentUser() user: RequestUser, @Req() req: Request) {
-    const saved = await this.service.setValue(organizationId, secretRefId, body.value, this.caller(user, organizationId, req));
+  async setValue(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Body() body: SetSecretValueDTO, @CurrentUser() user: RequestUser, @Req() req: Request, @ActingUser() acting: ActingPerson) {
+    const saved = await this.service.setValue(organizationId, secretRefId, body.value, this.caller(user, acting, organizationId, req));
     return { secretRefId: saved.secretRefId, name: saved.name, kind: saved.kind, isActive: saved.isActive };
   }
 
@@ -153,12 +154,8 @@ export class SecretRefController {
   }
 
   /** For the rights that depend on the secret, so that no guard can check them. */
-  private caller(user: RequestUser, organizationId: string, req: Request): SecretCaller {
-    return { userId: user.sub, may: (permission, everywhere) => this.may(user, everywhere ? null : organizationId, permission), ipAddress: req.ip };
-  }
-
-  private may(user: RequestUser, organizationId: string | null, permission: PermissionENUM): boolean {
-    return user.userPermissions?.some((entry) => (entry.organizationId === null || entry.organizationId === organizationId) && entry.permissions.includes(permission)) ?? false;
+  private caller(user: RequestUser, acting: ActingPerson, organizationId: string, req: Request): SecretCaller {
+    return { userId: user.sub, may: (permission, everywhere) => evaluateUserPermissions(acting, everywhere ? null : organizationId, { requireAll: [permission] }), ipAddress: req.ip };
   }
 
   @Delete(':secretRefId')
@@ -186,8 +183,15 @@ export class SecretRefController {
   })
   @ApiNotFoundResponse({ description: 'Secret ref not found in this organization.' })
   @ApiConflictResponse({ description: 'Secret ref is still referenced by one or more flows (DEPENDENT_FLOWS_EXIST), or in use by a connection, trigger, webhook, Assist or billing (SECRET_IN_USE).' })
-  async remove(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('secretRefId', ParseUUIDPipe) secretRefId: string, @Query('force') force: string | undefined, @CurrentUser() user: RequestUser, @Req() req: Request) {
-    const caller = this.caller(user, organizationId, req);
+  async remove(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('secretRefId', ParseUUIDPipe) secretRefId: string,
+    @Query('force') force: string | undefined,
+    @CurrentUser() user: RequestUser,
+    @Req() req: Request,
+    @ActingUser() acting: ActingPerson,
+  ) {
+    const caller = this.caller(user, acting, organizationId, req);
     await this.service.assertMayChange(organizationId, secretRefId, caller, 'delete');
     const inbound = await this.dependencyGraph.findInboundEdgesFresh({
       organizationId,
@@ -197,7 +201,7 @@ export class SecretRefController {
     });
 
     if (inbound.length > 0) {
-      const canForce = force === 'true' && this.may(user, organizationId, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN);
+      const canForce = force === 'true' && caller.may(PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN);
       if (!canForce) {
         throw new ConflictException({
           code: 'DEPENDENT_FLOWS_EXIST',

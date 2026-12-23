@@ -165,7 +165,7 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
       const updated = policyFixture({ thresholdPercents: [60, 90] });
       clientMock.adminPatch.mockResolvedValueOnce(updated);
 
-      const result = await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), body);
+      const result = await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), body, orgBudgetManageUser(ORG));
 
       expect(result).toBe(updated);
       expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/policy`, body);
@@ -174,7 +174,7 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
     it('an ORG_BUDGET_MANAGE caller patching billingMode (a platform-only field) is rejected with 403 and never proxies', async () => {
       const body: UpdateCreditPolicyDTO = { billingMode: BillingModeENUM.POSTPAID };
 
-      await expect(controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), body)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), body, orgBudgetManageUser(ORG))).rejects.toBeInstanceOf(ForbiddenException);
       expect(clientMock.adminPatch).not.toHaveBeenCalled();
     });
 
@@ -182,17 +182,22 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
       'rejects a body carrying the platform-only field "%s" from a non-PLATFORM_ADMIN caller',
       async (field) => {
         const body = { [field]: null } as UpdateCreditPolicyDTO;
-        await expect(controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), body)).rejects.toBeInstanceOf(ForbiddenException);
+        await expect(controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), body, orgBudgetManageUser(ORG))).rejects.toBeInstanceOf(ForbiddenException);
         expect(clientMock.adminPatch).not.toHaveBeenCalled();
       },
     );
+
+    it('during impersonation a platform administrator has the rights of the target only (svc-1003-02)', async () => {
+      await expect(controller.updateCreditPolicy(ORG, platformAdminUser(), { overageCapCredits: '500' }, orgBudgetManageUser(ORG))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(clientMock.adminPatch).not.toHaveBeenCalled();
+    });
 
     it('a platform-level PLATFORM_ADMIN caller patching billing-terms fields succeeds (200) and proxies the merge', async () => {
       const body: UpdateCreditPolicyDTO = { billingMode: BillingModeENUM.POSTPAID, overageCapCredits: '500' };
       const updated = policyFixture({ billingMode: BillingModeENUM.POSTPAID, overageCapCredits: '500' });
       clientMock.adminPatch.mockResolvedValueOnce(updated);
 
-      const result = await controller.updateCreditPolicy(ORG, platformAdminUser(), body);
+      const result = await controller.updateCreditPolicy(ORG, platformAdminUser(), body, platformAdminUser());
 
       expect(result).toBe(updated);
       expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/policy`, body);
@@ -205,7 +210,7 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
       const forgedUser: RequestUser = { sub: 'forged', username: 'forged', tokenVersion: 1, userPermissions: [{ organizationId: ORG, permissions: [PermissionENUM.PLATFORM_ADMIN] }], mustChangePassword: false };
       const body: UpdateCreditPolicyDTO = { billingMode: BillingModeENUM.POSTPAID };
 
-      await expect(controller.updateCreditPolicy(ORG, forgedUser, body)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.updateCreditPolicy(ORG, forgedUser, body, forgedUser)).rejects.toBeInstanceOf(ForbiddenException);
       expect(clientMock.adminPatch).not.toHaveBeenCalled();
     });
 
@@ -213,36 +218,36 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
       const body: UpdateCreditPolicyDTO = {};
       clientMock.adminPatch.mockResolvedValueOnce(policyFixture());
 
-      await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), body);
+      await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), body, orgBudgetManageUser(ORG));
 
       expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/policy`, body);
     });
 
     it('calls assertOrgKnown before proxying (threshold-only path)', async () => {
       clientMock.adminPatch.mockResolvedValueOnce(policyFixture());
-      await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { thresholdPercents: [70] });
+      await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { thresholdPercents: [70] }, orgBudgetManageUser(ORG));
       expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
     });
 
     it('does NOT call assertOrgKnown when the RBAC check rejects first (fail fast, no token-svc round-trip)', async () => {
-      await expect(controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { billingMode: BillingModeENUM.POSTPAID })).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { billingMode: BillingModeENUM.POSTPAID }, orgBudgetManageUser(ORG))).rejects.toBeInstanceOf(ForbiddenException);
       expect(resolverMock.verifyOrgKnown).not.toHaveBeenCalled();
     });
 
     it('emits token_svc.credit_policy.updated with platformFieldsTouched=true on a billing-terms write', async () => {
       clientMock.adminPatch.mockResolvedValueOnce(policyFixture());
-      await controller.updateCreditPolicy(ORG, platformAdminUser(), { billingMode: BillingModeENUM.POSTPAID });
+      await controller.updateCreditPolicy(ORG, platformAdminUser(), { billingMode: BillingModeENUM.POSTPAID }, platformAdminUser());
       expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG, platformFieldsTouched: true, actorUserId: 'platform-admin-1', actorRole: 'PLATFORM_ADMIN' });
     });
 
     it('emits token_svc.credit_policy.updated with platformFieldsTouched=false on a thresholdPercents-only write', async () => {
       clientMock.adminPatch.mockResolvedValueOnce(policyFixture());
-      await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { thresholdPercents: [60] });
+      await controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { thresholdPercents: [60] }, orgBudgetManageUser(ORG));
       expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG, platformFieldsTouched: false, actorUserId: 'org-admin-1' });
     });
 
     it('does NOT emit an event when the RBAC check rejects (no mutation occurred)', async () => {
-      await expect(controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { billingMode: BillingModeENUM.POSTPAID })).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.updateCreditPolicy(ORG, orgBudgetManageUser(ORG), { billingMode: BillingModeENUM.POSTPAID }, orgBudgetManageUser(ORG))).rejects.toBeInstanceOf(ForbiddenException);
       expect(eventsMock.emit).not.toHaveBeenCalled();
     });
   });

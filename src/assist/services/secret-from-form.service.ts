@@ -17,7 +17,7 @@ import { AssistMessage } from '../entities/assist-message.entity.js';
  * `req.body.secretValue` paths.
  */
 interface SecretRefsServiceLike {
-  createFromForm: (orgId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string) => Promise<{ variableName: string; secretRefId: string }>;
+  createFromForm: (orgId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string) => Promise<{ variableName: string; secretRefId: string; valueVersion: number }>;
 }
 
 @Injectable()
@@ -89,7 +89,7 @@ export class SecretFromFormService {
       throw new BadRequestException(`fieldName '${body.fieldName}' is kind '${field.kind}', not 'secret'`);
     }
 
-    const { variableName, secretRefId } = await this.secretRefs.createFromForm(orgId, flowId, actorUserId, body.secretValue, body.displayName);
+    const { variableName, secretRefId, valueVersion } = await this.secretRefs.createFromForm(orgId, flowId, actorUserId, body.secretValue, body.displayName);
 
     // 6. svc-37-F1: persist a form-submission block so the replay guard is
     //    durable — a second POST with the same (messageId, callId, fieldName)
@@ -98,7 +98,7 @@ export class SecretFromFormService {
     //    expression to minimise race risk.
     //
     //    `enteredByUserId` lets this person use the secret for a connection
-    //    without SECRET_MANAGE: see hasEntered.
+    //    without SECRET_MANAGE, as long as it has the value that they typed: see hasEntered.
     //
     //    SB-6: callId, fieldName, and variableName are bound as query
     //    parameters, never interpolated, to prevent SQL injection via a
@@ -115,11 +115,12 @@ export class SecretFromFormService {
       .createQueryBuilder()
       .update(AssistMessage)
       .set({
-        blocks: () => `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'enteredByUserId', :actorUserId::text, 'values', jsonb_build_object(:fieldName::text, :variableName::text)))`,
+        blocks: () =>
+          `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'enteredByUserId', :actorUserId::text, 'secretRefId', :secretRefId::text, 'valueVersion', :valueVersion::integer, 'values', jsonb_build_object(:fieldName::text, :variableName::text)))`,
       })
       .where('id = :id', { id: message.id })
       .andWhere('"organizationId" = :orgId', { orgId })
-      .setParameters({ callId: body.callId, fieldName: body.fieldName, variableName, actorUserId })
+      .setParameters({ callId: body.callId, fieldName: body.fieldName, variableName, actorUserId, secretRefId, valueVersion })
       .execute();
 
     this.events.emit(ASSIST_EVENTS.SECRET_CREATED_FROM_FORM, {

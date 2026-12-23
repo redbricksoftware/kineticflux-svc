@@ -5,6 +5,7 @@ import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
 import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService, type AuthCodeOauthStatePayload } from './authCodeOauthBase.service.js';
@@ -61,7 +62,7 @@ interface RingcentralExtensionResponse {
  * `environment` extra-field validation is overridden.
  *
  * Access tokens: ~1 hour. Refresh tokens: ~7 days (rotates on each use).
- * v1 deferred-refresh: stale token forces re-connect via OAuth modal.
+ * svc renews the access token, see refreshedAccessToken.
  *
  * Scopes: ReadAccounts ReadCallLog ReadMessages SMS
  *
@@ -174,7 +175,7 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
         connectorId: connector.connectorId,
         account: { id: userKey, storedAs: { environment, accountId, extensionId } },
         secretName: `RingCentral OAuth — ${userKey}`,
-        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
+        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Date.now() + oauthExpiresInSec('ringcentral', tokens.expires_in) * 1000 }),
         instanceName: `RingCentral — ${accountId}`,
         authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2,
         metadata: { environment, accountId, extensionId, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) },

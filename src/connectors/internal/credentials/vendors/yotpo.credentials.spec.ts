@@ -1,7 +1,7 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiseContext } from '../context.js';
+import type { RenewingMaterialiseContext } from '../context.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../envelope.js';
 import { yotpoEntries } from './yotpo.credentials.js';
 
@@ -22,22 +22,22 @@ const ACCESS_TOKEN = 'minted-access-token-789';
 
 const entry = yotpoEntries[0];
 
-async function materialise(ctx: MaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
+async function materialise(ctx: RenewingMaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
   return entry.materialise(ctx);
 }
 
-function ctxOf(opts: { metadata: Record<string, unknown> | null; parsed: Record<string, unknown>; mintToken: jest.Mock }): MaterialiseContext {
+function ctxOf(opts: { metadata: Record<string, unknown> | null; parsed: Record<string, unknown>; mintToken: jest.Mock }): RenewingMaterialiseContext {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: 'org-1',
     instance: { metadata: opts.metadata } as ConnectorInstance,
     parsed: opts.parsed,
-    secretRef: {} as MaterialiseContext['secretRef'],
+    secretRef: {} as RenewingMaterialiseContext['secretRef'],
     vendor: 'yotpo',
     authType: ConnectorAuthTypeENUM.API_KEY,
     deps: {
       yotpoToken: { mintToken: opts.mintToken },
-    } as unknown as MaterialiseContext['deps'],
+    } as unknown as RenewingMaterialiseContext['deps'],
   };
 }
 

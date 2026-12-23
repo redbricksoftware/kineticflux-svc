@@ -1,5 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+export interface MarketoToken {
+  readonly accessToken: string;
+  /** Marketo gives out the token it has until that one ends, so this can be soon. (svc-038-09) */
+  readonly expiresAt: Date;
+}
+
 /**
  * Marketo Engage JIT token minting service.
  *
@@ -13,7 +19,7 @@ import { Injectable, Logger } from '@nestjs/common';
  *   body (application/x-www-form-urlencoded):
  *     grant_type=client_credentials&client_id={id}&client_secret={secret}
  *
- * Tokens are 1-hour lived. They are minted JIT — never persisted in Vault.
+ * Tokens live for an hour, and Marketo answers with the same one until it ends. They are asked for JIT — never persisted in Vault.
  * Vault stores only `{ clientSecret }`; instance.metadata stores `{ munchkinId, clientId }`.
  *
  * Security note (sec C2): Marketo's docs show a GET with credentials in the
@@ -49,10 +55,10 @@ export class MarketoTokenService {
    * @param munchkinId   Marketo Munchkin ID (123-ABC-456 format)
    * @param clientId     OAuth2 client ID
    * @param clientSecret OAuth2 client secret (sensitive — never logged)
-   * @returns The minted `access_token` string (valid for ~1 hour)
+   * @returns The access token, and until when it is good
    * @throws Error on auth failure, network error, or unexpected response shape
    */
-  async mintToken(munchkinId: string, clientId: string, clientSecret: string): Promise<string> {
+  async mintToken(munchkinId: string, clientId: string, clientSecret: string): Promise<MarketoToken> {
     if (!MarketoTokenService.isValidMunchkinId(munchkinId)) {
       throw new Error(`Marketo munchkinId "${munchkinId}" is not valid. Expected format: 123-ABC-456 (3 digits, dash, 3 uppercase letters, dash, 3 digits).`);
     }
@@ -64,6 +70,8 @@ export class MarketoTokenService {
       client_secret: clientSecret,
     });
 
+    // Before the request: the token is never good for longer than this says.
+    const askedAt = Date.now();
     let resp: Response;
     try {
       resp = await fetch(tokenUrl, {
@@ -104,7 +112,8 @@ export class MarketoTokenService {
       throw new Error(`Marketo token response missing access_token`);
     }
 
-    return body.access_token;
+    const seconds = typeof body.expires_in === 'number' && body.expires_in >= 0 ? body.expires_in : 3600;
+    return { accessToken: body.access_token, expiresAt: new Date(askedAt + seconds * 1000) };
   }
 
   /**
@@ -119,7 +128,7 @@ export class MarketoTokenService {
   async testCredentials(munchkinId: string, clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     let accessToken: string;
     try {
-      accessToken = await this.mintToken(munchkinId, clientId, clientSecret);
+      ({ accessToken } = await this.mintToken(munchkinId, clientId, clientSecret));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       // Strip EVERY occurrence of an accidentally-included secret from the

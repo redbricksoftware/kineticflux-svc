@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /** Vendors whose refresh grant is the plain RFC 6749 one at a fixed URL. */
-export type OauthRefreshVendor = 'airtable' | 'linear' | 'docusign' | 'docusign-demo';
+export type OauthRefreshVendor = 'airtable' | 'linear' | 'docusign' | 'docusign-demo' | 'ringcentral' | 'ringcentral-sandbox' | 'adroll';
 
 interface RefreshEndpoint {
   readonly label: string;
@@ -11,7 +11,12 @@ interface RefreshEndpoint {
   readonly clientAuth: 'basic' | 'body';
   /** Used when the answer has no `expires_in`. */
   readonly defaultExpirySec: number;
+  /** The vendor may leave out the refresh token when the one that was sent goes on working. */
+  readonly mayKeepRefreshToken?: true;
 }
+
+// https://developers.ringcentral.com/guide/authentication/refresh-tokens: 1 hour; "a new refresh token is usually generated".
+const RINGCENTRAL = { label: 'RingCentral', clientAuth: 'basic', defaultExpirySec: 60 * 60, mayKeepRefreshToken: true } as const;
 
 const REFRESH_ENDPOINTS: Readonly<Record<OauthRefreshVendor, RefreshEndpoint>> = {
   // https://airtable.com/developers/web/api/oauth-reference: Basic is required for a client with a secret; 60 minutes.
@@ -21,6 +26,10 @@ const REFRESH_ENDPOINTS: Readonly<Record<OauthRefreshVendor, RefreshEndpoint>> =
   // https://developers.docusign.com/platform/auth/confidential-authcode-get-token/: 8 hours. Developer accounts have a host of their own.
   docusign: { label: 'DocuSign', url: 'https://account.docusign.com/oauth/token', clientAuth: 'basic', defaultExpirySec: 8 * 60 * 60 },
   'docusign-demo': { label: 'DocuSign', url: 'https://account-d.docusign.com/oauth/token', clientAuth: 'basic', defaultExpirySec: 8 * 60 * 60 },
+  ringcentral: { ...RINGCENTRAL, url: 'https://platform.ringcentral.com/restapi/oauth/token' },
+  'ringcentral-sandbox': { ...RINGCENTRAL, url: 'https://platform.devtest.ringcentral.com/restapi/oauth/token' },
+  // https://apidocs.nextroll.com/guides/oauth.html: 24 hours; the refresh token ends when it is used.
+  adroll: { label: 'AdRoll', url: 'https://services.adroll.com/auth/token', clientAuth: 'body', defaultExpirySec: 24 * 60 * 60 },
 };
 
 export interface OauthRefreshResult {
@@ -45,7 +54,7 @@ export class OauthRefreshTokenService {
   private readonly logger = new Logger(OauthRefreshTokenService.name);
 
   async refresh(vendor: OauthRefreshVendor, opts: { clientId: string; clientSecret: string; refreshToken: string }): Promise<OauthRefreshResult> {
-    const { label, url, clientAuth } = REFRESH_ENDPOINTS[vendor];
+    const { label, url, clientAuth, mayKeepRefreshToken } = REFRESH_ENDPOINTS[vendor];
     const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: opts.refreshToken });
     const headers: Record<string, string> = { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' };
     if (clientAuth === 'basic') {
@@ -74,9 +83,10 @@ export class OauthRefreshTokenService {
       throw new BadRequestException(`${label} refused to renew the access token — reconnect this connection.`);
     }
 
-    if (typeof answer.access_token !== 'string' || !answer.access_token || typeof answer.refresh_token !== 'string' || !answer.refresh_token) {
+    const refreshToken = answer.refresh_token ?? (mayKeepRefreshToken ? opts.refreshToken : undefined);
+    if (typeof answer.access_token !== 'string' || !answer.access_token || typeof refreshToken !== 'string' || !refreshToken) {
       throw new BadRequestException(`${label} renewed the access token without returning both tokens — reconnect this connection.`);
     }
-    return { accessToken: answer.access_token, refreshToken: answer.refresh_token, expiresInSec: oauthExpiresInSec(vendor, answer.expires_in) };
+    return { accessToken: answer.access_token, refreshToken, expiresInSec: oauthExpiresInSec(vendor, answer.expires_in) };
   }
 }

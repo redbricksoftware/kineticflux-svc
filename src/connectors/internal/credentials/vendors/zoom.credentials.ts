@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
+import { readMetadataString } from '../helpers.js';
+import { refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * Zoom OAuth2 credentials (authType=ZOOM_OAUTH2). Three-field envelope:
@@ -23,77 +24,23 @@ export interface ResolvedZoomOAuth2Credentials {
   readonly accessToken: string;
 }
 
-/**
- * Zoom OAuth2 (ZOOM_OAUTH2) materialiser.
- *
- * Refreshes the access token svc-side using the deployment-wide Zoom OAuth
- * client credentials (env: ZOOM_OAUTH_CLIENT_ID / ZOOM_OAUTH_CLIENT_SECRET).
- * Zoom rotates the refresh token on each refresh (90-day rolling, single-use)
- * — the new refreshToken is written back to Vault. Same best-effort write +
- * concurrency semantics as materialiseMicrosoftOAuth2.
- */
-async function materialiseZoomOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, deps: MaterialiserDeps): Promise<ResolvedZoomOAuth2Credentials> {
-  // userId and accountId are non-secret → live on instance.metadata (written by the OAuth
-  // callback after calling GET /v2/users/me). accessToken and refreshToken (type=password)
-  // live in Vault. Merge defensively; Vault wins on any collision so a regression that
-  // double-stores a token can never leak the metadata copy.
-  const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
-  if (typeof merged.userId !== 'string' || !merged.userId) {
-    throw new BadRequestException(`Zoom OAuth2 ConnectorInstance ${connectorInstanceId} is missing userId on metadata`);
+/** The ids come from the sign-in and are not secret, so they are in the metadata. svc renews the token, see refreshedAccessToken. */
+async function materialiseZoomOAuth2(ctx: RenewingMaterialiseContext): Promise<ResolvedZoomOAuth2Credentials> {
+  const userId = readMetadataString(ctx.instance.metadata, 'userId');
+  if (!userId) {
+    throw new BadRequestException(`Zoom OAuth2 ConnectorInstance ${ctx.connectorInstanceId} is missing userId on metadata`);
   }
-  if (typeof merged.accountId !== 'string' || !merged.accountId) {
-    throw new BadRequestException(`Zoom OAuth2 ConnectorInstance ${connectorInstanceId} is missing accountId on metadata`);
+  const accountId = readMetadataString(ctx.instance.metadata, 'accountId');
+  if (!accountId) {
+    throw new BadRequestException(`Zoom OAuth2 ConnectorInstance ${ctx.connectorInstanceId} is missing accountId on metadata`);
   }
-  if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-    throw new BadRequestException(`Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
-  }
-  // Validate the refresh token is present (confirms a complete OAuth handshake was
-  // persisted, and it is the input to the refresh below) but do NOT forward it to
-  // the runner — see the withhold note on ResolvedZoomOAuth2Credentials.
-  if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-    throw new BadRequestException(`Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
-  }
-
-  const clientId = process.env['ZOOM_OAUTH_CLIENT_ID'];
-  const clientSecret = process.env['ZOOM_OAUTH_CLIENT_SECRET'];
-
-  if (!clientId || !clientSecret) {
-    deps.logger.warn(`Zoom token refresh skipped for ConnectorInstance ${connectorInstanceId}: ZOOM_OAUTH_CLIENT_ID/ZOOM_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
-    return {
-      userId: merged.userId,
-      accountId: merged.accountId,
-      accessToken: merged.accessToken,
-    };
-  }
-
-  const refreshed = await deps.zoomToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
-  const accessTokenExpiresAt = Date.now() + refreshed.expiresInSec * 1000;
-
-  const updatedSecret: Record<string, unknown> = {
-    ...parsed,
-    accessToken: refreshed.accessToken,
-    refreshToken: refreshed.refreshToken,
-    accessTokenExpiresAt,
-  };
-  try {
-    // Phase-aware write-back (W0.12).
-    await deps.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value: JSON.stringify(updatedSecret) }, 'system-oauth-refresh');
-  } catch (err) {
-    deps.logger.warn(`Zoom token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
-  }
-
-  // The rotated refreshToken is persisted to Vault above; only the short-lived
-  // accessToken crosses the runner boundary.
-  return {
-    userId: merged.userId,
-    accountId: merged.accountId,
-    accessToken: refreshed.accessToken,
-  };
+  return { userId, accountId, accessToken: await refreshedAccessToken('zoom', ctx) };
 }
 
 export const zoomEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2,
-    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, creds: await materialiseZoomOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
+    renewsStoredToken: true,
+    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, creds: await materialiseZoomOAuth2(ctx) }),
   },
 ];

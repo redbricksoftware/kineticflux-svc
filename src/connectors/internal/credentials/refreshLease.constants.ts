@@ -22,18 +22,23 @@ export function connectorRefreshLeaseKey(secretRefId: string): string {
  * THE ORDERING INVARIANT THIS FILE EXISTS TO HOLD
  * ==============================================
  *
- *     WAIT_BUDGET_MS  >  TOKEN_MINT_TIMEOUT_MS   and   WAIT_BUDGET_MS  >  LEASE_TTL_MS
- *
- *  - **Budget > mint timeout.** A slow-but-not-failing IdP keeps the holder busy for up
- *    to {@link CONNECTOR_TOKEN_MINT_TIMEOUT_MS}. A waiter that gives up earlier proceeds
- *    lock-free and refreshes CONCURRENTLY, spending a single-use refresh token twice.
+ *     LEASE_TTL_MS  <  WAIT_BUDGET_MS  <  SMALLEST_CLIENT_TIMEOUT_MS
  *
  *  - **Budget > TTL.** A waiter must still be waiting when a CRASHED holder's lease
  *    expires, because expiry is the only recovery from a crash.
  *
- * The TTL itself may be shorter than a mint: the holder renews its lease three times per
+ *  - **Budget < the runner's patience.** A runner that hangs up first has only a network
+ *    error; one that gets an answer knows that it can try again (svc-030-01).
+ *
+ * A waiter that gives up never goes on without the lease: the holder may be in the middle
+ * of redeeming a refresh token that can be used once.
+ *
+ * The TTL may be shorter than a mint: the holder renews its lease three times per
  * TTL for as long as it works. So the TTL is only how long a run waits after a crash.
  */
+
+/** How long the agent waits for an answer; the worker waits 30 s (runner: `cloud-client.ts`, `svcInternalAgent.ts`). */
+export const SMALLEST_CLIENT_TIMEOUT_MS = 15_000;
 
 /**
  * The longest a single vendor token mint may run before its own
@@ -48,13 +53,15 @@ export function connectorRefreshLeaseKey(secretRefId: string): string {
  * differs.
  *
  * RAISE THIS FIRST if any vendor's mint timeout is ever raised — including via
- * `YOTPO_TOKEN_MINT_TIMEOUT_MS`. The invariant assertion below turns getting
- * that wrong into a refused boot rather than a silent return of the race.
+ * `YOTPO_TOKEN_MINT_TIMEOUT_MS`: the holder of the lease stops renewing it soon after.
  */
 export const CONNECTOR_TOKEN_MINT_TIMEOUT_MS = requirePosIntEnv('CONNECTOR_TOKEN_MINT_TIMEOUT_MS', process.env['CONNECTOR_TOKEN_MINT_TIMEOUT_MS'], 30_000);
 
 /** Headroom over the mint timeout for the Vault read + write-back (with its retries) either side of it. */
-const LEASE_WAIT_MARGIN_MS = 10_000;
+const LEASE_HOLD_MARGIN_MS = 10_000;
+
+/** How long a holder may go on renewing its lease; work that hangs longer loses it. */
+export const CONNECTOR_REFRESH_LEASE_HOLD_LIMIT_MS = CONNECTOR_TOKEN_MINT_TIMEOUT_MS + LEASE_HOLD_MARGIN_MS;
 
 /**
  * How long the lease outlives a holder that no longer renews it, in milliseconds: what
@@ -62,33 +69,22 @@ const LEASE_WAIT_MARGIN_MS = 10_000;
  */
 export const CONNECTOR_REFRESH_LEASE_TTL_MS = requirePosIntEnv('CONNECTOR_REFRESH_LEASE_TTL_MS', process.env['CONNECTOR_REFRESH_LEASE_TTL_MS'], 9_000);
 
-/**
- * How long a loser waits to acquire the lease before giving up and proceeding lock-free,
- * in milliseconds, and how long a holder may go on renewing it. Bounded because the
- * fallback is not an error: it is how resolving worked before there was a lease.
- */
-export const CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS = requirePosIntEnv('CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS', process.env['CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS'], CONNECTOR_TOKEN_MINT_TIMEOUT_MS + LEASE_WAIT_MARGIN_MS);
+/** How long a run waits for the lease before it is told to try again, in milliseconds. */
+export const CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS = requirePosIntEnv('CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS', process.env['CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS'], 12_000);
 
-/**
- * Enforce the ordering invariant, refusing to boot rather than running with a
- * silently-wrong combination: all three values can be overridden independently.
- */
-export function assertLeaseOrderingInvariant(mintTimeoutMs: number, leaseTtlMs: number, waitBudgetMs: number): void {
-  if (waitBudgetMs <= mintTimeoutMs) {
-    throw new Error(
-      `Invalid connector refresh-lease config: CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS=${waitBudgetMs} must be GREATER than CONNECTOR_TOKEN_MINT_TIMEOUT_MS=${mintTimeoutMs}. ` +
-        `A waiter that gives up during a token mint refreshes concurrently — the double-spend the lease exists to prevent.`,
-    );
-  }
+/** Refuses to boot with a wrong combination: both values can be overridden independently. */
+export function assertLeaseOrderingInvariant(leaseTtlMs: number, waitBudgetMs: number): void {
   if (waitBudgetMs <= leaseTtlMs) {
+    throw new Error(`Invalid connector refresh-lease config: CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS=${waitBudgetMs} must be GREATER than CONNECTOR_REFRESH_LEASE_TTL_MS=${leaseTtlMs}. ` + `Otherwise every run that waits for a crashed server fails.`);
+  }
+  if (waitBudgetMs >= SMALLEST_CLIENT_TIMEOUT_MS) {
     throw new Error(
-      `Invalid connector refresh-lease config: CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS=${waitBudgetMs} must be GREATER than CONNECTOR_REFRESH_LEASE_TTL_MS=${leaseTtlMs}. ` +
-        `A waiter that gives up before a crashed holder's lease expires proceeds lock-free and races it.`,
+      `Invalid connector refresh-lease config: CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS=${waitBudgetMs} must be LESS than ${SMALLEST_CLIENT_TIMEOUT_MS}, how long an agent waits for an answer. ` + `Otherwise it hangs up before it is told to try again.`,
     );
   }
 }
 
-assertLeaseOrderingInvariant(CONNECTOR_TOKEN_MINT_TIMEOUT_MS, CONNECTOR_REFRESH_LEASE_TTL_MS, CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS);
+assertLeaseOrderingInvariant(CONNECTOR_REFRESH_LEASE_TTL_MS, CONNECTOR_REFRESH_LEASE_WAIT_BUDGET_MS);
 
 /** First retry delay; doubles up to {@link CONNECTOR_REFRESH_LEASE_MAX_BACKOFF_MS}. */
 export const CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS = requirePosIntEnv('CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS', process.env['CONNECTOR_REFRESH_LEASE_BASE_BACKOFF_MS'], 50);

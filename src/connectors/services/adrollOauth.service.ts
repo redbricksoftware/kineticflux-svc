@@ -5,6 +5,7 @@ import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflu
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { oauthExpiresInSec } from './oauthRefreshToken.service.js';
 import { chooseAccount, reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
@@ -56,10 +57,7 @@ interface AdrollAdvertisablesResponse {
  *   ADROLL_OAUTH_STATE_SECRET — HMAC key for signing state tokens
  *   ADROLL_OAUTH_REDIRECT_URI — Registered redirect URI (must match exactly in AdRoll app)
  *
- * NOTE (v1): The runner re-resolves credentials from svc on each run — it does NOT
- * automatically refresh the access token between runs. Re-connection through the
- * OAuth modal is the recovery path if the access token (~24h) expires.
- * Token refresh is a v2 concern.
+ * svc renews the access token, see refreshedAccessToken.
  */
 @Injectable()
 export class AdrollOauthService extends AuthCodeOauthBaseService {
@@ -160,7 +158,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
         connectorId: connector.connectorId,
         account: { id: advertisableEid, storedAs: { advertisableEid } },
         secretName: `AdRoll OAuth — ${advertisableEid}`,
-        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
+        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token, accessTokenExpiresAt: Date.now() + oauthExpiresInSec('adroll', tokens.expires_in) * 1000 }),
         instanceName: `AdRoll — ${advertisableName ?? advertisableEid}`,
         authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2,
         metadata: { advertisableEid, advertisableName: advertisableName ?? null, clientId, grantedScope: tokens.scope ?? 'all' },

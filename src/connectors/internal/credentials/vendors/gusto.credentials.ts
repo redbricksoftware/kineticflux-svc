@@ -1,20 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
-import { parseEpochMs } from '../helpers.js';
-
-/**
- * Reuse a stored Gusto access token only when it has at least this much
- * validity left. Chosen comfortably larger than the runner's connector-resolver
- * cache TTL (15 min) so a token reused at resolve time cannot expire mid-run,
- * while still avoiding a token round-trip + Vault write on every resolve.
- *
- * Gusto's access tokens live only 2 hours, so this 20-minute margin still
- * leaves roughly 100 minutes of reuse per refresh — enough that a busy flow
- * does not redeem the single-use refresh token on every run.
- */
-const GUSTO_TOKEN_EXPIRY_SAFETY_MS = 20 * 60 * 1000;
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
+import { parseEpochMs, TOKEN_EXPIRY_SAFETY_MS } from '../helpers.js';
 
 /**
  * Gusto OAuth2 credentials (authType=GUSTO_OAUTH2).
@@ -52,7 +40,7 @@ export interface ResolvedGustoOAuth2Credentials {
  * connection. The gate below means a steady-state flow refreshes roughly once
  * every 100 minutes rather than once per run.
  */
-async function materialiseGustoOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, deps: MaterialiserDeps): Promise<ResolvedGustoOAuth2Credentials> {
+async function materialiseGustoOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, deps: RenewingMaterialiseContext['deps']): Promise<ResolvedGustoOAuth2Credentials> {
   // companyUuid + environment are non-secret → instance.metadata. accessToken and
   // refreshToken (type=password) live in Vault. Merge defensively; Vault wins on any
   // collision so a regression that double-stores a token can never leak the metadata copy.
@@ -90,7 +78,7 @@ async function materialiseGustoOAuth2(connectorInstanceId: string, instance: Con
   // method's own persistence path below, so it is present from the first resolve.
   const storedExpiresAt = parseEpochMs(merged.accessTokenExpiresAt);
   const now = Date.now();
-  if (storedExpiresAt !== undefined && now < storedExpiresAt - GUSTO_TOKEN_EXPIRY_SAFETY_MS) {
+  if (storedExpiresAt !== undefined && now < storedExpiresAt - TOKEN_EXPIRY_SAFETY_MS) {
     return { companyUuid, environment, accessToken: merged.accessToken };
   }
 
@@ -131,6 +119,7 @@ async function materialiseGustoOAuth2(connectorInstanceId: string, instance: Con
 export const gustoEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.GUSTO_OAUTH2,
+    renewsStoredToken: true,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.GUSTO_OAUTH2, creds: await materialiseGustoOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
   },
 ];

@@ -192,6 +192,13 @@ function normalizeSlackPayload(raw: unknown): {
 // Controller
 // ---------------------------------------------------------------------------
 
+/** Channel and ts name a message in a workspace. An event without them can only be told by its event_id. */
+function claimKeyOfMessage(envelope: Record<string, unknown>, { channel, ts }: Record<string, unknown>): string | undefined {
+  const { team_id: team, event_id: eventId } = envelope;
+  if (typeof channel === 'string' && typeof ts === 'string') return `message:${typeof team === 'string' ? team : ''}:${channel}:${ts}`;
+  return typeof eventId === 'string' ? eventId : undefined;
+}
+
 /**
  * Public Slack Events API webhook ingress. UNAUTHENTICATED at the framework
  * layer — the HMAC-SHA256 signature on the raw request body IS the auth,
@@ -499,10 +506,11 @@ export class SlackEventsTriggerController {
         return undefined;
       }
 
-      // Duplicate-delivery guard: Slack retries on timeout. Dedupe on event_id
-      // so we never post a second reply for the same delivery attempt.
-      // See {@link claimSlackEvent} for the ordering rationale.
-      const eventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
+      // Duplicate-delivery guard: one reply per message. Slack sends the message
+      // again on a timeout, and sends a mention twice, as `message` and as
+      // `app_mention` with an event_id each (svc-042-02), so the message is claimed
+      // and not the event. See {@link claimSlackEvent} for the ordering rationale.
+      const eventId = claimKeyOfMessage(p, event);
       if (eventId) {
         const outcome = await this.claimSlackEvent(triggerId, eventId);
         if (outcome === 'DUPLICATE_ENQUEUED') return undefined;

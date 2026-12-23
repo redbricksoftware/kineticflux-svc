@@ -30,8 +30,19 @@ describe('MarketoTokenService', () => {
     it('returns the access token on success', async () => {
       fetchSpy.mockResolvedValueOnce(fetchJson(200, { access_token: ACCESS_TOKEN, token_type: 'bearer', expires_in: 3599 }));
 
-      const token = await service.mintToken(MUNCHKIN, CLIENT_ID, CLIENT_SECRET);
-      expect(token).toBe(ACCESS_TOKEN);
+      const { accessToken } = await service.mintToken(MUNCHKIN, CLIENT_ID, CLIENT_SECRET);
+      expect(accessToken).toBe(ACCESS_TOKEN);
+    });
+
+    it('says until when the token is good: Marketo gives out the one it has, which can end soon (svc-038-09)', async () => {
+      const before = Date.now();
+      const lifeOf = async (expires_in: unknown): Promise<number> => {
+        fetchSpy.mockResolvedValueOnce(fetchJson(200, { access_token: ACCESS_TOKEN, expires_in }));
+        return Math.round(((await service.mintToken(MUNCHKIN, CLIENT_ID, CLIENT_SECRET)).expiresAt.getTime() - before) / 1000);
+      };
+      expect(await lifeOf(60)).toBe(60);
+      expect(await lifeOf(0)).toBe(0);
+      expect(await lifeOf(undefined)).toBe(3600);
     });
 
     it('does NOT place the client_secret in the request URL/query string', async () => {

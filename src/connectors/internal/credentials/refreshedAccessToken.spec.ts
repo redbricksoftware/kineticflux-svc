@@ -1,6 +1,6 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { TransientMintError } from '../mintErrorClassifier.js';
-import type { MaterialiseContext } from './context.js';
+import type { RenewingMaterialiseContext } from './context.js';
 import { refreshedAccessToken } from './refreshedAccessToken.js';
 
 const MINUTE = 60 * 1000;
@@ -14,8 +14,8 @@ function ctxOf(parsed: Record<string, unknown>) {
     instance: { organizationId: 'org-1' },
     secretRef: { secretRefId: 'ref-1' },
     parsed: { accessToken: 'old-access', refreshToken: 'old-refresh', ...parsed },
-    deps: { logger, secretRefService: { update }, oauthRefreshToken: { refresh } },
-  } as unknown as MaterialiseContext;
+    deps: { logger, secretRefService: { update }, oauthRefreshToken: { refresh }, jiraToken: { refresh }, quickbooksToken: { refresh }, xeroToken: { refresh }, zoomToken: { refresh } },
+  } as unknown as RenewingMaterialiseContext;
   return { ctx, refresh, update, logger };
 }
 
@@ -73,5 +73,26 @@ describe('refreshedAccessToken', () => {
   it.each(['accessToken', 'refreshToken'])('refuses a secret without %s', async (key) => {
     const { ctx } = ctxOf({ [key]: '' });
     await expect(refreshedAccessToken('airtable', ctx)).rejects.toThrow(`missing ${key}`);
+  });
+
+  it.each(['jira', 'quickbooks', 'xero', 'zoom', 'adroll'] as const)('%s: a token that is still good is used again, one that ends soon is renewed with the app of this deployment (svc-031-03, svc-031-05, svc-032-08, svc-032-09)', async (vendor) => {
+    const prefix = vendor === 'adroll' ? 'ADROLL' : `${vendor.toUpperCase()}_OAUTH`;
+    process.env[`${prefix}_CLIENT_ID`] = 'id-2';
+    process.env[`${prefix}_CLIENT_SECRET`] = 'secret-2';
+    const good = ctxOf({ accessTokenExpiresAt: Date.now() + 25 * MINUTE });
+    await expect(refreshedAccessToken(vendor, good.ctx)).resolves.toBe('old-access');
+    expect(good.refresh).not.toHaveBeenCalled();
+
+    const ending = ctxOf({ accessTokenExpiresAt: Date.now() + 15 * MINUTE });
+    await expect(refreshedAccessToken(vendor, ending.ctx)).resolves.toBe('new-access');
+    expect(ending.refresh).toHaveBeenCalledTimes(1);
+    expect((ending.refresh.mock.calls as unknown[][])[0].at(-1)).toEqual({ clientId: 'id-2', clientSecret: 'secret-2', refreshToken: 'old-refresh' });
+  });
+
+  it('RingCentral ends the old token at once, so it is renewed late', async () => {
+    process.env.RINGCENTRAL_OAUTH_CLIENT_ID = 'id';
+    process.env.RINGCENTRAL_OAUTH_CLIENT_SECRET = 'secret';
+    await expect(refreshedAccessToken('ringcentral', ctxOf({ accessTokenExpiresAt: Date.now() + 6 * MINUTE }).ctx)).resolves.toBe('old-access');
+    await expect(refreshedAccessToken('ringcentral', ctxOf({ accessTokenExpiresAt: Date.now() + 4 * MINUTE }).ctx)).resolves.toBe('new-access');
   });
 });

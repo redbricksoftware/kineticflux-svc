@@ -788,6 +788,15 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  it('token_svc.tier_rate.draft_updated and draft_deleted write a row of their own (web-032-02)', async () => {
+    const updated = build();
+    await updated.consumer.onTokenSvcTierRateDraftUpdated({ rateId: 'rate-1', fields: ['inPerCredit'], actorUserId: ACTOR_ID });
+    expect(saved(updated.auditWrite)).toMatchObject({ action: 'token_svc.tier_rate.draft_updated', actorUserId: ACTOR_ID, targetResourceType: 'tier_credit_rate', targetResourceId: 'rate-1', metadata: { fields: ['inPerCredit'] } });
+    const deleted = build();
+    await deleted.consumer.onTokenSvcTierRateDraftDeleted({ rateId: 'rate-1', actorUserId: ACTOR_ID });
+    expect(saved(deleted.auditWrite)).toMatchObject({ action: 'token_svc.tier_rate.draft_deleted', actorUserId: ACTOR_ID, targetResourceId: 'rate-1' });
+  });
+
   describe('token_svc.tier_rate.published', () => {
     it('captures the snapshotted blended margin — the publish is irreversible', async () => {
       const { consumer, auditWrite } = build();
@@ -1271,15 +1280,24 @@ describe('MutationAuditConsumer', () => {
 
     it('tier_registry.* handlers each write one row with the threaded actor', async () => {
       const d = build();
-      await d.consumer.onTierRegistryDraftCreated({ tierKey: 'FOCUS', version: '1.0', actorUserId: ADMIN, actorRole: 'PLATFORM_ADMIN' });
+      await d.consumer.onTierRegistryDraftCreated({ id: 'routing-1', tierKey: 'FOCUS', version: '1.0', actorUserId: ADMIN, actorRole: 'PLATFORM_ADMIN' });
       const drow = saved(d.auditWrite);
       expect(drow.action).toBe('tier_registry.draft_created');
       expect(drow.actorUserId).toBe(ADMIN);
       expect(drow.metadata).toMatchObject({ tierKey: 'FOCUS' });
+      expect(drow.targetResourceId).toBe('routing-1');
 
       const p = build();
       await p.consumer.onTierRegistryPublished({ id: 'routing-1', actorUserId: ADMIN });
       expect(saved(p.auditWrite).targetResourceId).toBe('routing-1');
+
+      const u = build();
+      await u.consumer.onTierRegistryDraftUpdated({ id: 'routing-1', fields: ['candidates'], actorUserId: ADMIN });
+      expect(saved(u.auditWrite)).toMatchObject({ action: 'tier_registry.draft_updated', actorUserId: ADMIN, targetResourceId: 'routing-1', metadata: { fields: ['candidates'] } });
+
+      const x = build();
+      await x.consumer.onTierRegistryDraftDeleted({ id: 'routing-1', actorUserId: ADMIN });
+      expect(saved(x.auditWrite)).toMatchObject({ action: 'tier_registry.draft_deleted', actorUserId: ADMIN, targetResourceId: 'routing-1' });
 
       const m = build();
       await m.consumer.onTierRegistryModelCapabilitiesUpdated({ provider: 'anthropic', modelSlug: 'sonnet', actorUserId: ADMIN });

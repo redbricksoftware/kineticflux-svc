@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiserEntry } from '../context.js';
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
+import { readMetadataString } from '../helpers.js';
+import { refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * AdRoll (NextRoll) OAuth2 credential shape (authType=ADROLL_OAUTH2).
@@ -16,13 +17,11 @@ import type { MaterialiserEntry } from '../context.js';
  * instance.metadata and appends it to every request.
  *
  * Access tokens expire ~24 hours; refresh tokens ~1 year (rolling).
- * v1 deferred-refresh: stale token forces re-connect via OAuth modal.
+ * svc renews the access token, see refreshedAccessToken.
  *
  * SECURITY (adroll-secrev P2): the ~1-year refresh token lives in Vault but is
- * deliberately NOT included in the runner-facing envelope — the runner never
- * refreshes in v1, so exporting it would only widen the blast radius of a runner
- * compromise. When token-refresh ships (v2) it stays svc-side behind a dedicated
- * endpoint.
+ * deliberately NOT included in the runner-facing envelope: that would only widen the
+ * blast radius of a runner compromise.
  *
  * Resolved envelope:
  * `{ authType: 'ADROLL_OAUTH2', creds: { advertisableEid, accessToken } }`.
@@ -33,43 +32,24 @@ export interface ResolvedAdrollOAuth2Credentials {
 }
 
 /**
- * Materialise AdRoll (NextRoll) OAuth2 credentials.
- *
- * advertisableEid is non-secret → lives on instance.metadata (written by the OAuth
- * callback after calling GET /api/v1/organization/get_advertisables). accessToken and
- * refreshToken (type=password) live in Vault. Merge defensively; Vault wins on any
- * collision so a regression that double-stores a token can never leak the metadata copy.
+ * advertisableEid comes from the sign-in and is not secret, so it is in the metadata.
  *
  * Note: clientId (also stored in metadata as the ?apikey= param) is NOT included in the
  * resolved credentials envelope because the runner reads ADROLL_CLIENT_ID from the
  * platform env var directly. The metadata copy is only a convenience for UX display.
  */
-function materialiseAdrollOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAdrollOAuth2Credentials {
-  // metadata first, Vault overwrites on any collision (defense-in-depth).
-  const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
-
-  if (typeof merged.advertisableEid !== 'string' || !merged.advertisableEid) {
-    throw new BadRequestException(`AdRoll OAuth2 ConnectorInstance ${connectorInstanceId} is missing advertisableEid on metadata`);
+async function materialiseAdrollOAuth2(ctx: RenewingMaterialiseContext): Promise<ResolvedAdrollOAuth2Credentials> {
+  const advertisableEid = readMetadataString(ctx.instance.metadata, 'advertisableEid');
+  if (!advertisableEid) {
+    throw new BadRequestException(`AdRoll OAuth2 ConnectorInstance ${ctx.connectorInstanceId} is missing advertisableEid on metadata`);
   }
-  if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-    throw new BadRequestException(`AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
-  }
-  // Validate the refresh token is present (confirms a complete OAuth handshake
-  // was persisted) but do NOT forward it to the runner — see the P2 note on
-  // ResolvedAdrollOAuth2Credentials. It stays Vault-side for v2 refresh.
-  if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-    throw new BadRequestException(`AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
-  }
-
-  return {
-    advertisableEid: merged.advertisableEid,
-    accessToken: merged.accessToken,
-  };
+  return { advertisableEid, accessToken: await refreshedAccessToken('adroll', ctx) };
 }
 
 export const adrollEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2,
-    materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2, creds: materialiseAdrollOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
+    renewsStoredToken: true,
+    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2, creds: await materialiseAdrollOAuth2(ctx) }),
   },
 ];

@@ -1,14 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
-import { parseEpochMs } from '../helpers.js';
-
-// Same expiry-aware safety margin for BYO Google token reuse (see
-// materialiseGoogleOAuth2). Kept > the runner's 15-min resolver cache TTL is
-// not required here — the 401-on-expiry path re-resolves — but a 10-min margin
-// keeps it consistent with the Microsoft family.
-const GOOGLE_TOKEN_EXPIRY_SAFETY_MS = 10 * 60 * 1000;
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
+import { parseEpochMs, TOKEN_EXPIRY_SAFETY_MS } from '../helpers.js';
 
 /**
  * Credential shape for a Google ConnectorInstance (authType=GOOGLE_OAUTH2).
@@ -86,7 +80,7 @@ function materialiseGoogleServiceAccount(connectorInstanceId: string, instance: 
   return typeof merged.location === 'string' && merged.location ? { ...result, location: merged.location } : result;
 }
 
-async function materialiseGoogleOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, deps: MaterialiserDeps): Promise<ResolvedGoogleOAuth2Credentials> {
+async function materialiseGoogleOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, deps: RenewingMaterialiseContext['deps']): Promise<ResolvedGoogleOAuth2Credentials> {
   // Schema-driven `splitCredsByClassification` places `refreshToken` and
   // (BYO) `clientSecret` in vault and routes `clientId` (type='text') to
   // metadata. `grantedScopes` + `googleAccountEmail` aren't declared in
@@ -145,7 +139,7 @@ async function materialiseGoogleOAuth2(connectorInstanceId: string, instance: Co
   const storedAccessToken = typeof merged.accessToken === 'string' && merged.accessToken ? merged.accessToken : undefined;
   const storedExpiresAt = parseEpochMs(merged.accessTokenExpiresAt);
   const now = Date.now();
-  if (storedAccessToken && storedExpiresAt !== undefined && now < storedExpiresAt - GOOGLE_TOKEN_EXPIRY_SAFETY_MS) {
+  if (storedAccessToken && storedExpiresAt !== undefined && now < storedExpiresAt - TOKEN_EXPIRY_SAFETY_MS) {
     return { clientId, accessToken: storedAccessToken, grantedScopes };
   }
 
@@ -177,7 +171,9 @@ async function materialiseGoogleOAuth2(connectorInstanceId: string, instance: Co
 export const googleEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
-    materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2, creds: await materialiseGoogleOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
+    // Only with the user's own OAuth app; the runner renews the tokens of the platform's.
+    renewsStoredToken: ({ clientSecret }) => Boolean(clientSecret),
+    materialise: async (ctx: RenewingMaterialiseContext) => ({ authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2 as const, creds: await materialiseGoogleOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
   },
   {
     authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT,

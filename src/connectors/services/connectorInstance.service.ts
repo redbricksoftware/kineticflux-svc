@@ -5,6 +5,7 @@ import {
   Connector,
   ConnectorEnvironmentENUM,
   ConnectorInstance,
+  CredentialTestStatusENUM,
   ConnectorInstanceUsage,
   ConnectorAuthTypeENUM,
   ConnectorInstanceUsageDTO,
@@ -28,6 +29,7 @@ import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException, isVau
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
+import { ConnectorInstanceInternalService } from '../internal/connectorInstanceInternal.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
@@ -232,6 +234,7 @@ export class ConnectorInstanceService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly rotatedSecrets: RotatedSecretStore,
+    private readonly internal: ConnectorInstanceInternalService,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -251,6 +254,13 @@ export class ConnectorInstanceService {
         connector: true,
       },
     });
+    if (!row) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    return row;
+  }
+
+  /** A row that this request has written: the replica can still have the old one, or none. */
+  async findJustWritten(organizationId: string, connectorInstanceId: string): Promise<ConnectorInstance> {
+    const row = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId }, relations: { connector: true } });
     if (!row) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
     return row;
   }
@@ -472,6 +482,11 @@ export class ConnectorInstanceService {
   private async leaveNameOfInstance(em: EntityManager, organizationId: string, secretRefId: string, instanceName: string): Promise<void> {
     const name = instanceSecretRefName(instanceName);
     await em.update(SecretRef, { secretRefId, organizationId, name }, { name: `${name} (${secretRefId})` });
+  }
+
+  /** svc made the secret for this connection, by a form or a sign-in, and no other one uses it: it goes when the connection leaves it. */
+  private async isRetiredWithInstance(organizationId: string, secretRefId: string, connectorInstanceId: string): Promise<boolean> {
+    return (await this.isServiceOwnedSecretRef(organizationId, secretRefId, [SecretMadeForENUM.CONNECTION, SecretMadeForENUM.OAUTH])) && !(await this.isUsedByAnother(organizationId, secretRefId, connectorInstanceId));
   }
 
   private async isUsedByAnother(organizationId: string, secretRefId: string, connectorInstanceId: string): Promise<boolean> {
@@ -851,7 +866,7 @@ export class ConnectorInstanceService {
         const { metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
         instance.secretRefId = null;
         if (dto.metadata === undefined) {
-          instance.metadata = { ...metadata, ...storedMetadata.declared, ...storedMetadata.undeclared };
+          instance.metadata = { ...storedMetadata.declared, ...storedMetadata.undeclared, ...metadata };
         }
       } else {
         const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
@@ -940,7 +955,7 @@ export class ConnectorInstanceService {
     // Is the ref being rotated out one WE minted, or the user's own secret
     // linked in via dto.secretRefId? Everything below that retires the old ref
     // — the in-txn markInactive and the post-commit softDelete — applies only to
-    // ours. Retiring a user's secret because they re-saved a connector's
+    // ours, whether a form, a sign-in or another secret takes its place. Retiring a user's secret because they re-saved a connector's
     // credentials would deactivate it in the secrets UI, and softDelete's hard
     // branch (see delete()) would purge it from Vault irreversibly.
     //
@@ -950,7 +965,12 @@ export class ConnectorInstanceService {
     //
     // Nor one that another connection was linked to before that was refused
     // (svc-951-01): it would lose its credentials (svc-034-09).
-    const oldSecretRefIsOurs = oldSecretRefId === null ? false : (await this.isServiceOwnedSecretRef(organizationId, oldSecretRefId, [SecretMadeForENUM.CONNECTION])) && !(await this.isUsedByAnother(organizationId, oldSecretRefId, connectorInstanceId));
+    const oldSecretRefIsOurs = oldSecretRefId !== null && (await this.isRetiredWithInstance(organizationId, oldSecretRefId, connectorInstanceId));
+    const freeOldSecretRef = async (em: EntityManager): Promise<void> => {
+      if (oldSecretRefId === null) return;
+      if (oldSecretRefIsOurs) await this.secretRefService.markInactive(em, organizationId, oldSecretRefId, actorUserId);
+      else await this.leaveNameOfInstance(em, organizationId, oldSecretRefId, previousName);
+    };
 
     let saved: ConnectorInstance;
     if (pendingRotation) {
@@ -960,11 +980,7 @@ export class ConnectorInstanceService {
           // 1. Flip the old SecretRef inactive inside the txn (skipped when
           //    there is none, or when it is the user's own secret). This frees
           //    up the (orgId, name) slot under the partial unique index.
-          if (oldSecretRefId !== null && oldSecretRefIsOurs) {
-            await this.secretRefService.markInactive(em, organizationId, oldSecretRefId, actorUserId);
-          } else if (oldSecretRefId !== null) {
-            await this.leaveNameOfInstance(em, organizationId, oldSecretRefId, previousName);
-          }
+          await freeOldSecretRef(em);
 
           // 2. Insert the new SecretRef (row + audit; the value is in Vault already).
           // 3. Repoint the in-memory instance at the new secret and save.
@@ -984,37 +1000,29 @@ export class ConnectorInstanceService {
         });
         throw err;
       }
-
-      // Post-commit: best-effort vault cleanup of the OLD ref. softDelete is
-      // idempotent on an already-inactive row — it sees isActive=false (we
-      // flipped it in the txn), checks bindings, and either no-ops the save
-      // (bindings exist) or hard-removes the row + vault.delete (no bindings).
-      // Failure here is logged and swallowed — the new ref is already live;
-      // the old vault entry becomes an orphan for background cleanup, not a
-      // blocker.
-      if (oldSecretRefId !== null && oldSecretRefIsOurs && oldSecretRefId !== saved.secretRefId) {
-        try {
-          await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
-        } catch (err) {
-          this.logger.warn(`ConnectorInstanceService.update: vault cleanup of old SecretRef ${oldSecretRefId} failed — orphaned. Error: ${(err as Error).message}`, { connectorInstanceId, organizationId, oldSecretRefId });
-        }
-      }
     } else {
-      // Non-rotation path. Includes the credsJson NONE-mode arm (which set
-      // instance.secretRefId = null and produced no pendingRotation): if the
-      // old ref existed, soft-delete it after the save as today.
+      // Non-rotation path. The secret changes here too: another one was linked, or
+      // the connection needs none any more. The old one must free the name of this
+      // connection, or its next rotation is refused (svc-033-04).
       saved = await this.dataSource.transaction(async (em) => {
+        if (instance.secretRefId !== oldSecretRefId) await freeOldSecretRef(em);
         await this.assertUnchanged(before, em);
         return em.save(ConnectorInstance, instance);
       });
+    }
 
-      const noneModeRotation = dto.credsJson !== undefined && oldSecretRefId !== null && oldSecretRefIsOurs && oldSecretRefId !== saved.secretRefId;
-      if (noneModeRotation) {
-        try {
-          await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
-        } catch (err) {
-          this.logger.warn(`ConnectorInstanceService.update: soft-delete of old SecretRef ${oldSecretRefId} failed — orphaned. Error: ${(err as Error).message}`, { connectorInstanceId, organizationId, oldSecretRefId });
-        }
+    // Post-commit: best-effort vault cleanup of the OLD ref. softDelete is
+    // idempotent on an already-inactive row — it sees isActive=false (we
+    // flipped it in the txn), checks bindings, and either no-ops the save
+    // (bindings exist) or hard-removes the row + vault.delete (no bindings).
+    // Failure here is logged and swallowed — the new ref is already live;
+    // the old vault entry becomes an orphan for background cleanup, not a
+    // blocker.
+    if (oldSecretRefId !== null && oldSecretRefIsOurs && oldSecretRefId !== saved.secretRefId) {
+      try {
+        await this.secretRefService.softDelete(organizationId, oldSecretRefId, actorUserId);
+      } catch (err) {
+        this.logger.warn(`ConnectorInstanceService.update: vault cleanup of old SecretRef ${oldSecretRefId} failed — orphaned. Error: ${(err as Error).message}`, { connectorInstanceId, organizationId, oldSecretRefId });
       }
     }
 
@@ -1413,6 +1421,7 @@ export class ConnectorInstanceService {
    * vault payload and merged credsJson are NEVER logged or returned to the caller.
    */
   async testInstance(organizationId: string, connectorInstanceId: string, credsJsonPatch: Record<string, unknown>): Promise<CredentialTestResponseDTO> {
+    const start = Date.now();
     const instance = await this.instanceRead.findOne({
       where: { connectorInstanceId, organizationId },
     });
@@ -1431,11 +1440,18 @@ export class ConnectorInstanceService {
     // over both so user-typed overrides take effect.
     let mergedCredsJson: Record<string, unknown>;
     let storedVaultJson: Record<string, unknown> = {};
+    let renewalError: Error | undefined;
 
     if (instance.secretRefId) {
+      // A run renews the token first. Without that the test would fail although the runs work.
+      // Why it could not be renewed is said below: what is wrong with the stored secret itself comes first.
+      renewalError = await this.internal.renewStoredToken(Object.assign(new ConnectorInstance(), instance, { connector })).then(
+        () => undefined,
+        (err: Error) => err,
+      );
       let vaultRaw: string;
       try {
-        vaultRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+        vaultRaw = await this.rotatedSecrets.newest(instance.secretRefId, await this.secretRefService.resolve(organizationId, instance.secretRefId));
       } catch (err) {
         // The secret is missing (e.g. dev-vault reset). Surface this as a
         // 404 NotFoundException so the caller gets a meaningful error instead of
@@ -1481,6 +1497,12 @@ export class ConnectorInstanceService {
       if (changedAddress(fields, stored.metadata, next.metadata).length > 0) {
         assertSecretsForNewAddress(fields, stored, next, credsJsonPatch, await this.isServiceOwnedSecretRef(organizationId, instance.secretRefId, [SecretMadeForENUM.OAUTH]));
       }
+    }
+
+    // With something entered now, the vendor is asked whether that works.
+    if (renewalError && Object.keys(credsJsonPatch).length === 0) {
+      if (!(renewalError instanceof HttpException)) throw renewalError;
+      return { status: CredentialTestStatusENUM.FAILED, durationMs: Date.now() - start, reason: renewalError.message };
     }
 
     // validateAndRun shape-validates then dispatches to the runner adapter.

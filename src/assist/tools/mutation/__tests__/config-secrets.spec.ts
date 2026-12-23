@@ -289,6 +289,39 @@ describe('the names inside a value', () => {
     for (const name of ['id', 'spreadsheetId', 'file_id', 'parentFolderIds', 'databaseId', 'nextPageToken', 'next_cursor', 'commitSha', 'etag']) expect([name, isHidden(name, OPAQUE)]).toEqual([name, false]);
   });
 
+  describe('what opens the account of somebody, also when it is short (svc-1002-03)', () => {
+    const SESSION = random('t5', 31, URLSAFE);
+    // The log of a run in production, and what the assistant reads.
+    const shown = (value: unknown) => [true, false].map((formsOnly) => JSON.stringify(hideSecretsInValue(value, undefined, formsOnly)));
+
+    it.each([
+      ['a session under its name', { session_id: SESSION }],
+      ['the same with another name', [{ sessionId: SESSION }, { JSESSIONID: SESSION }, { 'X-Session-Id': SESSION.slice(0, 20) }]],
+      ['a session in a text', `login ok, session_id=${SESSION} for 12 minutes`],
+      ['a session in a JSON text', `{"user":7,"session_id":"${SESSION}"}`],
+      ['a link to set a new password', { note: `https://shop.example/reset-password/${SESSION}` }],
+      ['one with the user in front', `Click https://shop.example/accounts/reset/MQ/${SESSION}/ to go on`],
+      ['one with a UUID', { url: 'https://shop.example/password/reset/0b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11' }],
+      ['a link to sign in', `https://shop.example/magic-link/${SESSION}?lang=en`],
+    ])('hides %s', (_name, value) => {
+      const token = (JSON.stringify(value).match(/[\w-]*\d[\w-]{19,}/g) ?? [SESSION]).at(-1)!;
+      for (const text of shown(value)) {
+        expect(text).toContain('[REDACTED]');
+        expect(text).not.toContain(token);
+        expect(text).not.toContain(SESSION.slice(0, 20));
+      }
+    });
+
+    it.each([
+      ['the id of a conversation', { session_id: '0b7a3c1e-5d0f-4b6e-9a51-3f6f0c0a7f11' }],
+      ['words', [{ session_id: 'morning-session-2026' }, 'session: tuesday-10-keynote', 'https://docs.example/reset-password/how-to-choose-one-2026', 'https://api.example/devices/reset/factory-settings-v2']],
+      ['an expression or a variable', [{ session_id: '{{ login.sessionId }}' }, { session_id: 'KF_VAR_session_a1b2c3d4e5f6' }]],
+      ['a thing with a short random id', { fileId: SESSION, url: `https://files.example/d/${SESSION}` }],
+    ])('leaves %s', (_name, value) => {
+      for (const text of shown(value)) expect(text).toBe(JSON.stringify(value));
+    });
+  });
+
   it('the schemas of the components and of the credentials stay as they are (svc-065-02)', () => {
     for (const { componentId, inputs, outputs } of ALL_MANIFESTS) expect(hideSecretsInValue({ componentId, inputs, outputs })).toEqual({ componentId, inputs, outputs });
     const registry = new ConnectorRegistryService({} as never);

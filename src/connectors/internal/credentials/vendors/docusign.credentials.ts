@@ -17,6 +17,7 @@ export interface ResolvedDocusignOAuth2Credentials {
 export const docusignEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2,
+    renewsStoredToken: true,
     materialise: async (ctx) => {
       const metadata = ctx.instance.metadata;
       const accountId = readMetadataString(metadata, 'accountId');

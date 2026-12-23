@@ -2202,8 +2202,8 @@ describe('SecretRefService', () => {
         }),
         USER_ID,
       );
-      // Returns the CREATED ref's name/id, not a locally-recomputed name.
-      expect(result).toEqual({ variableName: 'KF_VAR_api_secret_abcd1234', secretRefId: 'ref-form-1' });
+      // Returns the CREATED ref's name/id, not a locally-recomputed name, and that it holds its first value. (svc-1003-01)
+      expect(result).toEqual({ variableName: 'KF_VAR_api_secret_abcd1234', secretRefId: 'ref-form-1', valueVersion: 0 });
     });
 
     it('falls back to the "secret" slug when displayName is omitted', async () => {

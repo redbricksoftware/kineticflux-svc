@@ -1,5 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
+import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
+import { MAX_TOKEN_ANSWER_BYTES, readTokenAnswer } from '../internal/tokenAnswer.js';
 
 /**
  * SugarCRM JIT token minting service.
@@ -47,65 +49,50 @@ export class SugarcrmTokenService {
   async mintToken(instanceUrl: string, username: string, password: string, clientId: string, clientSecret: string): Promise<string> {
     const tokenUrl = `${instanceUrl.replace(/\/$/, '')}/rest/v11/oauth2/token`;
 
-    // SSRF guard the user-supplied instance endpoint before any network egress.
-    await assertPublicUrlAsync(tokenUrl, 'instanceUrl');
-
     // Per-mint diagnostic — debug level, no URL/credentials in the message
     // (PATTERN-NOLOG-SECRET). instanceUrl can carry a userinfo segment.
     this.logger.debug(`Minting SugarCRM access token (clientId=${clientId})`);
 
-    let resp: Response;
+    let status: number;
+    let body: Record<string, unknown>;
     try {
-      resp = await fetch(tokenUrl, {
-        method: 'POST',
-        redirect: 'manual', // SECURITY (svc-14-F2): never follow redirects.
-        // An operator-supplied instanceUrl pointing at an attacker-controlled host
-        // can 30x-redirect to an internal target (metadata service, admin API).
-        // With redirect:'follow' (the default) fetch would silently follow that
-        // redirect — bypassing the assertPublicUrlAsync guard that ran on the
-        // original URL.  redirect:'manual' means any 3xx is returned as-is and
-        // treated as an auth failure below (resp.ok is false), so no redirect
-        // destination is ever contacted.
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+      // The user chose the host: fetchPinned refuses private addresses and connects to
+      // the one that it checked, so that the name cannot change in between (svc-041-03).
+      ({ status, body } = await fetchPinned(
+        tokenUrl,
+        {
+          method: 'POST',
+          // SECURITY (svc-14-F2): a redirect could lead to an internal target. The 3xx
+          // comes back as it is and is a failure below.
+          redirect: 'manual',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ grant_type: 'password', client_id: clientId, client_secret: clientSecret, username, password, platform: 'base' }),
+          signal: AbortSignal.timeout(30_000),
         },
-        body: JSON.stringify({
-          grant_type: 'password',
-          client_id: clientId,
-          client_secret: clientSecret,
-          username,
-          password,
-          platform: 'base',
-        }),
-        signal: AbortSignal.timeout(30_000),
-      });
+        async (resp) => ({ status: resp.status, body: await readTokenAnswer(resp) }),
+        { field: 'instanceUrl', maxResponseBytes: MAX_TOKEN_ANSWER_BYTES },
+      ));
     } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      if (err instanceof SsrfPolicyError) throw new BadRequestException(`SugarCRM instance URL is not allowed: ${err.message}`);
       // Network error — log the URL without credentials
       this.logger.warn(`SugarcrmTokenService: network error calling ${tokenUrl}`);
-      throw new BadRequestException(`Unable to reach SugarCRM token endpoint at ${tokenUrl}: ${err instanceof Error ? err.message : String(err)}`);
+      throw new TransientMintError(`Unable to reach SugarCRM token endpoint at ${tokenUrl}: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    let body: Record<string, unknown> = {};
-    try {
-      body = (await resp.json()) as Record<string, unknown>;
-    } catch {
-      // Non-JSON response — leave body empty
-    }
-
-    if (!resp.ok) {
+    if (status < 200 || status >= 300) {
       // Log vendor error_description server-side only (XC-secrets-F2: never
       // interpolate attacker-influenceable provider text into user-facing errors).
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
       const errorMsg = typeof body.error_message === 'string' ? body.error_message : undefined;
-      this.logger.warn(`SugarcrmTokenService: HTTP ${resp.status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}${errorMsg ? `: ${errorMsg}` : ''}`);
+      this.logger.warn(`SugarcrmTokenService: HTTP ${status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}${errorMsg ? `: ${errorMsg}` : ''}`);
 
-      if (resp.status === 401 || (resp.status === 400 && (error === 'invalid_grant' || error === 'invalid_client' || error === 'need_login'))) {
+      if (status === 401 || (status === 400 && (error === 'invalid_grant' || error === 'invalid_client' || error === 'need_login'))) {
         throw new BadRequestException(`SugarCRM credentials are invalid — verify the instance URL, username, and password.`);
       }
 
-      throw new BadRequestException(`SugarCRM token endpoint returned HTTP ${resp.status} — verify your credentials and try again.`);
+      throw mintErrorForStatus(status, `SugarCRM token endpoint returned HTTP ${status} — verify your credentials and try again.`);
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {

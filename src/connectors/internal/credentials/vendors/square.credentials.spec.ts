@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
-import type { MaterialiseContext } from '../context.js';
+import type { RenewingMaterialiseContext } from '../context.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../envelope.js';
 import { squareEntries } from './square.credentials.js';
 
@@ -36,7 +36,7 @@ interface CtxOpts {
   logger?: { warn: jest.Mock; error: jest.Mock };
 }
 
-function ctxOf(opts: CtxOpts = {}): MaterialiseContext {
+function ctxOf(opts: CtxOpts = {}): RenewingMaterialiseContext {
   return {
     connectorInstanceId: INSTANCE_ID,
     organizationId: ORG_ID,
@@ -45,22 +45,20 @@ function ctxOf(opts: CtxOpts = {}): MaterialiseContext {
       metadata: opts.metadata ?? { merchantId: MERCHANT_ID, environment: 'production', locationId: 'L-PRIMARY' },
     } as ConnectorInstance,
     parsed: opts.parsed ?? { accessToken: 'at-stored', refreshToken: 'rt-stored' },
-    secretRef: { secretRefId: SECRET_REF_ID } as MaterialiseContext['secretRef'],
+    secretRef: { secretRefId: SECRET_REF_ID } as RenewingMaterialiseContext['secretRef'],
     vendor: 'square',
     authType: ConnectorAuthTypeENUM.SQUARE_OAUTH2,
     deps: {
       logger: opts.logger ?? { warn: jest.fn(), error: jest.fn() },
       secretRefService: { update: opts.update ?? jest.fn().mockResolvedValue(undefined) },
       squareToken: {
-        refresh:
-          opts.refresh ??
-          jest.fn().mockResolvedValue({ accessToken: 'at-fresh', refreshToken: 'rt-same', expiresInSec: THIRTY_DAYS_SEC }),
+        refresh: opts.refresh ?? jest.fn().mockResolvedValue({ accessToken: 'at-fresh', refreshToken: 'rt-same', expiresInSec: THIRTY_DAYS_SEC }),
       },
-    } as unknown as MaterialiseContext['deps'],
+    } as unknown as RenewingMaterialiseContext['deps'],
   };
 }
 
-function materialise(ctx: MaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
+function materialise(ctx: RenewingMaterialiseContext): Promise<ResolvedConnectorCredentialsEnvelope> {
   return Promise.resolve(entry.materialise(ctx));
 }
 

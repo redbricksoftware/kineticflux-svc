@@ -39,7 +39,7 @@ export class NotifyInternalGuard implements CanActivate {
       method?: string;
       url?: string;
       ip?: string;
-      // Captured by the body parser's verify hook (main.ts captureRawBody) — the
+      // Captured by the body parser's verify hook (httpHardening.ts captureRawBody) — the
       // EXACT incoming bytes, needed for v2 HMAC body binding. Undefined for
       // bodyless GETs (treated as the empty string).
       rawBody?: Buffer;

@@ -1,5 +1,6 @@
 import { ExecutionContext, createParamDecorator } from '@nestjs/common';
 import { PermissionENUM } from '@kineticflux/shared-dto';
+import { type ActingRequest, actingUserOf } from '../services/permission-evaluator.js';
 
 export interface UserPermissionEntry {
   organizationId: string | null;
@@ -22,3 +23,11 @@ export const CurrentUser = createParamDecorator((data: keyof RequestUser | undef
   if (!user) return undefined;
   return data ? user[data] : user;
 });
+
+export type ActingPerson = Pick<RequestUser, 'sub' | 'userPermissions'>;
+
+/**
+ * Whose rights count: during impersonation those of the target, as for the guard. For each check that
+ * a handler makes itself. What is recorded as done stays with `CurrentUser`, the administrator. (svc-1003-02)
+ */
+export const ActingUser = createParamDecorator((_: unknown, ctx: ExecutionContext): unknown => actingUserOf(ctx.switchToHttp().getRequest<ActingRequest>()));

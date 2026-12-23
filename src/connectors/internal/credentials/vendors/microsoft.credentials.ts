@@ -1,18 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
-import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
 import { validDataverseUrl } from '../../../utils/dataverseUrl.util.js';
-import { parseEpochMs } from '../helpers.js';
-
-/**
- * Reuse a previously-refreshed Microsoft access token only when it has at
- * least this much validity left. Chosen comfortably larger than the runner's
- * connector-resolver cache TTL (15 min) so a token reused at resolve-time
- * cannot expire mid-run, while still avoiding a token round-trip + Vault write
- * on every resolve (the Q1 "expiry-aware" decision).
- */
-const MICROSOFT_TOKEN_EXPIRY_SAFETY_MS = 10 * 60 * 1000;
+import { parseEpochMs, TOKEN_EXPIRY_SAFETY_MS } from '../helpers.js';
 
 /**
  * Microsoft 365 OAuth2 credentials (authType=MICROSOFT_OAUTH2).
@@ -36,7 +27,14 @@ export interface ResolvedMicrosoftOAuth2Credentials {
   readonly dataverseUrl?: string;
 }
 
-async function materialiseMicrosoftOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, vendor: string | undefined, deps: MaterialiserDeps): Promise<ResolvedMicrosoftOAuth2Credentials> {
+async function materialiseMicrosoftOAuth2(
+  connectorInstanceId: string,
+  instance: ConnectorInstance,
+  parsed: Record<string, unknown>,
+  secretRef: SecretRef,
+  vendor: string | undefined,
+  deps: RenewingMaterialiseContext['deps'],
+): Promise<ResolvedMicrosoftOAuth2Credentials> {
   // tenantId and clientId are type='text' → instance.metadata.
   // clientSecret, accessToken, refreshToken are type='password' → Vault payload (parsed).
   // grantedScopes is optional type='text' → instance.metadata.
@@ -80,7 +78,7 @@ async function materialiseMicrosoftOAuth2(connectorInstanceId: string, instance:
   const storedAccessToken = typeof merged.accessToken === 'string' && merged.accessToken ? merged.accessToken : undefined;
   const storedExpiresAt = parseEpochMs(merged.accessTokenExpiresAt);
   const now = Date.now();
-  if (storedAccessToken && storedExpiresAt !== undefined && now < storedExpiresAt - MICROSOFT_TOKEN_EXPIRY_SAFETY_MS) {
+  if (storedAccessToken && storedExpiresAt !== undefined && now < storedExpiresAt - TOKEN_EXPIRY_SAFETY_MS) {
     return buildMicrosoftEnvelope(tenantId, clientId, storedAccessToken, grantedScopes, dataverseUrl);
   }
 
@@ -139,6 +137,7 @@ function buildMicrosoftEnvelope(tenantId: string, clientId: string, accessToken:
 export const microsoftEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
+    renewsStoredToken: true,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, creds: await materialiseMicrosoftOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.vendor, ctx.deps) }),
   },
 ];

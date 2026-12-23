@@ -1,5 +1,8 @@
+import type { ConnectorInstanceInternalService } from '../internal/connectorInstanceInternal.service.js';
 import type { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
+import type { RenewingMaterialiseContext } from '../internal/credentials/context.js';
 import { BadRequestException, ConflictException, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { S3Client } from '@aws-sdk/client-s3';
 import { QueryFailedError } from 'typeorm';
 import type { Repository, DataSource, EntityManager } from 'typeorm';
 import { jest as jestEsm } from '@jest/globals';
@@ -521,8 +524,10 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth);
 
   const rotatedSecrets = { newest: (_secretRefId: string, stored: string) => Promise.resolve(stored) } as unknown as RotatedSecretStore;
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource, rotatedSecrets);
-  return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };
+  const renewStoredToken = jest.fn<Promise<void>, Parameters<ConnectorInstanceInternalService['renewStoredToken']>>().mockResolvedValue(undefined);
+  const internal = { renewStoredToken } as unknown as ConnectorInstanceInternalService;
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource, rotatedSecrets, internal);
+  return { renewStoredToken, rotatedSecrets, svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, transactionMock, ssrfGuard, credentialValidation };
 }
 
 /** What VaultClient throws when Vault answers with something other than 404 or 5xx. */
@@ -581,7 +586,7 @@ describe('ConnectorInstanceService', () => {
       const entry = [...snowflakeEntries, ...githubEntries].find((e) => e.authType === saved.authType);
       if (!entry) throw new Error(`no materialiser for ${saved.authType}`);
       const ctx = { connectorInstanceId: INSTANCE_ID, instance: saved, parsed: vault, deps: { connectorRegistry } };
-      const envelope = await entry.materialise(ctx as unknown as Parameters<(typeof snowflakeEntries)[number]['materialise']>[0]);
+      const envelope = await entry.materialise(ctx as unknown as RenewingMaterialiseContext);
       return (envelope as unknown as { creds: Record<string, unknown> }).creds;
     }
 
@@ -791,6 +796,17 @@ describe('ConnectorInstanceService', () => {
       const { svc, instanceRead } = build();
       await svc.listForOrg(ORG_A);
       expect(instanceRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: ORG_A } }));
+    });
+  });
+
+  describe('findJustWritten (svc-026-03)', () => {
+    it('reads the row with its connector from the primary', async () => {
+      const { svc, instanceRead, instanceWrite } = build();
+      instanceRead.findOne.mockResolvedValue(null); // the replica is behind
+
+      await expect(svc.findJustWritten(ORG_A, INSTANCE_ID)).resolves.toMatchObject({ connectorInstanceId: INSTANCE_ID });
+
+      expect(instanceWrite.findOne).toHaveBeenCalledWith({ where: { connectorInstanceId: INSTANCE_ID, organizationId: ORG_A }, relations: { connector: true } });
     });
   });
 
@@ -1234,6 +1250,21 @@ describe('ConnectorInstanceService', () => {
       });
       expect(result.ok).toBe(false);
       expect(result.message).toMatch(/AccessDenied/);
+    });
+
+    it.each([
+      ['credsJson', { credsJson: { ...VALID_S3_CREDS, endpoint: 'https://minio.public.example' } }],
+      ['metadata', { credsJson: VALID_S3_CREDS, metadata: { endpoint: 'https://minio.public.example' } }],
+    ])('sends nothing to an S3 endpoint in %s that resolves to a private address (svc-033-07)', async (_place, body) => {
+      const { svc } = build([], [buildS3Connector()]);
+      const send = jest.spyOn(S3Client.prototype, 'send').mockResolvedValue(undefined as never);
+      assertPublicUrlAsync.mockRejectedValueOnce(new Error('blocked'));
+
+      await expect(svc.previewTest(ORG_A, { connectorId: S3_CONNECTOR_ID, ...body })).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(assertPublicUrlAsync).toHaveBeenLastCalledWith('https://minio.public.example', 'endpoint');
+      expect(send).not.toHaveBeenCalled();
+      send.mockRestore();
     });
 
     it('returns ok=true with structural-only note for valid SFTP shape', async () => {
@@ -2279,6 +2310,20 @@ describe('ConnectorInstanceService', () => {
 
           await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { baseUrl: '' } }, ACTOR), { property: 'baseUrl', constraintKey: 'required' });
           expect(instanceWrite.save).not.toHaveBeenCalled();
+        });
+
+        it('credsJson replaces the stored address (ollama baseUrl, svc-034-07)', async () => {
+          const ollamaInstance = {
+            ...buildInstance({ connectorId: OLLAMA_CONNECTOR_ID }),
+            authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+            metadata: { baseUrl: 'https://old.example.com', note: 'kept' },
+            secretRefId: null,
+          } as ConnectorInstance;
+          const { svc, instanceWrite } = build([ollamaInstance], [buildOllamaConnector()]);
+
+          await svc.update(ORG_A, INSTANCE_ID, { credsJson: { baseUrl: 'https://new.example.com' } }, ACTOR);
+
+          expect(savedMetadata(instanceWrite)).toMatchObject({ baseUrl: 'https://new.example.com', note: 'kept' });
         });
 
         it('clears a stale optional field (generic_http NONE mode)', async () => {
@@ -3488,9 +3533,8 @@ describe('ConnectorInstanceService', () => {
     it('does not delete instances from another org (org-scoping leak test)', async () => {
       const orgBInstance = buildInstance({ organizationId: ORG_B });
       const { svc, instanceWrite } = build([orgBInstance]);
-      // instanceWrite.findOne will return null because organizationId=ORG_A doesn't match ORG_B's instance
-      instanceWrite.findOne.mockResolvedValue(null);
       await expect(svc.delete(ORG_A, INSTANCE_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+      expect(instanceWrite.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG_A }) as unknown }));
       expect(instanceWrite.remove).not.toHaveBeenCalled();
     });
   });
@@ -4044,6 +4088,59 @@ describe('ConnectorInstanceService', () => {
       (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new VaultOperationError('Vault READ failed (404)', 404));
 
       await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    describe('a token that ends soon is renewed first, as for a run', () => {
+      const setUp = () => {
+        const built = build([buildStripeInstance()], [buildStripeConnector()]);
+        const run = jest.spyOn(built.connectorRegistry, 'validateAndRun').mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 1 });
+        return { ...built, run };
+      };
+      const stored = (value: string) => JSON.stringify({ apiKey: value });
+
+      it('and the test runs with the new one', async () => {
+        const { svc, secretRefService, renewStoredToken, run } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        renewStoredToken.mockImplementation(() => {
+          (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('new'));
+          return Promise.resolve();
+        });
+        await svc.testInstance(ORG_A, INSTANCE_ID, {});
+        expect(renewStoredToken).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: INSTANCE_ID, connector: expect.objectContaining({ vendor: 'stripe' }) as unknown }));
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'new' });
+      });
+
+      it('also with one that has not reached the vault yet', async () => {
+        const { svc, secretRefService, rotatedSecrets, run } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        jest.spyOn(rotatedSecrets, 'newest').mockResolvedValue(stored('kept in Redis'));
+        await svc.testInstance(ORG_A, INSTANCE_ID, {});
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'kept in Redis' });
+      });
+
+      it('and the answer says why, when that fails', async () => {
+        const { svc, secretRefService, renewStoredToken, run } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        renewStoredToken.mockRejectedValue(new BadRequestException('Sign in again'));
+        await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).resolves.toMatchObject({ status: CredentialTestStatusENUM.FAILED, reason: 'Sign in again' });
+        expect(run).not.toHaveBeenCalled();
+      });
+
+      it('but what is entered now is tried all the same', async () => {
+        const { svc, secretRefService, renewStoredToken, run } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        renewStoredToken.mockRejectedValue(new BadRequestException('Sign in again'));
+        await svc.testInstance(ORG_A, INSTANCE_ID, { apiKey: 'entered' });
+        expect(run).toHaveBeenCalledWith('stripe', { apiKey: 'entered' });
+      });
+
+      it('and a fault of our own is none of the connection', async () => {
+        const { svc, secretRefService, renewStoredToken } = setUp();
+        (secretRefService.resolve as jest.Mock).mockResolvedValue(stored('old'));
+        const fault = new Error('database down');
+        renewStoredToken.mockRejectedValue(fault);
+        await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBe(fault);
+      });
     });
 
     it('new credentials can be tried when the stored ones are gone (svc-994-01)', async () => {
@@ -4623,6 +4720,8 @@ describe('ConnectorInstanceService', () => {
   // ref we did not mint.
   // ───────────────────────────────────────────────────────────────────────────
   describe('update — rotation never retires a caller-supplied SecretRef', () => {
+    const OTHER_REF_ID = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
+
     function s3InstanceOnUserRef(): ConnectorInstance {
       return {
         ...buildInstance({ connectorId: S3_CONNECTOR_ID, secretRefId: SECRET_REF_ID }),
@@ -4642,6 +4741,31 @@ describe('ConnectorInstanceService', () => {
       expect(secretRefService.softDelete).not.toHaveBeenCalled();
       // The rotation itself still happens — the instance moves to a ref of ours.
       expect(secretRefService.create).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['credentials typed by hand', { credsJson: fullCreds }],
+      ['another secret', { secretRefId: OTHER_REF_ID }],
+    ])('retires the secret of a sign-in when it is replaced by %s (svc-034-06, svc-033-04, svc-1003-03)', async (_by, dto) => {
+      const { svc, secretRefService } = build([s3InstanceOnUserRef()], [buildS3Connector()]);
+      secretRefService.findActiveInOrg.mockImplementation((_org: string, id: string) =>
+        Promise.resolve(id === SECRET_REF_ID ? { ...buildSecretRefRow({ secretRefId: id, name: 'Zendesk OAuth' }), madeFor: SecretMadeForENUM.OAUTH } : buildSecretRefRow({ secretRefId: id, name: 'my-key' })),
+      );
+
+      await svc.update(ORG_A, INSTANCE_ID, dto, ACTOR, { managesSecrets: true });
+
+      expect(secretRefService.markInactive).toHaveBeenCalledWith(expect.anything(), ORG_A, SECRET_REF_ID, ACTOR);
+      expect(secretRefService.softDelete).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID, ACTOR);
+    });
+
+    it('another secret does not retire one that a person made (svc-033-04)', async () => {
+      const { svc, secretRefService } = build([s3InstanceOnUserRef()], [buildS3Connector()]);
+      secretRefService.findActiveInOrg.mockImplementation((_org: string, id: string) => Promise.resolve(buildSecretRefRow({ secretRefId: id, name: 'my-key' })));
+
+      await svc.update(ORG_A, INSTANCE_ID, { secretRefId: OTHER_REF_ID }, ACTOR, { managesSecrets: true });
+
+      expect(secretRefService.markInactive).not.toHaveBeenCalled();
+      expect(secretRefService.softDelete).not.toHaveBeenCalled();
     });
 
     it('still retires a service-owned ref when rotating away from it', async () => {
@@ -5295,70 +5419,76 @@ describe('schema-registered host/URL SSRF dispatcher (egress gate)', () => {
 // guard for a representative URL-field vendor and host-field vendor. A new
 // URL/host vendor added to the switch without a row here keeps the coverage
 // honest only if the author mirrors it — the exhaustiveness note below flags it.
-describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => {
-  // (vendor, field, privateValue, publicValue). Mirrors the URL/host arms of
-  // enforceSchemaRegisteredUrlSsrfGuard. Subdomain/instance-style vendors build
-  // a host from the value, so a bare token is fine — the guard's
-  // assertPublicUrlAsync mock decides pass/fail.
-  const GUARDED: ReadonlyArray<{ vendor: string; field: string; priv: string; pub: string }> = [
-    { vendor: 'elasticsearch', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://es.public.example' },
-    // siteUrl is a bare hostname (D3 SSRF swap: enforceHostSsrfGuard, not enforceUrlSsrfGuard)
-    { vendor: 'connectwise', field: 'siteUrl', priv: '10.0.0.1', pub: 'api-na.myconnectwise.net' },
-    { vendor: 'woocommerce', field: 'storeUrl', priv: 'https://10.0.0.1/', pub: 'https://store.public.example' },
-    { vendor: 'splunk', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://splunk.public.example' },
-    { vendor: 'gitlab', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://gitlab.public.example' },
-    { vendor: 'zuora', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://zuora.public.example' },
-    { vendor: 'shopware', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://shop.public.example' },
-    { vendor: 'mcp', field: 'serverUrl', priv: 'https://10.0.0.1/', pub: 'https://mcp.public.example' },
-    { vendor: 'azure-openai', field: 'endpoint', priv: 'https://10.0.0.1/', pub: 'https://aoai.public.example' },
-    { vendor: 'docusign', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://ds.public.example' },
-    { vendor: 'sugarcrm', field: 'instanceUrl', priv: 'https://10.0.0.1/', pub: 'https://sugar.public.example' },
-    // zoho-crm / zoho-books / zoho-desk: no user-supplied URL fields in the new
-    // Self-Client refresh-token schema. SSRF guard removed (2026-06-11, token-refresh migration).
-    { vendor: 'tableau', field: 'serverUrl', priv: 'https://10.0.0.1/', pub: 'https://tableau.public.example' },
-    { vendor: 'ortto', field: 'apiHost', priv: 'https://10.0.0.1/', pub: 'https://ortto.public.example' },
-    { vendor: 'dynamics365', field: 'dataverseUrl', priv: 'https://10.0.0.1/', pub: 'https://contoso.crm.dynamics.com' },
-    { vendor: 'salesforce', field: 'myDomainUrl', priv: 'https://10.0.0.1/', pub: 'https://acme.my.salesforce.com' },
-    { vendor: 'activecampaign', field: 'accountUrl', priv: 'https://10.0.0.1/', pub: 'https://myco.api-us1.com' },
-    // host-field vendors
-    { vendor: 'magento', field: 'domain', priv: '10.0.0.1', pub: 'shop.public.example' },
-    { vendor: 'okta', field: 'domain', priv: '10.0.0.1', pub: 'acme.okta.com' },
-    { vendor: 'databricks', field: 'host', priv: '10.0.0.1', pub: 'dbc.cloud.databricks.com' },
-    { vendor: 'canvas', field: 'domain', priv: '10.0.0.1', pub: 'school.instructure.com' },
-    // ssrf-2: datadog now allowlists `site` and DNS-guards api.${site}. Both priv
-    // and pub are REAL allowlisted sites so this shared table still exercises the
-    // DNS-guard layer (an allowlisted site whose api.${site} resolves private is
-    // rejected via assertPublicUrlAsync). The allowlist-rejection path (a site OFF
-    // the allowlist, incl. 169.254.169.254) is covered in the realResolver spec.
-    { vendor: 'datadog', field: 'site', priv: 'us3.datadoghq.com', pub: 'datadoghq.com' },
-    { vendor: 'sftp', field: 'host', priv: '10.0.0.1', pub: 'sftp.public.example' },
-    { vendor: 'postgres', field: 'host', priv: '10.0.0.1', pub: 'pg.public.example' },
-    { vendor: 'mysql', field: 'host', priv: '10.0.0.1', pub: 'mysql.public.example' },
-    { vendor: 'mssql', field: 'server', priv: '10.0.0.1', pub: 'mssql.public.example' },
-    { vendor: 'rabbitmq', field: 'host', priv: '10.0.0.1', pub: 'mq.public.example' },
-    { vendor: 'redis-streams', field: 'host', priv: '10.0.0.1', pub: 'redis.public.example' },
-    { vendor: 'smtp', field: 'host', priv: '10.0.0.1', pub: 'smtp.public.example' },
-    { vendor: 'auth0', field: 'domain', priv: '10.0.0.1', pub: 'acme.us.auth0.com' },
-    // subdomain/instance-built host vendors (guard builds ${value}.<suffix>)
-    { vendor: 'freshdesk', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
-    { vendor: 'freshservice', field: 'domain', priv: 'internal', pub: 'mycompany' },
-    { vendor: 'servicenow', field: 'instance', priv: 'internal', pub: 'dev12345' },
-    { vendor: 'chargebee', field: 'site', priv: 'internal', pub: 'mycompany' },
-    { vendor: 'maxio', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
-    { vendor: 'wufoo', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
-    // Added in security-review follow-up (BLOCKER 1–3)
-    { vendor: 'workable', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
-    { vendor: 'sqs', field: 'queueUrl', priv: 'https://10.0.0.1/123/q', pub: 'https://sqs.us-east-1.amazonaws.com/123/q' },
-    { vendor: 'ollama', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'http://ollama.public.example' },
-    // Additional vendors with URL/host fields dispatched in follow-up
-    { vendor: 'zendesk', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
-    { vendor: 'azure-blob', field: 'accountName', priv: 'internal', pub: 'mystorageaccount' },
-    { vendor: 'generic_http', field: 'tokenUrl', priv: 'https://10.0.0.1/token', pub: 'https://auth.public.example/token' },
-    // SVC-SEC-002: s3.endpoint (Minio/R2/custom S3-compatible host). Guard only
-    // fires when endpoint is present — unset means real AWS S3.
-    { vendor: 's3', field: 'endpoint', priv: 'https://10.0.0.1/', pub: 'https://s3.public.example' },
-  ];
+// (vendor, field, privateValue, publicValue). Mirrors the URL/host arms of
+// enforceSchemaRegisteredUrlSsrfGuard. Subdomain/instance-style vendors build
+// a host from the value, so a bare token is fine — the guard's
+// assertPublicUrlAsync mock decides pass/fail.
+const GUARDED: ReadonlyArray<{ vendor: string; field: string; priv: string; pub: string }> = [
+  { vendor: 'elasticsearch', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://es.public.example' },
+  // siteUrl is a bare hostname (D3 SSRF swap: enforceHostSsrfGuard, not enforceUrlSsrfGuard)
+  { vendor: 'connectwise', field: 'siteUrl', priv: '10.0.0.1', pub: 'api-na.myconnectwise.net' },
+  { vendor: 'woocommerce', field: 'storeUrl', priv: 'https://10.0.0.1/', pub: 'https://store.public.example' },
+  { vendor: 'splunk', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://splunk.public.example' },
+  { vendor: 'gitlab', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://gitlab.public.example' },
+  { vendor: 'zuora', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://zuora.public.example' },
+  { vendor: 'shopware', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://shop.public.example' },
+  { vendor: 'mcp', field: 'serverUrl', priv: 'https://10.0.0.1/', pub: 'https://mcp.public.example' },
+  { vendor: 'azure-openai', field: 'endpoint', priv: 'https://10.0.0.1/', pub: 'https://aoai.public.example' },
+  { vendor: 'docusign', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://ds.public.example' },
+  { vendor: 'sugarcrm', field: 'instanceUrl', priv: 'https://10.0.0.1/', pub: 'https://sugar.public.example' },
+  // zoho-crm / zoho-books / zoho-desk: no user-supplied URL fields in the new
+  // Self-Client refresh-token schema. SSRF guard removed (2026-06-11, token-refresh migration).
+  { vendor: 'tableau', field: 'serverUrl', priv: 'https://10.0.0.1/', pub: 'https://tableau.public.example' },
+  { vendor: 'ortto', field: 'apiHost', priv: 'https://10.0.0.1/', pub: 'https://ortto.public.example' },
+  { vendor: 'dynamics365', field: 'dataverseUrl', priv: 'https://10.0.0.1/', pub: 'https://contoso.crm.dynamics.com' },
+  { vendor: 'salesforce', field: 'myDomainUrl', priv: 'https://10.0.0.1/', pub: 'https://acme.my.salesforce.com' },
+  { vendor: 'activecampaign', field: 'accountUrl', priv: 'https://10.0.0.1/', pub: 'https://myco.api-us1.com' },
+  // host-field vendors
+  { vendor: 'magento', field: 'domain', priv: '10.0.0.1', pub: 'shop.public.example' },
+  { vendor: 'okta', field: 'domain', priv: '10.0.0.1', pub: 'acme.okta.com' },
+  { vendor: 'databricks', field: 'host', priv: '10.0.0.1', pub: 'dbc.cloud.databricks.com' },
+  { vendor: 'canvas', field: 'domain', priv: '10.0.0.1', pub: 'school.instructure.com' },
+  // ssrf-2: datadog now allowlists `site` and DNS-guards api.${site}. Both priv
+  // and pub are REAL allowlisted sites so this shared table still exercises the
+  // DNS-guard layer (an allowlisted site whose api.${site} resolves private is
+  // rejected via assertPublicUrlAsync). The allowlist-rejection path (a site OFF
+  // the allowlist, incl. 169.254.169.254) is covered in the realResolver spec.
+  { vendor: 'datadog', field: 'site', priv: 'us3.datadoghq.com', pub: 'datadoghq.com' },
+  { vendor: 'sftp', field: 'host', priv: '10.0.0.1', pub: 'sftp.public.example' },
+  { vendor: 'postgres', field: 'host', priv: '10.0.0.1', pub: 'pg.public.example' },
+  { vendor: 'mysql', field: 'host', priv: '10.0.0.1', pub: 'mysql.public.example' },
+  { vendor: 'mssql', field: 'server', priv: '10.0.0.1', pub: 'mssql.public.example' },
+  { vendor: 'rabbitmq', field: 'host', priv: '10.0.0.1', pub: 'mq.public.example' },
+  { vendor: 'redis-streams', field: 'host', priv: '10.0.0.1', pub: 'redis.public.example' },
+  { vendor: 'smtp', field: 'host', priv: '10.0.0.1', pub: 'smtp.public.example' },
+  { vendor: 'auth0', field: 'domain', priv: '10.0.0.1', pub: 'acme.us.auth0.com' },
+  // subdomain/instance-built host vendors (guard builds ${value}.<suffix>)
+  { vendor: 'freshdesk', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
+  { vendor: 'freshservice', field: 'domain', priv: 'internal', pub: 'mycompany' },
+  { vendor: 'servicenow', field: 'instance', priv: 'internal', pub: 'dev12345' },
+  { vendor: 'chargebee', field: 'site', priv: 'internal', pub: 'mycompany' },
+  { vendor: 'maxio', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
+  { vendor: 'wufoo', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
+  // Added in security-review follow-up (BLOCKER 1–3)
+  { vendor: 'workable', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
+  { vendor: 'sqs', field: 'queueUrl', priv: 'https://10.0.0.1/123/q', pub: 'https://sqs.us-east-1.amazonaws.com/123/q' },
+  { vendor: 'ollama', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'http://ollama.public.example' },
+  // Additional vendors with URL/host fields dispatched in follow-up
+  { vendor: 'zendesk', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
+  { vendor: 'azure-blob', field: 'accountName', priv: 'internal', pub: 'mystorageaccount' },
+  { vendor: 'generic_http', field: 'tokenUrl', priv: 'https://10.0.0.1/token', pub: 'https://auth.public.example/token' },
+  // SVC-SEC-002: s3.endpoint (Minio/R2/custom S3-compatible host). Guard only
+  // fires when endpoint is present — unset means real AWS S3.
+  { vendor: 's3', field: 'endpoint', priv: 'https://10.0.0.1/', pub: 'https://s3.public.example' },
+  { vendor: 'qdrant', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://qdrant.public.example' },
+  { vendor: 'weaviate', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://weaviate.public.example' },
+  { vendor: 'ldap', field: 'url', priv: 'ldaps://10.0.0.1:636', pub: 'ldaps://ldap.public.example:636' },
+  { vendor: 'onelogin', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
+  { vendor: 'mongodb', field: 'connectionString', priv: 'mongodb://10.0.0.1/app', pub: 'mongodb://db.public.example/app' },
+  { vendor: 'kafka', field: 'brokers', priv: '10.0.0.1:9092', pub: 'kafka.public.example:9092' },
+];
 
+describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => {
   beforeEach(() => {
     assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
@@ -5584,7 +5714,7 @@ describe('CONNSAVE-SSRF: save-time SSRF guard removed', () => {
 // This test enumerates EVERY credential schema registered in ConnectorRegistryService
 // and extracts non-secret URL/host fields (matched by field key name). For each
 // such vendor it asserts that EITHER:
-//   (a) the vendor appears in SSRF_DISPATCHED_VENDORS — explicitly cased in
+//   (a) the field has a row in GUARDED, whose tests run the real dispatcher — cased in
 //       enforceSchemaRegisteredUrlSsrfGuard's switch, OR
 //   (b) the vendor appears in SSRF_COMPENSATING_CONTROL_VENDORS — an explicit
 //       allow-list that names the verified compensating control preventing SSRF.
@@ -5618,76 +5748,6 @@ describe('CONNSAVE-SSRF: save-time SSRF guard removed', () => {
 // vendor adopted one of those names without a dispatcher case.
 const URL_HOST_FIELD_RE =
   /^(url|host|baseUrl|serverUrl|instanceUrl|endpoint|domain|storeUrl|queueUrl|subdomain|realmHostname|accountName|apiHost|dataverseUrl|loginUrl|myDomainUrl|accountUrl|siteUrl|tokenUrl|instanceName|instance|site|server|brokers|connectionString)$/i;
-
-/**
- * Vendors with a URL/host-bearing credential field that have a case in
- * enforceSchemaRegisteredUrlSsrfGuard. Keep this list in sync with the
- * switch cases — the test below will fail if a new vendor is added here
- * but NOT to the switch (or vice versa).
- */
-const SSRF_DISPATCHED_VENDORS = new Set([
-  // qdrant/weaviate added 2026-08-11: their tenant cluster `baseUrl` is cased in
-  // credentialSsrfGuard.service.ts (one key per case) since the G3 land; the G3
-  // land ran only the registry/seed/ssrf-guard suites, so this invariant list
-  // was missed and main went red. Verified the guard cases exist before adding.
-  'qdrant',
-  'weaviate',
-  'elasticsearch',
-  'connectwise',
-  'magento',
-  'woocommerce',
-  'splunk',
-  'gitlab',
-  'zuora',
-  'shopware',
-  'okta',
-  'databricks',
-  'canvas',
-  'sftp',
-  'postgres',
-  'mysql',
-  'mssql',
-  'rabbitmq',
-  'redis-streams',
-  'smtp',
-  'auth0',
-  'mcp',
-  'azure-openai',
-  'docusign',
-  'sugarcrm',
-  // zoho-crm / zoho-books / zoho-desk: no user-supplied URL fields — removed from SSRF dispatch set
-  'tableau',
-  'ortto',
-  'dynamics365',
-  'salesforce',
-  'activecampaign',
-  'datadog',
-  'freshdesk',
-  'freshservice',
-  'servicenow',
-  'chargebee',
-  'maxio',
-  'wufoo',
-  'mongodb',
-  'kafka',
-  'ldap',
-  'onelogin',
-  // Added in security-review follow-up (workable/sqs/ollama/zendesk/azure-blob/generic_http):
-  'workable',
-  'sqs',
-  'ollama',
-  'zendesk',
-  'azure-blob',
-  'generic_http',
-  // SVC-SEC-002: s3.endpoint dispatches through enforceUrlSsrfGuard (both in the
-  // schema-registered switch AND directly inside probeS3, since probeS3 can
-  // receive `endpoint` via metadata even when credsJson is undefined and
-  // validateCredsShape is skipped). Moved out of
-  // SSRF_COMPENSATING_CONTROL_VENDORS below — that entry only ever covered
-  // the RUNNER's flow-execution S3 client (buildS3Client), never svc's own
-  // preview-test / egress path.
-  's3',
-]);
 
 /**
  * Vendors with a URL/host-bearing field whose SSRF is mitigated by a verified
@@ -5754,7 +5814,7 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
         }
         if (!URL_HOST_FIELD_RE.test(field.key)) continue;
 
-        if (!SSRF_DISPATCHED_VENDORS.has(vendor) && !SSRF_COMPENSATING_CONTROL_VENDORS.has(vendor)) {
+        if (!GUARDED.some((row) => row.vendor === vendor && row.field === field.key) && !SSRF_COMPENSATING_CONTROL_VENDORS.has(vendor)) {
           unguarded.push({ vendor, field: field.key, fieldType: field.type });
         }
       }
@@ -5764,8 +5824,8 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
       const detail = unguarded.map((u) => `  ${u.vendor}.${u.field} (type: ${u.fieldType})`).join('\n');
       throw new Error(
         `SSRF coverage gap: the following vendors have a URL/host-bearing credential field but are` +
-          ` neither in SSRF_DISPATCHED_VENDORS nor SSRF_COMPENSATING_CONTROL_VENDORS:\n${detail}\n\n` +
-          `Fix: add a case to enforceSchemaRegisteredUrlSsrfGuard in credentialSsrfGuard.service.ts, ` +
+          ` neither a row in GUARDED nor an entry in SSRF_COMPENSATING_CONTROL_VENDORS:\n${detail}\n\n` +
+          `Fix: add a case to enforceSchemaRegisteredUrlSsrfGuard in credentialSsrfGuard.service.ts and a row to GUARDED, which runs it, ` +
           `OR add the vendor to SSRF_COMPENSATING_CONTROL_VENDORS with a verified control description.`,
       );
     }
@@ -5776,7 +5836,7 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
   // inside the blob, not in the field key — and the loop above additionally skips
   // `file`-typed fields, which is exactly what serviceAccountJson is. So the four
   // Google vendors were invisible to the invariant above, and adding them to
-  // SSRF_DISPATCHED_VENDORS would have been a silent no-op. This second invariant
+  // GUARDED would have been a silent no-op. This second invariant
   // is keyed on the blob field name instead, so a NEW connector shipping a
   // serviceAccountJson without a shape-guard dispatch fails loudly at test time.
   //
