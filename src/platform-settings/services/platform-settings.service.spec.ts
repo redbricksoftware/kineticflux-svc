@@ -112,6 +112,16 @@ describe('PlatformSettingsService', () => {
     });
   });
 
+  // The database reads this one itself, and would take 600 for what it cannot read. (D117)
+  it.each(['', '-1', '1e3', '0x10', '600.5', '9999999999', 'many'])('does not save %j as the allowance for lost compute, but does save 0', async (value) => {
+    const KEY = 'compute_loss_allowance_minutes';
+    (writeRepo.findOne as jest.Mock).mockResolvedValue(null);
+    (writeRepo.createQueryBuilder as jest.Mock).mockReturnValue(buildQueryBuilderChain({ raw: [] }));
+    await expect(svc.set(KEY, value)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(KEY) as unknown });
+    expect(writeRepo.createQueryBuilder).not.toHaveBeenCalled();
+    await expect(svc.set(KEY, '0')).resolves.toBeUndefined();
+  });
+
   describe('set() is audited (svc-080-03)', () => {
     const save = async (key: string, old: string | null, value: string): Promise<unknown> => {
       writeRepo.createQueryBuilder.mockReturnValue(buildQueryBuilderChain({ raw: [] }) as unknown as ReturnType<Repository<PlatformSetting>['createQueryBuilder']>);

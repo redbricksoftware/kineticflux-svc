@@ -111,6 +111,7 @@ import { AddDocusignOauth2AuthType1781430000000 } from './1781430000000-AddDocus
 import { CreateUnsentUsage1781440000000 } from './1781440000000-CreateUnsentUsage.js';
 import { AddWebhookDeliveryVendorEventId1781450000000 } from './1781450000000-AddWebhookDeliveryVendorEventId.js';
 import { AddUnpricedCallCount1781460000000 } from './1781460000000-AddUnpricedCallCount.js';
+import { AddComputeLossAllowance1781480000000 } from './1781480000000-AddComputeLossAllowance.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -232,4 +233,5 @@ export const MIGRATIONS = [
   CreateUnsentUsage1781440000000,
   AddWebhookDeliveryVendorEventId1781450000000,
   AddUnpricedCallCount1781460000000,
+  AddComputeLossAllowance1781480000000,
 ];

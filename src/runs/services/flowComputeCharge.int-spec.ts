@@ -9,6 +9,7 @@ import { DataSource, type Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import { AddComputeChargedAtToFlowRuns1780470000000 } from '../../migrations/1780470000000-AddComputeChargedAtToFlowRuns.js';
 import { AddFlowRunsComputeAttempts1781400000000 } from '../../migrations/1781400000000-AddFlowRunsComputeAttempts.js';
+import { AddComputeLossAllowance1781480000000 } from '../../migrations/1781480000000-AddComputeLossAllowance.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { type ComputeAttempt } from '../billableCompute.js';
@@ -22,6 +23,15 @@ const migration = new AddFlowRunsComputeAttempts1781400000000();
 const migrate = async (run: 'up' | 'down', on = ds.createQueryRunner()) => {
   try {
     await migration[run](on);
+  } finally {
+    await on.release();
+  }
+};
+
+const allowance = async (run: 'up' | 'down') => {
+  const on = ds.createQueryRunner();
+  try {
+    await new AddComputeLossAllowance1781480000000()[run](on);
   } finally {
     await on.release();
   }
@@ -53,9 +63,9 @@ class Run {
   readonly id = randomUUID();
   private set = (values: string, params: unknown[] = []) => ds.query(`UPDATE "flow_runs" SET ${values} WHERE "flowRunId" = $1`, [this.id, ...params]);
 
-  static async queued(onAgent = false, flowId: string = randomUUID()): Promise<Run> {
+  static async queued(onAgent = false, flowId: string = randomUUID(), organizationId = ORG): Promise<Run> {
     const run = new Run();
-    await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId", "enqueueNonce", "executionTargetAgentId", "flowId") VALUES ($1, $2, gen_random_uuid(), $3, $4)`, [run.id, ORG, onAgent ? randomUUID() : null, flowId]);
+    await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId", "enqueueNonce", "executionTargetAgentId", "flowId") VALUES ($1, $2, gen_random_uuid(), $3, $4)`, [run.id, organizationId, onAgent ? randomUUID() : null, flowId]);
     return run;
   }
   async claimed(): Promise<this> {
@@ -85,11 +95,13 @@ class Run {
   /** The same before a write that the reaper may repeat, such as a PUT. */
   writesHarmless = () => this.set(`"wroteNonce" = "enqueueNonce"`);
   /** Claimed, and lost by its worker, whose last sign of life was so many minutes ago. */
-  async lost(minutesAgo = 0): Promise<void> {
-    await this.lasted(60);
+  async lost(minutesAgo = 0, ran = 60): Promise<void> {
+    await this.lasted(ran);
     await this.set(`"startedAt" = "startedAt" - make_interval(mins => $2::int), "heartbeatAt" = "heartbeatAt" - make_interval(mins => $2::int)`, [minutesAgo]);
     await this.set(`"status" = 'FAILED', "finishedAt" = now(), "error" = '{"type": "worker_lost", "message": "x"}'`);
   }
+  /** The worker's `recordStop`, when the signal comes. */
+  isStopped = () => this.set(`"stoppedNonce" = "enqueueNonce"`);
   cancelledWhileWaiting = () => this.set(`"status" = 'CANCELLED', "finishedAt" = now()`);
   sql = (values: string) => this.set(values);
   attempts = async () => (await ds.query<Array<{ computeAttempts: ComputeAttempt[] | null }>>(`SELECT "computeAttempts" FROM "flow_runs" WHERE "flowRunId" = $1`, [this.id]))[0].computeAttempts;
@@ -345,6 +357,128 @@ describe('the compute that a run is charged for', () => {
     const b = billing();
     expect([await b.charge(waiting), await b.charge(free)]).toEqual(['charged', 'free_platform_fault']);
     expect(await picked()).toEqual([]);
+  });
+});
+
+describe('the allowance for what is lost (D117)', () => {
+  const HOUR = 3600;
+  let org = randomUUID();
+  beforeAll(async () => {
+    await ds.query(`CREATE TABLE "platform_settings" ("key" text PRIMARY KEY, "value" text NOT NULL)`);
+    await allowance('up');
+  });
+  afterAll(() => allowance('down'));
+  beforeEach(() => {
+    org = randomUUID();
+  });
+  afterEach(() => ds.query(`DELETE FROM "platform_settings"`));
+  const claimed = async (flow?: string, of = org) => (await Run.queued(false, flow, of)).claimed();
+  /** A run that is lost after so many minutes, of a flow of its own unless one is given. */
+  const lost = async (minutes: number, flow?: string, of = org) => {
+    const run = await claimed(flow, of);
+    await run.lost(0, minutes * 60);
+    return run;
+  };
+  /** The minutes that are charged for a run of this organization. */
+  const charged = async (run: Run) => {
+    const debits: number[] = [];
+    const service = new FlowComputeChargeService(
+      { update: jest.fn() } as unknown as Repository<FlowRun>,
+      { query: (sql: string, params: unknown[]) => ds.query(sql, params) } as unknown as Repository<FlowRun>,
+      { recordFlowComputeAdmin: ({ durationMs }: { durationMs: string }) => (debits.push(Number(durationMs)), Promise.resolve({ id: 'x', creditsChargedMicro: '1', replayed: false })) } as unknown as TokenSvcClientService,
+      { sendMessage: jest.fn() } as unknown as KFEventEmitterV2,
+    );
+    await service.chargeForRun(run.id, org);
+    return debits.length > 0 ? Math.round(debits[0] / 60_000) : 0;
+  };
+
+  it('is 600 minutes for all flows of an organization together, and what goes beyond is charged', async () => {
+    const flow = randomUUID();
+    const runs = [await lost(300, flow), await lost(200, flow), await lost(70), await lost(50), await lost(40)];
+    expect([await charged(runs[0]), await charged(runs[1]), await charged(runs[2]), await charged(runs[3]), await charged(runs[4])]).toEqual([0, 0, 0, 20, 40]);
+    // The usage record tells why.
+    const [partly] = (await runs[3].attempts())!;
+    expect(partly).toMatchObject({ lost: true, overAllowance: expect.closeTo(20 * 60_000, -4) as number });
+    expect(partly.free).toBeUndefined();
+
+    org = randomUUID();
+    expect(await charged(await lost(500))).toBe(0);
+  });
+
+  it('is used up by the losses within one run too', async () => {
+    const run = await claimed();
+    await run.putBackByReaper(9 * HOUR);
+    await run.claimed();
+    await run.lost(0, 2 * HOUR);
+    expect(await charged(run)).toBe(60);
+  });
+
+  it('is there again after 30 days', async () => {
+    const old = await lost(600);
+    expect(await charged(await lost(10))).toBe(10);
+    await old.sql(`"computeAttempts" = jsonb_set("computeAttempts", '{0,seen}', to_jsonb((("computeAttempts" -> 0 ->> 'seen')::bigint - 30 * 86400000::bigint)))`);
+    expect(await charged(await lost(10))).toBe(0);
+  });
+
+  it('is not used up by attempts that were charged anyway, nor by those that end because our worker is stopped', async () => {
+    const wrote = await claimed();
+    await wrote.writes();
+    await wrote.lost(0, 10 * HOUR);
+    expect(await charged(wrote)).toBe(600);
+
+    const stopped = await claimed();
+    await stopped.isStopped();
+    await stopped.lost(0, 10 * HOUR);
+    expect(await stopped.attempts()).toMatchObject([{ lost: true, free: true, stopped: true }]);
+    expect([await charged(stopped), await charged(await lost(600))]).toEqual([0, 0]);
+
+    // Used up. A stop of ours is free all the same, but only of the attempt that it ended.
+    const again = await claimed();
+    await again.isStopped();
+    await again.putBackByReaper(HOUR);
+    await again.claimed();
+    await again.lost(0, HOUR / 2);
+    expect(await again.attempts()).toMatchObject([{ free: true, stopped: true }, { overAllowance: expect.any(Number) as number }]);
+    expect(await charged(again)).toBe(30);
+  });
+
+  it('says nothing of a stop in an attempt that came to its end', async () => {
+    const run = await claimed();
+    await run.isStopped();
+    await run.ends(60, 'SUCCEEDED', null);
+    expect(await run.attempts()).toEqual([{ attempt: 1, ms: expect.any(Number) as number, wrote: undefined }].map(({ wrote: _, ...a }) => a));
+  });
+
+  it.each([
+    ['120', 30],
+    [' 0 ', 150],
+    ['', 0],
+    ['-5', 0],
+    ['many', 0],
+  ])('is what the platform setting %j says, and 600 if that is no number', async (value, minutes) => {
+    await ds.query(`INSERT INTO "platform_settings" VALUES ('compute_loss_allowance_minutes', $1)`, [value]);
+    expect(await charged(await lost(150))).toBe(minutes);
+  });
+
+  it('is not used twice by losses at the same moment', async () => {
+    const runs = await Promise.all(Array.from({ length: 8 }, () => claimed()));
+    await Promise.all(runs.map((run) => run.lost(0, 3 * HOUR)));
+    const all = await Promise.all(runs.map(charged));
+    expect(all.reduce((a, b) => a + b, 0)).toBe(8 * 180 - 600);
+  });
+
+  it('is found through its index, and goes away alone', async () => {
+    await ds.query(`INSERT INTO "flow_runs" ("flowRunId", "organizationId", "computeAttempts") SELECT gen_random_uuid(), $1, '[{"attempt": 1, "ms": 5}]' FROM generate_series(1, 20000)`, [org]);
+    await lost(30);
+    await ds.query(`ANALYZE "flow_runs"`);
+    const plan = JSON.stringify(await ds.query(`EXPLAIN SELECT FROM "flow_runs" r WHERE r."organizationId" = '${org}' AND r."computeAttempts" @> '[{"lost": true}]' AND r."enqueuedAt" > now() - interval '90 days'`));
+    expect(plan).toMatch(/Index (Only )?Scan using flow_runs_default_orglost/);
+
+    await allowance('down');
+    expect(await charged(await lost(6000))).toBe(0);
+    await allowance('up');
+    await allowance('up');
+    expect(await charged(await lost(60))).toBe(60);
   });
 });
 

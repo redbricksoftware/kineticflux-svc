@@ -1,4 +1,4 @@
-import { billableCompute } from './billableCompute.js';
+import { allFree, billableCompute } from './billableCompute.js';
 
 type Seconds = number | [ms: number, kept: number] | { free: number } | { lost: number };
 const charged = (...attempts: Seconds[]) =>
@@ -34,6 +34,14 @@ describe('billableCompute (D44)', () => {
     expect(charged(10, { free: 300 }, 60, 5, 7)).toBe(60 + 7);
     expect(charged({ free: 300 })).toBe(0);
     expect(charged(10, { lost: 300 }, 60, 5)).toBe(300 + 5);
+  });
+
+  it('counts of a loss beyond the allowance only the part that is beyond it (D117)', () => {
+    const over = (ms: number, overAllowance: number) => ({ attempt: 1, ms, lost: true, overAllowance });
+    expect(billableCompute([over(3000, 1000)])).toBe(1000);
+    expect(billableCompute([over(3000, 3000), { attempt: 2, ms: 2000 }])).toBe(3000);
+    expect(billableCompute([over(3000, 1000), { attempt: 2, ms: 2000 }])).toBe(2000);
+    expect(allFree([over(3000, 1000)])).toBe(false);
   });
 
   it('knows no amount before an attempt has ended', () => {
