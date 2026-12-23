@@ -69,15 +69,14 @@ export const RUN_EVENTS_DLQ_STREAM_KEY = process.env.RUN_EVENTS_DLQ_STREAM_KEY ?
 
 /**
  * Whether this replica runs the run-events metering consumer subsystem — the
- * XREADGROUP read loop (`RunEventsConsumerService`) and the boot-time orphan
- * reconciler (`UsageRetryReconciler`). Default ON; explicit `false`/`0` opts
+ * XREADGROUP read loop (`RunEventsConsumerService`). Default ON; explicit `false`/`0` opts
  * out. Read at call time so tests/ops can toggle without re-instantiating.
  *
  * Production: run svc as an HTTP-only replica while a dedicated metering
- * replica (flag left on) owns stream draining + reconciliation. Test: every
+ * replica (flag left on) owns stream draining. Test: every
  * route-level e2e/int suite boots AppModule with the subsystem OFF by default
- * (see test/setup-env-vars.ts) so a cross-suite-leaked usage entry / DB orphan
- * row can't POST to a nock-disabled token-svc and crash the suite as an async
+ * (see test/setup-env-vars.ts) so a cross-suite-leaked usage entry
+ * can't POST to a nock-disabled token-svc and crash the suite as an async
  * NetConnect rejection on the keepAlive socket; the two producer suites
  * (run-cost*, which assert the consumer path) opt back in.
  */

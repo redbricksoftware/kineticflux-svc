@@ -53,6 +53,10 @@ const RETRY_ROW_COLUMNS = `"flowRunVertexResultId", "organizationId", "flowRunId
  * The last successful event id from token-svc is written back — this removes
  * the row from the partial index on the next sweep.
  *
+ * It is the only thing that bills from these rows. A second one at boot sent the sum of
+ * all events under the key of the last, and speech usage without its duration, which cost
+ * nothing and blocked the right retry. (svc-093-02, svc-093-03)
+ *
  * Per spec §6.7: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md
  */
 @Injectable()
@@ -77,9 +81,7 @@ export class UsageEventRetrySchedule {
   /**
    * True when the row cannot be replayed as a faithful per-record submission.
    * Thin row-shape adapter over the shared `isUsageRecordUnreplayable` — see
-   * that function for the full rationale. The boot-scan reconciler
-   * (`UsageRetryReconciler`) calls the same shared predicate with its own
-   * normalized inputs, so the two paths cannot drift on this rule.
+   * that function for the full rationale.
    */
   private isUnreplayable(row: RetryRow): boolean {
     return isUsageRecordUnreplayable(row.recordCount, row.appliedEventSeqs.length);
