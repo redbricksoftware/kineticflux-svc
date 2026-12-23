@@ -88,6 +88,22 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
     await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
   });
 
+  it('a session for one organization opens no other organization of the user (svc-085-01)', async () => {
+    const [a, b] = seeded.orgs.map((o) => o.organizationId);
+    const role = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.ADMIN } });
+    const [other] = await ds.getRepository(RoleMembership).save([{ userId: target.user.userId, organizationId: b, roleId: role.roleId, isActive: true }]);
+    const as = (path: string) => request(httpServer(app)).get(path).set('Authorization', `Bearer ${admin.accessToken}`);
+    try {
+      await request(httpServer(app)).post('/platform/impersonate').set('Authorization', `Bearer ${admin.accessToken}`).send({ targetUserId: target.user.userId, targetOrgId: a, reason: 'support-ticket-one-org' }).expect(201);
+      await as(`/organizations/${a}/flows`).expect(200);
+      await as(`/organizations/${b}/flows`).expect(403);
+      await as(`/organizations/${b}/consent/pending`).expect(403);
+    } finally {
+      await request(httpServer(app)).post('/platform/impersonate/end').set('Authorization', `Bearer ${admin.accessToken}`).expect(204);
+      await ds.getRepository(RoleMembership).delete({ roleMembershipId: other.roleMembershipId });
+    }
+  });
+
   it('bucket 2: non-impersonated GET /platform/flows writes NO audit row', async () => {
     const before = await ds.query<{ c: number }[]>(`SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     await request(httpServer(app)).get('/platform/flows').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);

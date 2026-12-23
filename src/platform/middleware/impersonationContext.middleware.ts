@@ -129,7 +129,8 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
       return next();
     }
 
-    const effectiveUserPermissions = await this.userService.computeUserPermissions(active.targetUserId);
+    // The session is for one organization, with a reason for that one. (svc-085-01)
+    const effectiveUserPermissions = (await this.userService.computeUserPermissions(active.targetUserId)).filter((entry) => entry.organizationId === active.targetOrgId);
 
     const initialMs = parseImpersonationEnvInt('IMPERSONATION_INITIAL_DURATION_MIN', 60) * 60_000;
     const hardCapMs = parseImpersonationEnvInt('IMPERSONATION_HARD_CAP_HOURS', 4) * 3_600_000;

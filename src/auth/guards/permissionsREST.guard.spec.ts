@@ -20,7 +20,10 @@ function buildContext(opts: { required: PermissionENUM[] | undefined; user: unkn
  * (PERMISSIONS_KEY, NO_PERMISSION_CHECK_KEY, IS_PUBLIC_KEY, …) can be set
  * independently — needed to test the deny-by-default + opt-out precedence.
  */
-function buildKeyedScenario(meta: { requireAny?: PermissionENUM[]; requireAll?: PermissionENUM[]; noCheck?: boolean; isPublic?: boolean; user?: unknown; params?: Record<string, string> }): { ctx: ExecutionContext; reflector: Reflector } {
+function buildKeyedScenario(meta: { requireAny?: PermissionENUM[]; requireAll?: PermissionENUM[]; noCheck?: boolean; isPublic?: boolean; user?: unknown; params?: Record<string, string>; impersonation?: unknown }): {
+  ctx: ExecutionContext;
+  reflector: Reflector;
+} {
   const reflector = {
     getAllAndOverride: jest.fn((key: string) => {
       if (key === PERMISSIONS_KEY) return meta.requireAny;
@@ -33,7 +36,7 @@ function buildKeyedScenario(meta: { requireAny?: PermissionENUM[]; requireAll?: 
   const ctx = {
     getClass: () => ({ name: 'TestController' }),
     getHandler: () => ({ name: 'testHandler' }),
-    switchToHttp: () => ({ getRequest: () => ({ user: meta.user, params: meta.params ?? {}, impersonation: null }) }),
+    switchToHttp: () => ({ getRequest: () => ({ user: meta.user, params: meta.params ?? {}, impersonation: meta.impersonation ?? null }) }),
   } as unknown as ExecutionContext;
   return { ctx, reflector };
 }
@@ -157,6 +160,20 @@ describe('PermissionsRESTGuard', () => {
         },
       });
       expect(guard.canActivate(ctx)).toBe(true);
+    });
+
+    // svc-085-01: the admin has given a reason for one organization, and only that one is in the audit trail.
+    it.each([
+      ['with a permission', { requireAny: [PermissionENUM.FLOW_READ] }],
+      ['that checks for itself', { noCheck: true }],
+    ])('refuses a route %s of another organization of the impersonated user', (_name, meta) => {
+      const impersonation = { effectiveUserId: 'u', effectiveOrgId: 'org-1', effectiveUserPermissions: ['org-1', 'org-2'].map((organizationId) => ({ organizationId, permissions: [PermissionENUM.FLOW_READ] })) };
+      const allowed = (orgId?: string) => {
+        const { ctx, reflector: keyed } = buildKeyedScenario({ ...meta, user: { sub: 'admin' }, params: orgId ? { orgId } : {}, impersonation });
+        return new PermissionsRESTGuard(keyed).canActivate(ctx);
+      };
+      expect(allowed('org-1')).toBe(true);
+      expect(allowed('org-2')).toBe(false);
     });
 
     it('403s a platform-only check when the impersonated user lacks PLATFORM_ADMIN', () => {

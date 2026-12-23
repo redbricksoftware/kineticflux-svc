@@ -160,6 +160,17 @@ describe('ImpersonationContextMiddleware', () => {
     expect(seenCtx?.sessionId).toBe('sess-1');
   });
 
+  it('leaves out what the user may do in other organizations and on the platform (svc-085-01)', async () => {
+    const deps = makeRepos();
+    const session = { id: 'sess-1', adminUserId: 'admin', targetUserId: 'tgt', targetOrgId: 'org-1', startedAt: new Date(), expiresAt: new Date(Date.now() + 60_000), lastActivityAt: new Date() };
+    deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({ where: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(session) });
+    deps.users.computeUserPermissions.mockResolvedValue(['org-2', 'org-1', null].map((organizationId) => ({ organizationId, permissions: ['FLOW_READ'] })));
+    const mw = await build(deps);
+    const req = makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x' });
+    await mw.use(req, emptyRes, () => undefined);
+    expect(req.impersonation?.effectiveUserPermissions).toEqual([{ organizationId: 'org-1', permissions: ['FLOW_READ'] }]);
+  });
+
   it('caps activity-bump expiresAt at startedAt + IMPERSONATION_HARD_CAP_HOURS', async () => {
     const deps = makeRepos();
     const startedAt = new Date(Date.now() - 3.9 * 3_600_000); // 3h54m ago
