@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
-import { rewriteRefsInConfigValue } from './rewrite-refs.js';
+import { rewriteRefsInStepData } from './rewrite-refs.js';
 
 const Input = z.object({ templateId: z.string().min(1) }).strict();
 const Output = z.object({
@@ -34,14 +34,14 @@ export const applyTemplateTool: AssistToolDefinition<z.infer<typeof Input>, z.in
     // template SHARES node/edge UUIDs across flows — and, for PLATFORM templates, across orgs —
     // and a template carrying duplicate ids is spliced in unchecked. Build an old→new node-id
     // map, mint fresh ids, rewire every edge endpoint through the map, mint fresh edge ids, and
-    // rewrite any `{{oldNodeId…}}` template expressions in node config to the new ids so
-    // intra-template output references still resolve.
+    // rewrite any `{{oldNodeId…}}` template expressions in node config, and the ids with which the
+    // two ends of a loop name each other, to the new ids so intra-template references still resolve.
     const idMap = new Map<string, string>();
     for (const v of rawVertices) idMap.set(v.id, uuidv7());
     const vertices: FlowNode[] = rawVertices.map((v) => ({
       ...v,
       id: idMap.get(v.id)!,
-      data: rewriteRefsInConfigValue(v.data, idMap) as FlowNode['data'],
+      data: rewriteRefsInStepData((v.data ?? {}) as Record<string, unknown>, idMap),
     }));
     const edges: FlowEdge[] = rawEdges.map((e) => ({
       ...e,

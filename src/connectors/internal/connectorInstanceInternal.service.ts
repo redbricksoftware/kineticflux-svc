@@ -26,6 +26,7 @@ import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
+import { ShopwareTokenService } from '../services/shopwareToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
@@ -114,6 +115,7 @@ export class ConnectorInstanceInternalService {
     private readonly xeroToken: XeroTokenService,
     private readonly zohoToken: ZohoTokenService,
     private readonly yotpoToken: YotpoTokenService,
+    private readonly shopwareToken: ShopwareTokenService,
     private readonly gustoToken: GustoTokenService,
     private readonly squareToken: SquareTokenService,
     private readonly oauthRefreshToken: OauthRefreshTokenService,
@@ -153,6 +155,7 @@ export class ConnectorInstanceInternalService {
       xeroToken,
       zohoToken,
       yotpoToken,
+      shopwareToken,
       gustoToken,
       squareToken,
       oauthRefreshToken,

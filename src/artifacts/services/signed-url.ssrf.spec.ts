@@ -149,6 +149,18 @@ describe('SignedUrlService — endpoint SSRF', () => {
       instance.metadata.endpoint = configured;
       expect(await service.mint('org-1', artifact(endpoint))).toBeNull();
     });
+
+    // Rows from before the check of the destination can hold any text as region. Two of them must
+    // never share a client, or the second gets the address of the first.
+    it('is never that of another row whose region and endpoint read the same when joined', async () => {
+      const row = (region: string, endpoint?: string) => {
+        const a = artifact(endpoint);
+        Object.assign(a.destinationRef as object, { region });
+        return a;
+      };
+      expect(await service.mint('org-1', row('us-east-1', 'https://evil.example/|'))).toBeNull();
+      expect(await service.mint('org-1', row('us-east-1|https://evil.example/'))).toBeNull();
+    });
   });
 
   describe('a server that accepts and never answers', () => {

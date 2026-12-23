@@ -29,7 +29,7 @@ export const publishFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_PUBLISH,
   consequence: 'confirm',
-  confirmsDraftOf: (_args, ctx) => ctx.flowId!,
+  confirmsVersionOf: (_args, ctx) => ({ flowId: ctx.flowId!, which: 'draft' }),
   confirmationSummary: () => ({ title: 'Publish flow', detail: 'Make the current draft the runnable (published) version. Live runs and triggers will use it.' }),
   handler: async (_args, ctx) => {
     const flows = ctx.services.flows as FlowsPublishLike;

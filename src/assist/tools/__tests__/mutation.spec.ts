@@ -516,6 +516,28 @@ describe('mutation tools', () => {
       expect((nodes[1].data as { text: string }).text).toBe(`Hi {{${newSrc}.body.name}}`);
     });
 
+    it('takes a step without settings, as an old template may hold one (svc-015-04)', async () => {
+      const ctx = buildCtx();
+      (ctx.services.templates as { applyTo: jest.Mock }).applyTo = jest.fn().mockResolvedValue({ vertices: [{ id: 'note', type: 'note', position: { x: 0, y: 0 } }], edges: [] });
+      await applyTemplateTool.handler({ templateId: 't-3' }, ctx);
+      expect(ctx.workingFlowData!.nodes).toMatchObject([{ type: 'note', data: {} }]);
+    });
+
+    it('gives the two ends of a loop the new ids of each other (svc-015-04)', async () => {
+      const ctx = buildCtx();
+      (ctx.services.templates as { applyTo: jest.Mock }).applyTo = jest.fn().mockResolvedValue({
+        vertices: [
+          { id: 'loop', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', endVertexId: 'end', itemsPath: 'end' } },
+          { id: 'end', type: 'component', position: { x: 200, y: 0 }, data: { componentId: 'core.loop-end', loopId: 'loop' } },
+        ],
+        edges: [],
+      });
+      await applyTemplateTool.handler({ templateId: 't-3' }, ctx);
+      const [loop, end] = ctx.workingFlowData!.nodes;
+      expect(loop.data).toEqual({ componentId: 'core.loop', endVertexId: end.id, itemsPath: 'end' });
+      expect(end.data).toEqual({ componentId: 'core.loop-end', loopId: loop.id });
+    });
+
     it('rejects when target flow already has nodes', async () => {
       const ctx = buildCtx();
       pushNode(ctx, 'pre', 'http.request');

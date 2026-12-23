@@ -6,6 +6,7 @@ import { McpService } from '../services/mcp.service.js';
 import { McpAuthBridgeGuard } from '../guards/mcp-auth-bridge.guard.js';
 import { McpJwtAuthGuard } from '../guards/mcp-jwt.guard.js';
 import { PerUserMcpThrottlerGuard } from '../guards/perUserMcp.throttler.guard.js';
+import { answerNoServerStream } from '../shared/noServerStream.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // The limit of 60 tool calls per minute and user is in PerUserMcpThrottlerGuard. The global guard, which
@@ -36,20 +37,10 @@ export class McpController {
     await transport.handleRequest(req, res, req.body);
   }
 
-  @ApiOperation({ summary: 'MCP SSE stream — long-poll or capability negotiation' })
-  @ApiResponse({ status: 200, description: 'MCP SSE stream established.' })
-  @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
+  @ApiOperation({ summary: 'MCP server stream — not offered' })
+  @ApiResponse({ status: 405, description: 'This endpoint sends no messages of its own. Use POST.' })
   @Get()
-  async get(@Req() req: Request, @Res() res: Response): Promise<void> {
-    if (res.destroyed) return; // the client left during the checks, and no 'close' will come any more
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    const server = this.mcp.buildServer(req);
-    // svc-20-F2: same cleanup on close as post().
-    res.on('close', () => {
-      void transport.close().catch(() => undefined);
-      void server.close().catch(() => undefined);
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req, res);
+  get(@Res() res: Response): void {
+    answerNoServerStream(res);
   }
 }

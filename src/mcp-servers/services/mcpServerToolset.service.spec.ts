@@ -20,6 +20,7 @@ function makeFlow(overrides: Partial<Flow> = {}): Flow {
     name: 'Untitled Flow',
     description: null,
     publishedVersionId: null,
+    isActive: true,
     ...overrides,
   } as Flow;
 }

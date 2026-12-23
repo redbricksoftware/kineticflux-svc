@@ -106,6 +106,12 @@ export class AgentStreamController {
     // 30s keepalive ping — see KEEPALIVE_FRAME for why it carries a NAMED event
     // and not just an SSE comment.
     const pingTimer = setInterval(() => {
+      // A stream that was ended closes only when a slow client has read the rest. Until then a
+      // write would be an error that nobody handles. (svc-980-03)
+      if (res.writableEnded) {
+        clearInterval(pingTimer);
+        return;
+      }
       try {
         res.write(KEEPALIVE_FRAME);
         // ADR B3: piggyback the cluster-wide slot refresh on the keepalive so a

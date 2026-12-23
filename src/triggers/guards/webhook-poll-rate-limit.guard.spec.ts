@@ -22,7 +22,7 @@ describe('WebhookPollRateLimitGuard', () => {
     const redis = { eval: jest.fn().mockResolvedValue(1) };
     const guard = buildGuard(redis);
     await expect(guard.canActivate(mockCtx())).resolves.toBe(true);
-    expect(redis.eval).toHaveBeenCalledWith(expect.stringContaining('INCR'), 1, `kf:whpoll:${TRIGGER_ID}:rl`, '60');
+    expect(redis.eval).toHaveBeenCalledWith(expect.stringContaining('INCR'), 1, `kf:whpoll:trigger:${TRIGGER_ID}:rl`, '60');
   });
 
   it('allows the request at exactly the cap threshold', async () => {
@@ -42,6 +42,12 @@ describe('WebhookPollRateLimitGuard', () => {
     const redis = { eval: jest.fn().mockRejectedValue(new Error('redis down')) };
     const guard = buildGuard(redis);
     await expect(guard.canActivate(mockCtx())).resolves.toBe(true);
+  });
+
+  it('refuses an id that is none, so it can never name the counter of an address (svc-990-01)', async () => {
+    const redis = { eval: jest.fn() };
+    await expect(buildGuard(redis).canActivate(mockCtx({ triggerId: 'ip:203.0.113.9' }))).rejects.toMatchObject({ response: { error: 'bad_request' } });
+    expect(redis.eval).not.toHaveBeenCalled();
   });
 
   it('rejects with 400 when triggerId path param is missing', async () => {

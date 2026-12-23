@@ -58,7 +58,7 @@ import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors
 import { LdapBindCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ldap-bind-credentials.dto';
 import { OneloginOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/onelogin-oauth2-credentials.dto';
 import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
+import { Matches, validate } from 'class-validator';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
 import type { FormatOnlyEntry, ValidationEntry } from '../internal/credentials/validation.types.js';
@@ -267,8 +267,11 @@ export const VALIDATION_TABLE = REGISTRY.validationTable;
  */
 export const FORMAT_DTO_BY_AUTH_TYPE = REGISTRY.formatDtoByAuthType;
 
-/** Auth types that several vendors have, while the format is that of one: a Telegram bot token has nothing of Slack's `xoxb-…`. */
-const FORMAT_OF_VENDOR: ReadonlyMap<ConnectorAuthTypeENUM, string> = new Map([[ConnectorAuthTypeENUM.BOT_TOKEN, 'slack']]);
+/** Slack and Telegram both have a `botToken`, each in a form of its own (runner-132-02). `123456:ABC-DEF…`, see https://core.telegram.org/bots/api. */
+class TelegramBotTokenCredentialsDTO {
+  @Matches(/^\d+:[A-Za-z0-9_-]+$/, { message: 'botToken must be the token that @BotFather gave you, such as 123456:ABC-DEF' })
+  botToken!: string;
+}
 
 @Injectable()
 export class CredentialValidationService {
@@ -492,10 +495,10 @@ export class CredentialValidationService {
    * caller (here, validateMetadataPatch) supplies its own thrown shape.
    */
   getCredsDTOClass(connector: Connector, authType: ConnectorAuthTypeENUM): (new () => object) | null {
+    if (connector.vendor === 'telegram' && authType === ConnectorAuthTypeENUM.BOT_TOKEN) return TelegramBotTokenCredentialsDTO;
     if (connector.vendor === 'generic_http') {
       return GENERIC_HTTP_DTO_BY_AUTH_TYPE.get(authType) ?? null;
     }
-    if ((FORMAT_OF_VENDOR.get(authType) ?? connector.vendor) !== connector.vendor) return null;
     return FORMAT_DTO_BY_AUTH_TYPE.get(authType) ?? null;
   }
 

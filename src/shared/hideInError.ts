@@ -19,6 +19,8 @@ export function hideInMessage(text: string): string {
   const hide = (part: string): string => hideSecretsInValue(part, undefined, true) as string;
   const known = redactSecretsFromText(text);
   const isSecret = (part: string): boolean => hide(part) === SECRET_REDACTION_SENTINEL;
+  const hidden = hide(known);
+  if (hidden !== SECRET_REDACTION_SENTINEL) return hidden;
   const hideWord = (word: string): string => {
     if (!isSecret(word)) return word;
     // The Japanese sentence before an address stays, but only if the address alone is known for what it is:
@@ -26,7 +28,14 @@ export function hideInMessage(text: string): string {
     const start = START_WITHOUT_SPACES.exec(word)?.[0] ?? '';
     return start && !isSecret(start) && isSecret(word.slice(start.length)) ? start + SECRET_REDACTION_SENTINEL : SECRET_REDACTION_SENTINEL;
   };
-  return isSecret(known) ? hide(known.replace(/\S+/g, hideWord)) : hide(known);
+  // A word is looked at once, however often it is in the text. A credential of its own form has eight characters or more.
+  const seen = new Map<string, string>();
+  const once = (word: string): string => {
+    const shown = seen.get(word) ?? hideWord(word);
+    seen.set(word, shown);
+    return shown;
+  };
+  return hide(known.replace(/\S{8,}/g, once));
 }
 
 /** The same for an error with fields. */

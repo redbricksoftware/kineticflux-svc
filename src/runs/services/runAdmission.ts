@@ -22,8 +22,6 @@ export const ORG_SUSPENDED: RunRefusal = {
 /** The organization was deleted, perhaps while this run was being asked for. (svc-980-02) */
 const ORG_NOT_FOUND: RunRefusal = { code: 'ORG_NOT_FOUND', message: 'This organization no longer exists, so it cannot start runs.' };
 
-const REFUSALS: readonly unknown[] = ['ORG_NOT_FOUND', 'ORG_SUSPENDED', 'VAULT_LOCKED'] satisfies Array<RunRefusal['code']>;
-
 /**
  * The early answer, for a caller that already has the organization: it comes
  * before checks that would name another reason, or ask token-svc. `runRefusal`
@@ -31,12 +29,6 @@ const REFUSALS: readonly unknown[] = ['ORG_NOT_FOUND', 'ORG_SUSPENDED', 'VAULT_L
  */
 export function assertNotSuspended(org: Pick<Organization, 'isActive'>): void {
   if (org.isActive === false) throw new ConflictException(ORG_SUSPENDED);
-}
-
-/** The refusal that a failed enqueue carries, if it is one of the above. */
-export function refusalOf(err: unknown): RunRefusal | null {
-  const body = err instanceof ConflictException ? (err.getResponse() as Partial<RunRefusal>) : null;
-  return body?.code && REFUSALS.includes(body.code) && body.message ? { code: body.code, message: body.message } : null;
 }
 
 /**

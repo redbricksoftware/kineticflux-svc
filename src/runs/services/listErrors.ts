@@ -1,6 +1,8 @@
 import { cleanAndCut, readLengthFor } from '../../shared/cleanAndCut.js';
+import { hideInError } from '../../shared/hideInError.js';
 
 const SHOWN_LENGTH = 300;
+const NAME_LENGTH = 100;
 
 const text = (...names: string[]): string => `left(coalesce(${names.map((name) => `"error"->>'${name}'`).join(', ')}), ${readLengthFor(SHOWN_LENGTH)})`;
 
@@ -11,8 +13,8 @@ const text = (...names: string[]): string => `left(coalesce(${names.map((name) =
  */
 export const LIST_ERRORS_SQL = `
   SELECT "flowRunId", jsonb_strip_nulls(jsonb_build_object(
-    'type', left(coalesce("error"->>'type', "error"->>'errorType'), 100),
-    'code', left("error"->>'code', 100),
+    'type', left(coalesce("error"->>'type', "error"->>'errorType'), ${readLengthFor(NAME_LENGTH)}),
+    'code', left("error"->>'code', ${readLengthFor(NAME_LENGTH)}),
     'message', ${text('message', 'errorMessage')},
     'userMessage', ${text('userMessage')},
     'details', CASE jsonb_typeof("error"->'details')
@@ -32,9 +34,16 @@ export interface ListedError {
 
 /** See `cleanAndCut` for the order and for what is left out. */
 export function shortErrorOf(error: ListedError): ListedError {
-  return {
-    ...error,
-    ...(error.message !== undefined && { message: cleanAndCut(error.message, SHOWN_LENGTH) }),
-    ...(error.userMessage !== undefined && { userMessage: cleanAndCut(error.userMessage, SHOWN_LENGTH) }),
-  };
+  const short = { ...error };
+  for (const [name, length] of [
+    ['type', NAME_LENGTH],
+    ['code', NAME_LENGTH],
+    ['message', SHOWN_LENGTH],
+    ['userMessage', SHOWN_LENGTH],
+  ] as const) {
+    const text = error[name];
+    if (text !== undefined) short[name] = cleanAndCut(text, length);
+  }
+  if (error.details !== undefined) short.details = hideInError(error.details) as object;
+  return short;
 }

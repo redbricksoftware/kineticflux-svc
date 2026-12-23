@@ -36,7 +36,7 @@ import { CanvasSummaryService, xmlEscape } from './canvas-summary.service.js';
 import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
-import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
+import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, ConfirmedVersion, isDeferredResult } from '../tools/types.js';
 import { hideSecretsInGraph, hideSecretsInToolArgs, hideSecretsInValue, holdsSentinel } from '../tools/mutation/config-secrets.js';
 import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
@@ -56,7 +56,7 @@ import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonom
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
 import { hasEntered } from './entered-here.js';
-import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
+import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel, takePositions } from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
@@ -260,6 +260,8 @@ interface FlowsServiceLike {
   updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: TurnLease['guard'], expectedVersionId?: string | null) => Promise<{ flowVersionId: string; triggerSecrets: TriggerSecretReveal[] }>;
   /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
   publish: (orgId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+  /** What would be published, or what is live. */
+  currentVersion: (orgId: string, flowId: string, which: ConfirmedVersion['which']) => Promise<{ flowVersionId: string; graph: FlowGraph } | null>;
   /** The graph of one version, null if it is gone. */
   graphOfVersion: (orgId: string, flowId: string, flowVersionId: string) => Promise<FlowGraph | null>;
 }
@@ -270,11 +272,14 @@ interface SavedFlow {
   graph: FlowGraph;
   /** Saved by a person while the turn ran, with all that the turn had changed in it. */
   byPerson?: true;
+  /** What a person saved while the turn ran, when only steps were moved in it. */
+  moved?: FlowGraph;
 }
 
 /** The question, as it is stored, with the version of the flow that it is about. Older ones have none. */
 type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null };
 
+type Written = Awaited<ReturnType<FlowsServiceLike['updateData']>> & Pick<SavedFlow, 'moved'>;
 type SavedByPerson = SavedFlow & { byPerson: true };
 
 interface TemplatesServiceLike {
@@ -867,7 +872,10 @@ export class AssistService {
     let isShared = false;
     /** Gives whether the turn has seen all that is saved now. */
     const save = async (into: AssistMessageBlock[], options?: { always?: boolean; toStart?: boolean }): Promise<boolean> => {
+      const before = saved.graph;
       saved = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, saved, shown, options?.always);
+      // Neither the next save nor an undo moves them back.
+      if (saved.moved) for (const graph of [workingFlowData, preTurnGraph]) takePositions(graph, before, saved.moved);
       const isSeen = !saved.byPerson || isSameFlow(saved.graph, workingFlowData);
       isShared ||= !isSeen;
       if (!isShared) undoFrom = saved.graph;
@@ -948,7 +956,7 @@ export class AssistService {
       },
       onSuspendPersist: async () => {
         // The question is about the flow as this turn knows it: what a person changed meanwhile is not in the yes.
-        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && 'flowVersionId' in b);
+        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.toolName === (AssistToolNameENUM.PUBLISH_FLOW as string));
         if (question) question.flowVersionId = saved.versionId;
         // Before a form-prompt pause, so the resumed turn re-reads any mid-turn mutations.
         const isSeen = await save(blocks);
@@ -1949,7 +1957,7 @@ export class AssistService {
           .join(',')}]`,
     );
     const graph = structuredClone<FlowGraph>(workingFlowData);
-    let written: Awaited<ReturnType<FlowsServiceLike['updateData']>> | SavedByPerson;
+    let written: Written | SavedByPerson;
     try {
       written = await this.saveOver(saved, orgId, flowId, graph, shown, actorUserId, guard);
     } catch (e) {
@@ -1993,7 +2001,7 @@ export class AssistService {
       sink.emit({ type: 'trigger-secret', messageId, vertexId: s.vertexId, componentId, signingSecret: s.signingSecret });
       blocks.push({ kind: 'trigger-secret-delivered', vertexId: s.vertexId, componentId });
     }
-    return { versionId: written.flowVersionId, graph };
+    return { versionId: written.flowVersionId, graph, moved: written.moved };
   }
 
   /**
@@ -2001,15 +2009,18 @@ export class AssistService {
    * (svc-947-01). It is the answer if it holds all that the turn changed, because the person saved what the
    * canvas showed of the turn (svc-956-01).
    */
-  private async saveOver(saved: SavedFlow, orgId: string, flowId: string, graph: FlowGraph, shown: FlowGraph[], actorUserId: string, guard: TurnLease['guard']): Promise<Awaited<ReturnType<FlowsServiceLike['updateData']>> | SavedByPerson> {
+  private async saveOver(saved: SavedFlow, orgId: string, flowId: string, graph: FlowGraph, shown: FlowGraph[], actorUserId: string, guard: TurnLease['guard']): Promise<Written | SavedByPerson> {
     try {
       return await this.flowsService.updateData(orgId, flowId, graph, actorUserId, guard, saved.versionId);
     } catch (e) {
       if (!isStaleVersion(e)) throw e;
       const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
       const current = (now.data ?? { nodes: [], edges: [] }) as FlowGraph;
-      // A new version with the same content: there is nothing to lose.
-      if (stableGraphHash(current) === stableGraphHash(saved.graph)) return this.saveOver({ ...saved, versionId: now.flowVersionId }, orgId, flowId, graph, shown, actorUserId, guard);
+      // A new version with the same content, but for the places of the steps: there is nothing to lose.
+      if (isSameFlow(current, saved.graph)) {
+        takePositions(graph, saved.graph, current);
+        return { moved: current, ...(await this.saveOver({ versionId: now.flowVersionId, graph: current }, orgId, flowId, graph, shown, actorUserId, guard)) };
+      }
       const versions = await this.flowsService.graphsSavedSince(orgId, flowId, saved.versionId);
       const missing = changesMissing({ from: saved.graph, shown: [...shown, graph], saved: [...versions, current] });
       if (missing) throw flowChangedMeanwhile(missing);
@@ -2111,6 +2122,7 @@ export class AssistService {
         !fixTargetsSecretField(parsed, workingFlowData, ctx.services.components);
       if (consequence === 'confirm' && !autoApplyFix) {
         const status = this.confirmationStatus(history, tu.id);
+        const confirms = tool.confirmsVersionOf?.(parsed, ctx);
         if (status === undefined) {
           // First time we see this consequential call this conversation: suspend
           // with a confirmation-required block instead of invoking. Mirrors the
@@ -2120,8 +2132,8 @@ export class AssistService {
           // summary, then to a bare title.
           const summary = tool.resolveConfirmationSummary ? await tool.resolveConfirmationSummary(parsed, ctx) : tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
           const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary };
-          // On the FLOW surface onSuspendPersist puts it in, after the save.
-          if (tool.confirmsDraftOf) question.flowVersionId = workingFlowData ? null : (await this.flowsService.getById(orgId, tool.confirmsDraftOf(parsed, ctx), { fromWriter: true })).flowVersionId;
+          // For the draft of the FLOW surface onSuspendPersist corrects it, after the save.
+          if (confirms) question.flowVersionId = (await this.flowsService.currentVersion(orgId, confirms.flowId, confirms.which))?.flowVersionId ?? null;
           blocks.push(question);
           this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
           return { kind: 'suspend' };
@@ -2136,7 +2148,7 @@ export class AssistService {
           return { kind: 'result', content: JSON.stringify(declined) };
         }
         // status === 'confirmed' → fall through and invoke exactly once below.
-        if (tool.confirmsDraftOf) ctx.confirmedVersionId = await this.versionOfYes(orgId, tool.confirmsDraftOf(parsed, ctx), history, tu.id);
+        if (confirms) ctx.confirmedVersionId = await this.versionOfYes(orgId, confirms, history, tu.id);
       }
 
       // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
@@ -2279,19 +2291,19 @@ export class AssistService {
   }
 
   /**
-   * The version that a yes is for: the draft as it is now, if it is still the flow that the question was
+   * The version that a yes is for: the draft or the live version as it is now, if it is still the flow that the question was
    * about. Otherwise it throws, for nobody was asked about the change (svc-955-06). A step that was only moved does not
    * count. Undefined for a question that was stored without a version.
    */
-  private async versionOfYes(orgId: string, flowId: string, history: AssistMessage[], callId: string): Promise<string | undefined> {
+  private async versionOfYes(orgId: string, { flowId, which }: ConfirmedVersion, history: AssistMessage[], callId: string): Promise<string | undefined> {
     const question = history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
     const asked = question?.flowVersionId;
     if (asked === undefined) return undefined;
-    const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
-    if (now.flowVersionId === null) return undefined;
+    const now = await this.flowsService.currentVersion(orgId, flowId, which);
+    if (!now) return undefined;
     if (now.flowVersionId !== asked) {
       const before = asked && (await this.flowsService.graphOfVersion(orgId, flowId, asked));
-      if (!before || !isSameFlow(before, now.data as FlowGraph)) throw flowChangedSinceQuestion();
+      if (!before || !isSameFlow(before, now.graph)) throw flowChangedSinceQuestion(which);
     }
     return now.flowVersionId;
   }

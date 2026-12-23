@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import type { Redis } from 'ioredis';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -31,12 +32,9 @@ export class WebhookPollRateLimitGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<{ params?: { triggerId?: string } }>();
-    const triggerId = req.params?.triggerId;
-    if (!triggerId || typeof triggerId !== 'string') {
-      // Guards run before ParseUUIDPipe, so do a basic shape check.
-      throw new HttpException({ error: 'bad_request' }, HttpStatus.BAD_REQUEST);
-    }
-    const key = `kf:whpoll:${triggerId}:rl`;
+    // Guards run before ParseUUIDPipe, so the id is any text. See WebhookRateLimitGuard. (svc-990-01)
+    if (!isUUID(req.params?.triggerId)) throw new HttpException({ error: 'bad_request' }, HttpStatus.BAD_REQUEST);
+    const key = `kf:whpoll:trigger:${(req.params!.triggerId as string).toLowerCase()}:rl`;
     let count: number;
     try {
       // Atomic increment-and-conditionally-set-TTL via a Lua script.

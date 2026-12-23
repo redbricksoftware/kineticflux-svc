@@ -55,7 +55,7 @@ export interface AssistToolContext {
    * they typed it into a form of this conversation. The same as over HTTP. Absent: none.
    */
   maySendSecret?(variableName: string): Promise<boolean>;
-  /** The version that a person said yes to, for a tool with `confirmsDraftOf`. */
+  /** The version that a person said yes to, for a tool with `confirmsVersionOf`. */
   confirmedVersionId?: string;
   emit(event: AssistStreamEvent): void;
   /** Aborted when the user has stopped the turn. For a tool that only waits: one that writes always finishes. */
@@ -94,6 +94,12 @@ export interface AssistToolServices {
   runsCancel: RunsCancelService;
   /** RunInspectorService — injected by AssistService; used by get_run_error and get_run_input tools. */
   runInspector: RunInspectorService;
+}
+
+/** The draft is published, and the published version is run. */
+export interface ConfirmedVersion {
+  flowId: string;
+  which: 'draft' | 'published';
 }
 
 export interface AssistToolDefinition<I = unknown, O = unknown> {
@@ -135,8 +141,8 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   consequence?: 'confirm';
   /** Resolve consequence from args (e.g. run_flow is consequential only for mode='prod'). */
   consequenceFor?: (args: I) => 'confirm' | undefined;
-  /** The flow whose draft the yes is for. The tool is refused when that draft was changed after the question (svc-955-06). */
-  confirmsDraftOf?: (args: I, ctx: AssistToolContext) => string;
+  /** What the yes is for. The tool is refused when there is another draft, or another live version, by then (svc-955-06, svc-968-04). */
+  confirmsVersionOf?: (args: I, ctx: AssistToolContext) => ConfirmedVersion | undefined;
   /** Human summary rendered in the confirmation card (synchronous — no I/O). */
   confirmationSummary?(args: I, ctx: AssistToolContext): { title: string; detail: string };
   /**
