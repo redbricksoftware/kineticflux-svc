@@ -1,16 +1,13 @@
-import { Body, Controller, DefaultValuePipe, Get, HttpCode, HttpStatus, Inject, Param, ParseIntPipe, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Get, HttpCode, HttpStatus, Param, ParseIntPipe, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { IsBoolean, IsOptional } from 'class-validator';
-import { type ComponentManifestDTO, Flow, FlowVersionDetailDTO, PermissionENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowVersionDetailDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 import { FlowVersionService } from '../services/flowVersion.service.js';
-import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
-import type { ActingRequest } from '../../auth/services/permission-evaluator.js';
-import { graphForReader } from '../services/flowSecretsForReaders.js';
 import { FlowService } from '../services/flow.service.js';
 import { FlowLockService } from '../services/flowLock.service.js';
 
@@ -47,7 +44,6 @@ export class FlowVersionController {
     private readonly flowVersionService: FlowVersionService,
     private readonly flowService: FlowService,
     private readonly flowLockService: FlowLockService,
-    @Inject(COMPONENT_MANIFESTS_TOKEN) private readonly manifests: ReadonlyArray<ComponentManifestDTO>,
   ) {}
 
   // ─── Version list ─────────────────────────────────────────────────────────
@@ -79,9 +75,8 @@ export class FlowVersionController {
   @ApiOkResponse({ type: FlowVersionDetailDTO, description: 'The flow version including graph payload.' })
   @ApiNotFoundResponse({ description: 'Flow or version not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  async getVersion(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('versionId', ParseUUIDPipe) versionId: string, @Req() req: ActingRequest) {
-    const version = await this.flowVersionService.findDetailScoped(organizationId, flowId, versionId);
-    return version.data ? { ...version, data: graphForReader(version.data, req, organizationId, this.manifests) } : version;
+  async getVersion(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('versionId', ParseUUIDPipe) versionId: string) {
+    return this.flowVersionService.findDetailScoped(organizationId, flowId, versionId);
   }
 
   // ─── Publish / revert ─────────────────────────────────────────────────────

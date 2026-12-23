@@ -212,7 +212,8 @@ describe('Rerun-UX (e2e)', () => {
 
     // ── Fixture 4: snapshot-replay flow (publishedVersionId cleared post-run) ─
     snapshotFixture = await seedOrgAndFlow(ds, { flowGraph: SNAPSHOT_MARKER_GRAPH });
-    snapshotOwner = await bootstrapTestUser(ds, snapshotFixture.org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_READ], RoleENUM.OWNER);
+    // May edit too: a reader gets a mark for what the manifests do not know, such as the text of this graph.
+    snapshotOwner = await bootstrapTestUser(ds, snapshotFixture.org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.OWNER);
 
     // ── Fixture 5: second org, targeted cross-org from mainOwner ────────────
     otherOrgFixture = await seedOrgAndFlow(ds);

@@ -1324,7 +1324,7 @@ export class AssistService {
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
             blocks.push({ kind: 'error', code: 'provider_stream_error', message: redactSecretsFromText(err.message) });
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink, true);
           } catch (finalizeErr) {
             this.logger.error(`runTurn[${surface}]: failed to finalize after provider stream error: ${finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr)}`);
           }
@@ -2370,6 +2370,7 @@ export class AssistService {
     modelId: string,
     source: 'user' | 'org' | 'platform',
     sink: SseSink,
+    failed = false,
   ): Promise<void> {
     let cost: { costUsd: string };
     if (this.cost.isKnownModel(modelId)) {
@@ -2413,7 +2414,8 @@ export class AssistService {
       modelId,
       source,
     });
-    this.stream.emitDone(sink, messageId);
+    // A turn that failed ends with the error, which the controller sends: `done` closes the stream before it (svc-939-01).
+    if (!failed) this.stream.emitDone(sink, messageId);
   }
 
   /**

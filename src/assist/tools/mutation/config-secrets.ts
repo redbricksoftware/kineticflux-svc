@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { AssistToolNameENUM, InputTypeENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMPLE_OUTPUTS_KEY } from '@kineticflux/shared-dto';
 import type { AssistToolWorkingFlowData } from '../types.js';
 import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
 
@@ -59,9 +59,10 @@ const HARMLESS_KEY = words('issue project epic partition sort routing primary fo
 const HARMLESS_TOKEN = words('page next previous prev continuation sync type count limit max min');
 /** The things of which a random identifier is ordinary. Not a session, a link or a device. */
 const THINGS = words(
-  'spreadsheet sheet drive file folder document doc database source page block parent calendar event message thread record table base view form template project issue task order customer invoice product item flow run vertex node workspace team channel space site list board card contact company deal campaign commit build job object asset image video media',
+  'spreadsheet sheet drive file folder document doc database source page block parent calendar event message thread record table base view form template project issue task order customer invoice product item flow run vertex node workspace team channel space site list board card contact company deal campaign commit build job object asset image video media voice view',
 );
-const PLACES = words('next previous prev start end after before page cursor');
+/** The places in a list, and other things that are called by an identifier without the word `id`. */
+const PLACES = words('next previous prev start starting end ending after before since page cursor offset marker bookmark voice view');
 
 const restOf = (name: string, last: ReadonlySet<string>): string[] | null => {
   const segments = segmentsOf(name);
@@ -77,10 +78,14 @@ function holdsCredential({ name, declared }: Label): boolean {
 }
 
 const IDENTIFIER_WORDS = words('id ids key token cursor arn urn url uri link path hash sha checksum etag digest ref guid uuid name file folder directory bucket object sid model version range table dataset topic queue channel prefix filename slug');
+/** Declared inputs that take the identifier of a thing, or a place in a list, under a name of its own. */
+const DECLARED_IDENTIFIER_WORDS = words(
+  'voice view bookmark marker after before offset next since start end base owner assignee assignees collection container database catalog project pipeline workspace document documents index stream repo branch deployment identifier eid bitlink shortcode company objects',
+);
 
 /** Whether random characters are ordinary under this name. */
 function namesIdentifier({ name, declared }: Label): boolean {
-  if (declared) return segmentsOf(name).some((s) => IDENTIFIER_WORDS.has(s));
+  if (declared) return segmentsOf(name).some((s) => IDENTIFIER_WORDS.has(s) || DECLARED_IDENTIFIER_WORDS.has(s));
   const thing = restOf(name, words('id ids sha hash etag checksum'));
   return segmentsOf(name).every((s) => PLACES.has(s)) || isListToken(name) || thing?.length === 0 || isOnly(thing, THINGS) || name === 'model';
 }
@@ -143,8 +148,12 @@ const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> 
 /** No credential is longer. Of a longer run the start decides: whatever follows is of the same characters. */
 const LONGEST = 16_384;
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** `openaiCredential` with the id of a stored connection. The id opens nothing. */
+const isConnectionId = ({ name }: Label, text: string): boolean => /^credentials?$/.test(segmentsOf(name).at(-1) ?? '') && UUID.test(text);
+
 function isSecretText(raw: string, label: Label | undefined, formsOnly: boolean): boolean {
-  if (label && holdsCredential(label) && isLiteral(raw)) return true;
+  if (label && holdsCredential(label) && isLiteral(raw) && !isConnectionId(label, raw)) return true;
   const text = withoutTemplates(raw.replace(INVISIBLE, ''));
   if (MARKED.some(([form, holds]) => (holds ? [...text.matchAll(form)].some(([, value]) => holds(value)) : text.search(form) >= 0))) return true;
   for (const run of text.match(/[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g) ?? []) {
@@ -188,6 +197,9 @@ function hideKnownSecrets(value: unknown, label: Label | undefined, formsOnly = 
   return { hidden: Object.fromEntries(entries.map(([k, h]) => [k, h.hidden])), found: entries.some(([, h]) => h.found) };
 }
 
+/** Whether an input for a connection holds one: many are named like a credential, as in `openaiCredential` (svc-946-01). */
+export const holdsConnection = (input: { type: unknown }, value: unknown): boolean => input.type === InputTypeENUM.CONNECTOR_INSTANCE && typeof value === 'string' && UUID.test(value);
+
 /** Whether a declared input that is named like a credential holds one that is written out, and not an expression or a reference. */
 export function holdsWrittenCredential(name: string, value: unknown): boolean {
   return isCredentialName(name) && (typeof value === 'number' || (typeof value === 'string' && isLiteral(value)));
@@ -198,6 +210,7 @@ const REFERENCE = /^(?:KF_VAR_[A-Za-z0-9_]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a
 /** The value of one field with every secret replaced by the sentinel, and whether there was one. */
 export function hideSecretsInField(input: ConfigInput | undefined, value: unknown): { hidden: unknown; found: boolean } {
   if (!input) return broad(value);
+  if (holdsConnection(input, value)) return { hidden: value, found: false };
   if (input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE) {
     // It takes a reference. Any other text in it is the secret, whatever it looks like.
     return typeof value === 'string' && value !== '' && !REFERENCE.test(value) ? { hidden: SECRET_REDACTION_SENTINEL, found: true } : broad(value);
@@ -252,10 +265,36 @@ type Graph = Pick<AssistToolWorkingFlowData, 'nodes'>;
 
 const configOf = (node: Graph['nodes'][number]): Record<string, unknown> => node.data ?? {};
 
-/** A copy of the graph for whoever may not see its secrets, with each value judged by the input that it is in. */
+/** The declared inputs of each component. */
+export const componentInputs = (manifests: Manifests): ReadonlyMap<string, readonly ConfigInput[] | undefined> => new Map(manifests.map((m) => [m.componentId, m.inputs as readonly ConfigInput[] | undefined]));
+type InputsOf = ReturnType<typeof componentInputs>;
+
+/** A stored sample is the data of a real run. That there is one may be seen. */
+const withoutSampleData = (samples: unknown): unknown =>
+  Array.isArray(samples) ? samples.map((s: unknown) => (typeof s === 'object' && s !== null && 'data' in s ? { ...s, data: SECRET_REDACTION_SENTINEL } : SECRET_REDACTION_SENTINEL)) : SECRET_REDACTION_SENTINEL;
+
+/** One value in the configuration of a step, for people who may not edit the flow. */
+function hideInStep(name: string, value: unknown, inputs: readonly ConfigInput[] | undefined): unknown {
+  if (RESERVED_NODE_DATA_KEYS.has(name)) return value;
+  if (name === VERTEX_SAMPLE_OUTPUTS_KEY) return withoutSampleData(value);
+  const input = inputs?.find((i) => i.name === name);
+  if (input) return hideSecretsInField(input, value).hidden;
+  // `config` belongs to the canvas, which cannot show the step without it.
+  if (inputs && name === 'config') return withoutSecrets(value);
+  // Nobody knows what it is: an input that the component no longer has, or a component that is gone (svc-941-02).
+  return value === null || value === undefined || value === '' || typeof value === 'boolean' ? value : SECRET_REDACTION_SENTINEL;
+}
+
+/** The configuration of a step for people who may not edit the flow. What the manifest does not know is hidden. */
+export function hideSecretsInStep(data: Record<string, unknown>, inputsOf: InputsOf): Record<string, unknown> {
+  const inputs = inputsOf.get(data.componentId as string);
+  return Object.fromEntries(Object.entries(data).map(([name, value]) => [name, hideInStep(name, value, inputs)]));
+}
+
+/** A copy of the graph for the model, with each value judged by the input that it is in. */
 export function hideSecretsInGraph<G extends Graph>(flow: G, manifests: Manifests): G {
   if (!flow.nodes?.length) return flow;
-  const inputsOf = new Map(manifests.map((m) => [m.componentId, m.inputs as readonly ConfigInput[] | undefined]));
+  const inputsOf = componentInputs(manifests);
   const nodes = flow.nodes.map((node) => {
     const data = configOf(node);
     const hidden = (inputsOf.get(data.componentId as string) ?? []).filter((i) => i.name in data).map((i) => [i.name, hideSecretsInField(i, data[i.name]).hidden]);
@@ -264,21 +303,66 @@ export function hideSecretsInGraph<G extends Graph>(flow: G, manifests: Manifest
   return { ...flow, nodes };
 }
 
+/** A sample without its data, in the copy of a step, is of no use, and nobody could enter it again: it is left out. */
+function withoutHiddenSamples(samples: unknown): unknown {
+  if (!Array.isArray(samples)) return samples;
+  const seen = samples.filter((s: { data?: unknown } | null) => s?.data !== SECRET_REDACTION_SENTINEL);
+  return seen.length > 0 || samples.length === 0 ? seen : undefined;
+}
+
 /**
- * The graph with the stored value wherever it holds what `hideSecretsInGraph` shows for that value.
+ * The graph with the stored value wherever it holds what `hideSecretsInStep` shows for that value.
  * A canvas that was loaded without the right to edit would else write the mark over the secret (svc-933-05).
  */
 export function keepHiddenSecrets<G extends Graph>(next: G, stored: Graph, manifests: Manifests): G {
-  const shown = new Map(hideSecretsInGraph(stored, manifests).nodes.map((n) => [n.id, configOf(n)]));
+  const inputsOf = componentInputs(manifests);
+  const shown = new Map(stored.nodes.map((n) => [n.id, hideSecretsInStep(configOf(n), inputsOf)]));
   const real = new Map(stored.nodes.map((n) => [n.id, configOf(n)]));
   const nodes = next.nodes.map((node) => {
     const data = configOf(node);
     const mark = shown.get(node.id);
-    if (!mark || mark.componentId !== data.componentId) return node;
-    const kept = Object.entries(data).map(([name, value]) => [name, name in mark && isDeepStrictEqual(value, mark[name]) ? real.get(node.id)?.[name] : value]);
+    const kept = Object.entries(data).flatMap(([name, value]) => {
+      if (mark && mark.componentId === data.componentId && name in mark && isDeepStrictEqual(value, mark[name])) return [[name, real.get(node.id)?.[name]]];
+      const samples = name === VERTEX_SAMPLE_OUTPUTS_KEY ? withoutHiddenSamples(value) : value;
+      return samples === undefined ? [] : [[name, samples]];
+    });
     return { ...node, data: Object.fromEntries(kept) as typeof node.data };
   });
   return { ...next, nodes };
+}
+
+const countOf = (value: unknown, text: string): number => (JSON.stringify(value) ?? '').split(JSON.stringify(text)).length - 1;
+const marksIn = (value: unknown): number => countOf(value, SECRET_REDACTION_SENTINEL);
+
+/** Stands in for a mark, to see whether the place that it is in is one for a credential. */
+const ORDINARY = 'ordinary text';
+
+/**
+ * The values of a graph that still hold the mark after `keepHiddenSecrets`: a table of which another
+ * row was changed, a copy of a step. Saved, they would replace the credential (svc-941-03). An ordinary
+ * text that is the same as the mark is not one of them.
+ */
+export function marksWithoutValue(next: Graph, stored: Graph | null, manifests: Manifests): Array<{ nodeId: string; inputName: string }> {
+  const inputsOf = componentInputs(manifests);
+  const before = (stored?.nodes ?? []).map((n) => ({ id: n.id, real: configOf(n), shown: hideSecretsInStep(configOf(n), inputsOf) }));
+  return next.nodes.flatMap((node) => {
+    const data = configOf(node);
+    const same = before.filter((b) => b.real.componentId === data.componentId);
+    const isMark = ([name, value]: [string, unknown]): boolean => {
+      if (!holdsSentinel(value)) return false;
+      if (same.some((b) => b.id === node.id && isDeepStrictEqual(value, b.real[name]))) return false;
+      // The copy of a step, or of one of its fields.
+      if (same.some((b) => isDeepStrictEqual(value, b.shown[name]) && !isDeepStrictEqual(value, b.real[name]))) return true;
+      // The field had a hidden value, and has a mark more than was stored.
+      if (same.some((b) => b.id === node.id && marksIn(b.shown[name]) > marksIn(b.real[name]) && marksIn(value) > marksIn(b.real[name]))) return true;
+      const inputs = inputsOf.get(data.componentId as string);
+      const probe = JSON.parse(JSON.stringify(value), (_, v: unknown) => (v === SECRET_REDACTION_SENTINEL ? ORDINARY : v)) as unknown;
+      return countOf(hideInStep(name, probe, inputs), ORDINARY) < countOf(probe, ORDINARY);
+    };
+    return Object.entries(data)
+      .filter(isMark)
+      .map(([inputName]) => ({ nodeId: node.id, inputName }));
+  });
 }
 
 /**

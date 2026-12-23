@@ -43,12 +43,15 @@ class SlowModel implements LlmProvider {
   stopped = 0;
   /** Whether the vendor says what a stopped answer used. Anthropic does so for the input, OpenAI not at all. */
   reports = true;
+  /** Nobody answers at its address. */
+  down = false;
   /** What the next requests answer at once. */
   readonly scripts: LlmStreamEvent[][] = [];
 
   async *streamTurn(req: unknown, signal: AbortSignal): AsyncIterable<LlmStreamEvent> {
     this.calls++;
     this.asked.push(JSON.stringify(req));
+    if (this.down) throw new Error('connect ECONNREFUSED 127.0.0.1:9');
     const script = this.scripts.shift();
     if (script) {
       yield* script;
@@ -147,6 +150,7 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       model.asked.length = 0;
       model.scripts.length = 0;
       model.reports = true;
+      model.down = false;
       billed.length = 0;
     }
   });
@@ -196,6 +200,18 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       expect(billed.find((b) => b.eventName === 'assist_turn')?.usage).toMatchObject({ inputTokens: 100, outputTokens: 1 });
     }
     expect((await answers()).map((m) => m.blocks)).toEqual([[{ kind: 'text', text: 'Working' }], [{ kind: 'text', text: 'Working' }]]);
+  });
+
+  it.each([
+    ['the panel of a flow', () => `flows/${flowId}/assist/messages`],
+    ['the assistant of the organization', () => 'assist/messages'],
+  ])('%s: when the model cannot be reached the answer ends with the error, not with done (svc-939-01)', async (_name, path) => {
+    for (const { model } of servers) model.down = true;
+    const client = open(path(), { text: 'hello' });
+    await until('the answer ends', () => client.ended());
+    const sent = [...client.text().matchAll(/^event: (.*)$/gm)].map(([, type]) => type).filter((type) => type !== 'conversation-meta');
+    expect(sent).toEqual(['usage', 'error']);
+    expect((await answers()).map((m) => m.blocks)).toEqual([[expect.objectContaining({ kind: 'error', code: 'provider_stream_error' })]]);
   });
 
   it('the assistant of one step: the model is stopped at once, and what the vendor reported is billed', async () => {

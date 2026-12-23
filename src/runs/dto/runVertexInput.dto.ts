@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 /**
  * Response shape for GET /organizations/:orgId/runs/:flowRunId/vertices/:vertexId/input.
@@ -26,4 +26,10 @@ export class RunVertexInputDTO {
     additionalProperties: true,
   })
   input!: Record<string, unknown> | null;
+
+  @ApiPropertyOptional({ description: 'The component of the vertex.', type: String })
+  componentId?: string;
+
+  @ApiPropertyOptional({ description: 'The names in `input` whose values came from other vertices.', type: [String] })
+  wiredInputs?: string[];
 }

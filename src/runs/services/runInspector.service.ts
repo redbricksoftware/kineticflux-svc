@@ -62,6 +62,7 @@ export class RunInspectorService {
     // Wired inputs: for each incoming edge, look up the upstream output by
     // handle and write under the target input name. Wired values win on
     // collision (an edge always supersedes any pre-set static value).
+    const wiredInputs: string[] = [];
     const outputs = (row.result as RunResult | null)?.outputs;
     const incoming = snapshot?.edges?.filter((e) => e.target === vertexId) ?? [];
     for (const e of incoming) {
@@ -71,9 +72,10 @@ export class RunInspectorService {
       const handle = e.sourceHandle ?? undefined;
       const value = handle && Object.prototype.hasOwnProperty.call(upstream, handle) ? upstream[handle] : upstream;
       input[e.targetHandle] = value;
+      wiredInputs.push(e.targetHandle);
     }
 
-    return { input };
+    return { input, componentId: data?.componentId as string | undefined, wiredInputs };
   }
 
   async getError(organizationId: string, flowRunId: string, opts?: { flowId?: string }): Promise<RunErrorDTO> {

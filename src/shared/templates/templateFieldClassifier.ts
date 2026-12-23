@@ -60,7 +60,8 @@ export function classifyTemplateField(manifest: ComponentManifestDTO | undefined
   const input = manifest?.inputs.find((i) => i.name === fieldName);
   if (input && LOCKED_INPUT_TYPES.has(input.type)) return 'SECRET_LOCKED';
   // Text inputs that hold a credential all the same, such as the `verifyToken` of a trigger. `pageToken` and `projectKey` are none.
-  if (input && holdsWrittenCredential(fieldName, value)) return 'SECRET_SUSPECTED';
+  // Also when the manifest does not know the input, or the component is gone (svc-941-02).
+  if (holdsWrittenCredential(fieldName, value)) return 'SECRET_SUSPECTED';
   // The sample key is scanned as sample data, never as a config value — a plain
   // secret scan would delete the whole key and take the legitimate hand-authored
   // samples with it.

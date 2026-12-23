@@ -1,0 +1,282 @@
+import type { AddressInfo } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import { type FlowGraph, FlowRun, FlowRunVertexResult, PermissionENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
+import type { Redis } from 'ioredis';
+import { AppModule } from '../src/app.module.js';
+import { RUN_EVENTS_STREAM_KEY } from '../src/runEvents/runEvents.constants.js';
+import { IB_REDIS_CLIENT } from '../src/runEvents/services/runEvents.service.js';
+import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { deleteSeededOrg, seedOrgAndFlow } from './helpers/seedFixtures.js';
+
+/**
+ * A credential written into a flow is for those who may edit the flow (svc-933-05, svc-941-01, 02).
+ *
+ * Calls EVERY GET route of the running application, not a list of them: a route that is added later
+ * and answers with a graph, or with what a step received or gave, is found here.
+ */
+describe('credentials written into a flow, for people who may not edit it (e2e)', () => {
+  const WEBHOOK = 'step-webhook';
+  const WHATSAPP = 'step-whatsapp';
+  const HTTP = 'step-http';
+  const GONE = 'step-gone';
+  /** Where each one is, and the text that no answer may hold. */
+  const CREDENTIALS = {
+    'apiKey of the webhook': 'hunter2',
+    'verifyToken of WhatsApp': 'blue-42x',
+    'Authorization header': 'sk_live_51HqReaderSweep0a1b2c3d4e5f',
+    'field that the manifest no longer has': 'old-pw-77z',
+    'plain field that the manifest no longer has': 'plain-55d',
+    'sample of a run': 'sampletok-31k',
+    'plain value in a sample': 'sample-plain-8u',
+    'step whose component is gone': 'unk-key-55q',
+    'input of the run': 'in-key-93q',
+    'result of the run': 'res-tok-17w',
+    'seed output': 'seed-tok-64r',
+    'payload into a step': 'pay-in-28e',
+    'payload out of a step': 'pay-out-39t',
+    'input of a tool': 'tool-in-51m',
+    'output of a tool': 'tool-out-62n',
+    'error of the run': 'ghp_ReaderSweepRunError0123456789abcdefgh',
+    'error of a step': 'ghp_ReaderSweepStepError012345678abcdefgh',
+  };
+  const graph = (): FlowGraph => ({
+    nodes: [
+      { id: WEBHOOK, type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger', apiKey: CREDENTIALS['apiKey of the webhook'], samplePayload: '{"a":1}' } },
+      { id: WHATSAPP, type: 'component', position: { x: 0, y: 90 }, data: { componentId: 'whatsapp.whatsapp_messages_trigger', verifyToken: CREDENTIALS['verifyToken of WhatsApp'], eventTypes: ['messages'] } },
+      {
+        id: HTTP,
+        type: 'component',
+        position: { x: 90, y: 0 },
+        data: {
+          componentId: 'kineticflux.http_request',
+          url: 'https://zero.example/items',
+          headers: [{ key: 'Authorization', value: `Bearer ${CREDENTIALS['Authorization header']}` }],
+          password: CREDENTIALS['field that the manifest no longer has'],
+          formerField: CREDENTIALS['plain field that the manifest no longer has'],
+          __sampleOutputs: [{ label: 'Captured', source: 'CAPTURED_RUN', data: { access_token: CREDENTIALS['sample of a run'], city: CREDENTIALS['plain value in a sample'] } }],
+        },
+      },
+      { id: GONE, type: 'component', position: { x: 90, y: 90 }, data: { componentId: 'old.removed_step', apiKey: CREDENTIALS['step whose component is gone'] } },
+    ],
+    edges: [{ id: 'e1', source: WEBHOOK, target: HTTP }],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  });
+
+  let app: INestApplication;
+  let ds: DataSource;
+  let base: string;
+  let orgId: string;
+  let ids: Record<string, string>;
+  let beforeEvents: string;
+  let editor: BootstrappedUser;
+  let viewer: BootstrappedUser;
+  let nearlyAll: BootstrappedUser;
+  let staff: BootstrappedUser;
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = module.createNestApplication({ rawBody: true });
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.listen(0, '127.0.0.1');
+    base = `http://127.0.0.1:${(app.getHttpServer() as { address(): AddressInfo }).address().port}`;
+    ds = module.get(DataSource);
+    const jwt = module.get(JwtService);
+
+    const seeded = await seedOrgAndFlow(ds, { flowGraph: graph() });
+    orgId = seeded.org.organizationId;
+    const flowId = seeded.flow.flowId;
+    const all = Object.values(PermissionENUM);
+    editor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
+    viewer = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.VIEWER);
+    // The helper gives no more than the role has, so the token is signed here.
+    nearlyAll = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.OPERATOR);
+    const { userId, emailOrUserName, tokenVersion } = nearlyAll.user;
+    const permissions = all.filter((p) => p !== PermissionENUM.FLOW_EDIT && p !== PermissionENUM.SUPER_ADMIN_SUPER_ADMIN);
+    nearlyAll.accessToken = jwt.sign({ sub: userId, username: emailOrUserName, tokenVersion, userPermissions: [{ organizationId: orgId, permissions }] }, { secret: process.env.JWT_ACCESS_SECRET, expiresIn: '15m' });
+    staff = await bootstrapPlatformUser(ds, jwt, all);
+    const { roleId } = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+    staff.roleMembershipId = (await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: staff.user.userId, organizationId: undefined, roleId, isActive: true }))).roleMembershipId;
+
+    const run = await ds.getRepository(FlowRun).save(
+      ds.getRepository(FlowRun).create({
+        organizationId: orgId,
+        flowId,
+        flowVersionId: seeded.flow.publishedVersionId!,
+        status: 'FAILED',
+        triggeredBy: 'API',
+        priorityTier: 'DEFAULT',
+        inputs: { apiKey: CREDENTIALS['input of the run'], city: 'Bern' },
+        flowSnapshot: graph(),
+        seedOutputs: { [WEBHOOK]: { payload: { token: CREDENTIALS['seed output'] } } },
+        result: { outputs: { [WEBHOOK]: { payload: { access_token: CREDENTIALS['result of the run'], city: 'Bern' } }, [HTTP]: { body: { access_token: CREDENTIALS['result of the run'], city: 'Bern' } } } },
+        error: { type: 'Error', message: `refused: ${CREDENTIALS['error of the run']}` },
+        startedAt: new Date(),
+        finishedAt: new Date(),
+      } as never) as unknown as FlowRun,
+    );
+    await ds.getRepository(FlowRunVertexResult).save(
+      [WEBHOOK, HTTP].map((vertexId, i) =>
+        ds.getRepository(FlowRunVertexResult).create({
+          organizationId: orgId,
+          flowRunId: run.flowRunId,
+          vertexId,
+          componentId: vertexId === HTTP ? 'kineticflux.http_request' : 'generic.webhook_trigger',
+          status: 'FAILED',
+          eventSeq: String(i + 1),
+          inputPayload: vertexId === HTTP ? { headers: [{ key: 'Authorization', value: CREDENTIALS['payload into a step'] }], url: 'https://zero.example/items' } : { apiKey: CREDENTIALS['payload into a step'] },
+          outputPayload: { access_token: CREDENTIALS['payload out of a step'], city: 'Bern' },
+          error: { errorType: 'Error', code: null, message: `refused: ${CREDENTIALS['error of a step']}`, retryable: false, userMessage: null },
+          startedAt: new Date(),
+          finishedAt: new Date(),
+        } as never),
+      ) as unknown as FlowRunVertexResult[],
+    );
+    // The events of the run: what an agent gave to a tool, and got from it.
+    const events = module.get<Redis>(IB_REDIS_CLIENT, { strict: false });
+    const block = (b: object) => JSON.stringify({ type: 'vertex-content-block', category: 'content', runId: run.flowRunId, vertexId: HTTP, ts: new Date().toISOString(), block: b });
+    const add = (event: string) => events.xadd(RUN_EVENTS_STREAM_KEY, '*', 'event', event);
+    beforeEvents = (await add(JSON.stringify({ type: 'log', category: 'content', runId: run.flowRunId, vertexId: HTTP, level: 'info', message: 'first', ts: 1 })))!;
+    await add(block({ type: 'tool-use', toolCallId: 't1', toolName: 'call', toolInput: { apiKey: CREDENTIALS['input of a tool'], city: 'Bern' } }));
+    await add(block({ type: 'tool-result', toolCallId: 't1', output: { access_token: CREDENTIALS['output of a tool'], city: 'Bern' } }));
+    ids = { orgId, flowId, flowRunId: run.flowRunId, versionId: seeded.flow.publishedVersionId! };
+  }, 120_000);
+
+  afterAll(async () => {
+    await ds.query('DELETE FROM flow_run_vertex_results WHERE "organizationId" = $1', [orgId]);
+    await deleteSeededOrg(ds, orgId);
+    for (const who of [editor, viewer, nearlyAll, staff]) await deleteBootstrappedUser(ds, who);
+    await app.close();
+  });
+
+  /** An answer, or what a stream sent within a moment. */
+  async function get(who: BootstrappedUser, path: string): Promise<{ status: number; text: string }> {
+    const leave = new AbortController();
+    const res = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${who.accessToken}`, 'Last-Event-ID': beforeEvents }, redirect: 'manual', signal: leave.signal });
+    if (!res.headers.get('content-type')?.includes('event-stream')) return { status: res.status, text: await res.text() };
+    const timer = setTimeout(() => leave.abort(), 300);
+    let text = '';
+    try {
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) text += Buffer.from(chunk).toString();
+    } catch {
+      // Left.
+    }
+    clearTimeout(timer);
+    return { status: res.status, text };
+  }
+
+  const getRoutes = (): string[] => {
+    const { router } = app.getHttpAdapter().getInstance() as { router: { stack: Array<{ route?: { path: string; methods: Record<string, boolean> } }> } };
+    return [...new Set(router.stack.flatMap(({ route }) => (route?.methods.get ? [route.path] : [])))];
+  };
+  const pathOf = (route: string, vertexId: string): string => route.replace(/\{?\/?\*[a-z]*\}?/gi, '/x').replace(/:([A-Za-z]+)/g, (_, name: string) => (name === 'vertexId' ? vertexId : (ids[name] ?? randomUUID())));
+  const leaksIn = (text: string): string[] => Object.entries(CREDENTIALS).flatMap(([where, value]) => (text.includes(value) ? [where] : []));
+
+  async function sweep(who: BootstrappedUser): Promise<{ leaks: string[]; answered: string[] }> {
+    const leaks: string[] = [];
+    const answered: string[] = [];
+    for (const route of getRoutes()) {
+      for (const vertexId of route.includes(':vertexId') ? [WEBHOOK, WHATSAPP, HTTP, GONE] : ['']) {
+        const { status, text } = await get(who, pathOf(route, vertexId));
+        if (status === 200) answered.push(route);
+        const found = leaksIn(text);
+        if (found.length > 0) leaks.push(`GET ${route} ${vertexId}: ${found.join(', ')}`);
+      }
+    }
+    return { leaks, answered };
+  }
+
+  async function send(who: BootstrappedUser, method: string, path: string, body: object = {}): Promise<{ status: number; text: string }> {
+    const res = await fetch(`${base}${path}`, { method, headers: { Authorization: `Bearer ${who.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, text: await res.text() };
+  }
+
+  /** The routes that hold them: a sweep that did not reach these proves nothing. */
+  const CARRIERS = [
+    '/organizations/:orgId/flows/:flowId',
+    '/organizations/:orgId/flows/:flowId/versions/:versionId',
+    '/organizations/:orgId/runs/:flowRunId',
+    '/organizations/:orgId/runs/:flowRunId/vertices/:vertexId/input',
+    '/organizations/:orgId/runs/:flowRunId/vertices/:vertexId/output',
+    '/organizations/:orgId/runs/:flowRunId/vertex-results',
+    '/organizations/:orgId/runs/:flowRunId/vertex-results/:vertexId/payload',
+    '/organizations/:orgId/runs/:flowRunId/events',
+  ];
+
+  it('no GET route shows one to a viewer', async () => {
+    const { leaks, answered } = await sweep(viewer);
+    expect(answered).toEqual(expect.arrayContaining(CARRIERS));
+    expect(leaks).toEqual([]);
+  }, 180_000);
+
+  it('no GET route shows one to a member who may do everything but edit', async () => {
+    const { leaks, answered } = await sweep(nearlyAll);
+    expect(answered).toEqual(expect.arrayContaining(CARRIERS));
+    expect(leaks).toEqual([]);
+  }, 180_000);
+
+  it('they are still there for an editor, and the rest of an answer is there for a viewer', async () => {
+    const run = `/organizations/${orgId}/runs/${ids.flowRunId}`;
+    const inEditorsAnswers = (await Promise.all([`/organizations/${orgId}/flows/${ids.flowId}`, run, `${run}/vertices/${HTTP}/input`, `${run}/vertex-results/${HTTP}/payload`].map((path) => get(editor, path)))).map(({ text }) => leaksIn(text));
+    expect(inEditorsAnswers[0]).toHaveLength(8);
+    expect(inEditorsAnswers[1]).toHaveLength(12);
+    expect(inEditorsAnswers[2]).toEqual(['Authorization header', 'field that the manifest no longer has', 'plain field that the manifest no longer has', 'sample of a run', 'plain value in a sample']);
+    expect(inEditorsAnswers[3]).toEqual(['payload into a step', 'payload out of a step']);
+
+    const shown = JSON.parse((await get(viewer, run)).text) as FlowRun & { error: { message: string } };
+    expect(shown.inputs).toEqual({ apiKey: '[REDACTED]', city: 'Bern' });
+    expect(shown.error.message).toBe('refused: [REDACTED]');
+    expect(shown.flowSnapshot.nodes[2]).toEqual({
+      ...graph().nodes[2],
+      data: {
+        componentId: 'kineticflux.http_request',
+        url: 'https://zero.example/items',
+        headers: [{ key: 'Authorization', value: '[REDACTED]' }],
+        password: '[REDACTED]',
+        formerField: '[REDACTED]',
+        __sampleOutputs: [{ label: 'Captured', source: 'CAPTURED_RUN', data: '[REDACTED]' }],
+      },
+    });
+    expect(JSON.parse((await get(viewer, `${run}/vertices/${HTTP}/input`)).text)).toMatchObject({ input: { url: 'https://zero.example/items', headers: [{ key: 'Authorization', value: '[REDACTED]' }] } });
+    expect(JSON.parse((await get(viewer, `${run}/vertex-results/${HTTP}/payload`)).text)).toMatchObject({ inputPayload: { url: 'https://zero.example/items' }, outputPayload: { access_token: '[REDACTED]', city: 'Bern' } });
+  });
+
+  it('a run that such a member starts again has the real values, and its answer has not', async () => {
+    const again = await send(nearlyAll, 'POST', `/organizations/${orgId}/runs/${ids.flowRunId}/rerun`);
+    expect(again.status).toBeLessThan(300);
+    expect(leaksIn(again.text)).toEqual([]);
+    const { flowRunId } = JSON.parse(again.text) as FlowRun;
+    const [stored] = await ds.query<Array<{ inputs: unknown; flowSnapshot: FlowGraph }>>('SELECT inputs, "flowSnapshot" FROM flow_runs WHERE "flowRunId" = $1', [flowRunId]);
+    expect(stored.inputs).toEqual({ apiKey: CREDENTIALS['input of the run'], city: 'Bern' });
+    expect(stored.flowSnapshot.nodes).toEqual(graph().nodes);
+  });
+
+  it('a template that such a member makes of the flow holds none', async () => {
+    const made = await send(nearlyAll, 'POST', `/organizations/${orgId}/templates`, { sourceFlowId: ids.flowId, name: 'T', scope: 'ORG', organizationId: orgId });
+    expect(made.status).toBe(201);
+    const { templateId } = JSON.parse(made.text) as { templateId: string };
+    const [{ stored }] = await ds.query<Array<{ stored: string }>>('SELECT nodes::text stored FROM templates WHERE "templateId" = $1', [templateId]);
+    const shown = await get(viewer, `/templates/${templateId}`);
+    await ds.query('DELETE FROM templates WHERE "templateId" = $1', [templateId]);
+    expect(stored).toContain('https://zero.example/items');
+    expect(shown.status).toBe(200);
+    // Whoever makes a template is shown each field and leaves out what is private. Only a credential that nothing gives away can stay.
+    const known = leaksIn(CREDENTIALS['plain field that the manifest no longer has']);
+    for (const text of [made.text, stored, shown.text]) expect(leaksIn(text).filter((where) => !known.includes(where))).toEqual([]);
+  });
+
+  it('no GET route of the platform shows one to the staff', async () => {
+    const leaks: string[] = [];
+    const answered: string[] = [];
+    for (const route of getRoutes().filter((r) => !r.includes(':orgId/') || r.startsWith('/platform'))) {
+      const { status, text } = await get(staff, pathOf(route, HTTP));
+      if (status === 200) answered.push(route);
+      if (leaksIn(text).length > 0) leaks.push(`GET ${route}: ${leaksIn(text).join(', ')}`);
+    }
+    expect(answered).toEqual(expect.arrayContaining(['/platform/flows/:orgId/:flowId', '/platform/runs/:flowRunId']));
+    expect(leaks).toEqual([]);
+  }, 180_000);
+});

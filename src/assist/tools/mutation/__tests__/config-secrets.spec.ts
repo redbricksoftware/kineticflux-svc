@@ -8,7 +8,7 @@ import { applySetField } from '../apply-set-field.js';
 import { runFlowByIdTool } from '../../org/run-flow-by-id.tool.js';
 import { runFlowTool } from '../../run/run-flow.tool.js';
 import { isSensitiveKey } from '../secret-pattern-detector.js';
-import { describeRunInputs, hideSecretsInField, hideSecretsInToolArgs, hideSecretsInValue, holdsWrittenCredential, isCredentialName } from '../config-secrets.js';
+import { componentInputs, describeRunInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInToolArgs, hideSecretsInValue, holdsWrittenCredential, isCredentialName } from '../config-secrets.js';
 
 /** svc-016-02, svc-023-02. Every value is made up: it has the form of a real one and was never issued. */
 
@@ -175,6 +175,66 @@ it('tells the names of credentials from other keys and tokens', () => {
   expect(rest.split(' ').filter((n) => holdsWrittenCredential(n, 'hunter2'))).toEqual([]);
   const others = ALL_MANIFESTS.flatMap((m) => m.inputs.filter((i) => ![InputTypeENUM.SECRET, InputTypeENUM.SECRET_FILE, InputTypeENUM.CONNECTOR_INSTANCE, InputTypeENUM.HANDLE].includes(i.type)).map((i) => i.name));
   expect([...new Set(others.filter(isCredentialName))].sort()).toEqual(['apiKey', 'verifyToken']);
+});
+
+describe('a connection that is named like a credential (svc-946-01)', () => {
+  const CONNECTION = '01890a5d-ac96-774b-bcce-b302099a8057';
+  const fields = ALL_MANIFESTS.flatMap((m) => m.inputs.filter((i) => String(i.type) === String(InputTypeENUM.CONNECTOR_INSTANCE) && isCredentialName(i.name)).map((input) => ({ componentId: m.componentId, input })));
+  const components = { listManifests: () => ALL_MANIFESTS };
+  const add = (componentId: string, initialConfig: Record<string, unknown>) =>
+    addNodeTool.handler({ componentId, position: { x: 0, y: 0 }, initialConfig }, {
+      workingFlowData: { nodes: [], edges: [] },
+      services: { components, componentAiMetadata: { resolveForComponent: () => Promise.resolve({ aiSystemPromptNotes: null }) } },
+    } as unknown as AssistToolContext);
+
+  it('is shown, and the assistant can set it, in every such input', async () => {
+    expect(fields.length).toBeGreaterThanOrEqual(20);
+    const flow = (componentId: string, data: object) => ({ nodes: [{ id: 'v1', position: { x: 0, y: 0 }, data: { componentId, ...data } }], edges: [] }) as never;
+    const wrong: string[] = [];
+    for (const { componentId, input } of fields) {
+      const where = `${componentId}.${input.name}`;
+      const data = { componentId, [input.name]: CONNECTION };
+      if (hideSecretsInField(input, CONNECTION).found) wrong.push(`${where} hidden`);
+      if (hideSecretsInStep(data, componentInputs(ALL_MANIFESTS))[input.name] !== CONNECTION) wrong.push(`${where} hidden from readers`);
+      const args = { vertexId: 'v1', fieldName: input.name, value: CONNECTION };
+      if (JSON.stringify(hideSecretsInToolArgs(AssistToolNameENUM.SET_FIELD_VALUE, args, flow(componentId, {}), components)) !== JSON.stringify(args)) wrong.push(`${where} hidden in the call`);
+      try {
+        applySetField(flow(componentId, {}), components, args);
+      } catch (e) {
+        wrong.push(`${where} set: ${(e as Error).message}`);
+      }
+      await Promise.resolve(add(componentId, { [input.name]: CONNECTION })).catch((e: Error) => wrong.push(`${where} add: ${e.message}`));
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('is shown in the answer to a form, where only the name of the field is known', () => {
+    expect(hideSecretsInValue(CONNECTION, 'openaiCredential')).toBe(CONNECTION);
+    expect([hideSecretsInValue(CONNECTION, 'apiKey'), hideSecretsInValue('hunter2', 'openaiCredential')]).toEqual(['[REDACTED]', '[REDACTED]']);
+  });
+
+  it('a credential typed into it is still one', () => {
+    const [{ componentId, input }] = fields;
+    expect(hideSecretsInField(input, 'hunter2').found).toBe(true);
+    const flow = { nodes: [{ id: 'v1', position: { x: 0, y: 0 }, data: { componentId } }], edges: [] } as never;
+    expect(() => applySetField(flow, components, { vertexId: 'v1', fieldName: input.name, value: 'hunter2' })).toThrow('holds a credential');
+  });
+});
+
+it('a long identifier stays in an ordinary input that is not called an id, and a credential there does not (svc-941-05)', () => {
+  const identifiers = [random('view', 44, UPPER + LOWER + DIGITS), random('voice', 32, HEX), random('bookmark', 40, HEX)];
+  const names = 'voice view bookmark startingAfter after before marker offset next assignee owner base database collection workspace pipeline project document'.split(' ');
+  const manifestNames = new Set(ALL_MANIFESTS.flatMap((m) => m.inputs.map((i) => i.name)));
+  expect(names.filter((name) => !manifestNames.has(name))).toEqual([]);
+  for (const name of names) {
+    expect([name, identifiers.filter((v) => hideSecretsInField({ name, type: InputTypeENUM.STRING }, v).found)]).toEqual([name, []]);
+    expect([name, hideSecretsInField({ name, type: InputTypeENUM.STRING }, `ghp_${random('pat', 36, UPPER + LOWER + DIGITS)}`).found]).toEqual([name, true]);
+  }
+  // Without a manifest too, as in the answer of a vendor.
+  const page = { voice: identifiers[0], view: identifiers[1], bookmark: identifiers[2], starting_after: identifiers[0], voice_id: identifiers[1] };
+  expect(hideSecretsInValue(page)).toEqual(page);
+  // A text that somebody writes may hold anything.
+  for (const name of ['body', 'message', 'text', 'value']) expect(hideSecretsInField({ name, type: InputTypeENUM.STRING }, identifiers[0]).found).toBe(true);
 });
 
 it('tells a written value from a variable or an expression', () => {

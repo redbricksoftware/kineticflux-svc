@@ -23,7 +23,7 @@ import {
   type ValidationError,
   uuidv7,
 } from '@kineticflux/shared-dto';
-import { keepHiddenSecrets } from '../../assist/tools/mutation/config-secrets.js';
+import { keepHiddenSecrets, marksWithoutValue } from '../../assist/tools/mutation/config-secrets.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
@@ -131,7 +131,7 @@ export class FlowService {
       triggerSecrets,
       events,
     } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
-      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : this.withHiddenValues(dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, null);
 
       return this.insertFlowWithV1(
         em,
@@ -635,7 +635,7 @@ export class FlowService {
 
         // Whoever loaded the flow without the right to edit has marks in place of its secrets.
         const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
-        const graph = current?.data ? keepHiddenSecrets(patch.data, current.data, this.validator.manifests) : patch.data;
+        const graph = this.withHiddenValues(patch.data, current?.data ?? null);
         await this.validateGraphStructure(graph, organizationId, em);
 
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
@@ -1064,6 +1064,16 @@ export class FlowService {
         void warn; // Phase 3 unrunnable-flag carrier
       }
     }
+  }
+
+  /** The graph with the stored values in place of the marks for them. Refuses a mark that would be stored in place of a value (svc-941-03). */
+  private withHiddenValues(sent: FlowGraph, stored: FlowGraph | null): FlowGraph {
+    if (!JSON.stringify(sent).includes(SECRET_REDACTION_SENTINEL)) return sent;
+    const graph = keepHiddenSecrets(sent, stored ?? { nodes: [] }, this.validator.manifests);
+    const message = `${SECRET_REDACTION_SENTINEL} stands for a value that was hidden from you. Load the flow again, or enter the value.`;
+    const errors = marksWithoutValue(graph, stored, this.validator.manifests).map((mark) => ({ code: 'HIDDEN_VALUE', ...mark, message }));
+    if (errors.length > 0) throw new UnprocessableEntityException({ code: 'HIDDEN_VALUE', message: `The flow was not saved. ${message}`, errors });
+    return graph;
   }
 
   private async validateGraphFull(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {

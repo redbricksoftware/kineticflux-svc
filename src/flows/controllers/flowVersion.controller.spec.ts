@@ -1,7 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
-import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { FlowService } from '../services/flow.service.js';
 import { FlowVersionService } from '../services/flowVersion.service.js';
 import { FlowLockService } from '../services/flowLock.service.js';
@@ -35,7 +34,6 @@ describe('FlowVersionController.revert', () => {
         { provide: FlowService, useValue: flowService },
         { provide: FlowVersionService, useValue: {} },
         { provide: FlowLockService, useValue: {} },
-        { provide: COMPONENT_MANIFESTS_TOKEN, useValue: [] },
       ],
     })
       .overrideGuard(AccessTokenGuard)

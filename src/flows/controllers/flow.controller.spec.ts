@@ -3,7 +3,6 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { CreateFlowDTO, Flow } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
-import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { FlowService } from '../services/flow.service.js';
 import { FlowController } from './flow.controller.js';
 
@@ -59,10 +58,7 @@ describe('FlowController', () => {
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [FlowController],
-      providers: [
-        { provide: FlowService, useValue: service },
-        { provide: COMPONENT_MANIFESTS_TOKEN, useValue: [] },
-      ],
+      providers: [{ provide: FlowService, useValue: service }],
     })
       .overrideGuard(AccessTokenGuard)
       .useValue({ canActivate: () => true })
@@ -138,7 +134,7 @@ describe('FlowController', () => {
       const flow = buildFlow();
       service.findOne.mockResolvedValueOnce(flow);
 
-      const result = await controller.getOne(ORG, FLOW_ID, { user: USER });
+      const result = await controller.getOne(ORG, FLOW_ID);
 
       expect(service.findOne).toHaveBeenCalledWith(ORG, FLOW_ID);
       expect(result).toBe(flow);

@@ -135,6 +135,59 @@ describe('Flows CRUD (e2e)', () => {
       const after = await read(editor);
       expect(after.data.nodes.map((n) => n.data)).toEqual([expect.objectContaining({ apiKey: 'hunter2' }), expect.objectContaining({ verifyToken: 'green-77y' }), expect.objectContaining({ url: '[REDACTED]' })]);
     });
+
+    describe('a save that would store the mark in place of a credential is refused (svc-941-03)', () => {
+      const HEADERS = [
+        { key: 'Authorization', value: 'Bearer sk_live_51HqSaveMark0a1b2c3d4e5f' },
+        { key: 'X-A', value: '1' },
+      ];
+      const SAMPLES = [{ label: 'Captured', source: 'CAPTURED_RUN', data: { city: 'Bern' } }];
+      beforeEach(async () => {
+        const { data } = await read(editor);
+        Object.assign(data.nodes[2].data, { url: 'https://zero.example', headers: HEADERS, __sampleOutputs: SAMPLES });
+        await save(data).expect(200);
+      });
+      type Loose = Array<{ id: string; data: Record<string, unknown> }>;
+      const change = async (who: BootstrappedUser, edit: (nodes: Loose) => void) => {
+        const { data } = await read(who);
+        edit(data.nodes);
+        return save(data);
+      };
+      const refused = (nodeId: unknown, inputName: string) => ({ code: 'HIDDEN_VALUE', message: expect.stringContaining('[REDACTED]') as string, errors: [{ code: 'HIDDEN_VALUE', nodeId, inputName, message: expect.any(String) as string }] });
+
+      it('when another row of the same table was changed', async () => {
+        const answer = await change(reader, (nodes) => ((nodes[2].data.headers as typeof HEADERS)[1].value = '2'));
+        expect(answer.status).toBe(422);
+        const { data } = await read(editor);
+        expect(answer.body).toMatchObject(refused(data.nodes[2].id, 'headers'));
+        expect(data.nodes[2].data).toMatchObject({ headers: HEADERS });
+      });
+
+      it('when a step was duplicated', async () => {
+        const id = randomUUID();
+        const copy = await change(reader, (nodes) => nodes.push({ ...structuredClone(nodes[0]), id }));
+        expect(copy.status).toBe(422);
+        expect(copy.body).toMatchObject(refused(id, 'apiKey'));
+        const headers = await change(reader, (nodes) => nodes.push({ ...structuredClone(nodes[2]), id }));
+        expect(headers.body).toMatchObject(refused(id, 'headers'));
+        expect((await read(editor)).data.nodes).toHaveLength(3);
+      });
+
+      it('when a flow is created with it', async () => {
+        const { data } = await read(reader);
+        const created = await request(httpServer(app)).post(`/organizations/${flowOrg}/flows`).set('Authorization', `Bearer ${editor.accessToken}`).send({ name: 'copy', data });
+        expect(created.status).toBe(422);
+        expect((created.body as { errors: Array<{ inputName: string }> }).errors.map((e) => e.inputName)).toEqual(['apiKey', 'verifyToken', 'headers']);
+      });
+
+      it('but not when the step was only moved and renamed, or an ordinary text is the same as the mark', async () => {
+        expect((await change(reader, (nodes) => nodes.reverse())).status).toBe(200);
+        expect((await read(editor)).data.nodes.map((n) => n.data)).toEqual([expect.objectContaining({ headers: HEADERS, __sampleOutputs: SAMPLES }), expect.objectContaining({ verifyToken: 'blue-42x' }), expect.objectContaining({ apiKey: 'hunter2' })]);
+        expect((await change(editor, (nodes) => (nodes.find((n) => 'headers' in n.data)!.data.url = '[REDACTED]'))).status).toBe(200);
+        expect((await change(editor, (nodes) => (nodes.find((n) => 'headers' in n.data)!.data.url = 'https://a.example/[REDACTED]'))).status).toBe(200);
+        expect((await read(editor)).data.nodes.find((n) => 'headers' in n.data)?.data).toMatchObject({ url: 'https://a.example/[REDACTED]', headers: HEADERS });
+      });
+    });
   });
 
   let app: INestApplication;

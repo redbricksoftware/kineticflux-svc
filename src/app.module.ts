@@ -36,6 +36,7 @@ import { ComponentAIMetadataModule } from './component-ai-metadata/component-ai-
 import { ComponentAssistModule } from './component-assist/component-assist.module.js';
 import { CostModule } from './cost/cost.module.js';
 import { ComponentsModule } from './components/components.module.js';
+import { FlowSecretsForReadersInterceptor } from './flows/services/flowSecretsForReaders.js';
 import { FlowDiagnosisModule } from './flow-diagnosis/flow-diagnosis.module.js';
 import { FlowRunVertexResultsModule } from './flowRunVertexResults/flowRunVertexResults.module.js';
 import { FlowsModule } from './flows/flows.module.js';
@@ -320,6 +321,8 @@ export { ENTITIES } from './entities.js';
     // 4) PasswordChangeRequiredGuard — PL-1. Runs last so request.user exists;
     //    rejects flagged users everywhere except @AllowedDuringPasswordChange.
     { provide: APP_GUARD, useClass: PasswordChangeRequiredGuard },
+    // Before the serializer, so that it sees the answer as it is sent (svc-941-01).
+    { provide: APP_INTERCEPTOR, useClass: FlowSecretsForReadersInterceptor },
     // SECURITY (shared-dto MEDIUM-4): without a global ClassSerializerInterceptor
     // every @Exclude() on an entity/DTO is inert and would silently serialize
     // secret/PII columns (e.g. Agent.sessionTokenHash) into responses. Register

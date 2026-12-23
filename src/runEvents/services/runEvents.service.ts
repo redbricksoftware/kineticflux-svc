@@ -12,15 +12,11 @@ import type { RunEvent } from '@kineticflux/shared-dto';
 // read from env, so using it here would cause the SSE endpoint to read from
 // the production stream even when tests isolate to ':e2e-test'.
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
-import { redactSecrets } from '@kineticflux/runner/engine';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { xread as xreadHelper, xrevrange as xrevrangeHelper } from './redisStreamHelpers.js';
-import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
+import { runEventForViewers } from './runEventForViewers.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { runEventsSseSlotsKey, SSE_SLOT_HEARTBEAT_MS } from '../../shared/sse/sseSlots.constants.js';
-// Re-export so streamToPubSubBridge can share the already-loaded runner module
-// rather than importing runner a second time (avoids duplicate module load cost).
-export { redactSecrets };
 
 /** Validates a Redis Stream ID shape: <ms>-<seq> (e.g. 1748392847123-42). */
 const STREAM_ID_RE = /^\d+-\d+$/;
@@ -252,7 +248,7 @@ export class RunEventsService {
           // SEC-B-01: mask KF-tier served provider/model in usage[] — see
           // maskKfTierUsageIdentity's doc comment (this is the direct-SSE sibling of
           // StreamToPubSubBridge's same fix; billing fidelity is untouched upstream).
-          const safePayload = maskKfTierUsageIdentity(redactSecrets(payload));
+          const safePayload = runEventForViewers(payload);
           const wrote = await this.writeSse(res, `id: ${id}\nevent: ${parsed.type}\ndata: ${safePayload}\n\n`);
           // roulette 5-1: reset the idle window on each written event so the
           // 5-minute bound is a TRUE idle timeout, not an absolute lifetime cap.

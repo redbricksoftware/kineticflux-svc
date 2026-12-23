@@ -12,6 +12,7 @@ import { TemplateReportService } from '../services/templateReport.service.js';
 import { toTemplateRowDTO } from '../mappers/template.mapper.js';
 import { buildTemplateCaller, type AuthedRequest } from './buildTemplateCaller.js';
 import { ListCommunityTemplatesQueryDTO } from '../dto/listCommunityTemplates.dto.js';
+import { ServesTemplates } from '../../flows/services/flowSecretsForReaders.js';
 
 /**
  * Publisher-facing community-template routes (community-templates Task 6):
@@ -32,6 +33,7 @@ import { ListCommunityTemplatesQueryDTO } from '../dto/listCommunityTemplates.dt
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks the required permission for this org.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+@ServesTemplates()
 @Controller('organizations/:orgId/templates/community')
 export class CommunityTemplateController {
   constructor(

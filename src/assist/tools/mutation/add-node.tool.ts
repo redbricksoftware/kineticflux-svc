@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { AssistToolNameENUM, FlowNode, PermissionENUM, createDefaultDataMapperConfig, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition } from '../types.js';
-import { hideSecretsInField, holdsSentinel, isCredentialName } from './config-secrets.js';
+import { hideSecretsInField, holdsConnection, holdsSentinel, isCredentialName } from './config-secrets.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
@@ -54,7 +54,7 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
     // A field that the manifest declares as an ordinary one is judged as such: see config-secrets.ts.
     const isSecret = ([name, value]: [string, unknown]): boolean => {
       const input = manifest.inputs?.find((i) => i.name === name);
-      return input && !isCredentialName(name) ? hideSecretsInField(input, value).found : deepScanForSecret({ [name]: value });
+      return input && (holdsConnection(input, value) || !isCredentialName(name)) ? hideSecretsInField(input, value).found : deepScanForSecret({ [name]: value });
     };
     if (holdsSentinel(args.initialConfig)) {
       throw new Error('initialConfig contains "[REDACTED]", which stands for a value that is hidden from you. Leave that field out, or ask the user for the value.');

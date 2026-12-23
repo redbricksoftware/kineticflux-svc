@@ -7,6 +7,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AdminCommunityTemplateDetailDTO, ApproveCommunityTemplateDTO, RejectReviewedCommunityTemplateDTO } from '../dto/communityTemplateReview.dto.js';
 import { CommunityTemplateReviewService } from '../services/communityTemplateReview.service.js';
+import { ServesTemplates } from '../../flows/services/flowSecretsForReaders.js';
 
 /**
  * PLATFORM_ADMIN community-template review queue (community-templates Task 9,
@@ -24,6 +25,7 @@ import { CommunityTemplateReviewService } from '../services/communityTemplateRev
 @ApiForbiddenResponse({ description: 'Caller lacks PLATFORM_ADMIN.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+@ServesTemplates()
 @Controller('admin/templates/review')
 export class CommunityTemplateAdminController {
   constructor(private readonly review: CommunityTemplateReviewService) {}

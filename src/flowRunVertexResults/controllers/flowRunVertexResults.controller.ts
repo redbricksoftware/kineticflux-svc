@@ -77,7 +77,7 @@ export class FlowRunVertexResultsController {
    * unaffected.
    */
   @ApiOperation({ summary: 'Get full I/O payload for a single vertex in a run' })
-  @ApiResponse({ status: 200, description: '{ inputPayload, outputPayload, payloadPurgedAt }' })
+  @ApiResponse({ status: 200, description: '{ componentId, inputPayload, outputPayload, payloadPurgedAt }' })
   @ApiResponse({ status: 400, description: 'iterationIndex was negative, or loopIterationPath was malformed.' })
   @ApiResponse({ status: 404, description: 'Vertex result not found.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)

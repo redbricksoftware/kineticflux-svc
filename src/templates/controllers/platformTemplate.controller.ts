@@ -22,12 +22,14 @@ import { TemplateService } from '../services/template.service.js';
 import { buildTemplateCaller } from './buildTemplateCaller.js';
 import type { AuthedRequest } from './buildTemplateCaller.js';
 import { toTemplateDetailDTO } from '../mappers/template.mapper.js';
+import { ServesTemplates } from '../../flows/services/flowSecretsForReaders.js';
 
 @ApiTags('Templates')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
 @ApiForbiddenResponse({ description: 'Caller lacks the required permission.' })
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+@ServesTemplates()
 @Controller('templates')
 export class PlatformTemplateController {
   constructor(private readonly service: TemplateService) {}

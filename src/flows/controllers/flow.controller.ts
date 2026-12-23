@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -15,14 +15,11 @@ import {
   ApiUnauthorizedResponse,
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
-import { type ComponentManifestDTO, CreateFlowDTO, Flow, FlowRowDTO, FlowVersionConflictDTO, PermissionENUM, UpdateFlowDTO, type FlowGraph, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowRowDTO, FlowVersionConflictDTO, PermissionENUM, UpdateFlowDTO, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
-import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
-import type { ActingRequest } from '../../auth/services/permission-evaluator.js';
-import { graphForReader } from '../services/flowSecretsForReaders.js';
 import { FlowService } from '../services/flow.service.js';
 import { FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTriggerSecrets.dto.js';
 
@@ -33,10 +30,7 @@ import { FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowWithTr
 @Controller('organizations/:orgId/flows')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class FlowController {
-  constructor(
-    private readonly flowService: FlowService,
-    @Inject(COMPONENT_MANIFESTS_TOKEN) private readonly manifests: ReadonlyArray<ComponentManifestDTO>,
-  ) {}
+  constructor(private readonly flowService: FlowService) {}
 
   @Get()
   @ApiOperation({
@@ -78,11 +72,8 @@ export class FlowController {
   @ApiOkResponse({ type: Flow, description: 'The requested flow.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  async getOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Req() req: ActingRequest) {
-    const flow: Flow & { data?: FlowGraph } = await this.flowService.findOne(organizationId, flowId);
-    // The answer has the graph up to three times: `data` is that of the draft, or else of the published version.
-    for (const part of [flow, flow.draftVersion, flow.publishedVersion]) if (part?.data) part.data = graphForReader(part.data, req, organizationId, this.manifests);
-    return flow;
+  async getOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string) {
+    return this.flowService.findOne(organizationId, flowId);
   }
 
   @Get(':flowId/interface')
