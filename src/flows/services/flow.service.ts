@@ -960,7 +960,7 @@ export class FlowService {
   }
 
   async deleteFlow(organizationId: string, flowId: string, actorUserId: string): Promise<void> {
-    const cancelledRuns = await this.dataSource.transaction(async (em) => {
+    await this.dataSource.transaction(async (em) => {
       const result = await em
         .createQueryBuilder()
         .update(Flow)
@@ -971,7 +971,8 @@ export class FlowService {
       if (result.affected === 0) {
         throw new NotFoundException(`Flow ${flowId} not found`);
       }
-      return cancelWaitingRunsOfDeletedFlows(em, { organizationId, flowId });
+      // Their run.cancelled is sent by FlowDeletedTriggerConsumer, or by a sweep.
+      await cancelWaitingRunsOfDeletedFlows(em, { organizationId, flowId });
     });
 
     await this.events.sendMessage('flow.deleted', {
@@ -979,7 +980,6 @@ export class FlowService {
       organizationId,
       deletedByUserId: actorUserId,
       deletedAt: new Date(),
-      cancelledRuns,
     });
   }
 

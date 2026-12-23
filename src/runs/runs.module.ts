@@ -21,6 +21,7 @@ import { InternalRunTerminalController } from './controllers/internalRunTerminal
 import { RunInspectorController } from './controllers/runInspector.controller.js';
 import { RunsController } from './controllers/runs.controller.js';
 import { FlowComputeChargeEventController } from './eventControllers/flowComputeCharge.eventController.js';
+import { LostRunEventController } from './eventControllers/lostRun.eventController.js';
 import { runSubscribeRedisProvider } from './redis/runSubscribe.provider.js';
 import { FlowComputeSweepSchedule } from './schedules/flowComputeSweep.schedule.js';
 import { FlowComputeChargeService } from './services/flowComputeCharge.service.js';
@@ -36,7 +37,7 @@ import { RunsRerunService } from './services/runsRerun.service.js';
 import { VertexRunService } from './services/vertexRun.service.js';
 
 const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
-// Writer-only: RunsReconcilerService's boot-time vertex sweep flips orphaned
+// Writer-only: RunsReconcilerService flips orphaned
 // BUILDING rows to CANCELLED. No read-replica repo is needed (write-only path),
 // so this is registered on the default connection only.
 const WRITER_ONLY_ENTITIES = [FlowRunVertexResult];
@@ -73,6 +74,7 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     RunInspectorService,
     FlowComputeChargeService,
     FlowComputeChargeEventController,
+    LostRunEventController,
     FlowComputeSweepSchedule,
     // Blocking bridge shared by every synchronous route layered over async
     // worker execution: the MCP `tools/call` dispatcher and VertexRunService.

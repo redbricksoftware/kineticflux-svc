@@ -8,7 +8,7 @@ function probe(id: string, displayName: string): HealthProbe {
   return { id, kind: 'store', displayName, probe: () => Promise.resolve({ status: 'up' as const }) };
 }
 
-const PROBES: HealthProbe[] = [probe('postgres-primary', 'Postgres (primary)'), probe('vault', 'Vault'), probe('token-svc', 'token-svc')];
+const PROBES: HealthProbe[] = [probe('postgres-primary', 'Postgres (primary)'), probe('vault', 'Vault'), probe('token-svc', 'token-svc'), probe('reaper', 'Run reaper')];
 
 function state(status: EntityState['status'], errorSummary: string | null = null): EntityState {
   return {
@@ -59,6 +59,15 @@ describe('ReadinessService', () => {
     expect(report.status).toBe('ready');
     expect(report.degraded).toEqual(['Vault is down: connect ECONNREFUSED']);
     expect(report.dependencies.vault).toMatchObject({ status: 'down', critical: false, lastErrorSummary: 'connect ECONNREFUSED' });
+  });
+
+  /** Only the reaper ends or repeats the run of a lost worker (svc-920-02), so its absence has to be seen. */
+  it('stays ready but says that it is degraded when no reaper runs', async () => {
+    const svc = makeService(jest.fn().mockResolvedValue({ 'postgres-primary': state('up'), vault: state('up'), reaper: state('down', 'no live reapers') }));
+    svc.onApplicationBootstrap();
+
+    const report = await svc.check();
+    expect(report).toMatchObject({ status: 'ready', reasons: [], degraded: ['Run reaper is down: no live reapers'] });
   });
 
   it('is not_ready when this pod cannot reach the Postgres writer, whatever the others see', async () => {

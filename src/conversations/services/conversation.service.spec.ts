@@ -161,6 +161,23 @@ describe('ConversationService (unit)', () => {
     expect(result).not.toHaveProperty('afterSeq');
   });
 
+  it('loadWindow answers a seq that no message can have with an empty window: Postgres would refuse it (svc-923-02)', async () => {
+    const find = jest.fn().mockResolvedValue([]);
+    const mod = await Test.createTestingModule({
+      providers: [
+        ConversationService,
+        { provide: getDataSourceToken(), useValue: {} },
+        { provide: getRepositoryToken(ConversationMessage), useValue: { find } },
+        { provide: getRepositoryToken(Conversation), useValue: { findOne: jest.fn().mockResolvedValue({ conversationId: 'c1', summarizedThroughSeq: 0, summary: null }) } },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+      ],
+    }).compile();
+    const result = await mod.get(ConversationService).loadWindow({ organizationId: 'o1', sessionId: 's', flowId: 'f', n: 5, order: 'ASC', afterSeq: 2 ** 31 });
+    const [{ where }] = find.mock.calls[0] as [{ where: { seq: { value: number } } }];
+    expect(where.seq.value).toBe(2 ** 31 - 1);
+    expect(result).toMatchObject({ messages: [], hasMore: false, afterSeq: 2 ** 31 });
+  });
+
   it('saveSummary calls update and emits conversation.summarized', async () => {
     const update = jest.fn().mockResolvedValue({ affected: 1 });
     const emit = jest.fn();

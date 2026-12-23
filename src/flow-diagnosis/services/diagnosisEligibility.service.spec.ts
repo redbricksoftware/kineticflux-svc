@@ -177,7 +177,9 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   // collapse a fan-out that spans flows, so nothing else bounds the spend.
   describe('gate 3 PLATFORM_INCIDENT', () => {
     it.each([
-      ['svc_restart', 'RunsReconcilerService.reconcileStaleRunningRuns'],
+      ['svc_restart', 'older versions of svc, at boot'],
+      ['worker_lost', "the runner's reaper"],
+      ['enqueue_lost', "the runner's sweeper"],
       ['enqueue_failed', 'RunsReconcilerService.reconcileStaleQueuedRuns'],
       ['agent_stale_heartbeat', 'AgentDispatcherService stale-heartbeat sweep'],
       ['agent_offline', 'AgentDispatcherService offline sweep'],

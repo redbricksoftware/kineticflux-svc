@@ -20,6 +20,7 @@ import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
+import { pathSegment } from '../../shared/http/pathSegment.js';
 import { gatewayDetail, parseRetryAfterSeconds, TOO_MANY_REQUESTS } from '../../shared/http/upstreamRetry.js';
 import type { CreditPegCurrentDTO, PostAdminUsageWithHoldsDTO } from '../dto/index.js';
 import type { FlowComputeEventDTO, PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/flowCompute.dto';
@@ -345,8 +346,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * reservation, just a check. `remainingCredits` may be a negative string under
    * postpaid overage — that is expected, not an error.
    */
-  creditCheck(orgId: string, signal?: AbortSignal): Promise<CreditVerdictDTO> {
-    return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/check`, {}, undefined, signal);
+  async creditCheck(orgId: string, signal?: AbortSignal): Promise<CreditVerdictDTO> {
+    return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/check`, {}, undefined, signal);
   }
 
   /**
@@ -378,8 +379,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * IDEMPOTENCY_MISMATCH respectively) rather than silently granted — so the
    * key must be unique per logical unit of work, not per process attempt.
    */
-  reserveCredits(orgId: string, amountCreditsMicro: string, idempotencyKey?: string, signal?: AbortSignal): Promise<ReserveCreditResponse> {
-    return this.adminPost<ReserveCreditResponse>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/reserve`, { amountCreditsMicro, ...(idempotencyKey ? { idempotencyKey } : {}) }, undefined, signal);
+  async reserveCredits(orgId: string, amountCreditsMicro: string, idempotencyKey?: string, signal?: AbortSignal): Promise<ReserveCreditResponse> {
+    return this.adminPost<ReserveCreditResponse>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/reserve`, { amountCreditsMicro, ...(idempotencyKey ? { idempotencyKey } : {}) }, undefined, signal);
   }
 
   /**
@@ -389,8 +390,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * repeating it only slides `expiresAt` forward. Drive it from
    * {@link CreditHoldHeartbeat} rather than calling it ad hoc.
    */
-  extendCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditExtendResponse> {
-    return this.adminPost<CreditExtendResponse>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/extend`, { reservationId }, undefined, signal);
+  async extendCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditExtendResponse> {
+    return this.adminPost<CreditExtendResponse>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/extend`, { reservationId }, undefined, signal);
   }
 
   /**
@@ -408,8 +409,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * settles this way today; if you are reaching for it to learn a hold's fate,
    * read {@link RecordUsageAdminResponse.creditHoldStatus} instead.
    */
-  consumeCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditConsumeResponse> {
-    return this.adminPost<CreditConsumeResponse>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/consume`, { reservationId }, undefined, signal);
+  async consumeCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditConsumeResponse> {
+    return this.adminPost<CreditConsumeResponse>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/consume`, { reservationId }, undefined, signal);
   }
 
   /**
@@ -420,8 +421,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * the HTTP call — release is awaited on turn/diagnosis cleanup paths, so
    * without this a TCP-hung release idled the full axios default (10s).
    */
-  releaseCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditReleaseResponse> {
-    return this.adminPost<CreditReleaseResponse>(`/v1/admin/organizations/${encodeURIComponent(orgId)}/credit/release`, { reservationId }, undefined, signal);
+  async releaseCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditReleaseResponse> {
+    return this.adminPost<CreditReleaseResponse>(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/credit/release`, { reservationId }, undefined, signal);
   }
 
   recordConnectorUsageAdmin(body: PostConnectorUsageDTO): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {
@@ -465,7 +466,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
       // crafted `../`-bearing value would otherwise be normalized by axios'
       // `new URL()` into a DIFFERENT admin route while still carrying X-Admin-Key.
       // (The graph-level enum-membership check is the paired defense.)
-      return await this.adminGet<TierRoutingViewDTO>(`/v1/tier-routing/${encodeURIComponent(tierKey)}/resolve`, versionPin ? { versionPin } : undefined);
+      return await this.adminGet<TierRoutingViewDTO>(`/v1/tier-routing/${pathSegment('tierKey', tierKey)}/resolve`, versionPin ? { versionPin } : undefined);
     } catch (err) {
       if (err instanceof NotFoundException) return null;
       throw err;
@@ -485,8 +486,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * calls are excluded server-side. Caller (ServedModelService) is
    * responsible for the org disclosure-setting gate before calling this.
    */
-  getServedModelsForRun(orgId: string, flowRunId: string): Promise<{ items: ServedModelDTO[]; nextCursor: string | null }> {
-    return this.adminGet(`/v1/admin/organizations/${encodeURIComponent(orgId)}/usage/flow-runs/${encodeURIComponent(flowRunId)}/served-models`);
+  async getServedModelsForRun(orgId: string, flowRunId: string): Promise<{ items: ServedModelDTO[]; nextCursor: string | null }> {
+    return this.adminGet(`/v1/admin/organizations/${pathSegment('orgId', orgId)}/usage/flow-runs/${pathSegment('flowRunId', flowRunId)}/served-models`);
   }
 
   // `async` (roulette 1-3): so a throw while building the headers becomes a
