@@ -455,6 +455,13 @@ describe('AgentRuntimeService', () => {
       warnSpy.mockRestore();
     });
 
+    it('tells the agent the limit of attempts, not what an old run has stored (svc-1002-02)', async () => {
+      flowRunsWrite.findOne.mockResolvedValue(makeFlowRun({ maxRetries: 1_000_000 }));
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+      dsManager.findOne.mockResolvedValue(makeFlowVersion());
+      expect((await svc.getSnapshot('run-1', agentCtx)).flowRun.maxRetries).toBe(10);
+    });
+
     it('leaves every other snapshot field unchanged', async () => {
       flowRunsWrite.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
@@ -686,6 +693,13 @@ describe('AgentRuntimeService', () => {
       expect(events.emit).not.toHaveBeenCalledWith('run.completed', expect.anything());
       expect(events.emit).not.toHaveBeenCalledWith('run.failed', expect.anything());
       expect(events.emit).toHaveBeenCalledWith('run.retrying', expect.objectContaining({ flowRunId: 'run-1', organizationId: 'org-1' }));
+    });
+
+    it('gives a run that was stored before the limit no 11th attempt (svc-1002-02)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 10, maxRetries: 1_000_000 }));
+      await svc.applyTerminal('run-1', agentCtx, failedDto);
+      expect(events.emit).not.toHaveBeenCalledWith('run.retrying', expect.anything());
+      expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId: 'run-1' }));
     });
 
     it.each([
