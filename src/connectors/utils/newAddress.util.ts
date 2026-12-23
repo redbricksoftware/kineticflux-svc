@@ -50,6 +50,9 @@ function spelling(key: string, value: unknown): string {
   if (!scheme && /:443(\/|$)/.test(text)) return text.toLowerCase();
   const url = URL.parse(scheme ? text : `https://${text}`);
   if (!url) return text;
+  // A number is an IPv4 address to URL, in more than one spelling: `123456` and `0361100`. As a subdomain or an account they are two (svc-994-02).
+  const writtenHost = text.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\.?([:/].*)?$/, '');
+  if (/^[\d.]+$/.test(url.hostname) && writtenHost !== url.hostname) return text;
   const port = url.port === DEFAULT_PORTS[url.protocol] ? '' : url.port;
   return `${url.protocol}//${url.hostname.toLowerCase().replace(/\.$/, '')}${port && `:${port}`}${url.pathname.replace(/\/+$/, '')}`;
 }

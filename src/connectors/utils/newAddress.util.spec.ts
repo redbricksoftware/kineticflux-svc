@@ -46,6 +46,9 @@ describe('a new address needs the secret again (D70)', () => {
       ['baseUrl', 'http://api.example.com', 'http://api.example.com:80/'],
       ['url', 'ldaps://dc.example.com', 'LDAPS://DC.example.com:636'],
       ['brokers', 'a.example.com:9092,b.example.com:9092', 'b.example.com:9092, A.example.com:9092'],
+      ['host', '10.0.0.7', ' 10.0.0.7. '],
+      ['baseUrl', 'http://10.0.0.7:80', 'HTTP://10.0.0.7/'],
+      ['subdomain', '123456', 123456],
       ['endpoint', undefined, ''],
       ['endpoint', null, undefined],
     ])('%s: %p and %p', (key, before, after) => {
@@ -66,6 +69,13 @@ describe('a new address needs the secret again (D70)', () => {
     ['brokers', 'a.example.com:443', 'a.example.com'],
     ['endpoint', undefined, 'https://minio.example.com'],
     ['endpoint', 'https://minio.example.com', ''],
+    // One IPv4 address to the parser of a URL, but not in front of a vendor's domain (svc-994-02).
+    ['subdomain', '123456', '0361100'],
+    ['accountName', '123456', '0x1e240'],
+    ['account', '123456', '1.57920'],
+    ['account', '1.226.64', '0.1.226.64'],
+    ['host', '10.0.0.8', '012.0.0.010'],
+    ['baseUrl', 'https://167772167', 'https://10.0.0.7'],
     ['somethingNew', 'a', 'b'],
   ])('%s: %p and %p are two addresses', (key, before, after) => {
     expect(changedAddress(null, { [key]: before }, { [key]: after })).toEqual([key]);
