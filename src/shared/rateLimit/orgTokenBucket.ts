@@ -77,3 +77,16 @@ export async function reserveOrgTokenBucket(redis: Redis, key: string, weight: n
   const [allowed, count] = (await redis.eval(RESERVE_INCRBY_EXPIRE_LUA, 1, key, String(windowSeconds), String(weight), String(limit))) as [number, number];
   return { allowed: allowed === 1, count };
 }
+
+const RESERVE_UP_TO_LUA = `local c = tonumber(redis.call('GET', KEYS[1]) or '0')
+local w = math.min(tonumber(ARGV[2]), tonumber(ARGV[3]) - c)
+if w <= 0 then return 0 end
+local n = redis.call('INCRBY', KEYS[1], w)
+if n == w then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return w`;
+
+/** The same for a caller that can do a part of its work: takes as many of `most` tokens as are left, and says how many. */
+export async function reserveUpToOrgTokenBucket(redis: Redis, key: string, most: number, windowSeconds: number, limit: number): Promise<number> {
+  if (most <= 0) return 0;
+  return (await redis.eval(RESERVE_UP_TO_LUA, 1, key, String(windowSeconds), String(most), String(limit))) as number;
+}

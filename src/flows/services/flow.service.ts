@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { isUUID } from 'class-validator';
+import { isCursorTime } from '../../shared/cursorTime.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   COMPONENT_NODE_TYPE,
@@ -1485,10 +1486,6 @@ interface FlowListCursor {
 function encodeFlowCursor(updatedDate: string, flowId: string): string {
   return Buffer.from(JSON.stringify({ u: updatedDate, id: flowId }), 'utf8').toString('base64');
 }
-
-const CURSOR_TIME = /^(?!0000)\d{4}-\d\d-(\d\d)T\d\d:\d\d:\d\d\.\d{3}(?:\d{3})?Z$/;
-/** The day must exist too: `Date` makes March 2 of February 30, and Postgres refuses it. */
-const isCursorTime = (text: string): boolean => new Date(text).getUTCDate() === Number(CURSOR_TIME.exec(text)?.[1]);
 
 /**
  * Decode a listForOrg keyset cursor; null when there is none. One that we have not made is a 400: it used

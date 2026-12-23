@@ -102,6 +102,12 @@ function isTriggerNode(node: FlowGraph['nodes'][number]): boolean {
   return typeof componentId === 'string' && MANIFEST_BY_ID.get(componentId)?.kind === ComponentKindENUM.TRIGGER;
 }
 
+/** The trigger of the graph that stored inputs belong to, or null when they are not those of one trigger. */
+function soleTriggerKeyOf(inputs: object | undefined, graph: FlowGraph): string | null {
+  const [key, ...others] = Object.keys(inputs ?? {});
+  return key !== undefined && others.length === 0 && graph.nodes.some((n) => n.id === key && isTriggerNode(n)) ? key : null;
+}
+
 /** User-facing message for the KF-tier / on-prem guardrail — shared by every rejection site so the wording never drifts. */
 export const KF_TIER_ON_PREM_MESSAGE = 'This flow uses a KF capability tier on an LLM step, which runs in the cloud only. Set that step to BYO to run on an on-prem agent.';
 
@@ -184,6 +190,8 @@ export interface EnqueueRunInput {
    * containment alone cannot tell us which one fired.
    */
   triggerVertexId?: string | null;
+  /** `inputs` are those that an earlier run was stored with. The trigger that they are keyed by is taken for the one that fired (svc-098-01). */
+  replay?: boolean;
   actorUserId?: string;
   inputs?: object;
   priorityTier?: RunPriorityTierENUM;
@@ -438,7 +446,8 @@ export class RunsEnqueueService {
     // describes THAT vertex's contract: validating a webhook body against it
     // would 422 the delivery (any required field) or strip it to `{}`, and the
     // re-key would then hand the webhook's own vertex nothing at all.
-    const firedFlowInputTrigger = input.triggerVertexId == null || input.triggerVertexId === flowInputTriggerVertexId;
+    const firedVertexId = input.triggerVertexId ?? (input.replay ? soleTriggerKeyOf(input.inputs, version.data) : null);
+    const firedFlowInputTrigger = firedVertexId == null || firedVertexId === flowInputTriggerVertexId;
 
     // Coercive interface validation: if the flow declares a typed I/O contract
     // (callable=true), validate + coerce the caller's inputs against it now —
@@ -489,7 +498,7 @@ export class RunsEnqueueService {
     // nobody believes the values were used. An ingress names the vertex that its
     // stored trigger row belongs to, and that row takes FLOW_EDIT to create.
     const nodeById = new Map(version.data.nodes.map((n) => [n.id, n] as const));
-    const seededSteps = Object.keys(inputsForRun).filter((id) => id !== input.triggerVertexId && nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
+    const seededSteps = Object.keys(inputsForRun).filter((id) => id !== firedVertexId && nodeById.has(id) && !isTriggerNode(nodeById.get(id)!));
     if (seededSteps.length > 0) {
       throw new BadRequestException({
         code: 'RUN_INPUT_NOT_A_TRIGGER',

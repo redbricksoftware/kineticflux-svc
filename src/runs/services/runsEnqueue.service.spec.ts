@@ -488,6 +488,20 @@ describe('RunsEnqueueService', () => {
         expect(savedFlowRun().inputs).toEqual({ [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD });
       });
 
+      it.each(['callable-hash', null])('replays what the webhook brought to the webhook (interface %s, svc-098-01)', async (hash) => {
+        flowVersionReadRepo.findOne.mockResolvedValue(buildBothTriggersVersion(hash ? {} : { flowInterface: null }));
+        const rerun = { organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, replay: true };
+
+        await service.enqueue({ ...rerun, inputs: { [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD } });
+        expect(savedFlowRun().inputs).toEqual({ [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD });
+      });
+
+      it('replays a call of the flow as one', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValue(buildBothTriggersVersion());
+        await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_RERUN, replay: true, inputs: { [FLOW_INPUT_TRIGGER_VERTEX]: { count: 5 } } });
+        expect(savedFlowRun().inputs).toEqual({ [FLOW_INPUT_TRIGGER_VERTEX]: { count: 5 } });
+      });
+
       it('delivers a queue/message payload untouched on a non-callable (legacy flowInterface=null) flow', async () => {
         flowVersionReadRepo.findOne.mockResolvedValueOnce(buildBothTriggersVersion({ flowInterface: null }));
 

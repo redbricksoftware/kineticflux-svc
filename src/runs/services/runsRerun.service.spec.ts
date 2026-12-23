@@ -227,6 +227,19 @@ describe('RunsRerunService', () => {
     expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: {} }));
   });
 
+  it('replays the inputs as those of the conversation they came from (svc-098-01, svc-098-02)', async () => {
+    const talk = { sessionId: 'C1:123', principalId: 'U1' };
+    enqueue.enqueue.mockResolvedValue({ flowRunId: 'fr-new' });
+    mockOriginal(Object.assign(buildOriginal(), talk));
+    await service.rerun('org-1', 'fr-orig', {}, 'user-1');
+    expect(enqueue.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ ...talk, replay: true }));
+
+    mockOriginal(Object.assign(buildOriginal(), talk));
+    await service.rerun('org-1', 'fr-orig', { inputs: { other: 1 } }, 'user-1');
+    expect(enqueue.enqueue).toHaveBeenLastCalledWith(expect.not.objectContaining({ sessionId: 'C1:123' }));
+    expect(enqueue.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ replay: false }));
+  });
+
   // ── Legacy body.inputs override (API-only escape hatch) ───────────────
   it('honors the legacy body.inputs override as the final enqueued inputs', async () => {
     mockOriginal(buildOriginal());

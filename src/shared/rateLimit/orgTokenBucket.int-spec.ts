@@ -9,7 +9,7 @@
  */
 import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { Redis } from 'ioredis';
-import { debitOrgTokenBucket, reserveOrgTokenBucket } from './orgTokenBucket.js';
+import { debitOrgTokenBucket, reserveOrgTokenBucket, reserveUpToOrgTokenBucket } from './orgTokenBucket.js';
 
 const WINDOW = 60;
 const LIMIT = 60;
@@ -123,5 +123,15 @@ describe('debitOrgTokenBucket (real Redis) — unconditional variant still used 
     const ttl = await redis.ttl(key);
     expect(ttl).toBeGreaterThan(0);
     expect(ttl).toBeLessThanOrEqual(WINDOW);
+  });
+});
+
+describe('reserveUpToOrgTokenBucket (real Redis)', () => {
+  it('takes what is left, never more, and lets the key expire', async () => {
+    await expect(reserveUpToOrgTokenBucket(redis, key, 40, WINDOW, LIMIT)).resolves.toBe(40);
+    expect(await redis.ttl(key)).toBeGreaterThan(0);
+    await expect(reserveUpToOrgTokenBucket(redis, key, 40, WINDOW, LIMIT)).resolves.toBe(20);
+    await expect(reserveUpToOrgTokenBucket(redis, key, 40, WINDOW, LIMIT)).resolves.toBe(0);
+    expect(await level()).toBe(LIMIT);
   });
 });

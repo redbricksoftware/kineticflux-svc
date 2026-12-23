@@ -2,7 +2,7 @@ import { HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { RedisUnavailableException } from '../../shared/errors/infraUnavailable.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
-import { reserveOrgTokenBucket } from '../../shared/rateLimit/orgTokenBucket.js';
+import { reserveOrgTokenBucket, reserveUpToOrgTokenBucket } from '../../shared/rateLimit/orgTokenBucket.js';
 
 /**
  * Per-org run-enqueue rate cap (XC-dos-limits-F3, extended by SVC-SEC-049/208).
@@ -15,6 +15,9 @@ import { reserveOrgTokenBucket } from '../../shared/rateLimit/orgTokenBucket.js'
  */
 export const ORG_RUN_RATE_LIMIT_PER_MIN = requirePosIntEnv('ORG_RUN_RATE_LIMIT_PER_MIN', process.env.ORG_RUN_RATE_LIMIT_PER_MIN, 60);
 const WINDOW_SECONDS = 60;
+
+const keyOf = (organizationId: string): string => `kf:run:org:${organizationId}:rl`;
+const tooManyRuns = (): HttpException => new HttpException({ error: 'too_many_requests', code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' }, HttpStatus.TOO_MANY_REQUESTS);
 
 /**
  * RESERVES `weight` tokens from the org's shared run-enqueue bucket
@@ -33,8 +36,8 @@ const WINDOW_SECONDS = 60;
  * untouched, so unrelated single-run creation keeps working.
  *
  * A `weight` above the cap can never be admitted at any fill level — see
- * `reserveOrgTokenBucket`. That is the cap holding; bulk callers wanting
- * partial progress must chunk.
+ * `reserveOrgTokenBucket`. That is the cap holding; the bulk reruns take what
+ * is left with {@link debitOrgRunsUpTo}.
  *
  * `weight` is the number of runs THIS call is about to create — 1 for every
  * single-run entry point (runFlow, runVertex, single rerun, partial-run) and
@@ -55,7 +58,7 @@ const WINDOW_SECONDS = 60;
 export async function debitOrgRunRateLimit(redis: Redis, organizationId: string, weight: number, logger: Logger): Promise<void> {
   if (weight <= 0) return;
 
-  const key = `kf:run:org:${organizationId}:rl`;
+  const key = keyOf(organizationId);
   let reservation: { allowed: boolean; count: number };
   try {
     reservation = await reserveOrgTokenBucket(redis, key, weight, WINDOW_SECONDS, ORG_RUN_RATE_LIMIT_PER_MIN);
@@ -66,6 +69,23 @@ export async function debitOrgRunRateLimit(redis: Redis, organizationId: string,
 
   if (!reservation.allowed) {
     logger.warn(`org run rate limit exceeded orgId=${organizationId} count=${reservation.count} weight=${weight} limit=${ORG_RUN_RATE_LIMIT_PER_MIN}`);
-    throw new HttpException({ error: 'too_many_requests', code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' }, HttpStatus.TOO_MANY_REQUESTS);
+    throw tooManyRuns();
   }
+}
+
+/**
+ * For a request that can start a part of its runs (D88): reserves as many of `most` as are left in this
+ * minute, and says how many. 429 when none is left, 503 without Redis, as above.
+ */
+export async function debitOrgRunsUpTo(redis: Redis, organizationId: string, most: number, logger: Logger): Promise<number> {
+  if (most <= 0) return 0;
+  let taken: number;
+  try {
+    taken = await reserveUpToOrgTokenBucket(redis, keyOf(organizationId), most, WINDOW_SECONDS, ORG_RUN_RATE_LIMIT_PER_MIN);
+  } catch (err) {
+    logger.warn(`org run rate limit redis error (orgId=${organizationId}, most=${most}) — failing closed (503): ${(err as Error).message}`);
+    throw new RedisUnavailableException(err);
+  }
+  if (taken <= 0) throw tooManyRuns();
+  return taken;
 }

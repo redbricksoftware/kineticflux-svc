@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
-import { assertNotRerun, failedRunsToRerun, lockForRerun, newestRerunsOf, RunAlreadyRerunError } from './rerunOnce.js';
+import { assertNotRerun, failedRunsToRerun, lockForRerun, newestRerunsOf, RunAlreadyRerunError, type RunPosition } from './rerunOnce.js';
 
 /** web-916-01. A schema of its own takes the place of the real `flow_runs`, so nothing else is needed or touched. */
 describe('a rerun that is to happen once (real Postgres)', () => {
@@ -55,9 +55,12 @@ describe('a rerun that is to happen once (real Postgres)', () => {
     await add(15, 'FAILED', { kind: 'PARTIAL' });
     await add(15, 'FAILED', { flowId: randomUUID() });
     await add(50, 'FAILED');
-    const next = () => failedRunsToRerun(ds, { organizationId: ORG, flowId, since: at(0), until: at(40), limit: 2 });
+    const found = (after?: RunPosition) => failedRunsToRerun(ds, { organizationId: ORG, flowId, since: at(0), until: at(40), limit: 2, after });
+    const next = async () => (await found()).map((r) => r.flowRunId);
     const first = await next();
     expect(first).toEqual([early, middle]);
+    // Behind those that were looked at, also when nothing was made of them (svc-971-01).
+    expect(await found((await found())[1])).toEqual([{ flowRunId: late, at: '2026-12-22T10:30:00.000000Z' }]);
     for (const id of first) await ds.query(INSERT, [ORG, id, 'MANUAL_RERUN']);
     expect(await next()).toEqual([late]);
     await ds.query(INSERT, [ORG, late, 'MANUAL']);

@@ -71,6 +71,7 @@ export class RunsRerunService {
     // (422 on mismatch) as the correctness guard. Version-mode gates below
     // are unaffected and still apply.
     let effectiveInputs: object;
+    let replay = false;
     if (body.inputs !== undefined) {
       effectiveInputs = body.inputs;
     } else {
@@ -99,7 +100,8 @@ export class RunsRerunService {
           throw new ConflictException({ code: 'FLOW_REQUIRES_INPUT', message: 'This flow declares required inputs — rerun with the original data instead.' });
         }
       }
-      effectiveInputs = inputMode === RerunInputModeENUM.ORIGINAL ? rehydrated : {};
+      replay = inputMode === RerunInputModeENUM.ORIGINAL;
+      effectiveInputs = replay ? rehydrated : {};
     }
 
     const versionMode = body.versionMode ?? RerunVersionModeENUM.CURRENT;
@@ -116,6 +118,9 @@ export class RunsRerunService {
       flowId: original.flowId,
       actorUserId,
       inputs: effectiveInputs,
+      replay,
+      // Whose conversation it was belongs to the inputs: the Memory step fails without it (svc-098-02).
+      ...(replay && { sessionId: original.sessionId, principalId: original.principalId }),
       triggeredBy: RunTriggerENUM.MANUAL_RERUN,
       triggerId: null,
       parentFlowRunId: original.flowRunId,

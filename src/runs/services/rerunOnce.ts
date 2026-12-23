@@ -5,6 +5,13 @@ interface Queryable {
   query<T>(sql: string, params: unknown[]): Promise<T>;
 }
 
+/** Where a run is in the order of the runs. */
+export interface RunPosition {
+  flowRunId: string;
+  /** `enqueuedAt` with microseconds. */
+  at: string;
+}
+
 /** What a bulk rerun takes. A single rerun also takes a run that succeeded. */
 export const STATUSES_FOR_BULK_RERUN = [RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED];
 
@@ -34,17 +41,18 @@ export async function newestRerunsOf(db: Queryable, organizationId: string, flow
 
 /**
  * The failed runs of a flow that a bulk rerun can take, the oldest first. Those that were rerun are left out,
- * so that the next request goes on where this one stopped at its limit (svc-967-01).
+ * so that the next request goes on where this one stopped at its limit (svc-967-01). `after` also leaves out
+ * those that were looked at and refused: with 500 of them the ones behind never had their turn (svc-971-01).
  */
-export async function failedRunsToRerun(db: Queryable, search: { organizationId: string; flowId: string; since: Date; until: Date; limit: number }): Promise<string[]> {
-  const rows = await db.query<Array<{ flowRunId: string }>>(
-    `SELECT r."flowRunId" FROM "flow_runs" r
+export async function failedRunsToRerun(db: Queryable, search: { organizationId: string; flowId: string; since: Date; until: Date | string; limit: number; after?: RunPosition }): Promise<RunPosition[]> {
+  return db.query<RunPosition[]>(
+    `SELECT r."flowRunId", to_char(r."enqueuedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "at" FROM "flow_runs" r
      WHERE r."organizationId" = $1 AND r."flowId" = $2 AND r."status" = ANY($3) AND r."kind" = $4 AND r."enqueuedAt" >= $5 AND r."enqueuedAt" <= $6
        AND NOT EXISTS (SELECT 1 FROM "flow_runs" c WHERE c."organizationId" = r."organizationId" AND c."parentFlowRunId" = r."flowRunId" AND c."triggeredBy" = $7)
+       AND ($9::timestamptz IS NULL OR (r."enqueuedAt", r."flowRunId") > ($9::timestamptz, $10::uuid))
      ORDER BY r."enqueuedAt", r."flowRunId" LIMIT $8`,
-    [search.organizationId, search.flowId, STATUSES_FOR_BULK_RERUN, FlowRunKindENUM.FULL, search.since, search.until, RunTriggerENUM.MANUAL_RERUN, search.limit],
+    [search.organizationId, search.flowId, STATUSES_FOR_BULK_RERUN, FlowRunKindENUM.FULL, search.since, search.until, RunTriggerENUM.MANUAL_RERUN, search.limit, search.after?.at ?? null, search.after?.flowRunId ?? null],
   );
-  return rows.map((r) => r.flowRunId);
 }
 
 /**

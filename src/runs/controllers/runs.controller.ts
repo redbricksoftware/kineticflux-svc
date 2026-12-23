@@ -77,12 +77,12 @@ export class RunsController {
   @ApiOperation({
     summary: 'Bulk rerun multiple flow runs',
     description:
-      'Enqueues reruns for the specified flow runs. Only runs in a terminal status (FAILED, TIMED_OUT, CANCELLED) can be rerun. A run that was rerun already is rejected (ALREADY_RERUN), so the same request can be sent again. Returns accepted (new run IDs) and rejected (with reasons). Max 100 IDs per call. Requires FLOW_EXECUTE.',
+      'Enqueues reruns for the specified flow runs. Only runs in a terminal status (FAILED, TIMED_OUT, CANCELLED) can be rerun. A run that was rerun already is rejected (ALREADY_RERUN), so the same request can be sent again. Returns accepted (new run IDs) rejected (with reasons) and deferred: the runs that did not fit under the limit of new runs per minute, to be sent again in the next minute. Max 100 IDs per call. Requires FLOW_EXECUTE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Bulk rerun results.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
-  @ApiResponse({ status: 429, description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED) — RunsBulkRerunService debits N tokens for this call before doing any DB/queue work.' })
+  @ApiResponse({ status: 429, description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED): no new run is left in this minute, and nothing was done.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
   // No @UseGuards(OrgRunRateLimitGuard) here — see rerunRun's comment. This
   // route's rate enforcement lives in RunsBulkRerunService.rerunBulk, weighted
@@ -96,25 +96,20 @@ export class RunsController {
   @ApiOperation({
     summary: 'Rerun all failed runs for a flow within a time window',
     description:
-      'Finds all runs in a terminal status (FAILED, TIMED_OUT, CANCELLED) for the given flow within the time window and re-enqueues those that were not rerun already, the oldest first. Defaults to last 24 hours. Max 500 runs per call: call again for the rest. Requires FLOW_EXECUTE.',
+      'Finds all runs in a terminal status (FAILED, TIMED_OUT, CANCELLED) for the given flow within the time window and re-enqueues those that were not rerun already, the oldest first. Defaults to last 24 hours. Starts as many as are left of the limit of new runs per minute. When there are more, `next` is not null: send it as `after` in the next minute. Requires FLOW_EXECUTE.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id to rerun failed runs for' })
   @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Rerun-failed results.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
-  @ApiResponse({
-    status: 429,
-    description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED) — weighted by the number of terminal runs found in the window (up to 500), debited by RunsBulkRerunService.rerunBulk before enqueueing any of them.',
-  })
+  @ApiResponse({ status: 429, description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED): no new run is left in this minute, and nothing was done.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
   // Same as rerunBulk: no route-level guard — this delegates straight into
-  // RunsBulkRerunService.rerunBulk (SVC-SEC-208's exact "500 runs/call"
-  // amplification path), which is the single N-weighted debit point shared
-  // by both routes.
+  // RunsBulkRerunService (SVC-SEC-208), which takes a token for each run.
   rerunFailed(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: RerunFailedRequestDTO, @CurrentUser() user: RequestUser): Promise<BulkRerunResponseDTO> {
     const since = body.since ? new Date(body.since) : new Date(Date.now() - 24 * 60 * 60 * 1000);
     const until = body.until ? new Date(body.until) : new Date();
-    return this.bulkRerun.rerunFailed(orgId, flowId, since, until, user?.sub);
+    return this.bulkRerun.rerunFailed(orgId, flowId, since, until, user?.sub, body.after);
   }
 
   @Post(':flowRunId/cancel')
