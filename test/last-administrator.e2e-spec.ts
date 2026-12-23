@@ -209,6 +209,21 @@ describe('The last administrator of an organization (e2e)', () => {
       expect([await active(last), await owners()]).toEqual([true, [last.user.userId]]);
     });
 
+    it('says which of the organizations a refused new owner was named for', async () => {
+      const [last, heir] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER)];
+      const other = await newOrg();
+      const { roleId } = await ds.getRepository(RoleMembership).findOneByOrFail({ roleMembershipId: last.roleMembershipId, organizationId: orgId });
+      await ds.getRepository(RoleMembership).save({ userId: last.user.userId, organizationId: other, roleId, isActive: true });
+      const named = (email: string) => [
+        { organizationId: orgId, email: heir.user.emailOrUserName },
+        { organizationId: other, email },
+      ];
+      expect((await close(last, named('nobody@one.invalid')).expect(422)).body).toMatchObject({ code: 'FIRST_OWNER_NO_ACCOUNT', organizationId: other });
+      expect((await close(last, named(staff.user.emailOrUserName)).expect(403)).body).toMatchObject({ code: 'FIRST_OWNER_IS_STAFF', organizationId: other });
+      await ds.getRepository(User).update({ userId: heir.user.userId }, { mustChangePassword: true });
+      expect((await close(last, named(heir.user.emailOrUserName)).expect(422)).body).toMatchObject({ code: 'FIRST_OWNER_HAS_STAFF_PASSWORD', organizationId: orgId });
+    });
+
     // Each could wait for the other if two such requests took them in another order (svc-992-01).
     it.each(['first', 'second'])('locks the people in the order of their id, also when the closed one is the %s', async (which) => {
       const [low, high] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER)].sort((a, b) => (a.user.userId < b.user.userId ? -1 : 1));
