@@ -44,8 +44,10 @@ interface RetryRow {
 }
 
 /** The `SELECT` column list both sweeps read — kept in one place so the retry
- *  window and the age-out belt can never drift into reading different fields. */
-const RETRY_ROW_COLUMNS = `"flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
+ *  window and the age-out belt can never drift into reading different fields.
+ *  The marker is for the MissingOrgFilter guard, which watches `flow_runs`. */
+const RETRY_ROW_COLUMNS = `/* @cross-org: usage retry sweep — bills the rows of every org */
+              "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
               "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
               "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
               "appliedEventSeqs", "parkedEventSeqs", "recordCount",
