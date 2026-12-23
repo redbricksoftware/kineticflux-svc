@@ -12,7 +12,8 @@ const ATTEMPTS_FOR_THE_PRICE_OF_ONE = 3;
 /**
  * The compute that a run is charged for (D44, svc-986-03): of the first three attempts the
  * longest, and every further one in full. An attempt that the platform lost is neither
- * charged nor one of the three. Null when no attempt has ended.
+ * charged nor one of the three. One that failed because the database or Vault did not answer
+ * while its worker lived is charged: it cannot safely be told from a fault of the flow. Null when no attempt has ended.
  */
 export function billableCompute(attempts: ComputeAttempt[] | null | undefined): number | null {
   const ended = (attempts ?? []).filter((a) => a.ms !== undefined);
