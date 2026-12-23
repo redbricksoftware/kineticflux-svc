@@ -276,7 +276,7 @@ describe('SlackOauthService', () => {
         connectorId: CONNECTOR_ID,
         metadata: { workspaceId: 'T123', oauthAccountId: 'T123' },
       };
-      em.find.mockResolvedValueOnce([existingInstance]);
+      em.find.mockResolvedValue([existingInstance]);
 
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
