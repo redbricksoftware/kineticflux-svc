@@ -1185,6 +1185,29 @@ describe('AssistService — sendUserMessage', () => {
     expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
   });
 
+  it('ends a turn whose time is up, and stores what it has (svc-012-08)', async () => {
+    const budget = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => (ms === TURN_BUDGET_MS ? budget.signal : new AbortController().signal));
+    try {
+      const sink = fakeSink();
+      anthropicMock.messages.stream.mockReturnValueOnce({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-late', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } };
+          yield { type: 'content_block_stop', index: 0 };
+          yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } };
+          budget.abort();
+        },
+      });
+      await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).rejects.toThrow(/wall-clock budget/);
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+      const stored = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      expect(stored?.blocks).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'tool-result', callId: 'tu-late' }), expect.objectContaining({ kind: 'error' })]));
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   describe('what a tool is given (svc-926-07)', () => {
     const SHEET = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
     const call = (id: string, name: AssistToolNameENUM, input: unknown) =>
