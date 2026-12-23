@@ -45,7 +45,8 @@ export interface AssistToolContext {
   workingFlowData?: AssistToolWorkingFlowData;
   /**
    * Saves `workingFlowData` to the draft if it has changed, or in any case with `always`, and sends new
-   * trigger secrets to the person. For a tool that needs the saved draft. FLOW surface only.
+   * trigger secrets to the person. For a tool that runs or publishes the saved draft: it throws when a
+   * person changed the flow meanwhile, also if nothing of this turn is lost. FLOW surface only.
    */
   saveWorkingFlow?(options?: { always: boolean }): Promise<void>;
   emit(event: AssistStreamEvent): void;

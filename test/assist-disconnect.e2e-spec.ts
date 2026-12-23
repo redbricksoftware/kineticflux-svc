@@ -599,22 +599,22 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       return { version: flow.draftVersion!.versionNumber, graph: flow.draftVersion!.data, step: flow.draftVersion!.data.nodes.find((n) => n.id === STEP)!.data as Record<string, unknown> };
     };
     /** As the canvas does it: with the version that it shows. */
-    const personSaves = async (change: Record<string, unknown>) => {
+    const personSaves = async (change: Record<string, unknown> | FlowGraph) => {
       const { port } = (servers[1].app.getHttpServer() as http.Server).address() as AddressInfo;
       const url = `http://127.0.0.1:${port}/organizations/${orgId}/flows/${flowId}`;
       const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
       const { graph } = await draft();
       const flow = await servers[0].ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId });
-      const data = { ...graph, nodes: graph.nodes.map((n) => (n.id === STEP ? { ...n, data: { ...n.data, ...change } } : n)) };
+      const data = 'nodes' in change ? { ...change, viewport: graph.viewport } : { ...graph, nodes: graph.nodes.map((n) => (n.id === STEP ? { ...n, data: { ...n.data, ...change } } : n)) };
       const answer = await fetch(url, { method: 'PATCH', headers, body: JSON.stringify({ data, expectedVersionId: flow.draftVersionId }) });
       expect(answer.status).toBe(200);
     };
     /** The person is quicker than the next save of the turn on that server, by a moment. */
-    const personSavesFirst = (server: number, change: Record<string, unknown>) => {
+    const personSavesFirst = (server: number, change: Record<string, unknown> | ((ofTurn: FlowGraph) => FlowGraph[])) => {
       const flows = servers[server].app.get(FlowService);
       const save = flows.updateData.bind(flows);
       return jest.spyOn(flows, 'updateData').mockImplementationOnce(async (...args) => {
-        await personSaves(change);
+        for (const saved of typeof change === 'function' ? change(args[2]) : [change]) await personSaves(saved);
         return save(...args);
       });
     };
@@ -689,6 +689,74 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       publish.mockRestore();
       spy.mockRestore();
       expect((await draft()).step.method).toBe('PATCH');
+    });
+
+    describe('a person saves what the assistant did, as the canvas shows it (svc-956-01)', () => {
+      const HTTP = 'kineticflux.http_request';
+      const add = { type: 'tool-call', id: 'toolu_add', name: 'add_node', input: { componentId: HTTP, position: { x: 300, y: 0 }, initialConfig: { url: 'https://new.example', method: 'GET' } } } as LlmStreamEvent;
+      const added = (graph: FlowGraph) => graph.nodes.find((n) => n.data?.componentId === HTTP && n.id !== STEP);
+      const withStep = (graph: FlowGraph, id: string, change: Record<string, unknown>): FlowGraph => ({ ...graph, nodes: graph.nodes.map((n) => (n.id === id ? { ...n, data: { ...n.data, ...change } } : n)) });
+      const withoutAdded = (graph: FlowGraph): FlowGraph => ({ ...graph, nodes: graph.nodes.filter((n) => n.id !== added(graph)!.id) });
+      const turn = async (saves: (ofTurn: FlowGraph) => FlowGraph[]) => {
+        servers[0].model.scripts.push(calls(add, set('url', 'https://assistant.example')), says('done'));
+        const spy = personSavesFirst(0, saves);
+        const a = open(panel(), { text: 'first' });
+        await until('the answer', a.ended);
+        spy.mockRestore();
+        const errors = (await answers())[0].blocks.filter((b) => b.kind === 'error' && b.code !== 'unwired_multi_node_flow');
+        return { text: a.text(), errors, ...(await draft()) };
+      };
+
+      it('all of it: nothing is reported as lost, and nothing is saved again', async () => {
+        const before = (await draft()).version;
+        const { text, errors, version, graph, step } = await turn((g) => [g]);
+        expect(errors).toEqual([]);
+        expect(text).not.toContain('flow_changed_meanwhile');
+        expect(version).toBe(before + 1);
+        expect(step.url).toBe('https://assistant.example');
+        expect(added(graph)?.data?.url).toBe('https://new.example');
+        servers[1].model.scripts.push(says('done'));
+        const b = open(panel(), { text: 'second' });
+        await until('the second answer', b.ended);
+        expect(servers[1].model.asked[0]).not.toContain('were not saved');
+      });
+
+      it('a part of it: only the rest is named', async () => {
+        const { errors, graph, step } = await turn((g) => [withStep(g, STEP, { url: 'https://example.com' })]);
+        expect(errors).toEqual([notSaved('(url)')]);
+        expect(JSON.stringify(errors)).not.toContain('added');
+        expect(step.url).toBe('https://example.com');
+        expect(added(graph)).toBeDefined();
+      });
+
+      it('and changed the new step: it is theirs', async () => {
+        const { errors, graph } = await turn((g) => [withStep(g, added(g)!.id, { url: 'https://person.example', method: 'PUT' })]);
+        expect(errors).toEqual([]);
+        expect(added(graph)?.data).toMatchObject({ url: 'https://person.example', method: 'PUT' });
+      });
+
+      it('and deleted the new step afterwards: it is theirs', async () => {
+        const { errors, graph } = await turn((g) => [g, withoutAdded(g)]);
+        expect(errors).toEqual([]);
+        expect(added(graph)).toBeUndefined();
+      });
+
+      it('the turn goes on from what the person saved, and does not run what it has not seen', async () => {
+        const run = (id: string) => ({ type: 'tool-call', id, name: 'run_flow', input: { mode: 'test' } }) as LlmStreamEvent;
+        servers[0].model.scripts.push(calls(set('url', 'https://assistant.example'), run('toolu_1')), calls(run('toolu_2'), set('method', 'POST')), says('done'));
+        const spy = personSavesFirst(0, (g) => [withStep(g, STEP, { timeoutSeconds: 9 })]);
+        const a = open(panel(), { text: 'try it' });
+        await until('the answer', a.ended);
+        spy.mockRestore();
+        const { blocks } = (await answers())[0];
+        expect(blocks).toContainEqual(expect.objectContaining({ kind: 'tool-result', callId: 'toolu_1', isError: true }));
+        expect(blocks).not.toContainEqual(expect.objectContaining({ kind: 'tool-result', callId: 'toolu_2', isError: true }));
+        expect(await runs()).toBe(1);
+        expect(blocks.filter((b) => b.kind === 'error' && b.code === 'flow_changed_meanwhile')).toEqual([]);
+        expect((await draft()).step).toMatchObject({ url: 'https://assistant.example', timeoutSeconds: 9, method: 'POST' });
+        // An undo would take back what the person did as well.
+        expect((await servers[0].app.get(AssistUndoService).getAvailability(orgId, flowId)).available).toBe(false);
+      });
     });
 
     it('a turn that saves twice is no conflict with itself, nor is a person who saved the flow as it was', async () => {

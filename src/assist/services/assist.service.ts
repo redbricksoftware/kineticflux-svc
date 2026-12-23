@@ -55,7 +55,7 @@ import { RunInspectorService } from '../../runs/services/runInspector.service.js
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
-import { FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, isFlowChangedMeanwhile, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
+import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
@@ -253,6 +253,8 @@ export function endsInterrogative(text: string): boolean {
 
 interface FlowsServiceLike {
   getById: (orgId: string, flowId: string, options?: { fromWriter?: boolean }) => Promise<{ id: string; data: unknown; flowVersionId: string | null; basedOnTemplateId?: string | null }>;
+  /** What was saved after a version, the oldest first. */
+  graphsSavedSince: (orgId: string, flowId: string, sinceVersionId: string | null) => Promise<FlowGraph[]>;
   /** Persists mutated flow graph. Returns the new version and any freshly-minted trigger signing secrets. */
   updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: TurnLease['guard'], expectedVersionId?: string | null) => Promise<{ flowVersionId: string; triggerSecrets: TriggerSecretReveal[] }>;
   /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
@@ -263,7 +265,11 @@ interface FlowsServiceLike {
 interface SavedFlow {
   versionId: string | null;
   graph: FlowGraph;
+  /** Saved by a person while the turn ran, with all that the turn had changed in it. */
+  byPerson?: true;
 }
+
+type SavedByPerson = SavedFlow & { byPerson: true };
 
 interface TemplatesServiceLike {
   listForOrg: (orgId: string) => Promise<Array<{ id: string; name: string; aiSummary?: string | null; aiUsageNotes?: string | null }>>;
@@ -320,6 +326,8 @@ interface DispatchContext {
   stopped: AbortSignal;
   /** See RunTurnParams.onSaveForTool. */
   saveWorkingFlow?: AssistToolContext['saveWorkingFlow'];
+  /** See RunTurnParams.onFlowShown. */
+  onFlowShown?: (graph: FlowGraph) => void;
 }
 
 // Outcome of dispatching a single tool call.
@@ -368,6 +376,8 @@ interface RunTurnParams {
   onSuspendPersist?: () => Promise<void>;
   /** FLOW only — save the working graph before a tool that runs the draft. */
   onSaveForTool?: AssistToolContext['saveWorkingFlow'];
+  /** FLOW only — a tool changed the working graph, and the canvas got it. */
+  onFlowShown?: (graph: FlowGraph) => void;
   endLease: TurnLease['end'];
   /** FLOW only — end-of-turn tail (unwired-flow lint + persist + undo snapshot). */
   onEndOfTurn?: (blocks: AssistMessageBlock[]) => Promise<void>;
@@ -843,8 +853,20 @@ export class AssistService {
     // since (no throwaway flow_versions row, no spurious FLOW_MUTATED), and refused when
     // somebody else saved since (svc-947-01).
     let saved: SavedFlow = { versionId: flow.flowVersionId, graph: preTurnGraph };
-    const save = async (into: AssistMessageBlock[], options?: { always: boolean }): Promise<void> => {
-      saved = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, saved, options?.always);
+    /** What the canvas has shown of this turn since then. */
+    let shown: FlowGraph[] = [];
+    // The flow as this turn alone made it. An undo to the graph before would take back what a person did since.
+    let undoFrom = preTurnGraph;
+    let isShared = false;
+    const save = async (into: AssistMessageBlock[], options?: { always?: boolean; toStart?: boolean }): Promise<void> => {
+      saved = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, saved, shown, options?.always);
+      const isSeen = !saved.byPerson || isSameFlow(saved.graph, workingFlowData);
+      isShared ||= !isSeen;
+      if (!isShared) undoFrom = saved.graph;
+      shown = [];
+      if (!saved.byPerson) return;
+      Object.assign(workingFlowData, structuredClone(saved.graph));
+      if (options?.toStart && !isSeen) throw flowNotSeen();
     };
 
     // Compute the actor's permissions ONCE per turn (not per tool call). This is
@@ -921,11 +943,12 @@ export class AssistService {
       },
       onSaveForTool: async (options) => {
         try {
-          await save(blocks, options);
+          await save(blocks, { ...options, toStart: true });
         } catch (e) {
           throw new Error(describeFlowPersistError(e), { cause: e });
         }
       },
+      onFlowShown: (graph) => shown.push(graph),
       endLease: lease.end,
       onEndOfTurn: async (finalBlocks) => {
         // End-of-turn lint: if this turn called add_node AND the resulting flow
@@ -954,7 +977,7 @@ export class AssistService {
           // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
           // didn't change the graph — captureIfChanged hash-compares pre vs post).
           // Also when this save fails: a test run may have saved earlier in the turn.
-          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, saved.graph);
+          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, undoFrom);
         }
       },
     });
@@ -992,6 +1015,7 @@ export class AssistService {
       onConfirmResumePersist,
       onSuspendPersist,
       onSaveForTool,
+      onFlowShown,
       endLease,
       onEndOfTurn,
     } = params;
@@ -1131,6 +1155,7 @@ export class AssistService {
             autonomyOverrides,
             stopped: abortCtrl.signal,
             saveWorkingFlow: onSaveForTool,
+            onFlowShown,
           };
           const outcome = await this.dispatchOneTool(suspended, dctx);
           // outcome.kind is always 'result' here: confirmationStatus is
@@ -1405,6 +1430,7 @@ export class AssistService {
           autonomyOverrides,
           stopped: abortCtrl.signal,
           saveWorkingFlow: onSaveForTool,
+          onFlowShown,
         };
         const toolResults: Array<{ tool_use_id: string; content: string; isError?: boolean }> = [];
         for (const tu of toolUsesThisLoop) {
@@ -1884,6 +1910,7 @@ export class AssistService {
     blocks: AssistMessageBlock[],
     guard: TurnLease['guard'],
     saved: SavedFlow,
+    shown: FlowGraph[],
     always = false,
   ): Promise<SavedFlow> {
     // FU-8: content-aware skip. When the working graph is the one that is already
@@ -1906,9 +1933,9 @@ export class AssistService {
           .join(',')}]`,
     );
     const graph = structuredClone<FlowGraph>(workingFlowData);
-    let written: Awaited<ReturnType<FlowsServiceLike['updateData']>>;
+    let written: Awaited<ReturnType<FlowsServiceLike['updateData']>> | SavedByPerson;
     try {
-      written = await this.saveOver(saved, orgId, flowId, graph, actorUserId, guard);
+      written = await this.saveOver(saved, orgId, flowId, graph, shown, actorUserId, guard);
     } catch (e) {
       // Log node/edge digest (ids + componentIds only) to keep validation failures
       // diagnosable without serializing input values or {variableName} refs into
@@ -1918,6 +1945,7 @@ export class AssistService {
       this.logger.error(`sendUserMessage: updateData failed errors=${JSON.stringify(response?.errors)} nodeCount=${workingFlowData.nodes.length} edgeCount=${workingFlowData.edges.length} nodes=${JSON.stringify(nodeDigest)}`);
       throw e;
     }
+    if ('byPerson' in written) return written;
     this.events.emit(ASSIST_EVENTS.FLOW_MUTATED, {
       conversationId,
       flowId,
@@ -1952,16 +1980,25 @@ export class AssistService {
     return { versionId: written.flowVersionId, graph };
   }
 
-  /** Saves a graph that started from `saved`. When somebody else has changed the flow since, theirs stays (svc-947-01). */
-  private async saveOver(saved: SavedFlow, orgId: string, flowId: string, graph: FlowGraph, actorUserId: string, guard: TurnLease['guard']): ReturnType<FlowsServiceLike['updateData']> {
+  /**
+   * Saves a graph that started from `saved`. When somebody else has changed the flow since, theirs stays
+   * (svc-947-01). It is the answer if it holds all that the turn changed, because the person saved what the
+   * canvas showed of the turn (svc-956-01).
+   */
+  private async saveOver(saved: SavedFlow, orgId: string, flowId: string, graph: FlowGraph, shown: FlowGraph[], actorUserId: string, guard: TurnLease['guard']): Promise<Awaited<ReturnType<FlowsServiceLike['updateData']>> | SavedByPerson> {
     try {
       return await this.flowsService.updateData(orgId, flowId, graph, actorUserId, guard, saved.versionId);
     } catch (e) {
       if (!isStaleVersion(e)) throw e;
       const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
-      if (stableGraphHash(now.data as FlowGraph | null) !== stableGraphHash(saved.graph)) throw flowChangedMeanwhile(saved.graph, graph);
+      const current = (now.data ?? { nodes: [], edges: [] }) as FlowGraph;
       // A new version with the same content: there is nothing to lose.
-      return this.saveOver({ ...saved, versionId: now.flowVersionId }, orgId, flowId, graph, actorUserId, guard);
+      if (stableGraphHash(current) === stableGraphHash(saved.graph)) return this.saveOver({ ...saved, versionId: now.flowVersionId }, orgId, flowId, graph, shown, actorUserId, guard);
+      const versions = await this.flowsService.graphsSavedSince(orgId, flowId, saved.versionId);
+      const missing = changesMissing({ from: saved.graph, shown: [...shown, graph], saved: [...versions, current] });
+      if (missing) throw flowChangedMeanwhile(missing);
+      this.logger.log(`sendUserMessage: a person saved the changes of this turn already (version ${now.flowVersionId})`);
+      return { versionId: now.flowVersionId, graph: current, byPerson: true };
     }
   }
 
@@ -1978,7 +2015,7 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, stopped, saveWorkingFlow } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, onFlowShown, stopped, saveWorkingFlow } = dctx;
     // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
     if (stopped.aborted) {
       const err = toToolFailure('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
@@ -2172,6 +2209,7 @@ export class AssistService {
       if (workingFlowData && MUTATION_TOOL_NAMES.has(tu.name as AssistToolNameENUM)) {
         const snapshot = JSON.parse(JSON.stringify(workingFlowData)) as FlowGraph;
         this.stream.emitFlowSnapshot(sink, assistantMessageId, snapshot);
+        onFlowShown?.(snapshot);
       }
       return { kind: 'result', content: JSON.stringify(result) };
     } catch (e) {

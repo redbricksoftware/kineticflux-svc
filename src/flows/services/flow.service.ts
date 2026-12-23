@@ -27,7 +27,7 @@ import { keepHiddenSecrets, marksWithoutValue } from '../../assist/tools/mutatio
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { DataSource, EntityManager, Repository, In } from 'typeorm';
+import { DataSource, EntityManager, MoreThan, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { namesOfMembers } from '../../shared/db/namesOfMembers.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -115,6 +115,9 @@ type NamedVersion = FlowVersion & { createdByName: string | null };
 
 /** A flow as the editor reads it: with the names of who locked it and who saved the versions. */
 export type FlowForEditor = Flow & { lockedByName: string | null; draftVersion?: NamedVersion | null; publishedVersion?: NamedVersion | null };
+
+/** Versions of a flow that are looked through for what a person saved while the assistant worked. */
+const MAX_SAVED_MEANWHILE = 50;
 
 @Injectable()
 export class FlowService {
@@ -456,6 +459,14 @@ export class FlowService {
   async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>, expectedVersionId?: string | null): Promise<SavedDraft> {
     const { flow, triggerSecrets } = await this.update(organizationId, flowId, { data, expectedVersionId: expectedVersionId as string | undefined }, actorUserId ?? 'system', guard);
     return { flowVersionId: flow.draftVersionId!, triggerSecrets };
+  }
+
+  /** What was saved after the version `sinceVersionId`, or at all if it is null, the oldest first. From the writer: it is asked for right after a save. */
+  async graphsSavedSince(organizationId: string, flowId: string, sinceVersionId: string | null): Promise<FlowGraph[]> {
+    const versions = this.dataSource.getRepository(FlowVersion);
+    const since = sinceVersionId && (await versions.findOne({ where: { flowVersionId: sinceVersionId, flowId, organizationId }, select: { flowVersionId: true, versionNumber: true } }));
+    const later = await versions.find({ where: { flowId, organizationId, versionNumber: MoreThan(since ? since.versionNumber : 0) }, order: { versionNumber: 'DESC' }, take: MAX_SAVED_MEANWHILE });
+    return later.reverse().map((v) => v.data);
   }
 
   /**
