@@ -107,7 +107,7 @@ describe('TierRegistryAdminController', () => {
 
       expect(result).toBe(created);
       expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/tier-routing', body);
-      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_created', { tierKey: body.tierKey, version: body.version, ...ACTOR_FIELDS });
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_created', { id: 'routing-1', tierKey: body.tierKey, version: body.version, ...ACTOR_FIELDS });
     });
 
     it('is decorated with TIER_CONFIGURE permission', () => {
@@ -126,18 +126,19 @@ describe('TierRegistryAdminController', () => {
 
     it('forwards an edit and audits the names of the changed fields', async () => {
       const body = { candidates: [{ provider: 'anthropic', modelSlug: 'sonnet' }] };
-      const row = { id: 'routing-1', status: 'DRAFT', ...body };
+      const row = { id: 'routing-1', tierKey: 'FOCUS', version: '1.0', status: 'DRAFT', ...body };
       clientMock.adminPatch.mockResolvedValueOnce(row);
       expect(await controller.updateDraft('routing-1', body, ADMIN_USER)).toBe(row);
       expect(clientMock.adminPatch).toHaveBeenCalledWith('/v1/admin/tier-routing/routing-1', body);
-      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_updated', { id: 'routing-1', fields: ['candidates'], ...ACTOR_FIELDS });
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_updated', { id: 'routing-1', tierKey: 'FOCUS', version: '1.0', fields: ['candidates'], ...ACTOR_FIELDS });
       expect(permsOf(proto.updateDraft)).toEqual([PermissionENUM.TIER_CONFIGURE]);
     });
 
     it('forwards a delete and audits it', async () => {
+      clientMock.adminDelete.mockResolvedValueOnce({ id: 'routing-1', tierKey: 'FOCUS', version: '1.0' });
       await controller.deleteDraft('routing-1', ADMIN_USER);
       expect(clientMock.adminDelete).toHaveBeenCalledWith('/v1/admin/tier-routing/routing-1');
-      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_deleted', { id: 'routing-1', ...ACTOR_FIELDS });
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_deleted', { id: 'routing-1', tierKey: 'FOCUS', version: '1.0', ...ACTOR_FIELDS });
       expect(permsOf(proto.deleteDraft)).toEqual([PermissionENUM.TIER_CONFIGURE]);
     });
 
@@ -151,14 +152,14 @@ describe('TierRegistryAdminController', () => {
   describe('POST tier-routing/:id/publish', () => {
     it('forwards the body and returns the published row', async () => {
       const body = { publishedBy: 'admin@kineticflux.com' };
-      const published = { id: 'routing-1', status: 'PUBLISHED', publishedBy: body.publishedBy };
+      const published = { id: 'routing-1', tierKey: 'FOCUS', version: '1.0', status: 'PUBLISHED', publishedBy: body.publishedBy };
       clientMock.adminPost.mockResolvedValueOnce(published);
 
       const result = await controller.publish('routing-1', body, ADMIN_USER);
 
       expect(result).toBe(published);
       expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/tier-routing/routing-1/publish', body);
-      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.published', { id: 'routing-1', ...ACTOR_FIELDS });
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.published', { id: 'routing-1', tierKey: 'FOCUS', version: '1.0', ...ACTOR_FIELDS });
     });
 
     it('is decorated with TIER_CONFIGURE permission', () => {

@@ -1280,11 +1280,12 @@ describe('MutationAuditConsumer', () => {
 
     it('tier_registry.* handlers each write one row with the threaded actor', async () => {
       const d = build();
-      await d.consumer.onTierRegistryDraftCreated({ tierKey: 'FOCUS', version: '1.0', actorUserId: ADMIN, actorRole: 'PLATFORM_ADMIN' });
+      await d.consumer.onTierRegistryDraftCreated({ id: 'routing-1', tierKey: 'FOCUS', version: '1.0', actorUserId: ADMIN, actorRole: 'PLATFORM_ADMIN' });
       const drow = saved(d.auditWrite);
       expect(drow.action).toBe('tier_registry.draft_created');
       expect(drow.actorUserId).toBe(ADMIN);
       expect(drow.metadata).toMatchObject({ tierKey: 'FOCUS' });
+      expect(drow.targetResourceId).toBe('routing-1');
 
       const p = build();
       await p.consumer.onTierRegistryPublished({ id: 'routing-1', actorUserId: ADMIN });

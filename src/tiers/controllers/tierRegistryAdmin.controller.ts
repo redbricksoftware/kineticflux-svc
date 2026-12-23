@@ -10,7 +10,13 @@ import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { auditActorFields, auditActorOf } from '../../auth/helpers/auditActor.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { ObjectBodyPipe } from '../../token-svc/objectBody.pipe.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+
+/** What token-svc answers about a tier-version, as far as the audit log names it. */
+type TierVersion = { id?: string; tierKey?: string; version?: string } | undefined;
+
+const named = (row: TierVersion, id = row?.id) => ({ id, tierKey: row?.tierKey, version: row?.version });
 
 /**
  * PLATFORM_ADMIN proxy onto token-svc's tier-routing authoring surface
@@ -62,12 +68,12 @@ export class TierRegistryAdminController {
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
   @ApiOperation({ summary: 'Create a DRAFT tier-version (routing half).' })
-  async createDraft(@Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+  async createDraft(@Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     // Thin passthrough: token-svc's CreateTierRoutingDTO validates the body shape
     // (tierKey/version/candidates/capabilityFloor/slaProfile) — this proxy does
     // not duplicate that validation (same posture as credit/tier-rates above).
-    const row = await this.client.adminPost('/v1/admin/tier-routing', body);
-    this.events.emit('tier_registry.draft_created', { tierKey: body['tierKey'], version: body['version'], ...auditActorFields(auditActorOf(user)) });
+    const row = await this.client.adminPost<TierVersion>('/v1/admin/tier-routing', body);
+    this.events.emit('tier_registry.draft_created', { ...named(row), ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -75,9 +81,9 @@ export class TierRegistryAdminController {
   @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
   @ApiOperation({ summary: 'Edit a DRAFT tier-version (candidates, capabilityFloor, slaProfile): each field that is given replaces the whole field. 409 once it is published.' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
-  async updateDraft(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
-    const row = await this.client.adminPatch(`/v1/admin/tier-routing/${id}`, body);
-    this.events.emit('tier_registry.draft_updated', { id, fields: Object.keys(body), ...auditActorFields(auditActorOf(user)) });
+  async updateDraft(@Param('id', ParseUUIDPipe) id: string, @Body(ObjectBodyPipe) body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
+    const row = await this.client.adminPatch<TierVersion>(`/v1/admin/tier-routing/${id}`, body);
+    this.events.emit('tier_registry.draft_updated', { ...named(row, id), fields: Object.keys(body), ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -87,8 +93,8 @@ export class TierRegistryAdminController {
   @ApiOperation({ summary: 'Delete a DRAFT tier-version, so that its version can be used again. 409 once it is published.' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   async deleteDraft(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser): Promise<void> {
-    await this.client.adminDelete(`/v1/admin/tier-routing/${id}`);
-    this.events.emit('tier_registry.draft_deleted', { id, ...auditActorFields(auditActorOf(user)) });
+    const row = await this.client.adminDelete<TierVersion>(`/v1/admin/tier-routing/${id}`);
+    this.events.emit('tier_registry.draft_deleted', { ...named(row, id), ...auditActorFields(auditActorOf(user)) });
   }
 
   @Post('tier-routing/:id/publish')
@@ -97,8 +103,8 @@ export class TierRegistryAdminController {
   @ApiOperation({ summary: 'Publish a DRAFT tier-version — validates every candidate against the capability floor + the cost ceiling (immutable thereafter).' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   async publish(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
-    const row = await this.client.adminPost(`/v1/admin/tier-routing/${id}/publish`, body);
-    this.events.emit('tier_registry.published', { id, ...auditActorFields(auditActorOf(user)) });
+    const row = await this.client.adminPost<TierVersion>(`/v1/admin/tier-routing/${id}/publish`, body);
+    this.events.emit('tier_registry.published', { ...named(row, id), ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 

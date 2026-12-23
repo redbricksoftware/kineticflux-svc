@@ -121,6 +121,7 @@ describe('Token-svc proxy (e2e)', () => {
     ['credit/tier-rates', { inPerCredit: 7 }, 'token_svc.tier_rate.draft_updated', 'token_svc.tier_rate.draft_deleted'],
   ])('drafts of %s (token-svc-017-03, web-032-02)', (path, change, updated, deleted) => {
     const id = '33333333-3333-3333-3333-333333333333';
+    const draft = { id, tierKey: 'FOCUS', version: '1.0' };
     const staffToken = () =>
       jwt.sign(
         {
@@ -148,13 +149,17 @@ describe('Token-svc proxy (e2e)', () => {
 
       tokenSvcAdminNock()
         .patch(`/v1/admin/${path}/${id}`, change)
-        .reply(200, { id, ...change });
-      expect(jsonBody(await as('patch', `/${id}`).send(change).expect(200))).toEqual({ id, ...change });
-      expect(await audited(updated)).toEqual([{ actor: platformAdmin.user.userId, metadata: { fields: Object.keys(change) } }]);
+        .reply(200, { ...draft, ...change });
+      expect(jsonBody(await as('patch', `/${id}`).send(change).expect(200))).toEqual({ ...draft, ...change });
+      expect(await audited(updated)).toEqual([{ actor: platformAdmin.user.userId, metadata: { tierKey: 'FOCUS', version: '1.0', fields: Object.keys(change) } }]);
 
-      tokenSvcAdminNock().delete(`/v1/admin/${path}/${id}`).reply(204);
+      tokenSvcAdminNock().delete(`/v1/admin/${path}/${id}`).reply(200, draft);
       await as('delete', `/${id}`).expect(204);
-      expect(await audited(deleted)).toEqual([expect.objectContaining({ actor: platformAdmin.user.userId })]);
+      expect(await audited(deleted)).toEqual([{ actor: platformAdmin.user.userId, metadata: { tierKey: 'FOCUS', version: '1.0' } }]);
+    });
+
+    it('refuse a change without a body before token-svc is asked', async () => {
+      await as('patch', `/${id}`).expect(400);
     });
 
     it('say why token-svc refused', async () => {

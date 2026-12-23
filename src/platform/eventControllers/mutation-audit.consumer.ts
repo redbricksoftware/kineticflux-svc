@@ -1056,7 +1056,7 @@ export class MutationAuditConsumer {
       targetOrgId: null,
       targetResourceType: 'tier_credit_rate',
       targetResourceId: asStringOrNull(p['rateId']),
-      metadata: { fields: p['fields'] ?? null },
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, fields: p['fields'] ?? null },
     });
   }
 
@@ -1070,7 +1070,7 @@ export class MutationAuditConsumer {
       targetOrgId: null,
       targetResourceType: 'tier_credit_rate',
       targetResourceId: asStringOrNull(p['rateId']),
-      metadata: {},
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
     });
   }
 
@@ -1628,7 +1628,7 @@ export class MutationAuditConsumer {
       action: 'tier_registry.draft_created',
       targetOrgId: null,
       targetResourceType: 'tier_registry',
-      targetResourceId: null,
+      targetResourceId: asStringOrNull(p['id']),
       metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
     });
   }
@@ -1643,7 +1643,7 @@ export class MutationAuditConsumer {
       targetOrgId: null,
       targetResourceType: 'tier_registry',
       targetResourceId: asStringOrNull(p['id']),
-      metadata: { fields: p['fields'] ?? null },
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null, fields: p['fields'] ?? null },
     });
   }
 
@@ -1657,7 +1657,7 @@ export class MutationAuditConsumer {
       targetOrgId: null,
       targetResourceType: 'tier_registry',
       targetResourceId: asStringOrNull(p['id']),
-      metadata: null,
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
     });
   }
 
@@ -1671,7 +1671,7 @@ export class MutationAuditConsumer {
       targetOrgId: null,
       targetResourceType: 'tier_registry',
       targetResourceId: asStringOrNull(p['id']),
-      metadata: null,
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
     });
   }
 
