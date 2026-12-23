@@ -83,15 +83,14 @@ beforeEach(async () => {
 function makePod(podName: string, upsert: jest.Mock) {
   const prev = process.env.POD_NAME;
   process.env.POD_NAME = podName;
-  const snapshotCache = { getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
+  const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1'), getComponentId: jest.fn().mockResolvedValue(null) };
   const svc = new RunEventsConsumerService(
     redis,
     { upsertFromEvent: upsert, getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) },
     { lookup: jest.fn().mockReturnValue(null) },
-    { recordUsageAdmin: jest.fn(), recordConnectorUsageAdmin: jest.fn() },
-    { flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) },
+    { noteContent: jest.fn().mockResolvedValue(undefined), flushIfPresent: jest.fn().mockResolvedValue(undefined), resolveFlowId: jest.fn().mockResolvedValue(null) },
     { insertMany: jest.fn().mockResolvedValue(0), insertRejection: jest.fn().mockResolvedValue(true) },
-    { add: jest.fn().mockResolvedValue(undefined) },
+    { addBulk: jest.fn().mockResolvedValue([]) },
   );
   if (prev === undefined) delete process.env.POD_NAME;
   else process.env.POD_NAME = prev;

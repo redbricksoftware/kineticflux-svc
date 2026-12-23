@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from 'node:net';
 import type { Repository } from 'typeorm';
 import type { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
@@ -6,7 +6,9 @@ import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artif
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
+import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
+import { S3ArtifactStore } from './s3-artifact-store.service.js';
+import { isAnswerOfS3, S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
 
 /**
  * svc-006-02 / svc-007-01. Real AWS SDK, real guard, real socket: the endpoint
@@ -19,6 +21,7 @@ describe('SignedUrlService — endpoint SSRF', () => {
   let port: number;
   let hits: string[];
   let service: SignedUrlService;
+  let platformStore: S3ArtifactStore;
 
   beforeEach(async () => {
     hits = [];
@@ -35,12 +38,16 @@ describe('SignedUrlService — endpoint SSRF', () => {
     const connectors = { findOne: jest.fn().mockResolvedValue(instance), manager } as unknown as Repository<ConnectorInstance>;
     const secretRefs = { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-1' }) } as unknown as Repository<SecretRef>;
     const secrets = { resolve: jest.fn().mockResolvedValue(JSON.stringify({ secretAccessKey: 's' })) } as unknown as SecretRefService;
-    service = new SignedUrlService(connectors, connectors, secretRefs, secrets, new CredentialSsrfGuardService());
+    Object.assign(process.env, { KF_S3_BUCKET: 'platform', KF_S3_ENDPOINT: `http://127.0.0.1:${port}`, KF_S3_ACCESS_KEY_ID: 'PLATFORMKEY', KF_S3_SECRET_ACCESS_KEY: 's' });
+    platformStore = new S3ArtifactStore();
+    service = new SignedUrlService(connectors, connectors, secretRefs, secrets, new CredentialSsrfGuardService(), platformStore);
   });
 
   afterEach(async () => {
     process.env.NODE_ENV = originalEnv;
     service.onModuleDestroy();
+    platformStore.onModuleDestroy();
+    for (const key of ['KF_S3_BUCKET', 'KF_S3_ENDPOINT', 'KF_S3_ACCESS_KEY_ID', 'KF_S3_SECRET_ACCESS_KEY']) delete process.env[key];
     server.closeAllConnections();
     await new Promise((r) => server.close(r));
   });
@@ -52,6 +59,43 @@ describe('SignedUrlService — endpoint SSRF', () => {
       destinationKind: DestinationKindENUM.S3,
       destinationRef: { bucket: 'my-index', bucketKey: '_doc/1', region: 'us-east-1', endpoint, connectorInstanceId: 'ci-1' },
     }) as unknown as RunArtifact;
+
+  // svc-006-06. The endpoint of the platform is the operator's, so it may be a local one.
+  describe('a step trace in the bucket of the platform', () => {
+    const KEY = 'step-traces/org-1/run-1/steps.jsonl';
+    const trace = (over: Partial<RunArtifact> = {}, ref: Record<string, unknown> = {}) =>
+      ({
+        runArtifactId: 'a-1',
+        organizationId: 'org-1',
+        flowRunId: 'run-1',
+        vertexId: 'run',
+        destinationKind: DestinationKindENUM.S3,
+        destinationRef: { bucket: 'platform', bucketKey: KEY, region: 'us-east-1', connectorInstanceId: PLATFORM_S3_SENTINEL, ...ref },
+        ...over,
+      }) as unknown as RunArtifact;
+
+    it('is signed and deleted with the credentials of the platform', async () => {
+      process.env.NODE_ENV = 'production';
+      const url = await service.mint('org-1', trace());
+      expect(url).toContain(`http://127.0.0.1:${port}/platform/${KEY}?`);
+      expect(url).toContain('X-Amz-Credential=PLATFORMKEY');
+      expect(await service.deleteObject('org-1', trace())).toBe('deleted');
+      expect(hits).toEqual([`DELETE /platform/${KEY}?x-id=DeleteObject`]);
+    });
+
+    // The runner reports the destination of its files. It must not reach the bucket of the
+    // platform by naming it.
+    it.each([
+      ['a row that svc did not write', trace({ vertexId: 'v1' })],
+      ['the key of another organization', trace({}, { bucketKey: 'step-traces/org-2/run-1/steps.jsonl' })],
+      ['the key of another run', trace({}, { bucketKey: 'step-traces/org-1/run-2/steps.jsonl' })],
+      ['another bucket', trace({}, { bucket: 'other' })],
+    ])('is refused for %s', async (_what, row) => {
+      expect(await service.mint('org-1', row)).toBeNull();
+      expect(await service.deleteObject('org-1', row)).toBe('incomplete_ref');
+      expect(hits).toEqual([]);
+    });
+  });
 
   it.each(['127.0.0.1', 'localhost'])('sends nothing to %s in a deployed environment', async (host) => {
     process.env.NODE_ENV = 'production';
@@ -70,7 +114,7 @@ describe('SignedUrlService — endpoint SSRF', () => {
   ])('sends nothing to an endpoint that is not a string: %s', async (_name, build) => {
     for (const env of ['production', 'test']) {
       process.env.NODE_ENV = env;
-      await expect(service.deleteObject('org-1', artifact(build()))).resolves.toBe('creds_failed');
+      await expect(service.deleteObject('org-1', artifact(build()))).resolves.toBe('incomplete_ref');
       await expect(service.mint('org-1', artifact(build()))).resolves.toBeNull();
     }
     expect(hits).toEqual([]);
@@ -102,6 +146,34 @@ describe('SignedUrlService — endpoint SSRF', () => {
       expect(sockets).toHaveLength(1);
       expect(sockets[0].closed).toBe(true);
     }, 5_000);
+  });
+
+  // After an answer only the one file waits, otherwise the whole bucket. (svc-936-02)
+  describe('isAnswerOfS3', () => {
+    const failure = (endpoint: string) =>
+      service.deleteObject('org-1', artifact(endpoint)).then(
+        () => Promise.reject(new Error('should fail')),
+        (err: unknown) => err,
+      );
+
+    it.each<[string, number, string]>([
+      ['a locked object', 403, '<Error><Code>AccessDenied</Code><Message>Object is WORM protected</Message></Error>'],
+      ['an error without a body', 403, ''],
+      ['a page of a proxy', 502, '<html>Bad gateway'],
+      ['an error of the server', 503, '<Error><Code>SlowDown</Code></Error>'],
+    ])('is true for %s', async (_what, status, body) => {
+      server.removeAllListeners('request').on('request', (_req, res: ServerResponse) => void res.writeHead(status, { 'content-type': 'application/xml' }).end(body));
+      expect(isAnswerOfS3(await failure(`http://localhost:${port}`))).toBe(true);
+    });
+
+    it('is false when nobody answers', async () => {
+      server.removeAllListeners('request').on('request', (req) => void req.socket.destroy());
+      expect(isAnswerOfS3(await failure(`http://localhost:${port}`))).toBe(false);
+      expect(isAnswerOfS3(await failure('http://nothing.invalid'))).toBe(false);
+      expect(isAnswerOfS3(new S3DeleteTimeoutError(1))).toBe(false);
+      process.env.NODE_ENV = 'production';
+      expect(isAnswerOfS3(await failure(`http://localhost:${port}`))).toBe(false);
+    });
   });
 
   it('refuses at connect time when the name turns private after the check (DNS rebinding)', async () => {

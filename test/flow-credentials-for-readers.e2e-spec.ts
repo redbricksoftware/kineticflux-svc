@@ -99,7 +99,6 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
   let orgId: string;
   let ids: Record<string, string>;
   let beforeEvents: string;
-  let wake: () => Promise<unknown>;
   let editor: BootstrappedUser;
   let viewer: BootstrappedUser;
   let nearlyAll: BootstrappedUser;
@@ -189,7 +188,6 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     const events = module.get<Redis>(IB_REDIS_CLIENT, { strict: false });
     const block = (b: object) => JSON.stringify({ type: 'vertex-content-block', category: 'content', runId: run.flowRunId, vertexId: HTTP, ts: new Date().toISOString(), block: b });
     const add = (event: string) => events.xadd(RUN_EVENTS_STREAM_KEY, '*', 'event', event);
-    wake = () => add(JSON.stringify({ type: 'log', category: 'content', runId: randomUUID(), vertexId: HTTP, level: 'info', message: 'other', ts: 1 }));
     beforeEvents = (await add(JSON.stringify({ type: 'log', category: 'content', runId: run.flowRunId, vertexId: HTTP, level: 'info', message: 'first', ts: 1 })))!;
     await add(block({ type: 'tool-use', toolCallId: 't1', toolName: 'call', toolInput: { apiKey: CREDENTIALS['input of a tool'], city: 'Bern' } }));
     await add(block({ type: 'tool-result', toolCallId: 't1', output: { access_token: CREDENTIALS['output of a tool'], city: 'Bern' } }));
@@ -231,8 +229,6 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     } finally {
       clearTimeout(timer);
       clearTimeout(quiet);
-      // The read of a stream that was left goes on for half a minute, and the next one waits behind it: an event of another run ends it.
-      if (isOfRun) await wake();
     }
     if (isOfRun ? status === 200 && !text.includes(LAST) : leave.signal.aborted && !isQuiet) throw new Error(`GET ${path} did not end`);
     return { status, text };

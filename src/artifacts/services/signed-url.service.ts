@@ -8,7 +8,8 @@ import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
+import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, stepTraceKey } from '../artifact.constants.js';
+import { S3ArtifactStore } from './s3-artifact-store.service.js';
 import { readS3KeyPair } from '../../connectors/internal/credentials/vendors/s3.credentials.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
@@ -51,11 +52,13 @@ type S3Creds = { accessKeyId: string; secretAccessKey: string };
  * Why there is no usable S3 context.
  *   - `connector_gone` — the connector instance row no longer exists (confirmed
  *     on the primary), so no retry can ever reach the object.
- *   - `creds_failed`   — everything else: Vault down or locked, a missing or
- *     malformed secret, an incomplete destinationRef. The object may still
- *     exist, so callers must keep the row that points at it.
+ *   - `creds_failed`   — Vault down or locked, a missing or malformed secret.
+ *   - `incomplete_ref` — the destinationRef of this row cannot be used, which says
+ *     nothing about other rows of the same connector.
+ * After the last two the object may still exist, so callers must keep the row that
+ * points at it.
  */
-type S3ResolutionFailure = 'connector_gone' | 'creds_failed';
+export type S3ResolutionFailure = 'connector_gone' | 'creds_failed' | 'incomplete_ref';
 
 /**
  * SVC-PERF-004: an optional, caller-owned cache shared across a single
@@ -67,8 +70,11 @@ type S3ResolutionFailure = 'connector_gone' | 'creds_failed';
  * too, so a batch with bad creds doesn't retry the doomed
  * resolution for every remaining row. NOT shared across requests/batches —
  * callers construct a fresh Map per listForRun call / per sweep run.
+ *
+ * It holds the resolution itself and not its result, because listForRun signs all rows
+ * at once. (svc-007-02)
  */
-export type S3CredsCache = Map<string, S3Creds | S3ResolutionFailure>;
+export type S3CredsCache = Map<string, Promise<S3Creds | S3ResolutionFailure>>;
 
 /** The S3 endpoint did not answer a delete in time. The object may still exist. */
 export class S3DeleteTimeoutError extends Error {
@@ -76,6 +82,20 @@ export class S3DeleteTimeoutError extends Error {
     super(`The S3 endpoint did not answer within ${timeoutMs} ms`);
     this.name = 'S3DeleteTimeoutError';
   }
+}
+
+/**
+ * Whether the error is what the S3 endpoint answered (AccessDenied, a locked object, an
+ * error page), so that it is there and may well delete another object. Everything else
+ * is a timeout, a connection that failed, or a refusal of svc to connect.
+ */
+export function isAnswerOfS3(err: unknown): boolean {
+  const { $metadata, $response } = err as { $metadata?: { httpStatusCode?: number }; $response?: { statusCode?: number } };
+  return ($metadata?.httpStatusCode ?? $response?.statusCode) !== undefined;
+}
+
+function isPlatformStored(artifact: RunArtifact): boolean {
+  return (artifact.destinationRef as { connectorInstanceId?: unknown } | null)?.connectorInstanceId === PLATFORM_S3_SENTINEL;
 }
 
 @Injectable()
@@ -105,6 +125,7 @@ export class SignedUrlService implements OnModuleDestroy {
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly secretRefService: SecretRefService,
     private readonly ssrfGuard: CredentialSsrfGuardService,
+    private readonly platformStore: S3ArtifactStore,
   ) {}
 
   onModuleDestroy(): void {
@@ -155,7 +176,7 @@ export class SignedUrlService implements OnModuleDestroy {
    * Issue a DeleteObject against S3 for the given artifact. Resolves creds
    * internally. Throws on unrecoverable errors; returns 'not_found' when the
    * object is already gone (404 is safe to ignore in sweeps), and
-   * 'connector_gone' or 'creds_failed' when no request could be made — see
+   * an S3ResolutionFailure when no request could be made — see
    * {@link S3ResolutionFailure} for which of the two may drop the row.
    */
   async deleteObject(orgId: string, artifact: RunArtifact, credsCache?: S3CredsCache): Promise<'deleted' | 'not_found' | S3ResolutionFailure> {
@@ -170,7 +191,8 @@ export class SignedUrlService implements OnModuleDestroy {
     // gap between this check and the socket; this check covers the IP literals
     // they cannot see. mint() needs neither: signing opens no connection.
     // (svc-006-02, svc-007-01)
-    await this.ssrfGuard.enforceUrlSsrfGuard((artifact.destinationRef as { endpoint?: unknown }).endpoint, 'endpoint', 'S3');
+    // The bucket of the platform has the endpoint of the operator, not that of the row.
+    if (!isPlatformStored(artifact)) await this.ssrfGuard.enforceUrlSsrfGuard((artifact.destinationRef as { endpoint?: unknown }).endpoint, 'endpoint', 'S3');
 
     const abortSignal = AbortSignal.timeout(this.deleteTimeoutMs);
     try {
@@ -201,15 +223,17 @@ export class SignedUrlService implements OnModuleDestroy {
     const { bucketKey, bucket, region } = ref;
     if (!bucketKey || !bucket || !region) {
       this.logger.warn(`run_artifact ${artifact.runArtifactId} missing bucket/region/bucketKey in destinationRef`);
-      return 'creds_failed';
+      return 'incomplete_ref';
     }
     // A stored row can hold any JSON here, and the SDK also takes an endpoint object,
     // which the guard and the client cache key cannot read. Never legitimate, so not
     // tied to the environment. Absent means AWS itself. (svc-007-01)
     if (ref.endpoint !== undefined && ref.endpoint !== null && typeof ref.endpoint !== 'string') {
       this.logger.warn(`run_artifact ${artifact.runArtifactId} has an endpoint that is not a string`);
-      return 'creds_failed';
+      return 'incomplete_ref';
     }
+
+    if (isPlatformStored(artifact)) return this.platformContext(orgId, artifact, bucket, bucketKey);
 
     const creds = await this.resolveS3Creds(orgId, ref, credsCache);
     if (typeof creds === 'string') {
@@ -248,17 +272,30 @@ export class SignedUrlService implements OnModuleDestroy {
     return { s3, bucket, bucketKey };
   }
 
+  /**
+   * The credentials of the platform reach the traces of every organization, and a runner
+   * reports the destination of its own files. So only the one key that svc itself writes for
+   * this run is served, in a row that only svc can write (`createBatch` refuses its
+   * vertexId). (svc-006-06)
+   */
+  private platformContext(orgId: string, artifact: RunArtifact, bucket: string, bucketKey: string): S3ClientContext | S3ResolutionFailure {
+    const platform = this.platformStore.platformBucket();
+    if (!platform) {
+      this.logger.warn(`run_artifact ${artifact.runArtifactId} is stored by the platform, but KF_S3_BUCKET is not set`);
+      return 'creds_failed';
+    }
+    if (artifact.vertexId !== RUN_SENTINEL_VERTEX_ID || bucket !== platform.bucket || bucketKey !== stepTraceKey(orgId, artifact.flowRunId)) {
+      this.logger.warn(`run_artifact ${artifact.runArtifactId} names the bucket of the platform, but not its own step trace there`);
+      return 'incomplete_ref';
+    }
+    return { ...platform, bucketKey };
+  }
+
   private async resolveS3Creds(orgId: string, ref: { connectorInstanceId?: string }, credsCache?: S3CredsCache): Promise<S3Creds | S3ResolutionFailure> {
     const { connectorInstanceId } = ref;
 
     if (!connectorInstanceId) {
       this.logger.warn(`No connectorInstanceId in destinationRef — cannot resolve S3 creds`);
-      return 'creds_failed';
-    }
-
-    // Platform-S3 sentinel — deferred; reserved for managed-cloud tier
-    if (connectorInstanceId === PLATFORM_S3_SENTINEL) {
-      this.logger.warn(`Platform S3 mode not yet implemented`);
       return 'creds_failed';
     }
 
@@ -271,9 +308,11 @@ export class SignedUrlService implements OnModuleDestroy {
       return cached;
     }
 
-    const resolved = await this.resolveS3CredsUncached(orgId, connectorInstanceId);
-    credsCache?.set(cacheKey, resolved);
-    return resolved;
+    const resolving = this.resolveS3CredsUncached(orgId, connectorInstanceId);
+    credsCache?.set(cacheKey, resolving);
+    // Thrown, not returned: the database was away, so the next row of a sweep may try again.
+    resolving.catch(() => credsCache?.delete(cacheKey));
+    return resolving;
   }
 
   private async resolveS3CredsUncached(orgId: string, connectorInstanceId: string): Promise<S3Creds | S3ResolutionFailure> {

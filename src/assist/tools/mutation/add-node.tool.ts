@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { AssistToolNameENUM, FlowNode, PermissionENUM, createDefaultDataMapperConfig, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition } from '../types.js';
-import { hideSecretsInField, holdsConnection, holdsSentinel, isCredentialName } from './config-secrets.js';
+import { isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
+import { hideSecretsInField, holdsConnection, holdsSentinel } from './config-secrets.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 

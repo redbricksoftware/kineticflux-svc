@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
@@ -38,6 +38,12 @@ export const DROPPED_USAGE_REASON = {
    * belongs to.
    */
   CONNECTOR_UPSTREAM_REJECT: 'connector_upstream_reject',
+  /**
+   * token-svc did not refuse it: it was away for longer than the retry queue tries. The
+   * body is complete and can be replayed. The sweep may bill the same key first and then
+   * settles the record.
+   */
+  RETRY_EXHAUSTED: 'retry_exhausted',
 } as const;
 
 /**
@@ -195,6 +201,11 @@ export class DroppedLlmUsageService {
       });
     }
     return inserted;
+  }
+
+  /** Settles the open record of a submission that was billed in another way since. */
+  async resolveBilled(organizationId: string, idempotencyKey: string, usageEventId: string | null): Promise<void> {
+    await this.repo.update({ organizationId, idempotencyKey, source: DroppedUsageSourceENUM.TOKEN_SVC_REJECT, resolvedAt: IsNull() }, { resolvedAt: new Date(), resolvedUsageEventId: usageEventId });
   }
 
   /**

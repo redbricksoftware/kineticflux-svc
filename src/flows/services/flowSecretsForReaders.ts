@@ -4,7 +4,7 @@ import { type BlankedFieldDTO, type ComponentManifestDTO, type FlowNode, Permiss
 import { map, type Observable } from 'rxjs';
 import { isDeepStrictEqual } from 'node:util';
 import { componentInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
-import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { type ActingRequest, actingUserOf, evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 
@@ -41,9 +41,17 @@ export function fieldsHiddenFromReaders(nodes: readonly FlowNode[], manifests: M
   });
 }
 
+/** The words that no name gives away are looked at one by one, so that the others stay. */
+function hideInMessage(text: string): unknown {
+  const hide = (part: string): unknown => hideSecretsInValue(part, undefined, true);
+  const known = redactSecretsFromText(text);
+  const hidden = hide(known);
+  return hidden === SECRET_REDACTION_SENTINEL ? hide(known.replace(/\S+/g, (word) => (hide(word) === SECRET_REDACTION_SENTINEL ? SECRET_REDACTION_SENTINEL : word))) : hidden;
+}
+
 /** The message of an error, or of a log, stays readable, without the credential in it. */
 export const hideInError = (value: unknown): unknown => {
-  if (typeof value === 'string') return hideSecretsInValue(redactSecretsFromText(value), undefined, true);
+  if (typeof value === 'string') return hideInMessage(value);
   if (Array.isArray(value)) return value.map(hideInError);
   return isRow(value) ? hideSecretsInValue(Object.fromEntries(Object.entries(value).map(([k, v]) => [k, hideInError(v)])), undefined, true) : value;
 };

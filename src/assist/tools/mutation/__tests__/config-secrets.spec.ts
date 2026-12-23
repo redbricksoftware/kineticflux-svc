@@ -8,7 +8,8 @@ import { applySetField } from '../apply-set-field.js';
 import { runFlowByIdTool } from '../../org/run-flow-by-id.tool.js';
 import { runFlowTool } from '../../run/run-flow.tool.js';
 import { isSensitiveKey } from '../secret-pattern-detector.js';
-import { componentInputs, describeRunInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInToolArgs, hideSecretsInValue, holdsWrittenCredential, isCredentialName } from '../config-secrets.js';
+import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
+import { componentInputs, describeRunInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInToolArgs, hideSecretsInValue } from '../config-secrets.js';
 
 /** svc-016-02, svc-023-02. Every value is made up: it has the form of a real one and was never issued. */
 

@@ -111,6 +111,7 @@ function makeRepoMock() {
 // only flowRunId/organizationId/flowSnapshot are selected by loadRun).
 type SnapshotRow = {
   flowRunId: string;
+  flowId?: string;
   organizationId: string;
   flowSnapshot: { nodes: Array<{ id: string; data: { componentId?: string; componentVersion?: number } }> };
 } | null;
@@ -323,15 +324,17 @@ describe('FlowRunSnapshotCache', () => {
     expect(await cache.getComponent('missing', 'v1')).toBeNull();
   });
 
-  it('exposes organizationId for the cached run', async () => {
+  it('exposes the organization and the flow of the cached run', async () => {
     const runs = makeSnapshotRunsMock({
       flowRunId: 'r',
       organizationId: 'org-x',
+      flowId: 'flow-x',
       flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
     });
     const cache = new FlowRunSnapshotCache(runs as unknown as Repository<FlowRun>);
     await cache.getComponent('r', 'v1');
     expect(await cache.getOrganizationId('r')).toBe('org-x');
+    expect(await cache.getFlowId('r')).toBe('flow-x');
   });
 
   it('evicts the oldest entry when capacity is exceeded', async () => {
@@ -796,7 +799,8 @@ describe('FlowRunVertexResultService', () => {
       // not the delete-style MockQb shape makeRepoMock() declares createQueryBuilder as —
       // so the replacement mock is cast to the declared field type at the assignment site.
       readRepo.createQueryBuilder = jest.fn().mockReturnValue({ where }) as jest.Mock<MockQb, []>;
-      const dtos = await svc.findByRunId('org-1', 'run-1');
+      const { results: dtos, truncated } = await svc.listByRunId('org-1', 'run-1');
+      expect(truncated).toBe(false);
       // Verify the QB is rooted on the read repo, not find().
       expect(readRepo.createQueryBuilder).toHaveBeenCalledWith('r');
       expect(where).toHaveBeenCalledWith('r.flowRunId = :flowRunId', { flowRunId: 'run-1' });
@@ -806,11 +810,16 @@ describe('FlowRunVertexResultService', () => {
       expect(orderBy).toHaveBeenCalledWith('r.eventSeq', 'ASC');
       // SVC-PERF-015: the list is capped so a pathological loop can't return
       // an unbounded row set.
-      expect(limit).toHaveBeenCalledWith(VERTEX_RESULTS_LIST_CAP);
+      expect(limit).toHaveBeenCalledWith(VERTEX_RESULTS_LIST_CAP + 1);
       expect(dtos).toHaveLength(1);
       expect(dtos[0].flowRunVertexResultId).toBe('rv-1');
       expect(dtos[0].outputSummary).toEqual({ keys: ['ok'], size: 4 });
       expect(dtos[0].startedAt).toBe('2026-05-08T12:00:00.000Z');
+
+      getMany.mockResolvedValue(Array.from({ length: VERTEX_RESULTS_LIST_CAP + 1 }, () => sample));
+      const more = await svc.listByRunId('org-1', 'run-1');
+      expect(more.truncated).toBe(true);
+      expect(more.results).toHaveLength(VERTEX_RESULTS_LIST_CAP);
     });
   });
 

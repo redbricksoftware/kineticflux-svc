@@ -11,7 +11,8 @@ import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
  *
  * Sweep rules (§9.1):
  *   - S3 rows past expiresAt: DeleteObject + delete row. On 404: delete row.
- *     On creds failure: log warn + emit artifact.sweep_failed, leave row.
+ *     On creds failure: log warn + emit artifact.sweep_failed, leave the row and
+ *     let it wait before the next try.
  *   - SFTP/LOCAL_FS rows older than ARTIFACT_PASSIVE_METADATA_RETENTION_DAYS
  *     (default 365): delete row (metadata only — never touch the destination).
  *
@@ -57,11 +58,11 @@ export class ArtifactRetentionScheduler {
     try {
       const { deletedCount, s3SweepAborted } = await this.artifactService.sweepExpired();
       if (s3SweepAborted) {
-        // SVC-PERF-001: the S3 phase gave up early after repeated all-fail
-        // batches (see RunArtifactService.sweepExpired) — surfaced here too so
+        // The S3 phase stopped at its time limit (see
+        // RunArtifactService.sweepExpired) — surfaced here too so
         // this shows up in the scheduler's own log line, not just the
         // artifact.sweep_aborted event.
-        this.logger.warn(`artifact retention sweep: S3 phase ABORTED after repeated batch failures — deleted ${deletedCount} rows before aborting; remaining expired rows retry on the next scheduled sweep`);
+        this.logger.warn(`artifact retention sweep: S3 phase stopped at its time limit — deleted ${deletedCount} rows; the next scheduled sweep goes on with the rest`);
       } else {
         this.logger.log(`artifact retention sweep: complete — deleted ${deletedCount} rows`);
       }

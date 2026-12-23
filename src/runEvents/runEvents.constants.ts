@@ -24,13 +24,15 @@ import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
 export const RUN_EVENTS_STREAM_KEY = process.env.RUN_EVENTS_STREAM_KEY ?? 'kf:run-events';
 
 /**
- * The Redis connections of the two background stream readers (svc-905-03). Redis
- * answers the commands of one connection in order, so a blocking read holds up
- * everything behind it. Each loop therefore has a connection of its own, and neither
- * shares `STREAM_REDIS_CLIENT`, on which browser streams block for up to 30 s.
+ * The Redis connections of the loops that read the stream (svc-905-03, svc-091-01).
+ * Redis answers the commands of one connection in order, so a blocking read holds up
+ * everything behind it. Each loop therefore has a connection of its own, and none
+ * shares `STREAM_REDIS_CLIENT`, on which nothing may block. The number is fixed for
+ * each process: all browser streams together have one loop.
  */
 export const RUN_EVENTS_CONSUMER_REDIS_CLIENT = 'RUN_EVENTS_CONSUMER_REDIS_CLIENT';
 export const SSE_BRIDGE_REDIS_CLIENT = 'SSE_BRIDGE_REDIS_CLIENT';
+export const RUN_EVENTS_TAIL_REDIS_CLIENT = 'RUN_EVENTS_TAIL_REDIS_CLIENT';
 
 /** Persistence consumer group for the FlowRunVertexResult writer pipeline. */
 export const RUN_EVENTS_CONSUMER_GROUP = process.env.RUN_EVENTS_CONSUMER_GROUP ?? 'vertex-results-persistence';
@@ -67,15 +69,14 @@ export const RUN_EVENTS_DLQ_STREAM_KEY = process.env.RUN_EVENTS_DLQ_STREAM_KEY ?
 
 /**
  * Whether this replica runs the run-events metering consumer subsystem — the
- * XREADGROUP read loop (`RunEventsConsumerService`) and the boot-time orphan
- * reconciler (`UsageRetryReconciler`). Default ON; explicit `false`/`0` opts
+ * XREADGROUP read loop (`RunEventsConsumerService`). Default ON; explicit `false`/`0` opts
  * out. Read at call time so tests/ops can toggle without re-instantiating.
  *
  * Production: run svc as an HTTP-only replica while a dedicated metering
- * replica (flag left on) owns stream draining + reconciliation. Test: every
+ * replica (flag left on) owns stream draining. Test: every
  * route-level e2e/int suite boots AppModule with the subsystem OFF by default
- * (see test/setup-env-vars.ts) so a cross-suite-leaked usage entry / DB orphan
- * row can't POST to a nock-disabled token-svc and crash the suite as an async
+ * (see test/setup-env-vars.ts) so a cross-suite-leaked usage entry
+ * can't POST to a nock-disabled token-svc and crash the suite as an async
  * NetConnect rejection on the keepAlive socket; the two producer suites
  * (run-cost*, which assert the consumer path) opt back in.
  */

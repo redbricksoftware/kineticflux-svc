@@ -9,7 +9,8 @@ import {
   type FlowNode,
   type TemplateFieldKind,
 } from '@kineticflux/shared-dto';
-import { hideSecretsInValue, holdsWrittenCredential } from '../../assist/tools/mutation/config-secrets.js';
+import { holdsWrittenCredential } from '@kineticflux/shared-dto/templates/writtenCredential';
+import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 // ── FLAT node-data secret classification (SVC-SEC-146) ───────────────────────

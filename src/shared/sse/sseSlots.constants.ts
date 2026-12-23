@@ -49,7 +49,7 @@ export function platformEventLogSseSlotsKey(userId: string): string {
  * Expected heartbeat cadence of an SSE connection holding a slot.
  *
  * All three B3 surfaces already tick at ≤30 s on their own: `runEvents`'
- * read loop is bounded by its 30 s `XREAD BLOCK`, the agent stream writes a
+ * loop writes a heartbeat every 30 s, the agent stream writes a
  * `: ping` every 30 s, and the event-log tail writes a `: keepalive` every
  * 25 s. Slot refreshes ride those existing ticks rather than adding a timer.
  */

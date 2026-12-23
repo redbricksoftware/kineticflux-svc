@@ -1,12 +1,31 @@
-import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, HttpStatus, Param, ParseUUIDPipe, Post, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { SkipThrottle } from '@nestjs/throttler';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiExtraModels, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
+import {
+  ApiBadRequestResponse,
+  ApiBearerAuth,
+  ApiBody,
+  ApiExtraModels,
+  ApiHeader,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiResponse,
+  ApiServiceUnavailableResponse,
+  ApiTags,
+  ApiUnauthorizedResponse,
+  getSchemaPath,
+} from '@nestjs/swagger';
 import { isUUID } from 'class-validator';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
 import type { ResolvedConnectorCredentialsEnvelope, ResolvedS3Credentials, ResolvedSftpCredentials } from './credentials/envelope.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { AdpProxyService } from './adpProxy.service.js';
+import { ADP_REACHED_HEADER } from './adpReached.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
@@ -147,13 +166,17 @@ export class ConnectorInstanceInternalController {
     },
   })
   @ApiNotFoundResponse({ description: 'Run or ConnectorInstance not found (or wrong org).' })
+  @ApiServiceUnavailableResponse({ description: `Try again; a write only with \`${ADP_REACHED_HEADER}: no\`, which says that ADP did not get it.` })
   @ApiBadRequestResponse({ description: 'X-KF-Run-Id missing/invalid, wrong authType, path/method rejected, or ADP returned an error.' })
-  async adpRequest(@Param('id', ParseUUIDPipe) connectorInstanceId: string, @Headers('x-kf-run-id') runId: string | undefined, @Body() dto: AdpProxyRequestDTO): Promise<{ statusCode: number; body: unknown }> {
+  @ApiResponse({ status: HttpStatus.FAILED_DEPENDENCY, description: 'A write went out to ADP and its outcome is unknown. Do not send it again.' })
+  async adpRequest(@Param('id', ParseUUIDPipe) connectorInstanceId: string, @Headers('x-kf-run-id') runId: string | undefined, @Body() dto: AdpProxyRequestDTO, @Res({ passthrough: true }) res: Response): Promise<{ statusCode: number; body: unknown }> {
     // Require the run-id binding — same fail-closed pattern as resolveCredentials.
     if (!runId || !isUUID(runId)) {
       throw new BadRequestException('X-KF-Run-Id header is required and must be a UUID');
     }
-    return this.adpProxy.executeForRun(connectorInstanceId, runId, dto);
+    // It is `no` until here, see adpNotReachedMiddleware.
+    const reached = (value: boolean): void => void res.setHeader(ADP_REACHED_HEADER, value ? 'maybe' : 'no');
+    return this.adpProxy.executeForRun(connectorInstanceId, runId, dto, reached);
   }
 
   // ── Credential resolution (existing) ─────────────────────────────────────────

@@ -80,8 +80,8 @@ process.env.RUN_EVENTS_CONSUMER_GROUP ??= `vertex-results-persistence:e2e-test${
 process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= `kf:run-events:dlq:e2e-test${kfRunEventsSuffix}`;
 // Run-events metering consumer subsystem OFF by default for every suite that
 // boots AppModule. Most e2e/int suites are route/HTTP tests that never assert
-// metering; with the read loop + reconciler live, a cross-suite-leaked usage
-// entry / DB orphan gets POSTed to a nock-disabled token-svc and surfaces as an
+// metering; with the read loop live, a cross-suite-leaked usage
+// entry gets POSTed to a nock-disabled token-svc and surfaces as an
 // async NetConnect rejection that crashes whichever suite is running (flaked on
 // budget.e2e, then forecasting-ui.e2e). The two producer suites that DO assert
 // the consumer path (run-cost*, run-cost-fallback) flip this to 'true' in their

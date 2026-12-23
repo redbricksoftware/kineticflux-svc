@@ -1,5 +1,6 @@
-import { BadRequestException, Controller, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, UseFilters, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, Res, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { LOOP_ITERATION_PATH_PATTERN, PermissionENUM } from '@kineticflux/shared-dto';
 import { FlowRunVertexResultResponseDTO } from '../dto/flowRunVertexResultResponse.dto.js';
 import type { DroppedLlmUsageRecordDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
@@ -7,6 +8,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { GlobalExceptionFilter } from '../../exception.filter.js';
+import { RESULTS_TRUNCATED_HEADER } from '../../httpHardening.js';
 import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 
@@ -18,7 +20,8 @@ import { FlowRunVertexResultService } from '../services/flowRunVertexResult.serv
  * panel. Order is `eventSeq ASC` (insertion order). Not paginated in v1
  * (single run has at most ~hundreds of vertices in practice) — SVC-PERF-015:
  * capped server-side at VERTEX_RESULTS_LIST_CAP (default 5000) rows so a
- * pathological loop can't return an unbounded response.
+ * pathological loop can't return an unbounded response. If there are more, the
+ * answer has the header `X-Results-Truncated: true`.
  *
  * Permission: FLOW_READ — matches the existing run inspector controller's
  * read endpoints (the spec said "RUN_VIEW or FLOW_READ if that's existing
@@ -45,8 +48,10 @@ export class FlowRunVertexResultsController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=15')
   @Get('vertex-results')
-  list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRunVertexResultResponseDTO[]> {
-    return this.svc.findByRunId(orgId, flowRunId);
+  async list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Res({ passthrough: true }) res: Response): Promise<FlowRunVertexResultResponseDTO[]> {
+    const { results, truncated } = await this.svc.listByRunId(orgId, flowRunId);
+    if (truncated) res.setHeader(RESULTS_TRUNCATED_HEADER, 'true');
+    return results;
   }
 
   @ApiOperation({ summary: 'List LLM-usage records dropped (unbillable) during a run' })

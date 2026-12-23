@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMPLE_OUTPUTS_KEY } from '@kineticflux/shared-dto';
+import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import type { AssistToolWorkingFlowData } from '../types.js';
 import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
 import { credentialPlacesIn, type JsonPart, jsonPartsOf } from './secrets-in-text.js';
@@ -43,20 +44,6 @@ const segmentsOf = (name: string): string[] =>
     .filter(Boolean);
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(' '));
-
-/** The words that make a credential of a declared `key`. Without one it names a thing: an object, an issue, a partition. */
-const KEY_OF_CREDENTIAL = words('api access secret private encryption signing auth master account service shared subscription license app application client admin deploy ssh');
-/** The words that make a place in a list, or a number, of a declared `token`. */
-const TOKEN_OF_LIST = words('page next continuation sync cursor count limit max min cap idempotency type');
-
-/** Whether an input that a manifest declares under this name holds a credential: `apiKey` and `authToken` do, `issueKey` and `pageToken` do not. */
-export function isCredentialName(name: string): boolean {
-  if (!isSensitiveKey(name)) return false;
-  const segments = segmentsOf(name);
-  const rest = segments.filter((s) => s !== 'key' && s !== 'token');
-  if (rest.length === segments.length || rest.some(isSensitiveKey)) return true;
-  return segments.includes('token') ? !rest.some((s) => TOKEN_OF_LIST.has(s)) : rest.some((s) => KEY_OF_CREDENTIAL.has(s));
-}
 
 /** The exceptions to `isSensitiveKey` inside a value. Every other word of the name has to be one of these. */
 const HARMLESS_KEY = words('issue project epic partition sort routing primary foreign object idempotency');
@@ -265,11 +252,6 @@ function hideKnownSecrets(value: unknown, label: Label | undefined, formsOnly = 
 
 /** Whether an input for a connection holds one: many are named like a credential, as in `openaiCredential` (svc-946-01). */
 export const holdsConnection = (input: { type: unknown }, value: unknown): boolean => input.type === InputTypeENUM.CONNECTOR_INSTANCE && typeof value === 'string' && UUID.test(value);
-
-/** Whether a declared input that is named like a credential holds one that is written out, and not an expression or a reference. */
-export function holdsWrittenCredential(name: string, value: unknown): boolean {
-  return isCredentialName(name) && (typeof value === 'number' || (typeof value === 'string' && isLiteral(value)));
-}
 
 const REFERENCE = /^(?:KF_VAR_[A-Za-z0-9_]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 

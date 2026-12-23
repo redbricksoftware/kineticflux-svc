@@ -22,11 +22,13 @@ jestEsm.unstable_mockModule('@aws-sdk/s3-request-presigner', () => ({
 jestEsm.unstable_mockModule('@aws-sdk/client-s3', () => ({
   S3Client: jest.fn().mockImplementation(() => ({ send: jest.fn().mockResolvedValue({}) })),
   GetObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
+  PutObjectCommand: jest.fn(),
   DeleteObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
 }));
 
 const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
 const { SignedUrlService } = await import('./signed-url.service.js');
+const { S3ArtifactStore } = await import('./s3-artifact-store.service.js');
 const { CredentialSsrfGuardService } = await import('../../connectors/services/credentialSsrfGuard.service.js');
 const { S3Client: S3ClientMock } = (await import('@aws-sdk/client-s3')) as unknown as { S3Client: jest.Mock };
 
@@ -84,6 +86,7 @@ describe('SignedUrlService', () => {
         { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead },
         { provide: getRepositoryToken(ConnectorInstance), useValue: connectorInstancePrimary },
         CredentialSsrfGuardService,
+        { provide: S3ArtifactStore, useValue: { platformBucket: () => null } },
         { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
         { provide: SecretRefServiceCls, useValue: secretRefService },
       ],
@@ -252,6 +255,21 @@ describe('SignedUrlService', () => {
       expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(2);
       expect(secretRefRead.findOne).toHaveBeenCalledTimes(2);
       expect(secretRefService.resolve).toHaveBeenCalledTimes(2);
+    });
+
+    it('resolves once for artifacts that are signed at the same time, as listForRun does (svc-007-02)', async () => {
+      const credsCache: S3CredsCache = new Map();
+      const urls = await Promise.all(['art-1', 'art-2', 'art-3'].map((runArtifactId) => service.mint(ORG_ID, makeS3Artifact({ runArtifactId }), credsCache)));
+      expect(urls.every((u) => u !== null)).toBe(true);
+      expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
+      expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not remember that the database was away', async () => {
+      const credsCache: S3CredsCache = new Map();
+      connectorInstanceRead.findOne.mockRejectedValueOnce(new Error('connection terminated'));
+      await expect(service.mint(ORG_ID, makeS3Artifact(), credsCache)).rejects.toThrow('connection terminated');
+      expect(await service.mint(ORG_ID, makeS3Artifact(), credsCache)).not.toBeNull();
     });
 
     it('with a shared credsCache, resolves creds ONCE for multiple artifacts sharing (org, connectorInstance)', async () => {

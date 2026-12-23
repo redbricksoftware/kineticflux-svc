@@ -193,6 +193,11 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(201, { id: EVT_HAPPY_01, replayed: false, costCents: '0.7', costUsd: '0.00700000' });
 
       streamId = await pushEvent(buildUsageEvent());
+      // The queue submits after the row is written, and `afterEach` takes the answer away.
+      await pollUntil(
+        () => getVertexRow(),
+        (r) => r != null && r.usageEventId !== null,
+      );
     });
 
     it('row.costMicros > 0n after the consumer processes the entry', async () => {

@@ -1,21 +1,26 @@
 // svc/src/cost/cost-estimator.service.ts
 import { Injectable, Optional } from '@nestjs/common';
 import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
-import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
+import type { ComponentManifestDTO, InputDefinitionDTO } from '@kineticflux/shared-dto/components/component.dto';
+import { InputTypeENUM } from '@kineticflux/shared-dto/enums/inputType.enum';
+import { RESERVED_NOW_REF } from '@kineticflux/shared-dto/template-expressions/date-presets';
+import type { Segment } from '@kineticflux/shared-dto/template-expressions/grammar';
+import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import { joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
 import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
+import { ModelSourceENUM } from '@kineticflux/shared-dto/enums/modelSource.enum';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
-import { propagateSizes, type SizePropagationResult } from './size-propagation.js';
+import { withDefaultInputs } from './default-inputs.js';
+import { RUNNER_SIZE_LIMIT } from './flow-sample-sizes.service.js';
+import { asInt, maxOutputTokens, propagateSizes, type SizePropagationResult } from './size-propagation.js';
 import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers/index.js';
 import type { CostRangeStringified } from './handlers/types.js';
 import { estimateTokensFromSchema } from './estimate-tokens-from-schema.js';
 import { estimateLlmCallCost } from './estimate-llm-call-cost.js';
 import { PricingCacheService } from './pricing-cache.service.js';
-import { charsToTokens, countTokens } from './tokenizer.js';
+import { charsToTokens, TokenBudget } from './tokenizer.js';
 import { describeUsd, MAX_USD_AMOUNT_STRING, toUsdAmount } from './usd-amount.js';
-
-const DEFAULT_MAX_OUT_TOKENS = 4096;
 
 /** Hard ceiling on Loop iterations the estimator will multiply by. */
 const MAX_LOOP_ITERATIONS = 100_000;
@@ -61,13 +66,13 @@ function findUpstreamLlm(vertexId: string, flowData: FlowGraph, manifestById: Re
   return null;
 }
 
-function asInt(v: unknown, fallback: number): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return Math.floor(v);
-  if (typeof v === 'string' && v.length > 0) {
-    const n = Number(v);
-    if (Number.isFinite(n)) return Math.floor(n);
-  }
-  return fallback;
+/**
+ * The managed tier an LlmComponent runs on, or null when it has a model of its own. Its
+ * `model` input is not read then, and may still hold an earlier choice. (svc-047-05)
+ */
+function managedTierOf(llmData: Record<string, unknown>): string | null {
+  if (llmData['modelSource'] !== ModelSourceENUM.KF_TIER) return null;
+  return typeof llmData['tier'] === 'string' ? llmData['tier'] : 'KF';
 }
 
 /** Source vertex ids feeding `vertexId`, indexed by the input handle they land on. */
@@ -83,12 +88,25 @@ function inboundSourcesByTargetHandle(vertexId: string, flowData: FlowGraph): Ma
   return inbound;
 }
 
+/** About the length of an ISO date and time. */
+const DATE_CHARS = 24;
+
+/** The parts of a value the runner resolves as a template; null when it takes it as it is. (svc-047-10) */
+function templateOf(value: unknown, input: InputDefinitionDTO | undefined): Segment[] | null {
+  if (typeof value !== 'string' || !value.includes('{{') || !input) return null;
+  if (input.type !== InputTypeENUM.STRING && input.type !== InputTypeENUM.MULTILINE_STRING && input.type !== InputTypeENUM.DATA) return null;
+  if ((input as { templateExpressions?: unknown }).templateExpressions === false) return null;
+  const parsed = parseTemplate(value);
+  return parsed.ok ? parsed.segments : null;
+}
+
 /**
  * Mixed-strategy tokenization (per spec §5.4), shared by the `agent` and
  * `llmCall` arms — both size a prompt the same way and drifted apart when the
  * llmCall arm carried its own copy:
  *   - Literal-string inputs: tokenize directly via js-tiktoken (exact for OpenAI;
  *     ~5-15% for Claude via cl100k_base proxy).
+ *   - `{{node.path}}` templates: the size of the output they stand for.
  *   - Upstream-flowed inputs (sample-derived char counts): convert via the
  *     encoding-aware chars/token ratio.
  *
@@ -104,24 +122,45 @@ function tokenizePromptInputs(
   outputCharSize: Map<string, number>,
   modelId: string,
   contract: { promptInputs?: readonly string[]; cacheableInputs?: readonly string[]; toolGrowthFactor?: number },
-): { cacheableTokens: number; freshTokens: number } {
+  budget: TokenBudget,
+  inputs: readonly InputDefinitionDTO[],
+): { unsizedRefs: string[]; cacheableTokens: number; freshTokens: number } {
   const data = nodeData(node);
   const cacheableInputs = new Set(contract.cacheableInputs ?? []);
   const inboundByTargetHandle = inboundSourcesByTargetHandle(vertexId, flowData);
 
   let cacheableTokens = 0;
   let freshTokens = 0;
+  const unsizedRefs: string[] = [];
 
   for (const inputName of contract.promptInputs ?? []) {
     const sources = inboundByTargetHandle.get(inputName) ?? [];
     let tokens = 0;
-    if (sources.length > 0) {
+    const template = templateOf(
+      data[inputName],
+      inputs.find((i) => i.name === inputName),
+    );
+    if (template) {
+      // Before the wires: the runner lets a template win over a wire to the same input.
+      for (const segment of template) {
+        if (segment.kind === 'literal') {
+          tokens += budget.countTokens(segment.text, modelId);
+        } else if (segment.nodeId === RESERVED_NOW_REF || segment.filters.some((f) => f.name === 'date')) {
+          tokens += charsToTokens(DATE_CHARS, modelId);
+        } else {
+          // Of the whole output: how much of it the path stands for is not known.
+          const chars = outputCharSize.get(segment.nodeId) ?? 0;
+          if (chars > 0) tokens += charsToTokens(chars, modelId);
+          else unsizedRefs.push(`{{${segment.raw.replace(/^\{\{|\}\}$/g, '').trim()}}}`);
+        }
+      }
+    } else if (sources.length > 0) {
       for (const s of sources) {
         tokens += charsToTokens(outputCharSize.get(s) ?? 0, modelId);
       }
     } else {
       const literal = data[inputName];
-      if (typeof literal === 'string') tokens += countTokens(literal, modelId);
+      if (typeof literal === 'string') tokens += budget.countTokens(literal, modelId);
     }
     if (cacheableInputs.has(inputName)) {
       cacheableTokens += tokens;
@@ -137,7 +176,7 @@ function tokenizePromptInputs(
     }
   }
 
-  return { cacheableTokens, freshTokens };
+  return { cacheableTokens, freshTokens, unsizedRefs };
 }
 
 /** Clamp a resolved iteration count into [0, MAX_LOOP_ITERATIONS]; non-finite → 0. */
@@ -149,8 +188,9 @@ function clampIterations(n: number): number {
 /** Internal type used for Loop body tracking. */
 type LoopBody = { bodyVertexIds: ReadonlySet<string>; iterations: number; source: 'override' | 'sample' | 'default' };
 
-/** Extended input type that includes server-merged sampleArrayLengthsByLoopVertexId. */
+/** Extended input type that includes what the server adds from the last run. */
 type CostEstimateRequestWithArrayLengths = CostEstimateRequestDTO & {
+  atLimitVertexIds?: string[];
   sampleArrayLengthsByLoopVertexId?: Record<string, number>;
 };
 
@@ -178,15 +218,22 @@ export class CostEstimatorService {
    *  the result into `estimate(..., sizes)` to avoid recomputing the same
    *  topo walk twice. */
   propagate(flowData: FlowGraph, sampleSizesByVertexId: Record<string, number>): SizePropagationResult {
-    return propagateSizes(flowData, this.manifestById, sampleSizesByVertexId);
+    return propagateSizes(withDefaultInputs(flowData, this.manifestById), this.manifestById, sampleSizesByVertexId);
   }
 
   estimate(input: CostEstimateRequestWithArrayLengths, precomputedSizes?: SizePropagationResult): CostEstimateResponseDTO {
-    const { flowData, sampleSizesByVertexId } = input;
-    const sizes = precomputedSizes ?? this.propagate(flowData, sampleSizesByVertexId);
+    const sizes = precomputedSizes ?? this.propagate(input.flowData, input.sampleSizesByVertexId);
+    const flowData = withDefaultInputs(input.flowData, this.manifestById);
 
     const perVertex: CostEstimateVertexDTO[] = [];
     const warnings: string[] = [];
+    const budget = new TokenBudget();
+    for (const { id } of flowData.nodes) {
+      if (input.atLimitVertexIds?.includes(id)) warnings.push(`Vertex ${id}: its output had ${RUNNER_SIZE_LIMIT} characters or more in the last run, and more than that is not recorded; enter its size for a better estimate`);
+    }
+    const warnUnsized = (vertexId: string, name: string, refs: string[]): void => {
+      if (refs.length > 0) warnings.push(`${name} vertex ${vertexId}: the size of ${[...new Set(refs)].join(', ')} is not known; not counted`);
+    };
 
     // ---- Loop body-subgraph detection ----
     // For each Loop vertex: find the body vertices (the engine's rule, from shared-dto),
@@ -280,14 +327,23 @@ export class CostEstimatorService {
             break;
           }
           const upstreamData = nodeData(upstream.node);
+          const tier = managedTierOf(upstreamData);
+          if (tier) {
+            cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
+            warnings.push(`${manifest.name} vertex ${node.id}: the cost of the managed ${tier} tier is not estimated; shown as $0`);
+            break;
+          }
           const llmContract = upstream.manifest.costContract as Extract<ComponentCostContractDTO, { kind: 'llmHandle' }>;
           const modelIdRaw = upstreamData[llmContract.modelFrom];
           resolvedModelId = typeof modelIdRaw === 'string' ? modelIdRaw : null;
 
           const maxIterations = asInt(nodeData(node)[contract.iterationsFrom], 1);
-          const maxOutTokens = asInt(upstreamData['maxTokens'], DEFAULT_MAX_OUT_TOKENS);
+          const maxOutTokens = maxOutputTokens(upstreamData);
 
-          const { cacheableTokens, freshTokens } = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract) : { cacheableTokens: 0, freshTokens: 0 };
+          const { cacheableTokens, freshTokens, unsizedRefs } = resolvedModelId
+            ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract, budget, manifest.inputs)
+            : { cacheableTokens: 0, freshTokens: 0, unsizedRefs: [] };
+          warnUnsized(node.id, manifest.name, unsizedRefs);
 
           const expectedItersOverride = input.expectedIterationsByAgentVertexId?.[node.id];
           const effectiveContract = typeof expectedItersOverride === 'number' && Number.isFinite(expectedItersOverride) ? { ...contract, expectedIterations: Math.max(0, Math.floor(expectedItersOverride)) } : contract;
@@ -332,13 +388,21 @@ export class CostEstimatorService {
             break;
           }
           const upstreamData = nodeData(upstream.node);
+          const tier = managedTierOf(upstreamData);
+          if (tier) {
+            cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
+            warnings.push(`${manifest.name} vertex ${node.id}: the cost of the managed ${tier} tier is not estimated; shown as $0`);
+            break;
+          }
           const llmContract = upstream.manifest.costContract as Extract<ComponentCostContractDTO, { kind: 'llmHandle' }>;
           const modelIdRaw = upstreamData[llmContract.modelFrom];
           resolvedModelId = typeof modelIdRaw === 'string' ? modelIdRaw : null;
 
           // Base input tokens from promptInputs — same tokenization the agent arm
           // uses; this arm declares no cacheableInputs and no tools, so it is all fresh.
-          const baseTokens = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract).freshTokens : 0;
+          const prompt = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract, budget, manifest.inputs) : { freshTokens: 0, unsizedRefs: [] };
+          const baseTokens = prompt.freshTokens;
+          warnUnsized(node.id, manifest.name, prompt.unsizedRefs);
 
           // schemaInput/retryFactor are optional on the llmCall arm: single-shot
           // callers (LlmExtract) supply them; a model-handle router (LlmRouter)

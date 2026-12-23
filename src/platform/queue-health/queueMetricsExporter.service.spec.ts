@@ -14,6 +14,7 @@ const mockMetrics: QueueMetric[] = [
 function ownReaperGauge(): { addCallback: jest.Mock; removeCallback: jest.Mock } {
   const gauge = { addCallback: jest.fn(), removeCallback: jest.fn() };
   jest.replaceProperty(KFMetrics, 'reaperUp', gauge);
+  jest.replaceProperty(KFMetrics, 'partitionArchivalUp', { addCallback: jest.fn(), removeCallback: jest.fn() });
   return gauge;
 }
 
@@ -108,6 +109,12 @@ describe('QueueMetricsExporterService', () => {
       await text();
       readState.mockImplementation(answer);
       expect(await text()).toMatch(/^kf_reaper_up NaN$/im);
+    });
+
+    it('has a gauge beside it for the archiving of old partitions (svc-945-01)', async () => {
+      readState.mockImplementation((id: string) => Promise.resolve({ status: id === 'partition-archival' ? 'down' : 'up' }));
+      expect(await text()).toMatch(/^kf_partition_archival_up 0$/m);
+      expect(await text()).toMatch(/^kf_reaper_up 1$/m);
     });
 
     it('is refreshed although the queues did not answer', async () => {

@@ -101,7 +101,6 @@ describe('OrgTokenSvcController', () => {
     controller = module.get(OrgTokenSvcController);
   });
 
-
   describe('assertOrgKnown', () => {
     it('throws ForbiddenException when org is not known and provision fails', async () => {
       resolverMock.verifyOrgKnown.mockResolvedValue(false);
@@ -180,19 +179,19 @@ describe('OrgTokenSvcController', () => {
   });
 
   describe('GET usage/top-flows', () => {
-    it('over-fetches 20 then delegates to enrichment with topN=5 default', async () => {
-      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 20 });
+    it('asks token-svc for the flows themselves, five by default (svc-111-06, svc-113-04)', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 5 });
       enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 5 });
       await controller.getTopFlows(ORG, '2026-05-01', '2026-06-01', undefined);
-      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/top-flow-runs`, expect.objectContaining({ limit: 20 }));
-      expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.objectContaining({ limit: 20 }), 5);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/top-flows`, { from: '2026-05-01', to: '2026-06-01', limit: 5 });
+      expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.objectContaining({ limit: 5 }));
     });
 
     it('clamps user-supplied limit to [1, 50]', async () => {
       clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 20 });
       enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 50 });
       await controller.getTopFlows(ORG, '2026-05-01', '2026-06-01', '999');
-      expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.anything(), 50);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/top-flows`, expect.objectContaining({ limit: 50 }));
     });
 
     it('calls assertOrgKnown before proxying', async () => {
@@ -208,11 +207,11 @@ describe('OrgTokenSvcController', () => {
     });
 
     it('hands token-svc’s credit fields to enrichment untouched', async () => {
-      const upstreamItem = { key: 'run1', totalCostCents: '0', eventCount: '0', llmCreditsMicro: '0', flowComputeCreditsMicro: '5000000', totalCreditsMicro: '5000000', flowComputeEventCount: '1' };
-      clientMock.adminGet.mockResolvedValueOnce({ items: [upstreamItem], from: '2026-05-01', to: '2026-06-01', limit: 20, sources: ['LLM', 'FLOW_COMPUTE'] });
+      const upstreamItem = { flowId: 'flow-1', runCount: '1', totalCostCents: '0', llmCreditsMicro: '0', flowComputeCreditsMicro: '5000000', totalCreditsMicro: '5000000' };
+      clientMock.adminGet.mockResolvedValueOnce({ items: [upstreamItem], from: '2026-05-01', to: '2026-06-01', limit: 5, sources: ['LLM', 'FLOW_COMPUTE'] });
       enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 5 });
       await controller.getTopFlows(ORG, '2026-05-01', '2026-06-01', undefined);
-      expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.objectContaining({ items: [upstreamItem], sources: ['LLM', 'FLOW_COMPUTE'] }), 5);
+      expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.objectContaining({ items: [upstreamItem], sources: ['LLM', 'FLOW_COMPUTE'] }));
     });
   });
 

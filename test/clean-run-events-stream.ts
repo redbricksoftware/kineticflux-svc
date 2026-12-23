@@ -57,7 +57,7 @@ beforeAll(async () => {
     // enqueues delayed (60s) retry jobs on its simulated token-svc failures;
     // those outlive its suite and, picked up by a later suite's always-on
     // UsageRetryProcessor worker, POST to a nock-disabled token-svc → NetConnect.
-    // The consumer read loop + reconciler are gated off per-suite, but the
+    // The consumer read loop is gated off per-suite, but the
     // processor worker is not, so clear its backlog here. Honors the per-worker
     // BullMQ prefix (TRTO Task C: `bull:w<id>` in parallel e2e; default `bull`
     // in the serial residual / when BULL_QUEUE_PREFIX is unset).
