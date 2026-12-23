@@ -42,4 +42,28 @@ describe('AgentsService.delete (real Postgres)', () => {
     expect(await agents.countBy({ organizationId })).toBe(0);
     expect(await flows.findOneOrFail({ where: { flowId, organizationId }, withDeleted: true })).toMatchObject({ name: 'uses it', executionTargetAgentId: null });
   });
+
+  it('a flow that is just being set to the agent is waited for, and keeps it', async () => {
+    const agents = ds.getRepository(Agent);
+    const service = new AgentsService(agents, agents, ds, events as never, new AgentAuthService(ds), {} as never, {} as never, {} as never);
+    const { agentId } = await agents.save({ organizationId, name: 'b', status: AgentStatusENUM.ACTIVE } as Partial<Agent> as Agent);
+    const other = ds.createQueryRunner();
+    await other.startTransaction();
+    try {
+      await other.manager.save(Flow, { organizationId, name: 'is set to it', executionTargetAgentId: agentId } as Partial<Flow> as Flow);
+      const deletion = service.delete(organizationId, agentId, randomUUID()).then(
+        () => 'deleted',
+        (err: unknown) => err,
+      );
+      const isWaiting = async () => (await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE "wait_event_type" = 'Lock' AND "query" LIKE '%"agents"%' AND "pid" <> pg_backend_pid()`)).length > 0;
+      for (let i = 0; i < 100 && !(await isWaiting()); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(await isWaiting()).toBe(true);
+      await other.commitTransaction();
+      expect(await deletion).toBeInstanceOf(ConflictException);
+      expect(await agents.countBy({ agentId, organizationId })).toBe(1);
+    } finally {
+      if (other.isTransactionActive) await other.rollbackTransaction();
+      await other.release();
+    }
+  });
 });

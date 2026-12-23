@@ -210,6 +210,11 @@ describe('mapEventToUpsert', () => {
     expect(out.reusedFromRunId).toBe('prior-run-id');
   });
 
+  it('keeps that the branch was not taken (shared-dto-013-01)', () => {
+    const ev: RunEvent = { type: 'vertex-skipped', runId: 'r', vertexId: 'v1', ts, reason: 'conditional-branch-not-taken', category: 'terminal' };
+    expect(mapEventToUpsert(ev, 'slack.postMessage', null, orgId, seq)).toMatchObject({ status: VertexResultStatusENUM.SKIPPED, skipReason: 'conditional-branch-not-taken' });
+  });
+
   it('extracts vendor from componentId by splitting at first dot', () => {
     const ev: RunEvent = { type: 'vertex-started', runId: 'r', vertexId: 'v1', ts, category: 'terminal' };
     expect(mapEventToUpsert(ev, 'slack.postMessage', null, orgId, seq)?.vendor).toBe('slack');

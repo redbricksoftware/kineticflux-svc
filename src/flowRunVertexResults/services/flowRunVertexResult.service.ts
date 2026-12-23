@@ -231,11 +231,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
       };
     case 'vertex-skipped': {
       // spec §3.4: 'reused-from-prior-run' → CACHED; everything else → SKIPPED.
-      // 'conditional-branch-not-taken' is wire-only today (no spec impact);
-      // map it to SKIPPED so we still have a row for the canvas to render.
-      const skipReason = event.reason;
       const isReused = event.reason === 'reused-from-prior-run';
-      const persistedSkipReason: VertexSkipReason | null = skipReason === 'upstream-failed' || skipReason === 'upstream-cancelled' || skipReason === 'reused-from-prior-run' ? skipReason : null;
       return {
         ...base,
         status: isReused ? VertexResultStatusENUM.CACHED : VertexResultStatusENUM.SKIPPED,
@@ -244,7 +240,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         inputSummary: null,
         outputSummary: null,
         error: null,
-        skipReason: persistedSkipReason,
+        skipReason: event.reason,
         reusedFromRunId: event.reusedFromRunId ?? null,
       };
     }
