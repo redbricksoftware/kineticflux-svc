@@ -8,7 +8,8 @@ import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { requestRunCancel } from '../../shared/runCancelRequest.js';
 import { withDeadline } from '../../shared/withDeadline.js';
-import type { CancelledRun } from './runsOfDeletedFlows.js';
+import { announced, claimAnnouncements, unclaim, type CancelledRun } from './runsOfDeletedFlows.js';
+import { ShutdownCoordinator } from '../../shared/shutdownCoordinator.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
@@ -25,11 +26,18 @@ const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUC
  */
 const QUEUE_COMMAND_TIMEOUT_MS = 1_000;
 
-const ANNOUNCE_AT_ONCE = 50;
+const ANNOUNCE_BATCH = 20;
+/** Each event costs several database writes, and a pod has 10 connections by default. */
+const EVENTS_AT_ONCE = 5;
+const LISTENERS_TIMEOUT_MS = 30_000;
+
+const cancelledEvent = ({ organizationId, flowId, flowName, flowRunId }: CancelledRun) => ({ organizationId, flowId, flowName, flowRunId, errorType: null, errorMessage: null });
 
 @Injectable()
 export class RunsCancelService {
   private readonly log = new Logger(RunsCancelService.name);
+  private announcing: Promise<void> = Promise.resolve();
+  private stopping = false;
 
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
@@ -39,7 +47,18 @@ export class RunsCancelService {
     @InjectQueue(RUN_QUEUE_BY_TIER.LOW) private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
     @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
-  ) {}
+    shutdown: ShutdownCoordinator,
+  ) {
+    shutdown.register({
+      label: 'run.cancelled of deleted flows',
+      phase: 'consumer',
+      close: () => {
+        this.stopping = true;
+        return this.announcing;
+      },
+      force: () => undefined, // what is not told has a row in the database
+    });
+  }
 
   async cancel(organizationId: string, flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
     // svc-32-F4: use the PRIMARY (writer) repo for the cancel status read.
@@ -115,30 +134,42 @@ export class RunsCancelService {
     // terminal-event bridge emits the terminal event when the worker finishes —
     // emitting here too would double-emit (M12).
     if (transitioned) {
-      await this.emitCancelled({ organizationId, flowId: run.flowId, flowName: run.flow?.name ?? null, flowRunId });
+      await this.events.sendMessage('run.cancelled', cancelledEvent({ organizationId, flowId: run.flowId, flowName: run.flow?.name ?? null, flowRunId }));
     }
 
     return { flowRunId, status: nextStatus };
   }
 
   /**
-   * What follows when others have cancelled QUEUED runs in the database: their jobs
-   * go, and the platform learns of the end of each. Nothing here is needed for the
-   * runs not to start, since a worker drops the job of a cancelled run.
+   * What follows when `cancelWaitingRunsOfDeletedFlows` has cancelled runs, here or on
+   * another server: their jobs go, and the platform learns of the end of each. Which runs
+   * these are is in the database only, so nothing is lost when a server stops. Nothing
+   * here is needed for the runs not to start: a worker drops the job of a cancelled run.
+   *
+   * A flow can have thousands of them. So this goes in small batches, one after the other,
+   * and waits for the listeners of each (svc-929-02). Does not throw: what fails is left
+   * to the next sweep.
    */
-  async announceCancelled(runs: CancelledRun[]): Promise<void> {
-    for (let i = 0; i < runs.length; i += ANNOUNCE_AT_ONCE) {
-      await Promise.all(
-        runs.slice(i, i + ANNOUNCE_AT_ONCE).map(async (run) => {
-          await this.removeJob(run.flowRunId);
-          await this.emitCancelled(run).catch((err: Error) => this.log.warn(`run.cancelled of ${run.flowRunId} was not sent: ${err.message}`));
-        }),
-      );
-    }
+  announceCancelled(): Promise<void> {
+    this.announcing = this.announcing.then(() => this.announceAll()).catch((err: Error) => this.log.warn(`run.cancelled of deleted flows: the rest is left to the next sweep: ${err.message}`));
+    return this.announcing;
   }
 
-  private async emitCancelled({ organizationId, flowId, flowName, flowRunId }: CancelledRun): Promise<void> {
-    await this.events.sendMessage('run.cancelled', { organizationId, flowId, flowName, flowRunId, errorType: null, errorMessage: null });
+  private async announceAll(): Promise<void> {
+    const em = this.runsRepo.manager;
+    while (!this.stopping) {
+      const batch = await claimAnnouncements(em, ANNOUNCE_BATCH);
+      if (batch.length === 0) return;
+      await Promise.all(batch.map((run) => this.removeJob(run.flowRunId)));
+      while (batch.length > 0 && !this.stopping) {
+        const group = batch.splice(0, EVENTS_AT_ONCE);
+        await Promise.all(
+          group.map((run) => withDeadline(this.events.sendAndWait('run.cancelled', cancelledEvent(run)), LISTENERS_TIMEOUT_MS, 'listeners of run.cancelled').catch((err: Error) => this.log.warn(`run.cancelled of ${run.flowRunId}: ${err.message}`))),
+        );
+        await announced(em, group);
+      }
+      if (batch.length > 0) await unclaim(em, batch);
+    }
   }
 
   private async removeJob(flowRunId: string): Promise<void> {

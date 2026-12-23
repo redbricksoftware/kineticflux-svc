@@ -1,9 +1,13 @@
 import { MigrationInterface, QueryFailedError, QueryRunner } from 'typeorm';
 import { computeAdvisoryLockKey } from '../orgVault/utils/advisoryLock.util.js';
 
-/** How long the application may have to wait behind this migration at a time, and how often it tries. */
-const LOCK_WAIT = '5s';
-const LOCK_ATTEMPTS = 24;
+/**
+ * How long the application may have to wait behind this migration at a time, and how often it tries.
+ * Shorter than Postgres's deadlock_timeout (1 s by default): in a deadlock this migration then gives
+ * way and tries again, before Postgres ends a write of the application instead.
+ */
+const LOCK_WAIT = '800ms';
+const LOCK_ATTEMPTS = 80;
 const LOCK_PAUSE_MS = 1_000;
 /** For a key change of an earlier version of svc to end. */
 const KEY_CHANGE_WAIT = '2min';
@@ -204,7 +208,9 @@ export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements Mi
       await queryRunner.query('SAVEPOINT "lock_tables"');
       await setLockTimeout(LOCK_WAIT);
       try {
-        await queryRunner.query('LOCK TABLE "organizations" IN SHARE ROW EXCLUSIVE MODE');
+        // down() drops a table that refers to organizations, which needs the stronger lock: taken
+        // here, for later LOCK_WAIT no longer applies.
+        await queryRunner.query(`LOCK TABLE "organizations" IN ${idle ? 'SHARE ROW EXCLUSIVE' : 'ACCESS EXCLUSIVE'} MODE`);
         await queryRunner.query('LOCK TABLE "organization_vaults", "secret_refs" IN ACCESS EXCLUSIVE MODE');
       } catch (err) {
         const busy = err instanceof QueryFailedError && ['55P03', '40P01'].includes((err as QueryFailedError & { code?: string }).code ?? '');

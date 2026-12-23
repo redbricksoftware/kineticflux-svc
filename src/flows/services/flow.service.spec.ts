@@ -1545,7 +1545,6 @@ describe('FlowService.deleteFlow', () => {
         flowId: FLOW_ID,
         organizationId: ORG,
         deletedByUserId: ACTOR,
-        cancelledRuns: CANCELLED_RUNS,
       }),
     );
     // In the transaction of the deletion, or a server that stops leaves them waiting (svc-924-01).

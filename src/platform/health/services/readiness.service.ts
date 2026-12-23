@@ -137,6 +137,7 @@ export class ReadinessService implements OnApplicationBootstrap {
         lastCheckAt: entry?.lastCheckAt ?? null,
         lastErrorSummary: entry?.lastErrorSummary ?? null,
       };
+      // Only an observed `down` of a critical one sheds the pod — see the class doc.
       if (status === 'down') {
         (critical ? reasons : degraded).push(`${probe.displayName} is down: ${entry?.lastErrorSummary ?? 'no detail'}`);
       }

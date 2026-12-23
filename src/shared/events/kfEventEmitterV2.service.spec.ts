@@ -12,6 +12,17 @@ describe('KFEventEmitterV2', () => {
     expect(spy).toHaveBeenCalledWith('flow.created', { flowId: 'abc' });
   });
 
+  it('sendAndWait resolves when the listeners have done their work, and checks the name', async () => {
+    const emitter = new EventEmitter2();
+    let done = false;
+    const listener = () => new Promise<void>((resolve) => setTimeout(resolve, 20)).then(() => (done = true));
+    emitter.on('run.cancelled', listener as () => void);
+    const sut = new KFEventEmitterV2(emitter);
+    await sut.sendAndWait('run.cancelled', {});
+    expect(done).toBe(true);
+    await expect(sut.sendAndWait('nope', {})).rejects.toThrow(/event name must match/);
+  });
+
   it('rejects event names not matching <feature>.<action> format', async () => {
     const emitter = new EventEmitter2();
     const sut = new KFEventEmitterV2(emitter);
