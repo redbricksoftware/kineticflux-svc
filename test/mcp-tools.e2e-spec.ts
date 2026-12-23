@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { INestApplication } from '@nestjs/common';
+import { type CanActivate, INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import {
@@ -26,6 +26,8 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import { ASSIST_TOOLS } from '../src/assist/tools/registry.js';
 import { ComponentService } from '../src/components/services/component.service.js';
+import { McpAuthBridgeGuard } from '../src/mcp/guards/mcp-auth-bridge.guard.js';
+import { McpService } from '../src/mcp/services/mcp.service.js';
 import { RunsQueryService } from '../src/runs/services/runsQuery.service.js';
 import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
@@ -306,26 +308,45 @@ describe('MCP tools (e2e)', () => {
   it('a wait ends when the client leaves', async () => {
     const running = await saveRun(a, { status: RunStatusENUM.RUNNING, finishedAt: null, error: null, result: null });
     const looks = jest.spyOn(app.get(RunsQueryService), 'get');
-    // Another test's wait may still be under way.
-    const count = () => looks.mock.calls.filter((args) => args.includes(running.flowRunId)).length;
     try {
       const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/mcp', headers: { authorization: `Bearer ${reader.accessToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' } });
       req.on('error', () => undefined);
       req.end(JSON.stringify(message(AssistToolNameENUM.WAIT_FOR_RUN, { ...run(), flowRunId: running.flowRunId, timeoutMs: 20_000 })));
-      while (count() < 1) await new Promise((r) => setTimeout(r, 50));
+      while (looks.mock.calls.length < 1) await new Promise((r) => setTimeout(r, 50));
       req.destroy();
-      // It looks every 1.5 s for 20 s. Client and server share this process, so a busy moment may let a look or two pass first.
-      const left = Date.now();
-      let seen = count();
-      let since = left;
-      while (Date.now() - since < 4_000) {
-        expect(Date.now() - left).toBeLessThan(12_000);
-        await new Promise((r) => setTimeout(r, 100));
-        if (count() !== seen) [seen, since] = [count(), Date.now()];
-      }
+      await new Promise((r) => setTimeout(r, 500));
+      const before = looks.mock.calls.length;
+      await new Promise((r) => setTimeout(r, 3_500));
+      expect(looks.mock.calls.length).toBe(before);
     } finally {
       looks.mockRestore();
       await ds.getRepository(FlowRun).delete({ organizationId: a.org.organizationId, flowRunId: running.flowRunId });
+    }
+  });
+
+  it.each(['POST', 'GET'])('nothing starts for a client that left during the checks (%s, svc-933-04)', async (method) => {
+    const build = jest.spyOn(app.get(McpService), 'buildServer');
+    const guard: CanActivate = McpAuthBridgeGuard.prototype;
+    const check = guard.canActivate.bind(guard);
+    const closed: Array<Promise<unknown>> = [];
+    const slow = jest.spyOn(guard, 'canActivate').mockImplementation(async (context) => {
+      const res = context.switchToHttp().getResponse<http.ServerResponse>();
+      closed.push(new Promise((resolve) => res.once('close', resolve)));
+      await closed[0];
+      return check(context) as boolean;
+    });
+    try {
+      const req = http.request({ host: '127.0.0.1', port, method, path: '/mcp', headers: { authorization: `Bearer ${reader.accessToken}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' } });
+      req.on('error', () => undefined);
+      req.end(method === 'POST' ? JSON.stringify(message(AssistToolNameENUM.LIST_FLOWS, {})) : undefined);
+      while (closed.length < 1) await new Promise((r) => setTimeout(r, 10));
+      req.destroy();
+      await closed[0];
+      await new Promise((r) => setTimeout(r, 500));
+      expect(build).not.toHaveBeenCalled();
+    } finally {
+      slow.mockRestore();
+      build.mockRestore();
     }
   });
 

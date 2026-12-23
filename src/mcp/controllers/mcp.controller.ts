@@ -23,6 +23,7 @@ export class McpController {
   @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
   @Post()
   async post(@Req() req: Request, @Res() res: Response): Promise<void> {
+    if (res.destroyed) return; // the client left during the checks, and no 'close' will come any more
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     const server = this.mcp.buildServer(req);
     // svc-20-F2: free Server+transport when the client disconnects so we don't
@@ -40,6 +41,7 @@ export class McpController {
   @ApiResponse({ status: 400, description: 'Malformed MCP request.' })
   @Get()
   async get(@Req() req: Request, @Res() res: Response): Promise<void> {
+    if (res.destroyed) return; // the client left during the checks, and no 'close' will come any more
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     const server = this.mcp.buildServer(req);
     // svc-20-F2: same cleanup on close as post().

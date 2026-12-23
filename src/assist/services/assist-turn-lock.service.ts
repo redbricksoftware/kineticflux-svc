@@ -41,10 +41,10 @@ export class AssistTurnLock {
    * Runs `turn` after the one before it has ended, and not at all when `left` fires first.
    * `onLost` is called when another turn took over while this one still runs.
    */
-  async run(organizationId: string, subjectId: string, left: AbortSignal, onLost: () => void, turn: (lease: TurnLease) => Promise<void>): Promise<void> {
+  async run(organizationId: string, subjectId: string, left: AbortSignal, onLost: () => void, turn: (lease: TurnLease) => Promise<void>, waitMs = TURN_WAIT_MS): Promise<void> {
     const holder = randomUUID();
     const key = [organizationId, subjectId, holder];
-    const until = Date.now() + TURN_WAIT_MS;
+    const until = Date.now() + waitMs;
     while (!(await this.take(key))) {
       if (Date.now() >= until) throw new ConflictException({ code: TURN_IN_PROGRESS_CODE, message: TURN_IN_PROGRESS_MESSAGE });
       await sleep(POLL_MS);
@@ -89,21 +89,37 @@ export class AssistTurnLock {
     }
   }
 
+  /**
+   * Never waits for the row. The save of a server that froze keeps it locked, and whoever
+   * waited for it would hold a connection all that time (svc-933-02): it counts as busy.
+   */
   private async take(key: string[]): Promise<boolean> {
     const rows = await this.leases.query<unknown[]>(
-      `INSERT INTO "assist_turn_leases" AS l ("organizationId", "subjectId", "holder", "expiresAt")
-       VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 millisecond')
-       ON CONFLICT ("organizationId", "subjectId") DO UPDATE SET "holder" = EXCLUDED."holder", "expiresAt" = EXCLUDED."expiresAt"
-       WHERE l."expiresAt" < clock_timestamp()
-       RETURNING 1`,
+      `WITH "free" AS (
+         SELECT 1 FROM "assist_turn_leases" WHERE "organizationId" = $1 AND "subjectId" = $2 AND "expiresAt" < clock_timestamp() FOR UPDATE SKIP LOCKED
+       ), "taken" AS (
+         UPDATE "assist_turn_leases" SET "holder" = $3, "expiresAt" = clock_timestamp() + $4 * interval '1 millisecond'
+         WHERE "organizationId" = $1 AND "subjectId" = $2 AND EXISTS (SELECT 1 FROM "free") RETURNING 1
+       ), "added" AS (
+         INSERT INTO "assist_turn_leases" ("organizationId", "subjectId", "holder", "expiresAt")
+         VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 millisecond') ON CONFLICT DO NOTHING RETURNING 1
+       ) SELECT 1 FROM "taken" UNION ALL SELECT 1 FROM "added"`,
       [...key, TURN_LEASE_MS],
     );
     return rows.length > 0;
   }
 
-  /** Whether the lease is still ours. One that ran out but that nobody took is. */
-  private async renew([organizationId, subjectId, holder]: string[]): Promise<boolean> {
-    const { affected } = await this.leases.update({ organizationId, subjectId, holder }, { expiresAt: () => `clock_timestamp() + ${TURN_LEASE_MS} * interval '1 millisecond'` });
-    return affected === 1;
+  /** Whether the lease is still ours. One that ran out but that nobody took is, and so is one that our own save keeps locked. */
+  private async renew(key: string[]): Promise<boolean> {
+    const rows = await this.leases.query<unknown[]>(
+      `WITH "free" AS (
+         SELECT 1 FROM "assist_turn_leases" WHERE "organizationId" = $1 AND "subjectId" = $2 AND "holder" = $3 FOR UPDATE SKIP LOCKED
+       ), "renewed" AS (
+         UPDATE "assist_turn_leases" SET "expiresAt" = clock_timestamp() + $4 * interval '1 millisecond'
+         WHERE "organizationId" = $1 AND "subjectId" = $2 AND "holder" = $3 AND EXISTS (SELECT 1 FROM "free") RETURNING 1
+       ) SELECT 1 FROM "assist_turn_leases" WHERE "organizationId" = $1 AND "subjectId" = $2 AND "holder" = $3`,
+      [...key, TURN_LEASE_MS],
+    );
+    return rows.length > 0;
   }
 }

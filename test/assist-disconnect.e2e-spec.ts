@@ -436,6 +436,124 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       }
     });
 
+    it('a server that froze inside a save holds no connection of the others: they see that it is busy (svc-933-02)', async () => {
+      const frozen = servers[0].ds.createQueryRunner();
+      await frozen.startTransaction();
+      const waiting = async () => (await servers[0].ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%assist_turn_leases%'`)).length;
+      try {
+        // Its lease has run out, and its transaction still has the lock that the fence took.
+        await leases().insert({ organizationId: orgId, subjectId: flowId, holder: randomUUID(), expiresAt: new Date(Date.now() - 1_000) });
+        await frozen.query('SELECT 1 FROM assist_turn_leases WHERE "organizationId" = $1 FOR SHARE', [orgId]);
+        const left = new AbortController();
+        let began = 0;
+        const turns = servers.map(({ app }) =>
+          app.get(AssistTurnLock).run(
+            orgId,
+            flowId,
+            left.signal,
+            () => undefined,
+            () => Promise.resolve(void began++),
+          ),
+        );
+        for (let i = 0; i < 20; i++) {
+          expect(await waiting()).toBe(0);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        expect(began).toBe(0);
+        await frozen.rollbackTransaction();
+        await Promise.all(turns);
+        expect(began).toBe(2);
+      } finally {
+        if (frozen.isTransactionActive) await frozen.rollbackTransaction();
+        await frozen.release();
+      }
+    });
+
+    it('a renewal does not wait for the own save, and the turn is not taken for lost (svc-933-02)', async () => {
+      const ticks = jest.spyOn(globalThis, 'setInterval');
+      try {
+        await servers[0].app.get(AssistTurnLock).run(
+          orgId,
+          flowId,
+          new AbortController().signal,
+          () => undefined,
+          async (lease) => {
+            const tick = ticks.mock.calls.find(([, ms]) => ms === TURN_LEASE_MS / 3)![0] as () => void;
+            await servers[0].ds.transaction(async (em) => {
+              await lease.guard(em);
+              tick();
+              await new Promise((resolve) => setTimeout(resolve, 300));
+              const blocked = await em.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+              expect(blocked).toEqual([]);
+            });
+            expect(lease.isLost()).toBe(false);
+          },
+        );
+      } finally {
+        ticks.mockRestore();
+      }
+    });
+
+    describe('undo (svc-933-03)', () => {
+      const undo = (i: number) => fetch(`${origin(i)}/organizations/${orgId}/flows/${flowId}/assist/undo`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+      const origin = (i: number) => `http://127.0.0.1:${((servers[i].app.getHttpServer() as http.Server).address() as AddressInfo).port}`;
+      const turn = async (name: string, value: string) => {
+        servers[next % 2].model.scripts.push(calls(set(name, value)), says('done'));
+        const a = open(panel(), { text: name });
+        await until('the answer', a.ended);
+      };
+
+      it('that arrives while the next turn saves does not take back the edit of that turn', async () => {
+        await turn('url', 'https://one.example');
+        next = 0;
+        servers[0].model.scripts.push(calls(set('method', 'POST')), says('done'));
+        const save = holdSave();
+        const b = open(panel(), { text: 'second' });
+        await until('the second turn saves', () => save.reached);
+        const undone = undo(1);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        save.go();
+        await until('the second answer', b.ended);
+        const answer = await undone;
+        save.restore();
+        expect([answer.status, await answer.json()]).toEqual([409, expect.objectContaining({ code: 'undo_conflict' })]);
+        expect([await field('url'), await field('method')]).toEqual(['https://one.example', 'POST']);
+        // What the second turn did can still be undone.
+        expect((await undo(1)).status).toBe(201);
+        expect(await field('method')).toBeUndefined();
+        expect(await field('url')).toBe('https://one.example');
+      });
+
+      it('during a turn is refused with a clear text, and the turn goes on', async () => {
+        await turn('url', 'https://one.example');
+        const b = open(panel(), { text: 'second' });
+        await until('the first word', () => b.text().includes('Working'));
+        const answer = await undo(0);
+        expect([answer.status, await answer.json()]).toEqual([409, expect.objectContaining({ code: 'turn_in_progress', message: expect.stringContaining('still working') as string })]);
+        b.leave();
+        await until('the end', async () => (await leases().countBy({ organizationId: orgId })) === 0);
+        expect((await undo(0)).status).toBe(201);
+        expect(await field('url')).toBe('https://example.com');
+      });
+
+      it('compares the draft inside the save: an edit that a person saves at the same moment stays', async () => {
+        await turn('url', 'https://one.example');
+        const flows = servers[0].app.get(FlowService);
+        const save = flows.updateData.bind(flows);
+        const spy = jest.spyOn(flows, 'updateData').mockImplementationOnce(async (...args) => {
+          const { data } = await flows.getById(orgId, flowId, { fromWriter: true });
+          const mine = structuredClone(data) as FlowGraph;
+          (mine.nodes.find((n) => n.id === STEP)!.data as Record<string, unknown>)['method'] = 'PUT';
+          await save(orgId, flowId, mine, users.at(-1)!.user.userId);
+          return save(...args);
+        });
+        const answer = await undo(0);
+        spy.mockRestore();
+        expect([answer.status, await answer.json()]).toEqual([409, expect.objectContaining({ code: 'undo_conflict' })]);
+        expect([await field('url'), await field('method')]).toEqual(['https://one.example', 'PUT']);
+      });
+    });
+
     it('a message that waits can be stopped, and one that waits too long is refused with a clear text; neither is kept', async () => {
       await leases().insert({ organizationId: orgId, subjectId: flowId, holder: randomUUID(), expiresAt: new Date(Date.now() + 600_000) });
       const stopped = open(panel(), { text: 'stopped' });

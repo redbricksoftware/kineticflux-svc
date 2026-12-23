@@ -1,4 +1,5 @@
 import { ConflictException } from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
 import { AssistUndoService } from './assist-undo.service.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
 import { stableGraphHash } from './stable-graph-hash.js';
@@ -24,21 +25,23 @@ function build() {
       return Promise.resolve();
     }),
   };
-  const convRepoRead = { findOne: jest.fn(() => Promise.resolve({ id: CONV, organizationId: ORG, flowId: FLOW, archived: false })) };
+  const convRepo = { findOne: jest.fn(() => Promise.resolve({ id: CONV, organizationId: ORG, flowId: FLOW, archived: false })) };
   let draft: FlowGraph = post;
   const flows = {
     getById: jest.fn(() => Promise.resolve({ id: FLOW, data: draft, basedOnTemplateId: null })),
-    updateData: jest.fn((_o: string, _f: string, data: FlowGraph) => {
+    updateData: jest.fn(async (_o: string, _f: string, data: FlowGraph, _actor?: string, guard?: (em: EntityManager) => Promise<void>) => {
+      await guard?.({ findOneOrFail: () => Promise.resolve({ draftVersion: { data: draft } }) } as unknown as EntityManager);
       draft = data;
-      return Promise.resolve();
     }),
   };
   const events = { emit: jest.fn() };
-  const svc = new AssistUndoService(snapRepo as never, convRepoRead as never, flows, events as never);
+  // One turn at a time: see assist-disconnect.e2e-spec.ts.
+  const lock = { run: (_o: string, _f: string, _left: unknown, _lost: unknown, turn: (lease: unknown) => Promise<void>) => turn({ guard: () => Promise.resolve() }) };
+  const svc = new AssistUndoService(snapRepo as never, convRepo as never, flows, events as never, lock as never);
   return {
     svc,
     snapRepo,
-    convRepoRead,
+    convRepo,
     flows,
     events,
     setDraft: (g: FlowGraph) => {
@@ -87,7 +90,7 @@ describe('AssistUndoService', () => {
     await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post);
     const r = await h.svc.undoLastChange(ORG, FLOW, 'user-1');
     expect(r).toEqual({ revertedGraph: pre });
-    expect(h.flows.updateData).toHaveBeenCalledWith(ORG, FLOW, pre, 'user-1');
+    expect(h.flows.updateData).toHaveBeenCalledWith(ORG, FLOW, pre, 'user-1', expect.any(Function));
     expect(h.snapRows.get(CONV)).toBeUndefined();
     // FU-9: a one-click undo emits the distinct FLOW_REVERTED event (not FLOW_MUTATED)
     // so the audit log can tell a revert apart from a forward Assist mutation.
@@ -101,7 +104,7 @@ describe('AssistUndoService', () => {
     h.setDraft({ nodes: [{ id: 'n1' }, { id: 'n2' }, { id: 'manual' }], edges: [] } as unknown as FlowGraph);
     await expect(h.svc.undoLastChange(ORG, FLOW, 'user-1')).rejects.toBeInstanceOf(ConflictException);
     expect(h.snapRows.get(CONV)).toBeUndefined(); // invalid snapshot pruned
-    expect(h.flows.updateData).not.toHaveBeenCalled();
+    expect((await h.flows.getById()).data).toMatchObject({ nodes: [{ id: 'n1' }, { id: 'n2' }, { id: 'manual' }] });
   });
 
   it('undoLastChange 409s when there is no snapshot', async () => {
