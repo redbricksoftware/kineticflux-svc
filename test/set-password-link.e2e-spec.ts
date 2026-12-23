@@ -239,6 +239,16 @@ describe('The link to set a first password (e2e)', () => {
       await confirm(second.token).expect(204);
     });
 
+    it('stays good when an earlier mail goes out while its own is still on its way (svc-983-02)', async () => {
+      const { userId, email } = await invite();
+      const before = await codeOf(userId);
+      const [first, second] = [await ask(email), await ask(email)];
+      first.arrive();
+      await until(async () => (await codeOf(userId)) !== before);
+      await confirm(second.token).expect(204);
+      second.arrive();
+    });
+
     it.each(['before', 'after'])('works when its mail goes out in the middle of the confirmation, just %s the user is read (svc-983-01)', async (when) => {
       const { userId, email } = await invite();
       const before = await codeOf(userId);
