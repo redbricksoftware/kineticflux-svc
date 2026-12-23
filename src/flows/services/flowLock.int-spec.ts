@@ -35,7 +35,8 @@ describe('FlowLockService force-unlock (real DB)', () => {
     adminDs = new DataSource({ ...pg, database: 'postgres', logging: false });
     await adminDs.initialize();
     await adminDs.query(`CREATE DATABASE "${database}"`);
-    ds = new DataSource({ ...pg, database, entities: ENTITIES, migrations: MIGRATIONS, synchronize: false, logging: false });
+    // One connection: a query on another one inside the transaction would wait for ever (svc-101-03), here not longer than this.
+    ds = new DataSource({ ...pg, database, entities: ENTITIES, migrations: MIGRATIONS, synchronize: false, logging: false, extra: { max: 1, connectionTimeoutMillis: 2_000 } });
     await ds.initialize();
     await ds.runMigrations({ transaction: 'each' });
     await new RbacSeedService(ds.getRepository(Role), ds.getRepository(Permission), ds.getRepository(RolePermission)).onApplicationBootstrap();
@@ -64,7 +65,7 @@ describe('FlowLockService force-unlock (real DB)', () => {
     }
     const flows = ds.getRepository(Flow);
     const { flowId } = await flows.save(flows.create({ organizationId, name: 'Flow', isActive: true, isLocked: true, lockedByUserId: await createUser(), lockedAt: new Date() }));
-    const sut = new FlowLockService(flows, ds.getRepository(RoleMembership), ds, { sendMessage: jest.fn().mockResolvedValue(undefined) } as never);
+    const sut = new FlowLockService(flows, ds, { sendMessage: jest.fn().mockResolvedValue(undefined) } as never);
     return { result: sut.unlock(organizationId, flowId, actor, true), flowId };
   }
 
