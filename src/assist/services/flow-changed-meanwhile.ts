@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 import { isDeepStrictEqual } from 'node:util';
+import type { ConfirmedVersion } from '../tools/types.js';
 
 /** A person saved the flow while a turn worked on it. That version stays, and what it does not hold of the turn is not saved (svc-947-01, svc-956-01). */
 export const FLOW_CHANGED_MEANWHILE_CODE = 'flow_changed_meanwhile';
@@ -94,6 +95,15 @@ export function isSameFlow(a: FlowGraph, b: FlowGraph): boolean {
   return isDeepStrictEqual(contentOf(a), contentOf(b));
 }
 
+/** A person moved steps while a turn ran: they stay where they were put, unless the turn moved them as well (svc-968-05). `from` is what both started from. */
+export function takePositions(into: Pick<FlowGraph, 'nodes'>, from: FlowGraph, now: FlowGraph): void {
+  const [before, after] = [from, now].map((graph) => new Map(graph.nodes.map((n) => [n.id, n.position])));
+  for (const step of into.nodes) {
+    const position = after.get(step.id);
+    if (position && isDeepStrictEqual(step.position, before.get(step.id))) step.position = { ...position };
+  }
+}
+
 const refusal = (message: string): ConflictException => new ConflictException({ code: FLOW_CHANGED_MEANWHILE_CODE, message });
 
 /** The refusal of a save, with a text for the person that says what is lost. */
@@ -103,9 +113,13 @@ export const flowChangedMeanwhile = (missing: string): ConflictException =>
 /** For a tool that would run or publish what a person changed and the model has not seen. */
 export const flowNotSeen = (): ConflictException => refusal('A person changed the flow while you were working on it. Nothing was started. Look at the flow as it is now, and tell the user before you try again.');
 
-/** For a yes to a question about a flow that was changed after it. */
-export const flowChangedSinceQuestion = (): ConflictException =>
-  refusal('The flow was changed after you asked the user, so the yes was for another version. Nothing was published. Tell the user that the flow was changed, and ask again if they still want to publish it.');
+/** For a yes to a question about a draft that was changed, or a live version that was replaced, after it. */
+export const flowChangedSinceQuestion = (which: ConfirmedVersion['which']): ConflictException =>
+  refusal(
+    which === 'published'
+      ? 'Another version of the flow was published after you asked the user, so the yes was for another one. It was not run. Tell the user that there is a new version, and ask again if they still want to run it.'
+      : 'The flow was changed after you asked the user, so the yes was for another version. Nothing was published. Tell the user that the flow was changed, and ask again if they still want to publish it.',
+  );
 
 /** Tells the model, whose own calls all say that they were applied. */
 export const noteForModel = (message: string): string => `System note: ${message} Do not say that these changes are in the flow.`;
