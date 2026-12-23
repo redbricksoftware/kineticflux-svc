@@ -66,6 +66,7 @@ import type { ResolvedGreenhouseCredentials } from './vendors/greenhouse.credent
 import type { ResolvedGustoOAuth2Credentials } from './vendors/gusto.credentials.js';
 import type { ResolvedSquareOAuth2Credentials } from './vendors/square.credentials.js';
 import type { ResolvedMondayOAuth2Credentials } from './vendors/monday.credentials.js';
+import type { ResolvedDocusignOAuth2Credentials } from './vendors/docusign.credentials.js';
 
 /**
  * Discriminated payload for the runner-facing
@@ -408,6 +409,7 @@ export type ResolvedConnectorCredentialsEnvelope =
   // API_KEY arm because only an app/OAuth-created webhook gets JWT-signed
   // deliveries (see monday.credentials.ts).
   | { authType: ConnectorAuthTypeENUM.MONDAY_OAUTH2; creds: ResolvedMondayOAuth2Credentials }
+  | { authType: ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2; creds: ResolvedDocusignOAuth2Credentials }
   // Yotpo (class-1 async-mint, connector depth campaign): two-field API_KEY
   // (appKey from metadata + secretKey from Vault) PLUS a JIT-minted accessToken.
   // Vendor arm intercepts before the generic API_KEY fallthrough. UNLIKE the
@@ -514,6 +516,7 @@ export const SUPPORTED_AUTH_TYPES: ReadonlySet<ConnectorAuthTypeENUM> = new Set(
   ConnectorAuthTypeENUM.GUSTO_OAUTH2,
   ConnectorAuthTypeENUM.SQUARE_OAUTH2,
   ConnectorAuthTypeENUM.MONDAY_OAUTH2,
+  ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2,
 ]);
 
 // Re-exported for the runner-facing controller's Swagger response DTOs, which

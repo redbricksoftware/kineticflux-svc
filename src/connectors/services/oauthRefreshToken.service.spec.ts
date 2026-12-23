@@ -38,7 +38,19 @@ describe('OauthRefreshTokenService', () => {
     expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value', client_id: 'client-id', client_secret: 'client-secret-value' });
   });
 
+  it.each([
+    ['docusign', 'https://account.docusign.com/oauth/token'],
+    ['docusign-demo', 'https://account-d.docusign.com/oauth/token'],
+  ] as const)('%s: HTTP Basic client authentication at %s', async (vendor, expected) => {
+    await service.refresh(vendor, OPTS);
+    const { url, headers, body } = sent();
+    expect(url).toBe(expected);
+    expect(headers.Authorization).toBe(`Basic ${Buffer.from('client-id:client-secret-value').toString('base64')}`);
+    expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value' });
+  });
+
   it('uses the documented lifetime when the answer has none', () => {
+    expect(oauthExpiresInSec('docusign', undefined)).toBe(28_800);
     expect(oauthExpiresInSec('airtable', undefined)).toBe(3600);
     expect(oauthExpiresInSec('linear', undefined)).toBe(86_400);
     expect(oauthExpiresInSec('linear', 5)).toBe(5);

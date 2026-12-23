@@ -9,6 +9,8 @@ const EXPIRY_SAFETY_MS = 20 * 60 * 1000;
 const VENDORS: Readonly<Record<OauthRefreshVendor, { label: string; envPrefix: string }>> = {
   airtable: { label: 'Airtable', envPrefix: 'AIRTABLE' },
   linear: { label: 'Linear', envPrefix: 'LINEAR' },
+  docusign: { label: 'DocuSign', envPrefix: 'DOCUSIGN' },
+  'docusign-demo': { label: 'DocuSign', envPrefix: 'DOCUSIGN' },
 };
 
 /**

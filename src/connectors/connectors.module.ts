@@ -81,6 +81,7 @@ import { AdrollOauthController } from './controllers/adrollOauth.controller.js';
 import { GustoOauthController } from './controllers/gustoOauth.controller.js';
 import { SquareOauthController } from './controllers/squareOauth.controller.js';
 import { MondayOauthController } from './controllers/mondayOauth.controller.js';
+import { DocusignOauthController } from './controllers/docusignOauth.controller.js';
 import { AdrollOauthService } from './services/adrollOauth.service.js';
 import { GustoOauthService } from './services/gustoOauth.service.js';
 import { GustoTokenService } from './services/gustoToken.service.js';
@@ -88,6 +89,7 @@ import { SquareOauthService } from './services/squareOauth.service.js';
 import { SquareTokenService } from './services/squareToken.service.js';
 import { OauthRefreshTokenService } from './services/oauthRefreshToken.service.js';
 import { MondayOauthService } from './services/mondayOauth.service.js';
+import { DocusignOauthService } from './services/docusignOauth.service.js';
 import { MondayTokenService } from './services/mondayToken.service.js';
 import { AdpProxyService } from './internal/adpProxy.service.js';
 import { ZohoTokenService } from './services/zohoToken.service.js';
@@ -127,6 +129,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     GustoOauthController,
     SquareOauthController,
     MondayOauthController,
+    DocusignOauthController,
     CredentialSchemaController,
     CredentialTestController,
   ],
@@ -180,6 +183,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     SquareTokenService,
     OauthRefreshTokenService,
     MondayOauthService,
+    DocusignOauthService,
     MondayTokenService,
     OneloginTokenService,
     MicrosoftTokenService,
@@ -236,6 +240,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     SquareTokenService,
     OauthRefreshTokenService,
     MondayOauthService,
+    DocusignOauthService,
     MondayTokenService,
     OneloginTokenService,
     ConnectorRegistryService,

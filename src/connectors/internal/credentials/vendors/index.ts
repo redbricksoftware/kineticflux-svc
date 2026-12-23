@@ -64,6 +64,7 @@ import { greenhouseEntries } from './greenhouse.credentials.js';
 import { gustoEntries } from './gusto.credentials.js';
 import { squareEntries } from './square.credentials.js';
 import { mondayEntries } from './monday.credentials.js';
+import { docusignEntries } from './docusign.credentials.js';
 // generic-http.credentials.ts exports its 4 materialise functions directly —
 // NOT spread into ALL_MATERIALISER_ENTRIES. The facade imports and calls them
 // directly for the vendor==='generic_http' dispatch branch (which precedes the
@@ -135,6 +136,7 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...gustoEntries,
   ...squareEntries,
   ...mondayEntries,
+  ...docusignEntries,
 ];
 
 /**
