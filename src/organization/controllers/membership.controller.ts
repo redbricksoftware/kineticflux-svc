@@ -4,7 +4,7 @@ import { CreateMembershipDTO, PermissionENUM, RoleMembership, UpdateMembershipDT
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
-import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { type ActingPerson, ActingUser, CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { ListMembershipsQueryDTO } from '../dto/listMemberships.dto.js';
 import { MembershipService, type OrgMembershipPage } from '../services/membership.service.js';
 
@@ -86,8 +86,8 @@ export class MembershipController {
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Organization or user not found.' })
   @ApiConflictResponse({ description: 'User already has an active membership in this org.' })
-  create(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: CreateMembershipDTO): Promise<RoleMembership> {
-    return this.service.create(orgId, dto, user.sub);
+  create(@CurrentUser() user: RequestUser, @ActingUser() acting: ActingPerson, @Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: CreateMembershipDTO): Promise<RoleMembership> {
+    return this.service.create(orgId, dto, user.sub, acting.sub);
   }
 
   @Patch(':membershipId')
@@ -103,10 +103,8 @@ export class MembershipController {
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Membership not found in this org.' })
   @ApiConflictResponse({ description: 'LAST_OWNER: nobody else is an active owner of this org. LAST_ADMINISTRATOR: nor an admin, and it had no owner.' })
-  update(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string, @Body() dto: UpdateMembershipDTO): Promise<RoleMembership> {
-    // actorUserId threads the caller so the SVC-SEC-002 guard can distinguish a
-    // genuine org ADMIN/OWNER from a platform-derived (null-org) MEMBERSHIP_MANAGE.
-    return this.service.update(orgId, membershipId, dto, user.sub);
+  update(@CurrentUser() user: RequestUser, @ActingUser() acting: ActingPerson, @Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string, @Body() dto: UpdateMembershipDTO): Promise<RoleMembership> {
+    return this.service.update(orgId, membershipId, dto, user.sub, acting.sub);
   }
 
   @Delete(':membershipId')
@@ -122,7 +120,7 @@ export class MembershipController {
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Membership not found in this org.' })
   @ApiConflictResponse({ description: 'LAST_OWNER: nobody else is an active owner of this org. LAST_ADMINISTRATOR: nor an admin, and it had no owner.' })
-  async delete(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string): Promise<void> {
-    await this.service.delete(orgId, membershipId, user.sub);
+  async delete(@CurrentUser() user: RequestUser, @ActingUser() acting: ActingPerson, @Param('orgId', ParseUUIDPipe) orgId: string, @Param('membershipId', ParseUUIDPipe) membershipId: string): Promise<void> {
+    await this.service.delete(orgId, membershipId, user.sub, acting.sub);
   }
 }

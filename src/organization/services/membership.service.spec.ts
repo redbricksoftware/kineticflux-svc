@@ -123,17 +123,17 @@ describe('MembershipService', () => {
 
   it('create rejects platform-scoped role with 400', async () => {
     const { sut } = build();
-    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN }, 'actor-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN }, 'actor-1', 'actor-1')).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('create 404s when org missing', async () => {
     const { sut } = build();
-    await expect(sut.create('org-missing', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.create('org-missing', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1', 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('create 404s when user missing', async () => {
     const { sut } = build();
-    await expect(sut.create('org-A', { userId: 'u-missing', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.create('org-A', { userId: 'u-missing', roleENUM: RoleENUM.MEMBER }, 'actor-1', 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('create 409s on duplicate active membership', async () => {
@@ -143,20 +143,20 @@ describe('MembershipService', () => {
       isActive: true,
     } as unknown as RoleMembership;
     const { sut } = build([dup]);
-    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(ConflictException);
+    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1', 'actor-1')).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('create answers 409, not 500, when a concurrent add wins the unique index (svc-066-02)', async () => {
     const { sut, membershipRepo, events } = build();
     const uniqueViolation = new QueryFailedError('INSERT', [], Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'UQ_role_memberships_active_user_role_org' }));
     membershipRepo.save.mockRejectedValueOnce(uniqueViolation);
-    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(ConflictException);
+    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1', 'actor-1')).rejects.toBeInstanceOf(ConflictException);
     expect(events.sendMessage).not.toHaveBeenCalled();
   });
 
   it('create succeeds, saves, and emits membership.created with actorUserId (svc-auth-rbac-7)', async () => {
     const { sut, membershipRepo, events } = build();
-    await sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1');
+    await sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1', 'actor-1');
     const saved = firstArg<RoleMembership>(membershipRepo.save);
     expect(saved.userId).toBe('u1');
     expect(saved.organizationId).toBe('org-A');
@@ -176,7 +176,7 @@ describe('MembershipService', () => {
     } as RoleMembership;
     const { sut, membershipRepo, userRepo, events } = build([m]);
 
-    await sut.update('org-A', 'm1', { isActive: false }, 'actor-1');
+    await sut.update('org-A', 'm1', { isActive: false }, 'actor-1', 'actor-1');
 
     const anyDate: unknown = expect.any(Date);
     const updateMatcher: unknown = expect.objectContaining({
@@ -201,7 +201,7 @@ describe('MembershipService', () => {
     } as RoleMembership;
     const { sut, userRepo } = build([m]);
     // No role change, no deactivation (re-activating / no-op patch).
-    await sut.update('org-A', 'm1', {}, 'actor-1');
+    await sut.update('org-A', 'm1', {}, 'actor-1', 'actor-1');
     expect(userRepo.increment).not.toHaveBeenCalled();
   });
 
@@ -214,7 +214,7 @@ describe('MembershipService', () => {
       isActive: true,
     } as RoleMembership;
     const { sut } = build([m]);
-    await expect(sut.update('org-A', 'm1', { isActive: false }, 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.update('org-A', 'm1', { isActive: false }, 'actor-1', 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('delete soft-deactivates the row (org-scoped), bumps tokenVersion, and emits', async () => {
@@ -226,7 +226,7 @@ describe('MembershipService', () => {
       isActive: true,
     } as RoleMembership;
     const { sut, membershipRepo, userRepo, events } = build([m]);
-    await sut.delete('org-A', 'm1', 'actor-1');
+    await sut.delete('org-A', 'm1', 'actor-1', 'actor-1');
     // Soft-deactivate, not a hard DELETE — and org-scoped WHERE.
     expect(membershipRepo.delete).not.toHaveBeenCalled();
     const deactivateMatcher: unknown = expect.objectContaining({ isActive: false, deactivatedAt: expect.any(Date) as unknown });
@@ -244,7 +244,7 @@ describe('MembershipService', () => {
       isActive: true,
     } as RoleMembership;
     const { sut } = build([m]);
-    await expect(sut.delete('org-A', 'm1', 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.delete('org-A', 'm1', 'actor-1', 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('delete does NOT bump tokenVersion when the membership was already inactive', async () => {
@@ -256,7 +256,7 @@ describe('MembershipService', () => {
       isActive: false,
     } as RoleMembership;
     const { sut, userRepo } = build([m]);
-    await sut.delete('org-A', 'm1', 'actor-1');
+    await sut.delete('org-A', 'm1', 'actor-1', 'actor-1');
     expect(userRepo.increment).not.toHaveBeenCalled();
   });
 
@@ -352,7 +352,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
 
   it('create: BLOCKS a platform-derived caller self-granting org ADMIN, emits membership.grant_blocked, does not save', async () => {
     const { sut, membershipRepo, events } = buildSec([platformMembership]);
-    await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin', 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.save).not.toHaveBeenCalled();
     expect(events.sendMessage).toHaveBeenCalledWith(
       'membership.grant_blocked',
@@ -372,16 +372,43 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
 
   it('create: BLOCKS a platform-derived caller granting org OWNER to another account', async () => {
     const { sut, membershipRepo, events } = buildSec([platformMembership]);
-    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.OWNER }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.OWNER }, 'p-admin', 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.save).not.toHaveBeenCalled();
     expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ attemptedRoleENUM: RoleENUM.OWNER, targetUserId: 'u-target' }));
   });
 
   it('update: BLOCKS a platform-derived caller promoting a member to OWNER, does not patch', async () => {
     const { sut, membershipRepo, events } = buildSec([platformMembership, victimMembership]);
-    await expect(sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.OWNER }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.OWNER }, 'p-admin', 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.update).not.toHaveBeenCalled();
     expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ operation: 'update', attemptedRoleENUM: RoleENUM.OWNER, targetUserId: 'u-victim', roleMembershipId: 'm-victim' }));
+  });
+
+  describe('during impersonation the rights of the target count, and staff are recorded (svc-1003-02)', () => {
+    const ownerRow = { ...genuineAdminMembership, roleMembershipId: 'm-owner', userId: 'org-owner', role: ownerRole, roleId: ownerRole.roleId };
+    const staffIsOwner = { ...ownerRow, roleMembershipId: 'm-staff', userId: 'staff' };
+
+    it('staff who own the organization make nobody an OWNER while they act as an ADMIN', async () => {
+      const { sut, membershipRepo, events } = buildSec([genuineAdminMembership, staffIsOwner, ownerRow, victimMembership]);
+      await expect(sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.OWNER }, 'staff', 'org-admin')).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.OWNER }, 'staff', 'org-admin')).rejects.toBeInstanceOf(ForbiddenException);
+      expect(membershipRepo.update).not.toHaveBeenCalled();
+      expect(membershipRepo.save).not.toHaveBeenCalled();
+      expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ actorUserId: 'staff', attemptedRoleENUM: RoleENUM.OWNER }));
+    });
+
+    it('staff without a membership make somebody ADMIN while they act as an OWNER, and are recorded', async () => {
+      const { sut, events } = buildSec([platformMembership, ownerRow]);
+      await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin', 'org-owner');
+      expect(events.sendMessage).toHaveBeenCalledWith('membership.created', expect.objectContaining({ userId: 'u-target', actorUserId: 'p-admin' }));
+    });
+
+    it('staff do not give their own account a role that would outlast the session', async () => {
+      const { sut, membershipRepo, events } = buildSec([platformMembership, ownerRow]);
+      await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin', 'org-owner')).rejects.toBeInstanceOf(ForbiddenException);
+      expect(membershipRepo.save).not.toHaveBeenCalled();
+      expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ reason: 'own_account_during_impersonation' }));
+    });
   });
 
   it('a lost audit emit does NOT suppress the block (Forbidden still thrown)', async () => {
@@ -395,7 +422,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
     const roleReadRepo = repoStub<Role>([...allRoles]);
     const events = { sendMessage: jest.fn(() => Promise.reject(new Error('emitter down'))), emit: jest.fn(() => true) };
     const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
-    await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin', 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.save).not.toHaveBeenCalled();
   });
 
@@ -403,7 +430,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
 
   it('create: a GENUINE org ADMIN can still add an ADMIN teammate (not over-blocked)', async () => {
     const { sut, membershipRepo, events } = buildSec([genuineAdminMembership]);
-    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'org-admin');
+    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'org-admin', 'org-admin');
     expect(saved.userId).toBe('u-target');
     expect(membershipRepo.save).toHaveBeenCalledTimes(1);
     expect(events.sendMessage).toHaveBeenCalledWith('membership.created', expect.objectContaining({ userId: 'u-target', organizationId: ORG }));
@@ -412,7 +439,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
 
   it('create: a platform-derived caller can still grant MEMBER (read-only VIEW_ORG_VAULT_STATUS does NOT over-block)', async () => {
     const { sut, membershipRepo, events } = buildSec([platformMembership]);
-    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.MEMBER }, 'p-admin');
+    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.MEMBER }, 'p-admin', 'p-admin');
     expect(saved.roleId).toBe('r-member');
     expect(membershipRepo.save).toHaveBeenCalledTimes(1);
     expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
@@ -420,14 +447,14 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
 
   it('create: a platform-derived caller can still grant OPERATOR (no excluded perm)', async () => {
     const { sut, membershipRepo, events } = buildSec([platformMembership]);
-    await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.OPERATOR }, 'p-admin');
+    await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.OPERATOR }, 'p-admin', 'p-admin');
     expect(membershipRepo.save).toHaveBeenCalledTimes(1);
     expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
   });
 
   it('update: a GENUINE org ADMIN can still change a member to ADMIN (not over-blocked)', async () => {
     const { sut, membershipRepo, events } = buildSec([genuineAdminMembership, victimMembership]);
-    await sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.ADMIN }, 'org-admin');
+    await sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.ADMIN }, 'org-admin', 'org-admin');
     expect(membershipRepo.update).toHaveBeenCalled();
     expect(events.sendMessage).toHaveBeenCalledWith('membership.updated', expect.objectContaining({ roleMembershipId: 'm-victim' }));
     expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
@@ -435,7 +462,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
 
   it('update: a platform-derived caller can still set a MEMBER role (not over-blocked)', async () => {
     const { sut, membershipRepo, events } = buildSec([platformMembership, victimMembership]);
-    await sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.MEMBER }, 'p-admin');
+    await sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.MEMBER }, 'p-admin', 'p-admin');
     expect(membershipRepo.update).toHaveBeenCalled();
     expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
   });
@@ -458,7 +485,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
     const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
     const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
 
-    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin', 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.save).not.toHaveBeenCalled();
     expect(events.sendMessage).toHaveBeenCalledWith(
       'membership.grant_blocked',
@@ -490,14 +517,14 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
       return { sut, membershipRepo, events };
     })();
 
-    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'org-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'org-admin', 'org-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.save).not.toHaveBeenCalled();
     expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ reason: 'empty_role_permissions_relation' }));
   });
 
   it('create: a role with a legitimately non-empty relation and no forbidden perms (MEMBER) still ALLOWS (not over-blocked by the fail-closed branch)', async () => {
     const { sut, membershipRepo, events } = buildSec([platformMembership]);
-    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.MEMBER }, 'p-admin');
+    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.MEMBER }, 'p-admin', 'p-admin');
     expect(saved.roleId).toBe('r-member');
     expect(membershipRepo.save).toHaveBeenCalledTimes(1);
     expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
@@ -516,7 +543,7 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
     const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), withTransaction(userRepo, membershipRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
     const warnSpy = jest.spyOn((sut as unknown as { logger: { warn: (...a: unknown[]) => void } }).logger, 'warn').mockImplementation(() => undefined);
 
-    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin', 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
     expect(membershipRepo.save).not.toHaveBeenCalled();
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy.mock.calls[0][0] as string).toContain('membership.grant_blocked audit emit failed');
