@@ -508,6 +508,16 @@ describe('SecretRef CRUD (e2e)', () => {
         await expect(secrets().findActiveInOrg(orgId(), renewed.secretRefId!)).resolves.not.toBeNull();
       });
 
+      it('nor does it keep the old name taken after a new name and new credentials in one request (svc-960-01)', async () => {
+        const owner = await connect('owner 5');
+        const shared = owner.secretRefId!;
+        await link(shared, 'linked to 5');
+        jest.spyOn(app.get(VaultClient), 'read').mockResolvedValueOnce('{"apiKey":"sk-ant-0000000000000000000000"}');
+        await connections().update(orgId(), owner.connectorInstanceId, { name: 'owner 5 renamed', credsJson: { apiKey: 'sk-ant-1111111111111111111111' } }, by());
+        await expect(secrets().findActiveInOrg(orgId(), shared)).resolves.toMatchObject({ isActive: true });
+        await expect(connect('owner 5')).resolves.toMatchObject({ name: 'owner 5' });
+      });
+
       it('Assist does not get them by name (svc-951-04)', async () => {
         await connect('owner 3');
         await expect(secrets().resolveByVariableName(orgId(), 'connector-instance:owner 3')).rejects.toMatchObject({ status: 403, response: { code: 'SECRET_RESERVED' } });

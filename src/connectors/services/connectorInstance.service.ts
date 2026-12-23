@@ -861,7 +861,7 @@ export class ConnectorInstanceService {
           if (oldSecretRefId !== null && oldSecretRefIsOurs) {
             await this.secretRefService.markInactive(em, organizationId, oldSecretRefId, actorUserId);
           } else if (oldSecretRefId !== null) {
-            await this.leaveNameOfInstance(em, organizationId, oldSecretRefId, instance.name);
+            await this.leaveNameOfInstance(em, organizationId, oldSecretRefId, previousName);
           }
 
           // 2. Insert the new SecretRef (row + audit; the value is in Vault already).
