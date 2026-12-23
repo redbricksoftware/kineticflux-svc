@@ -7,6 +7,7 @@ import type { User, Organization, FlowRun as FlowRunEntity } from '@kineticflux/
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
+import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
@@ -168,6 +169,7 @@ describe('RunArtifactService', () => {
         { provide: getRepositoryToken(FlowRun), useValue: flowRunWriteRepo },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: SignedUrlService, useValue: signedUrlService },
+        { provide: PlatformSettingsService, useValue: { getInt: (_key: string, fallback: number) => Promise.resolve(fallback) } },
       ],
     }).compile();
 

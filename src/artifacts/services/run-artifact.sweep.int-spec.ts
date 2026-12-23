@@ -25,6 +25,10 @@ import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard, MissingOrgFilterError } from '../../assist/guards/missing-org-filter.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { Redis } from 'ioredis';
+import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
+import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
+import { PartitionArchivalProbe } from '../../platform/health/probes/partitionArchival.probe.js';
 import { PartitionArchivalService } from '../../platform/services/partitionArchival.service.js';
 import type { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
@@ -75,7 +79,14 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
     deleteObject = jest.fn().mockResolvedValue('deleted');
     // Same repository instance for the read and write slots: this suite has no
     // replica, and the point under test is the SQL, not the routing.
-    service = new RunArtifactService(artifactRepo, artifactRepo, runRepo, { emit: (name: string, payload: Record<string, unknown>) => emitted.push({ name, payload }) } as unknown as KFEventEmitterV2, { deleteObject } as unknown as SignedUrlService);
+    service = new RunArtifactService(
+      artifactRepo,
+      artifactRepo,
+      runRepo,
+      { emit: (name: string, payload: Record<string, unknown>) => emitted.push({ name, payload }) } as unknown as KFEventEmitterV2,
+      { deleteObject } as unknown as SignedUrlService,
+      { getInt: (_key: string, fallback: number) => Promise.resolve(fallback) } as unknown as PlatformSettingsService,
+    );
   });
 
   afterAll(async () => {
@@ -207,6 +218,16 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
       const rows: Array<{ filename: string }> = await ds.query(`SELECT "filename" FROM "run_artifacts" WHERE "organizationId" = $1 ORDER BY "filename"`, [organizationId]);
       return rows.map((r) => r.filename);
     };
+    /** The one key that the archiving writes and the probe reads. */
+    const fakeRedis = (): Redis => {
+      let stored: string | null = null;
+      return { set: (_key: string, value: string) => Promise.resolve(void (stored = value)), get: () => Promise.resolve(stored) } as unknown as Redis;
+    };
+    const archiving = (redis: Redis) => {
+      const events: unknown[][] = [];
+      const lock = { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService;
+      return { events, archival: new PartitionArchivalService(ds, lock, redis, { emit: (...event: unknown[]) => events.push(event) } as unknown as KFEventEmitterV2) };
+    };
     /** The next sweep, `days` later: the waiting times shrink instead of the clock moving. */
     const letDaysPass = (days: number, organizationId: string) => ds.query(`UPDATE "run_artifacts" SET "sweepRetryAt" = "sweepRetryAt" - $1 * interval '1 day' WHERE "organizationId" = $2`, [days, organizationId]);
 
@@ -283,6 +304,62 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
       expect(await waits()).toEqual([{ hours: 94, n: count }]);
     });
 
+    // svc-945-01: a step trace of an older svc, a file of a deleted connection, a locked one.
+    it('archives a partition although svc can never delete some of its files, says which it left, and raises an alert for those that S3 keeps', async () => {
+      const org = await seedRun('stuck');
+      const months = [
+        ['1901-01-01', '1901-02-01'],
+        ['1901-02-01', '1901-03-01'],
+        ['1901-03-01', '1901-04-01'],
+      ];
+      for (const [i, [from, to]] of months.entries()) await ds.query(`CREATE TABLE "run_artifacts_y1901m0${i + 1}" PARTITION OF "run_artifacts" FOR VALUES FROM ('${from}') TO ('${to}')`);
+      const partitions = async () => (await ds.query<Array<{ relname: string }>>(`SELECT relname FROM pg_class WHERE relkind = 'r' AND relname LIKE 'run_artifacts_y1901m%' ORDER BY 1`)).map((r) => r.relname);
+      const connector: Array<{ connectorId: string }> = await ds.query(`SELECT "connectorId" FROM "connectors" LIMIT 1`);
+      const [{ connectorInstanceId }]: Array<{ connectorInstanceId: string }> = await ds.query(`INSERT INTO "connector_instances" ("organizationId", "connectorId", "name") VALUES ($1, $2, 'bucket') RETURNING "connectorInstanceId"`, [
+        org.organizationId,
+        connector[0].connectorId,
+      ]);
+      const at = (month: number) => new Date(Date.UTC(1901, month - 1, 15));
+      const ref = (id: string, bucketKey: string) => ({ bucket: 'b', bucketKey, region: 'us-east-1', connectorInstanceId: id });
+      await seedArtifact(org, { createdAt: at(1), vertexId: 'run', filename: 'trace', expiresAt: null, destinationRef: ref(PLATFORM_S3_SENTINEL, 'steps.jsonl'), metadataJson: { kind: 'step-trace' } });
+      await seedArtifact(org, { createdAt: at(2), filename: 'gone', expiresAt: past, destinationRef: ref('99999999-9999-4999-8999-999999999999', 'gone.csv') });
+      await seedArtifact(org, { createdAt: at(3), filename: 'locked', expiresAt: at(4), destinationRef: ref(connectorInstanceId, 'locked.csv') });
+      const denied = Object.assign(new Error('AccessDenied'), { $metadata: { httpStatusCode: 403 } });
+      deleteObject.mockImplementation((_org: string, a: RunArtifact) => (a.filename === 'trace' ? Promise.resolve('deleted') : a.filename === 'gone' ? Promise.resolve('connector_gone') : Promise.reject(denied)));
+
+      const before = process.env.PARTITION_RETENTION_MONTHS;
+      process.env.PARTITION_RETENTION_MONTHS = '1200';
+      try {
+        const redis = fakeRedis();
+        const { archival, events } = archiving(redis);
+        for (let round = 0; round < 3; round++) {
+          for (let sweep = 0; sweep < 7; sweep++) {
+            await service.sweepExpired();
+            await letDaysPass(1, org.organizationId);
+          }
+          await archival.archiveOldPartitions();
+        }
+        expect(await partitions()).toEqual(['run_artifacts_y1901m03']);
+        expect(events).toEqual([
+          ['artifact.files_left', { organizationId: org.organizationId, connectorInstanceId: '99999999-9999-4999-8999-999999999999', bucket: 'b', endpoint: null, files: 1, bucketKeys: ['gone.csv'], partition: 'run_artifacts_y1901m02' }],
+        ]);
+        await expect(new PartitionArchivalProbe(redis).probe()).resolves.toMatchObject({ status: 'down', errorSummary: '1 overdue: run_artifacts_y1901m03' });
+
+        // Without the lock the next sweep deletes it, and the alert ends.
+        deleteObject.mockResolvedValue('deleted');
+        await letDaysPass(100, org.organizationId);
+        await service.sweepExpired();
+        await archival.archiveOldPartitions();
+        expect(await partitions()).toEqual([]);
+        await expect(new PartitionArchivalProbe(redis).probe()).resolves.toEqual({ status: 'up' });
+      } finally {
+        if (before === undefined) delete process.env.PARTITION_RETENTION_MONTHS;
+        else process.env.PARTITION_RETENTION_MONTHS = before;
+        for (const i of [1, 2, 3]) await ds.query(`DROP TABLE IF EXISTS "run_artifacts_y1901m0${i}"`);
+        await ds.query(`DELETE FROM "connector_instances" WHERE "organizationId" = $1`, [org.organizationId]);
+      }
+    });
+
     it('keeps the record of a file through the archiving of old partitions until the file is deleted (svc-936-02)', async () => {
       const org = await seedRun('archive');
       const createdAt = new Date(Date.UTC(1901, 0, 15));
@@ -292,10 +369,13 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
       const before = process.env.PARTITION_RETENTION_MONTHS;
       process.env.PARTITION_RETENTION_MONTHS = '1200';
       try {
-        const archival = new PartitionArchivalService(ds, { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService);
-        await seedArtifact(org, { expiresAt: past, filename: 'locked', createdAt });
+        const redis = fakeRedis();
+        const { archival } = archiving(redis);
+        await seedArtifact(org, { expiresAt: past, filename: 'locked', createdAt, destinationRef: { bucket: 'b', bucketKey: 'k', region: 'us-east-1', connectorInstanceId: PLATFORM_S3_SENTINEL } });
         await archival.archiveOldPartitions();
         expect(await left(org.organizationId)).toEqual(['locked']);
+        // It has only just expired: nothing to worry about yet.
+        await expect(new PartitionArchivalProbe(redis).probe()).resolves.toEqual({ status: 'up' });
 
         await service.sweepExpired();
         await archival.archiveOldPartitions();

@@ -623,6 +623,27 @@ export class MutationAuditConsumer {
     });
   }
 
+  // ─── artifact.files_left ────────────────────────────────────────────────────
+
+  /**
+   * Files in a bucket of the customer that svc could not delete before it dropped its last
+   * record of them, because their connection was deleted. One event for each destination in
+   * a partition, so this is the only place that still names them. (svc-945-01)
+   */
+  @OnEvent('artifact.files_left')
+  async onArtifactFilesLeft(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'artifact.files_left',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'connector_instance',
+      targetResourceId: asStringOrNull(p['connectorInstanceId']),
+      metadata: { bucket: p['bucket'] ?? null, endpoint: p['endpoint'] ?? null, files: p['files'] ?? null, bucketKeys: asStringArrayOrNull(p['bucketKeys']), partition: p['partition'] ?? null },
+    });
+  }
+
   // ─── step_trace.* ───────────────────────────────────────────────────────────
 
   /**

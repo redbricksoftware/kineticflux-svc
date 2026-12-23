@@ -1,12 +1,15 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource, QueryRunner } from 'typeorm';
 import { PartitionArchivalService } from './partitionArchival.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 describe('PartitionArchivalService', () => {
   let service: PartitionArchivalService;
   let mockQueryRunner: jest.Mocked<Pick<QueryRunner, 'connect' | 'release' | 'query' | 'startTransaction' | 'commitTransaction' | 'rollbackTransaction'>>;
   let mockDataSource: jest.Mocked<Pick<DataSource, 'createQueryRunner'>>;
+  const mockRedis = { set: jest.fn() };
   let mockLeaderLock: jest.Mocked<Pick<RedisLeaderLockService, 'acquire'>>;
 
   // Fixed "now" so tests are deterministic. Using 2026-05-01 with 6-month retention,
@@ -39,7 +42,13 @@ describe('PartitionArchivalService', () => {
     };
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [PartitionArchivalService, { provide: DataSource, useValue: mockDataSource }, { provide: RedisLeaderLockService, useValue: mockLeaderLock }],
+      providers: [
+        PartitionArchivalService,
+        { provide: DataSource, useValue: mockDataSource },
+        { provide: RedisLeaderLockService, useValue: mockLeaderLock },
+        { provide: SHARED_REDIS_CLIENT, useValue: mockRedis },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+      ],
     }).compile();
 
     service = module.get<PartitionArchivalService>(PartitionArchivalService);
@@ -68,14 +77,14 @@ describe('PartitionArchivalService', () => {
       if (sql.trim().startsWith('SELECT inhrelid')) {
         return Promise.resolve(buildPartitionRows(names));
       }
-      if (sql.includes('EXISTS')) return Promise.resolve([{ found: false }]);
       return Promise.resolve([]);
     });
   }
 
   it('keeps a partition of run_artifacts as long as a file in S3 depends on it (svc-936-02)', async () => {
     mockQueryRunner.query.mockImplementation((sql: string) => {
-      if (sql.includes('EXISTS')) return Promise.resolve([{ found: sql.includes('"run_artifacts_y2025m09"') }]);
+      if (sql.includes('"destinationKind"'))
+        return Promise.resolve(sql.includes('"run_artifacts_y2025m09"') ? [{ organizationId: 'o', connectorInstanceId: 'c', bucket: 'b', endpoint: null, unreachable: false, files: 1, stuck: 0, bucketKeys: ['k'] }] : []);
       return Promise.resolve(sql.trim().startsWith('SELECT inhrelid') ? buildPartitionRows(['run_artifacts_y2025m09', 'run_artifacts_y2025m10']) : []);
     });
     await service.archiveOldPartitions();
@@ -230,7 +239,6 @@ describe('PartitionArchivalService', () => {
       if (sql.trim().startsWith('SELECT inhrelid')) {
         return Promise.resolve(buildPartitionRows(['flow_runs_y2025m10']));
       }
-      if (sql.includes('EXISTS')) return Promise.resolve([{ found: false }]);
       if (sql.startsWith('ALTER TABLE')) {
         return Promise.reject(new Error('detach failed'));
       }
@@ -242,6 +250,23 @@ describe('PartitionArchivalService', () => {
     await service.archiveOldPartitions();
     expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
     expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalledTimes(3); // one per table
+  });
+
+  // svc-945-01: a lock that is not free for a day is no reason for an alert.
+  it.each([
+    [6, []],
+    [9, ['flow_runs_y2025m10']],
+  ])('reports a partition that it could not drop as overdue after a week: on day %i of the month', async (day, overdue) => {
+    jest.setSystemTime(new Date(2026, 4, day, 2, 0, 0));
+    mockQueryRunner.query.mockImplementation((sql: string, params?: unknown) => {
+      if (sql.trim().startsWith('SELECT inhrelid')) return Promise.resolve((params as unknown[] | undefined)?.[0] === '"flow_runs"' ? buildPartitionRows(['flow_runs_y2025m10']) : []);
+      return sql.includes('DETACH') ? Promise.reject(new Error('lock timeout')) : Promise.resolve([]);
+    });
+
+    await service.archiveOldPartitions();
+
+    const [, stored] = mockRedis.set.mock.calls.at(-1) as [string, string];
+    expect((JSON.parse(stored) as { overdue: string[] }).overdue).toEqual(overdue);
   });
 
   it('releases the queryRunner on successful run', async () => {
@@ -258,7 +283,6 @@ describe('PartitionArchivalService', () => {
     let detachCalled = false;
     mockQueryRunner.query.mockImplementation((sql: string) => {
       if (sql.trim().startsWith('SELECT inhrelid')) return Promise.resolve(buildPartitionRows(['flow_runs_y2025m10']));
-      if (sql.includes('EXISTS')) return Promise.resolve([{ found: false }]);
       if (sql.startsWith('ALTER TABLE')) {
         detachCalled = true;
         return Promise.resolve([]);
@@ -282,7 +306,13 @@ describe('PartitionArchivalService', () => {
 
   async function buildService(): Promise<PartitionArchivalService> {
     const mod: TestingModule = await Test.createTestingModule({
-      providers: [PartitionArchivalService, { provide: DataSource, useValue: mockDataSource }, { provide: RedisLeaderLockService, useValue: mockLeaderLock }],
+      providers: [
+        PartitionArchivalService,
+        { provide: DataSource, useValue: mockDataSource },
+        { provide: RedisLeaderLockService, useValue: mockLeaderLock },
+        { provide: SHARED_REDIS_CLIENT, useValue: mockRedis },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+      ],
     }).compile();
     return mod.get<PartitionArchivalService>(PartitionArchivalService);
   }
@@ -308,7 +338,13 @@ describe('PartitionArchivalService', () => {
     // Recreate service with a 1-month retention
     process.env.PARTITION_RETENTION_MONTHS = '1';
     const module: TestingModule = await Test.createTestingModule({
-      providers: [PartitionArchivalService, { provide: DataSource, useValue: mockDataSource }, { provide: RedisLeaderLockService, useValue: mockLeaderLock }],
+      providers: [
+        PartitionArchivalService,
+        { provide: DataSource, useValue: mockDataSource },
+        { provide: RedisLeaderLockService, useValue: mockLeaderLock },
+        { provide: SHARED_REDIS_CLIENT, useValue: mockRedis },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+      ],
     }).compile();
     const svcWith1Month = module.get<PartitionArchivalService>(PartitionArchivalService);
 
@@ -320,7 +356,6 @@ describe('PartitionArchivalService', () => {
       if (sql.trim().startsWith('SELECT inhrelid')) {
         return Promise.resolve(buildPartitionRows([oldName, keptName]));
       }
-      if (sql.includes('EXISTS')) return Promise.resolve([{ found: false }]);
       return Promise.resolve([]);
     });
 

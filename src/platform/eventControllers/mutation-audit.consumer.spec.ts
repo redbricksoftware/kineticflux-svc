@@ -376,6 +376,18 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  it('keeps the record of files that svc left in the bucket of a customer (svc-945-01)', async () => {
+    const { consumer, auditWrite } = build();
+    await consumer.onArtifactFilesLeft({ organizationId: ORG_A, connectorInstanceId: 'ci-1', bucket: 'b', endpoint: null, files: 2, bucketKeys: ['x', 'y'], partition: 'run_artifacts_y2026m01' });
+    expect(saved(auditWrite)).toMatchObject({
+      action: 'artifact.files_left',
+      actorUserId: SYSTEM_USER,
+      targetOrgId: ORG_A,
+      targetResourceId: 'ci-1',
+      metadata: { bucket: 'b', files: 2, bucketKeys: ['x', 'y'], partition: 'run_artifacts_y2026m01' },
+    });
+  });
+
   // ─── step_trace.* ───────────────────────────────────────────────────────────
 
   describe('step_trace.flushed', () => {

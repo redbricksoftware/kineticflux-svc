@@ -14,6 +14,8 @@ import { classifyPublicUrl } from '../../shared/network/classifyPublicUrl.js';
 import { isAnswerOfS3, SignedUrlService, type S3CredsCache, type S3ResolutionFailure } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, STEP_TRACE_METADATA_KIND } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
+import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
+import { vertexPayloadRetentionDays } from '../../flowRunVertexResults/services/vertexPayloadPurge.schedule.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
@@ -205,6 +207,7 @@ export class RunArtifactService {
     private readonly flowRunWrite: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
     private readonly signedUrl: SignedUrlService,
+    private readonly settings: PlatformSettingsService,
   ) {}
 
   /**
@@ -631,6 +634,8 @@ export class RunArtifactService {
     const now = new Date();
     let deletedCount = 0;
 
+    await this.letOldStepTracesExpire();
+
     // Sweep S3 rows — paginate until fully drained so the daily cron clears ALL
     // expired rows rather than silently stopping at a fixed cap.
     //
@@ -708,6 +713,15 @@ export class RunArtifactService {
     }
 
     return { deletedCount, s3SweepAborted };
+  }
+
+  /** The step traces of an older svc have no expiry, so nothing would ever delete them. (svc-945-01) */
+  private async letOldStepTracesExpire(): Promise<void> {
+    await this.artifactWrite.query(
+      `/* ${SWEEP_CROSS_ORG_COMMENT} */ UPDATE "run_artifacts" SET "expiresAt" = "createdAt" + $1 * interval '1 day'
+       WHERE "expiresAt" IS NULL AND "destinationKind" = 'S3' AND "destinationRef"->>'connectorInstanceId' = $2`,
+      [await vertexPayloadRetentionDays(this.settings), PLATFORM_S3_SENTINEL],
+    );
   }
 
   /** Every org with an S3 row that is due, in random order, so that none is always the last when the time does not do for all. */
