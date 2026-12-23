@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
+import { DeadlineExceededError, withDeadline } from '../../shared/withDeadline.js';
+import { kafkaUsesTls } from '../utils/kafkaTls.js';
 import { CredentialTestResponseDTO, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import {
@@ -397,6 +399,9 @@ function isTestAdapterResult(value: unknown): value is TestAdapterResult {
  */
 const ADAPTER_FAILURE_REASON = 'The connector test could not be completed. This is a problem with the connector itself, not with the credentials — please retry, and report it if it persists.';
 
+/** For all of a test. The probes that have a limit of their own stop earlier, after 30 seconds at most. (svc-035-03) */
+const ADAPTER_DEADLINE_MS = 35_000;
+
 /**
  * Adapt a vendor-specific test function — whose parameter is a NARROW per-vendor
  * field type (e.g. `stripeTestCredentials(fields: { apiKey: string })`) — to the
@@ -411,6 +416,8 @@ const ADAPTER_FAILURE_REASON = 'The connector test could not be completed. This 
  * narrowing, and is sound
  * at runtime because `validateFieldsShape` always runs and validates the payload
  * against the vendor schema BEFORE any adapter is invoked (see `validateAndRun`).
+ * The gate lets a choice through as the string that the form sends: a probe that takes
+ * a boolean for it needs a conversion here, as kafka has.
  *
  * Adapters that already accept `Record<string, unknown>` are assigned directly
  * without `adapt()`; SSRF-gated vendors wrap theirs in `withSsrfGate(...)`.
@@ -435,10 +442,7 @@ function adapt<F extends object>(fn: (fields: F) => Promise<TestAdapterResult>):
  * `assertHostField` check and only then calls this, so a blocked host never
  * loads the SDK at all.
  */
-function lazyProbe<M, F extends object>(
-  load: () => Promise<M>,
-  pick: (module: M) => (fields: F) => Promise<TestAdapterResult>,
-): TestAdapter {
+function lazyProbe<M, F extends object>(load: () => Promise<M>, pick: (module: M) => (fields: F) => Promise<TestAdapterResult>): TestAdapter {
   return async (fields: Record<string, unknown>) => pick(await load())(fields as F);
 }
 
@@ -526,14 +530,71 @@ export class ConnectorRegistryService {
 
   private readonly registry: ReadonlyMap<string, ConnectorRegistration> = new Map([
     ['adp', { schema: adpCredentialSchema, testAdapter: adapt(adpTestCredentials) }],
-    ['s3', { schema: s3CredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/s3'), (m) => m.s3TestCredentials) }],
-    ['sftp', { schema: sftpCredentialSchema, testAdapter: withSsrfGate('sftp', lazyProbe(() => import('@kineticflux/runner/credentials/probes/sftp'), (m) => m.sftpTestCredentials)) }],
-    ['stripe', { schema: stripeCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/stripe'), (m) => m.stripeTestCredentials) }],
-    ['hubspot', { schema: hubspotCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/hubspot'), (m) => m.hubspotTestCredentials) }],
+    [
+      's3',
+      {
+        schema: s3CredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/s3'),
+          (m) => m.s3TestCredentials,
+        ),
+      },
+    ],
+    [
+      'sftp',
+      {
+        schema: sftpCredentialSchema,
+        testAdapter: withSsrfGate(
+          'sftp',
+          lazyProbe(
+            () => import('@kineticflux/runner/credentials/probes/sftp'),
+            (m) => m.sftpTestCredentials,
+          ),
+        ),
+      },
+    ],
+    [
+      'stripe',
+      {
+        schema: stripeCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/stripe'),
+          (m) => m.stripeTestCredentials,
+        ),
+      },
+    ],
+    [
+      'hubspot',
+      {
+        schema: hubspotCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/hubspot'),
+          (m) => m.hubspotTestCredentials,
+        ),
+      },
+    ],
     ['pipedrive', { schema: pipedriveCredentialSchema, testAdapter: adapt(pipedriveTestCredentials) }],
     ['calendly', { schema: calendlyCredentialSchema, testAdapter: adapt(calendlyTestCredentials) }],
-    ['azure-blob', { schema: azureBlobCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/azure-blob'), (m) => m.azureBlobTestCredentials) }],
-    ['salesforce', { schema: salesforceCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/salesforce'), (m) => m.salesforceTestCredentials) }],
+    [
+      'azure-blob',
+      {
+        schema: azureBlobCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/azure-blob'),
+          (m) => m.azureBlobTestCredentials,
+        ),
+      },
+    ],
+    [
+      'salesforce',
+      {
+        schema: salesforceCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/salesforce'),
+          (m) => m.salesforceTestCredentials,
+        ),
+      },
+    ],
     ['anthropic', { schema: anthropicCredentialSchema, testAdapter: adapt(anthropicTestCredentials) }],
     ['openai', { schema: openaiCredentialSchema, testAdapter: adapt(openaiTestCredentials) }],
     ['ollama', { schema: ollamaCredentialSchema, testAdapter: withSsrfGate('ollama', adapt(ollamaTestCredentials)) }],
@@ -541,43 +602,247 @@ export class ConnectorRegistryService {
     ['deepgram', { schema: deepgramCredentialSchema, testAdapter: adapt(deepgramTestCredentials) }],
     ['elevenlabs', { schema: elevenlabsCredentialSchema, testAdapter: adapt(elevenlabsTestCredentials) }],
     ['twilio', { schema: twilioCredentialSchema, testAdapter: adapt(twilioTestCredentials) }],
-    ['aws-sns', { schema: awsSnsCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-sns'), (m) => m.awsSnsTestCredentials) }],
+    [
+      'aws-sns',
+      {
+        schema: awsSnsCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/aws-sns'),
+          (m) => m.awsSnsTestCredentials,
+        ),
+      },
+    ],
     ['discord', { schema: discordCredentialSchema }],
     ['sendgrid', { schema: sendgridCredentialSchema, testAdapter: adapt(sendgridTestCredentials) }],
     ['smtp', { schema: smtpCredentialSchema, testAdapter: adapt(smtpTestCredentials) }],
-    ['postgres', { schema: postgresCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/postgres'), (m) => m.postgresTestCredentials) }],
-    ['mysql', { schema: mysqlCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/mysql'), (m) => m.mysqlTestCredentials) }],
-    ['mssql', { schema: mssqlCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/mssql'), (m) => m.mssqlTestCredentials) }],
+    [
+      'postgres',
+      {
+        schema: postgresCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/postgres'),
+          (m) => m.postgresTestCredentials,
+        ),
+      },
+    ],
+    [
+      'mysql',
+      {
+        schema: mysqlCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/mysql'),
+          (m) => m.mysqlTestCredentials,
+        ),
+      },
+    ],
+    [
+      'mssql',
+      {
+        schema: mssqlCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/mssql'),
+          (m) => m.mssqlTestCredentials,
+        ),
+      },
+    ],
     ['google', { schema: googleCredentialSchema, testAdapter: adapt(googleTestCredentials) }],
-    ['slack', { schema: slackCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/slack'), (m) => m.slackTestCredentials) }],
+    [
+      'slack',
+      {
+        schema: slackCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/slack'),
+          (m) => m.slackTestCredentials,
+        ),
+      },
+    ],
     ['generic_http', { schema: genericHttpCredentialSchema }],
-    ['zendesk', { schema: zendeskCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/zendesk'), (m) => m.zendeskTestCredentials) }],
-    ['gcs', { schema: gcsCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/gcs'), (m) => m.gcsTestCredentials) }],
-    ['bigquery', { schema: bigqueryCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/bigquery'), (m) => m.bigqueryTestCredentials) }],
-    ['github', { schema: githubCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/github'), (m) => m.githubTestCredentials) }],
+    [
+      'zendesk',
+      {
+        schema: zendeskCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/zendesk'),
+          (m) => m.zendeskTestCredentials,
+        ),
+      },
+    ],
+    [
+      'gcs',
+      {
+        schema: gcsCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/gcs'),
+          (m) => m.gcsTestCredentials,
+        ),
+      },
+    ],
+    [
+      'bigquery',
+      {
+        schema: bigqueryCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/bigquery'),
+          (m) => m.bigqueryTestCredentials,
+        ),
+      },
+    ],
+    [
+      'github',
+      {
+        schema: githubCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/github'),
+          (m) => m.githubTestCredentials,
+        ),
+      },
+    ],
     ['m365', { schema: m365CredentialSchema, testAdapter: adapt(m365TestCredentials) }],
-    ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/snowflake'), (m) => m.snowflakeTestCredentials) }],
+    [
+      'snowflake',
+      {
+        schema: snowflakeCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/snowflake'),
+          (m) => m.snowflakeTestCredentials,
+        ),
+      },
+    ],
     ['databricks', { schema: databricksCredentialSchema, testAdapter: withSsrfGate('databricks', adapt(databricksTestCredentials)) }],
-    ['sqs', { schema: sqsCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/sqs'), (m) => m.sqsTestCredentials) }],
-    ['kafka', { schema: kafkaCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/kafka'), (m) => m.kafkaTestCredentials) }],
-    ['pubsub', { schema: pubsubCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/pubsub'), (m) => m.pubsubTestCredentials) }],
+    [
+      'sqs',
+      {
+        schema: sqsCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/sqs'),
+          (m) => m.sqsTestCredentials,
+        ),
+      },
+    ],
+    [
+      'kafka',
+      {
+        schema: kafkaCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/kafka'),
+          (m) => (fields: Parameters<typeof m.kafkaTestCredentials>[0]) => m.kafkaTestCredentials({ ...fields, ssl: kafkaUsesTls(fields.ssl) }),
+        ),
+      },
+    ],
+    [
+      'pubsub',
+      {
+        schema: pubsubCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/pubsub'),
+          (m) => m.pubsubTestCredentials,
+        ),
+      },
+    ],
     ['airtable', { schema: airtableCredentialSchema, testAdapter: adapt(airtableTestCredentials) }],
-    ['notion', { schema: notionCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/notion'), (m) => m.notionTestCredentials) }],
-    ['mcp', { schema: mcpCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/mcp'), (m) => m.mcpTestCredentials) }],
-    ['intercom', { schema: intercomCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/intercom'), (m) => m.intercomTestCredentials) }],
+    [
+      'notion',
+      {
+        schema: notionCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/notion'),
+          (m) => m.notionTestCredentials,
+        ),
+      },
+    ],
+    [
+      'mcp',
+      {
+        schema: mcpCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/mcp'),
+          (m) => m.mcpTestCredentials,
+        ),
+      },
+    ],
+    [
+      'intercom',
+      {
+        schema: intercomCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/intercom'),
+          (m) => m.intercomTestCredentials,
+        ),
+      },
+    ],
     ['shopify', { schema: shopifyCredentialSchema, testAdapter: adapt(shopifyTestCredentials) }],
-    ['jira', { schema: jiraCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/jira'), (m) => m.jiraTestCredentials) }],
-    ['linear', { schema: linearCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/linear'), (m) => m.linearTestCredentials) }],
-    ['redis-streams', { schema: redisStreamsCredentialSchema, testAdapter: withSsrfGate('redis-streams', lazyProbe(() => import('@kineticflux/runner/credentials/probes/redis-streams'), (m) => m.redisStreamsTestCredentials)) }],
-    ['rabbitmq', { schema: rabbitmqCredentialSchema, testAdapter: withSsrfGate('rabbitmq', lazyProbe(() => import('@kineticflux/runner/credentials/probes/rabbitmq'), (m) => m.rabbitmqTestCredentials)) }],
+    [
+      'jira',
+      {
+        schema: jiraCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/jira'),
+          (m) => m.jiraTestCredentials,
+        ),
+      },
+    ],
+    [
+      'linear',
+      {
+        schema: linearCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/linear'),
+          (m) => m.linearTestCredentials,
+        ),
+      },
+    ],
+    [
+      'redis-streams',
+      {
+        schema: redisStreamsCredentialSchema,
+        testAdapter: withSsrfGate(
+          'redis-streams',
+          lazyProbe(
+            () => import('@kineticflux/runner/credentials/probes/redis-streams'),
+            (m) => m.redisStreamsTestCredentials,
+          ),
+        ),
+      },
+    ],
+    [
+      'rabbitmq',
+      {
+        schema: rabbitmqCredentialSchema,
+        testAdapter: withSsrfGate(
+          'rabbitmq',
+          lazyProbe(
+            () => import('@kineticflux/runner/credentials/probes/rabbitmq'),
+            (m) => m.rabbitmqTestCredentials,
+          ),
+        ),
+      },
+    ],
     ['mistral', { schema: mistralCredentialSchema, testAdapter: adapt(mistralTestCredentials) }],
     ['perplexity', { schema: perplexityCredentialSchema, testAdapter: adapt(perplexityTestCredentials) }],
     ['groq', { schema: groqCredentialSchema, testAdapter: adapt(groqTestCredentials) }],
     ['openrouter', { schema: openrouterCredentialSchema, testAdapter: adapt(openrouterTestCredentials) }],
     ['gemini', { schema: geminiCredentialSchema, testAdapter: adapt(geminiTestCredentials) }],
     ['azure-openai', { schema: azureOpenaiCredentialSchema, testAdapter: adapt(azureOpenaiTestCredentials) }],
-    ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-bedrock'), (m) => m.awsBedrockTestCredentials) }],
-    ['vertex-ai', { schema: vertexAiCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/vertex-ai'), (m) => m.vertexAiTestCredentials) }],
+    [
+      'aws-bedrock',
+      {
+        schema: awsBedrockCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/aws-bedrock'),
+          (m) => m.awsBedrockTestCredentials,
+        ),
+      },
+    ],
+    [
+      'vertex-ai',
+      {
+        schema: vertexAiCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/vertex-ai'),
+          (m) => m.vertexAiTestCredentials,
+        ),
+      },
+    ],
     ['pinecone', { schema: pineconeCredentialSchema, testAdapter: adapt(pineconeTestCredentials) }],
     ['qdrant', { schema: qdrantCredentialSchema, testAdapter: withSsrfGate('qdrant', adapt(qdrantTestCredentials)) }],
     ['weaviate', { schema: weaviateCredentialSchema, testAdapter: withSsrfGate('weaviate', adapt(weaviateTestCredentials)) }],
@@ -593,7 +858,16 @@ export class ConnectorRegistryService {
     ['dropbox', { schema: dropboxCredentialSchema, testAdapter: adapt(dropboxTestCredentials) }],
     ['asana', { schema: asanaCredentialSchema, testAdapter: adapt(asanaTestCredentials) }],
     ['confluence', { schema: confluenceCredentialSchema, testAdapter: adapt(confluenceTestCredentials) }],
-    ['aws-lambda', { schema: awsLambdaCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-lambda'), (m) => m.awsLambdaTestCredentials) }],
+    [
+      'aws-lambda',
+      {
+        schema: awsLambdaCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/aws-lambda'),
+          (m) => m.awsLambdaTestCredentials,
+        ),
+      },
+    ],
     ['surveymonkey', { schema: surveymonkeyCredentialSchema, testAdapter: adapt(surveymonkeyTestCredentials) }],
     ['box', { schema: boxCredentialSchema, testAdapter: adapt(boxTestCredentials) }],
     ['servicenow', { schema: servicenowCredentialSchema, testAdapter: adapt(servicenowTestCredentials) }],
@@ -688,9 +962,36 @@ export class ConnectorRegistryService {
     ['ortto', { schema: orttoCredentialSchema, testAdapter: adapt(orttoTestCredentials) }],
     ['qualaroo', { schema: qualarooCredentialSchema, testAdapter: adapt(qualarooTestCredentials) }],
     ['yotpo', { schema: yotpoCredentialSchema, testAdapter: adapt(yotpoTestCredentials) }],
-    ['aws-dynamodb', { schema: awsDynamodbCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-dynamodb'), (m) => m.awsDynamodbTestCredentials) }],
-    ['aws-kinesis', { schema: awsKinesisCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-kinesis'), (m) => m.awsKinesisTestCredentials) }],
-    ['aws-comprehend', { schema: awsComprehendCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-comprehend'), (m) => m.awsComprehendTestCredentials) }],
+    [
+      'aws-dynamodb',
+      {
+        schema: awsDynamodbCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/aws-dynamodb'),
+          (m) => m.awsDynamodbTestCredentials,
+        ),
+      },
+    ],
+    [
+      'aws-kinesis',
+      {
+        schema: awsKinesisCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/aws-kinesis'),
+          (m) => m.awsKinesisTestCredentials,
+        ),
+      },
+    ],
+    [
+      'aws-comprehend',
+      {
+        schema: awsComprehendCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/aws-comprehend'),
+          (m) => m.awsComprehendTestCredentials,
+        ),
+      },
+    ],
     ['power-bi', { schema: powerBiCredentialSchema, testAdapter: adapt(powerBiTestCredentials) }],
     ['dynamics365', { schema: dynamics365CredentialSchema, testAdapter: adapt(dynamics365TestCredentials) }],
     ['xero', { schema: xeroCredentialSchema, testAdapter: adapt(xeroTestCredentials) }],
@@ -703,15 +1004,42 @@ export class ConnectorRegistryService {
     ['pinterest', { schema: pinterestCredentialSchema, testAdapter: adapt(pinterestTestCredentials) }],
     ['sfmc', { schema: sfmcCredentialSchema, testAdapter: adapt(sfmcTestCredentials) }],
     ['paylocity', { schema: paylocityCredentialSchema, testAdapter: adapt(paylocityTestCredentials) }],
-    ['aws-redshift', { schema: awsRedshiftCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-redshift'), (m) => m.awsRedshiftTestCredentials) }],
+    [
+      'aws-redshift',
+      {
+        schema: awsRedshiftCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/aws-redshift'),
+          (m) => m.awsRedshiftTestCredentials,
+        ),
+      },
+    ],
     ['cvent', { schema: cventCredentialSchema, testAdapter: adapt(cventTestCredentials) }],
     ['coupa', { schema: coupaCredentialSchema, testAdapter: adapt(coupaTestCredentials) }],
-    ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/azure-cosmos-db'), (m) => m.azureCosmosTestCredentials) }],
+    [
+      'azure-cosmos-db',
+      {
+        schema: azureCosmosCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/azure-cosmos-db'),
+          (m) => m.azureCosmosTestCredentials,
+        ),
+      },
+    ],
     ['domo', { schema: domoCredentialSchema, testAdapter: adapt(domoTestCredentials) }],
     ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: withSsrfGate('sugarcrm', adapt(sugarcrmTestCredentials)) }],
     ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: adapt(zoominfoTestCredentials) }],
     ['anaplan', { schema: anaplanCredentialSchema, testAdapter: adapt(anaplanTestCredentials) }],
-    ['ldap', { schema: ldapCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/ldap'), (m) => m.ldapTestCredentials) }],
+    [
+      'ldap',
+      {
+        schema: ldapCredentialSchema,
+        testAdapter: lazyProbe(
+          () => import('@kineticflux/runner/credentials/probes/ldap'),
+          (m) => m.ldapTestCredentials,
+        ),
+      },
+    ],
     ['adroll', { schema: adrollCredentialSchema, testAdapter: adapt(adrollTestCredentials) }],
     ['onelogin', { schema: oneloginCredentialSchema, testAdapter: adapt(oneloginTestCredentials) }],
     ['gusto', { schema: gustoCredentialSchema, testAdapter: adapt(gustoTestCredentials) }],
@@ -846,8 +1174,12 @@ export class ConnectorRegistryService {
     const start = Date.now();
     let result: unknown;
     try {
-      result = await adapter(fields);
+      result = await withDeadline(adapter(fields), ADAPTER_DEADLINE_MS, `credential test of ${vendor}`);
     } catch (err) {
+      if (err instanceof DeadlineExceededError) {
+        this.logger.warn(err.message);
+        return { status: CredentialTestStatusENUM.FAILED, durationMs: Date.now() - start, reason: 'The service did not answer in time. Check the address and the port, and whether a firewall is in between.' };
+      }
       // `vendor` is a REGISTERED slug by this point (getTestAdapter throws for
       // anything else), so interpolating it cannot forge a log line the way a
       // raw path param could.
