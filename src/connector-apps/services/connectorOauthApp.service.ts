@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorOauthApp, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7, type ConnectorOauthAppViewDTO, type UpsertConnectorOauthAppDTO } from '@kineticflux/shared-dto';
 import { Repository, type DeepPartial } from 'typeorm';
@@ -26,6 +26,8 @@ const SECRET_FIELDS = ['clientId', 'clientSecret', 'signingSecret'] as const;
  */
 const CHANGEABLE_FIELDS = ['clientId', 'clientSecret', 'signingSecret', 'redirectUri', 'config', 'enabled'] as const;
 
+const MAX_ATTEMPTS = 5;
+
 type SecretField = (typeof SECRET_FIELDS)[number];
 
 /** The Vault blob for one vendor: `{clientId, clientSecret, signingSecret}`. */
@@ -34,16 +36,6 @@ type CredentialBlob = Partial<Record<SecretField, string>>;
 /** Vault KV suffix for a vendor. `VaultClient` adds the `secret/data/` prefix. */
 export function connectorAppVaultPath(vendor: string): string {
   return `connector-apps/${vendor}`;
-}
-
-/**
- * Duck-typed rather than `instanceof VaultOperationError`: both Vault error
- * classes carry `vaultStatus`, and prototype identity is not reliable across
- * module/realm boundaries (the same reason `VaultClient.vaultFetch` duck-types
- * its TimeoutError check).
- */
-function isVaultNotFound(err: unknown): boolean {
-  return err !== null && typeof err === 'object' && 'vaultStatus' in err && err.vaultStatus === 404;
 }
 
 /**
@@ -89,11 +81,23 @@ export class ConnectorOauthAppService {
    * the save fails the old secrets go back (`undoVaultWrite`); the reverse order
    * would leave the row pointing at a path holding stale or absent credentials,
    * which is the worse failure.
+   *
+   * Both writes to Vault name the version they follow, so that two administrators at
+   * once do not write over the secrets of each other (svc-1008-06).
    */
   async upsert(vendor: string, actorUserId: string, body: UpsertConnectorOauthAppDTO): Promise<ConnectorOauthAppViewDTO> {
     const slug = this.normalizeVendor(vendor);
     // IsOptional lets null through, and the column takes none: the save would fail after Vault has the new secret.
     if (body.enabled === null) throw new BadRequestException('enabled must be a boolean value');
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const view = await this.upsertFromStored(slug, actorUserId, body);
+      if (view) return view;
+    }
+    throw new ConflictException({ code: 'CONNECTOR_APP_CHANGED', message: `The registration of ${slug} is being changed by somebody else. Nothing was saved. Try again.` });
+  }
+
+  /** Null when somebody else stored secrets after this had read them. */
+  private async upsertFromStored(slug: string, actorUserId: string, body: UpsertConnectorOauthAppDTO): Promise<ConnectorOauthAppViewDTO | null> {
     const submitted = SECRET_FIELDS.filter((field) => body[field] !== undefined);
 
     // `withDeleted` is load-bearing: the unique index on `vendor` is NOT
@@ -111,20 +115,26 @@ export class ConnectorOauthAppService {
     let blob: CredentialBlob | undefined;
     // What the secrets were BEFORE this call, for the changed-field diff below.
     let priorBlob: CredentialBlob = {};
+    let version = 0;
     if (submitted.length > 0) {
       const path = connectorAppVaultPath(slug);
       // Read-modify-write: the three secrets share ONE blob, so rotating just
       // the signing secret must carry the existing clientId/clientSecret
-      // forward. Read from the STORED path (which is the canonical one for
-      // every row this service writes) and write to the canonical one.
-      priorBlob = prior?.credentialsVaultPath ? await this.readBlob(prior.credentialsVaultPath, actorUserId) : {};
+      // forward. Without a row, what is there is left over from another one.
+      const stored = await this.vault.readWithVersion(path, this.userCtx(actorUserId));
+      // Without a value the row predates its Vault blob (or a dev-vault reset wiped it): an empty
+      // blob is the correct starting point. Any fault ABORTS — overlaying the body onto `{}`
+      // would silently DESTROY the secrets the failed read did not return.
+      if (prior?.credentialsVaultPath && stored.value !== null) priorBlob = this.parseBlob(stored.value);
       blob = { ...priorBlob };
       for (const field of submitted) blob[field] = body[field];
       // Written even when every submitted value matches what is already stored.
       // The diff below decides what to REPORT; it must not decide what to
       // store, or a blob that drifted out of band (edited straight in Vault)
       // could never be repaired by re-submitting the correct values.
-      await this.vault.write(path, JSON.stringify(blob), this.userCtx(actorUserId));
+      const written = await this.vault.writeAtVersion(path, JSON.stringify(blob), stored.version, this.userCtx(actorUserId));
+      if (written === null) return null;
+      version = written;
     }
 
     const changedFields = this.diffChangedFields(body, prior, priorBlob);
@@ -179,6 +189,7 @@ export class ConnectorOauthAppService {
       if (blob)
         await this.undoVaultWrite(
           slug,
+          { blob, version },
           prior?.credentialsVaultPath ? priorBlob : null,
           submitted.filter((field) => changedFields.includes(field)),
           actorUserId,
@@ -207,13 +218,21 @@ export class ConnectorOauthAppService {
    * The row was not saved, but Vault has the new secrets. Without this, a pod that
    * restarts would use them while the others use the old ones, and a retry would
    * report that nothing changed. When Vault refuses, the change is there, so it is
-   * reported.
+   * reported. When somebody else has stored secrets since, theirs stay (svc-1008-06),
+   * and what they took over from this change is reported.
    */
-  private async undoVaultWrite(vendor: string, previous: CredentialBlob | null, changedFields: string[], actorUserId: string): Promise<void> {
+  private async undoVaultWrite(vendor: string, own: { blob: CredentialBlob; version: number }, previous: CredentialBlob | null, changedFields: string[], actorUserId: string): Promise<void> {
     const path = connectorAppVaultPath(vendor);
+    const ctx = this.userCtx(actorUserId);
     try {
-      if (previous) await this.vault.write(path, JSON.stringify(previous), this.userCtx(actorUserId));
-      else await this.vault.kvDeleteMetadata(path, this.userCtx(actorUserId));
+      if (previous && (await this.vault.writeAtVersion(path, JSON.stringify(previous), own.version, ctx)) !== null) return;
+      const now = await this.vault.readWithVersion(path, ctx);
+      // A path cannot be removed at a version. Whoever registers the vendor right now would have to enter it again.
+      if (!previous && now.version === own.version) return await this.vault.kvDeleteMetadata(path, ctx);
+      const current = now.value === null ? {} : this.parseBlob(now.value);
+      const kept = SECRET_FIELDS.filter((field) => changedFields.includes(field) && current[field] === own.blob[field]);
+      this.logger.warn(`The registration of ${vendor} was not saved, and somebody else has stored its secrets since: theirs stay`);
+      if (kept.length > 0) this.events.emit('connector_app.updated', { vendor, changedFields: kept, actorUserId });
     } catch (err) {
       this.logger.error(`The registration of ${vendor} was not saved, but its secrets in Vault are the new ones: ${err instanceof Error ? err.message : String(err)}`);
       this.events.emit('connector_app.updated', { vendor, changedFields, actorUserId });
@@ -295,19 +314,7 @@ export class ConnectorOauthAppService {
     return slug;
   }
 
-  private async readBlob(path: string, actorUserId: string): Promise<CredentialBlob> {
-    let raw: string;
-    try {
-      raw = await this.vault.read(path, this.userCtx(actorUserId));
-    } catch (err) {
-      // 404 = the row predates its Vault blob (or a dev-vault reset wiped it):
-      // an empty blob is the correct starting point. Any OTHER fault must
-      // ABORT — overlaying the body onto `{}` and writing it would silently
-      // DESTROY the secrets the failed read did not return.
-      if (isVaultNotFound(err)) return {};
-      throw err;
-    }
-
+  private parseBlob(raw: string): CredentialBlob {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);

@@ -21,8 +21,8 @@ type MockRepo = MockWrites & {
 };
 type MockReadRepo = { find: jest.Mock<Promise<ConnectorOauthApp[]>, [unknown]> };
 type MockVault = {
-  read: jest.Mock<Promise<string>, [string, AccessContext]>;
-  write: jest.Mock<Promise<void>, [string, string, AccessContext]>;
+  readWithVersion: jest.Mock<Promise<{ value: string | null; version: number }>, [string, AccessContext]>;
+  writeAtVersion: jest.Mock<Promise<number | null>, [string, string, number, AccessContext]>;
   kvDeleteMetadata: jest.Mock<Promise<void>, [string, AccessContext]>;
 };
 type MockEvents = { emit: jest.Mock<boolean, [string, unknown]> };
@@ -79,8 +79,8 @@ describe('ConnectorOauthAppService', () => {
     });
     readRepo = { find: jest.fn() as MockReadRepo['find'] };
     vault = {
-      read: jest.fn() as MockVault['read'],
-      write: jest.fn() as MockVault['write'],
+      readWithVersion: jest.fn() as MockVault['readWithVersion'],
+      writeAtVersion: jest.fn() as MockVault['writeAtVersion'],
       kvDeleteMetadata: jest.fn() as MockVault['kvDeleteMetadata'],
     };
     events = { emit: jest.fn() as MockEvents['emit'] };
@@ -94,7 +94,9 @@ describe('ConnectorOauthAppService', () => {
     txRepo.save.mockImplementation((row) => Promise.resolve(row));
     txRepo.restore.mockResolvedValue({ affected: 1 });
     repo.softDelete.mockResolvedValue({ affected: 1 });
-    vault.write.mockResolvedValue(undefined);
+    // What a purge that failed left behind. A registration that has no secrets must not take it over.
+    vault.readWithVersion.mockResolvedValue({ value: '{"clientId":"left over"}', version: 2 });
+    vault.writeAtVersion.mockImplementation((_path, _value, version) => Promise.resolve(version + 1));
     vault.kvDeleteMetadata.mockResolvedValue(undefined);
     svc = new ConnectorOauthAppService(repo as unknown as Repository<ConnectorOauthApp>, readRepo as unknown as Repository<ConnectorOauthApp>, vault as unknown as VaultClient, events as unknown as KFEventEmitterV2);
   });
@@ -118,8 +120,8 @@ describe('ConnectorOauthAppService', () => {
   }
 
   function writtenBlob(): Record<string, unknown> {
-    expect(vault.write).toHaveBeenCalledTimes(1);
-    return JSON.parse(vault.write.mock.calls[0][1]) as Record<string, unknown>;
+    expect(vault.writeAtVersion).toHaveBeenCalledTimes(1);
+    return JSON.parse(vault.writeAtVersion.mock.calls[0][1]) as Record<string, unknown>;
   }
 
   describe('upsert', () => {
@@ -128,13 +130,12 @@ describe('ConnectorOauthAppService', () => {
 
       const view = await svc.upsert('monday', ACTOR, { clientId: 'cid-1', clientSecret: 's3cr3t' });
 
-      // No prior row → nothing to read; the blob is created from the body alone.
-      expect(vault.read).not.toHaveBeenCalled();
-      expect(vault.write).toHaveBeenCalledTimes(1);
-      expect(vault.write.mock.calls[0][0]).toBe('connector-apps/monday');
+      // No prior row → the blob is created from the body alone.
+      expect(vault.writeAtVersion).toHaveBeenCalledTimes(1);
+      expect(vault.writeAtVersion.mock.calls[0][0]).toBe('connector-apps/monday');
       expect(writtenBlob()).toEqual({ clientId: 'cid-1', clientSecret: 's3cr3t' });
       // Platform-scope write attributed to the acting admin.
-      expect(vault.write.mock.calls[0][2]).toEqual({ organizationId: null, actorType: SecretAccessActorTypeENUM.USER, actorId: ACTOR, source: SecretAccessSourceENUM.SVC });
+      expect(vault.writeAtVersion.mock.calls[0][3]).toEqual({ organizationId: null, actorType: SecretAccessActorTypeENUM.USER, actorId: ACTOR, source: SecretAccessSourceENUM.SVC });
 
       const saved = txRepo.save.mock.calls[0][0];
       expect(saved.vendor).toBe('monday');
@@ -160,11 +161,11 @@ describe('ConnectorOauthAppService', () => {
 
     it('rotates ONE secret without clobbering the others (read-modify-write)', async () => {
       repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday' }));
-      vault.read.mockResolvedValue(JSON.stringify({ clientId: 'a', clientSecret: 'old' }));
+      vault.readWithVersion.mockResolvedValue({ value: JSON.stringify({ clientId: 'a', clientSecret: 'old' }), version: 3 });
 
       const view = await svc.upsert('monday', ACTOR, { signingSecret: 'sig' });
 
-      expect(vault.read).toHaveBeenCalledWith('connector-apps/monday', expect.objectContaining({ organizationId: null, actorId: ACTOR }));
+      expect(vault.readWithVersion).toHaveBeenCalledWith('connector-apps/monday', expect.objectContaining({ organizationId: null, actorId: ACTOR }));
       expect(writtenBlob()).toEqual({ clientId: 'a', clientSecret: 'old', signingSecret: 'sig' });
       expect(emitted('connector_app.updated')).toEqual({ vendor: 'monday', changedFields: ['signingSecret'], actorUserId: ACTOR });
       expect(view.hasClientSecret).toBe(true);
@@ -176,8 +177,8 @@ describe('ConnectorOauthAppService', () => {
 
       await svc.upsert('monday', ACTOR, { redirectUri: 'http://localhost:3000/cb', enabled: false });
 
-      expect(vault.read).not.toHaveBeenCalled();
-      expect(vault.write).not.toHaveBeenCalled();
+      expect(vault.readWithVersion).not.toHaveBeenCalled();
+      expect(vault.writeAtVersion).not.toHaveBeenCalled();
       const saved = txRepo.save.mock.calls[0][0];
       expect(saved.redirectUri).toBe('http://localhost:3000/cb');
       expect(saved.enabled).toBe(false);
@@ -194,7 +195,7 @@ describe('ConnectorOauthAppService', () => {
       // from a real credential rotation in platform_audit_logs — which is the
       // record an investigator would use to date a compromise.
       repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday' }));
-      vault.read.mockResolvedValue(JSON.stringify({ clientId: 'cid-1', clientSecret: 's3cr3t' }));
+      vault.readWithVersion.mockResolvedValue({ value: JSON.stringify({ clientId: 'cid-1', clientSecret: 's3cr3t' }), version: 3 });
 
       await svc.upsert('monday', ACTOR, { clientId: 'cid-1', clientSecret: 's3cr3t' });
 
@@ -219,7 +220,7 @@ describe('ConnectorOauthAppService', () => {
       // The positive control for the two above: a diff that reported nothing
       // regardless would pass both of them.
       repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday', redirectUri: 'http://localhost:3000/cb', enabled: true }));
-      vault.read.mockResolvedValue(JSON.stringify({ clientId: 'cid-1', clientSecret: 'old' }));
+      vault.readWithVersion.mockResolvedValue({ value: JSON.stringify({ clientId: 'cid-1', clientSecret: 'old' }), version: 3 });
 
       await svc.upsert('monday', ACTOR, {
         clientId: 'cid-1', // unchanged
@@ -238,7 +239,7 @@ describe('ConnectorOauthAppService', () => {
 
       await svc.upsert('monday', ACTOR, { signingSecret: 'sig' });
 
-      expect(vault.read).not.toHaveBeenCalled();
+      expect(writtenBlob()).toEqual({ signingSecret: 'sig' });
       expect(emitted('connector_app.updated')).toEqual({ vendor: 'monday', changedFields: ['signingSecret'], actorUserId: ACTOR });
     });
 
@@ -258,7 +259,6 @@ describe('ConnectorOauthAppService', () => {
       expect(saved.connectorOauthAppId).toBe('app-monday');
       // A re-create starts from DEFAULTS: `remove()` purged the Vault blob and
       // the deleted row's config is not what the admin is re-registering.
-      expect(vault.read).not.toHaveBeenCalled();
       expect(writtenBlob()).toEqual({ clientSecret: 'fresh' });
       expect(saved.redirectUri).toBeNull();
       expect(saved.enabled).toBe(true);
@@ -267,7 +267,7 @@ describe('ConnectorOauthAppService', () => {
 
     it('does not restore a row that is not deleted', async () => {
       repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday' }));
-      vault.read.mockResolvedValue(JSON.stringify({ clientId: 'a' }));
+      vault.readWithVersion.mockResolvedValue({ value: JSON.stringify({ clientId: 'a' }), version: 3 });
 
       await svc.upsert('monday', ACTOR, { clientSecret: 'rotated' });
 
@@ -295,31 +295,67 @@ describe('ConnectorOauthAppService', () => {
       const PATH = 'connector-apps/zendesk';
       beforeEach(() => {
         repo.findOne.mockResolvedValue(buildRow('zendesk', { credentialsVaultPath: PATH }));
-        vault.read.mockResolvedValue(JSON.stringify({ clientId: 'id', clientSecret: 'old' }));
+        vault.readWithVersion.mockResolvedValue({ value: JSON.stringify({ clientId: 'id', clientSecret: 'old' }), version: 3 });
         txRepo.save.mockRejectedValue(new Error('connection lost'));
       });
 
       it('puts the old secrets back', async () => {
         await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
 
-        expect(vault.write).toHaveBeenCalledTimes(2);
-        expect(vault.write.mock.calls[1][0]).toBe(PATH);
-        expect(JSON.parse(vault.write.mock.calls[1][1])).toEqual({ clientId: 'id', clientSecret: 'old' });
+        expect(vault.writeAtVersion).toHaveBeenCalledTimes(2);
+        expect(vault.writeAtVersion.mock.calls[1][0]).toBe(PATH);
+        expect(JSON.parse(vault.writeAtVersion.mock.calls[1][1])).toEqual({ clientId: 'id', clientSecret: 'old' });
         expect(events.emit).not.toHaveBeenCalled();
       });
 
       it('reports the change when the old secrets cannot be put back', async () => {
-        vault.write.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('sealed'));
+        vault.writeAtVersion.mockResolvedValueOnce(4).mockRejectedValueOnce(new Error('sealed'));
 
         await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
 
         expect(emitted('connector_app.updated')).toEqual({ vendor: 'zendesk', changedFields: ['clientSecret'], actorUserId: ACTOR });
       });
+
+      it('reports of its secrets what somebody else took over since, and leaves theirs (svc-1008-06)', async () => {
+        vault.writeAtVersion.mockResolvedValueOnce(4).mockResolvedValueOnce(null);
+        vault.readWithVersion.mockResolvedValueOnce({ value: '{"clientId":"id","clientSecret":"old"}', version: 3 }).mockResolvedValueOnce({ value: '{"clientId":"theirs","clientSecret":"new"}', version: 5 });
+
+        await expect(svc.upsert('zendesk', ACTOR, { clientId: 'mine', clientSecret: 'new' })).rejects.toThrow('connection lost');
+
+        expect(emitted('connector_app.updated')).toEqual({ vendor: 'zendesk', changedFields: ['clientSecret'], actorUserId: ACTOR });
+      });
+
+      it('removes the secrets of a first registration, but not those that somebody else entered since (svc-1008-06, svc-1008-07)', async () => {
+        repo.findOne.mockResolvedValue(null);
+        vault.readWithVersion.mockResolvedValueOnce({ value: null, version: 0 }).mockResolvedValueOnce({ value: '{"clientSecret":"new"}', version: 1 });
+        await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
+        expect(vault.kvDeleteMetadata.mock.calls.map(([path]) => path)).toEqual([PATH]);
+
+        vault.readWithVersion.mockResolvedValueOnce({ value: null, version: 0 }).mockResolvedValueOnce({ value: '{"clientSecret":"theirs"}', version: 2 });
+        await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new' })).rejects.toThrow('connection lost');
+        expect(vault.kvDeleteMetadata).toHaveBeenCalledTimes(1);
+        expect(events.emit).not.toHaveBeenCalled();
+      });
+    });
+
+    it('reads again when somebody else stored secrets meanwhile, and gives up in the end (svc-1008-06)', async () => {
+      repo.findOne.mockResolvedValue(buildRow('zendesk', { credentialsVaultPath: 'connector-apps/zendesk' }));
+      vault.readWithVersion.mockResolvedValueOnce({ value: '{"clientId":"a"}', version: 3 }).mockResolvedValue({ value: '{"clientId":"a","signingSecret":"theirs"}', version: 4 });
+      vault.writeAtVersion.mockResolvedValueOnce(null);
+      await svc.upsert('zendesk', ACTOR, { clientSecret: 'mine' });
+      const [, value, version] = vault.writeAtVersion.mock.calls[1];
+      expect([JSON.parse(value), version]).toEqual([{ clientId: 'a', clientSecret: 'mine', signingSecret: 'theirs' }, 4]);
+      expect(vault.writeAtVersion.mock.calls[0][2]).toBe(3);
+      expect(txRepo.save).toHaveBeenCalledTimes(1);
+
+      vault.writeAtVersion.mockResolvedValue(null);
+      await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'mine' })).rejects.toMatchObject({ status: 409, response: { code: 'CONNECTOR_APP_CHANGED' } });
+      expect(txRepo.save).toHaveBeenCalledTimes(1);
     });
 
     it('refuses enabled: null before it writes anything (svc-025-01)', async () => {
       await expect(svc.upsert('zendesk', ACTOR, { clientSecret: 'new', enabled: null as unknown as boolean })).rejects.toBeInstanceOf(BadRequestException);
-      expect(vault.write).not.toHaveBeenCalled();
+      expect(vault.writeAtVersion).not.toHaveBeenCalled();
       expect(txRepo.save).not.toHaveBeenCalled();
     });
 
@@ -329,8 +365,8 @@ describe('ConnectorOauthAppService', () => {
       expect(repo.findOne).not.toHaveBeenCalled();
       expect(repo.manager.transaction).not.toHaveBeenCalled();
       expect(txRepo.save).not.toHaveBeenCalled();
-      expect(vault.read).not.toHaveBeenCalled();
-      expect(vault.write).not.toHaveBeenCalled();
+      expect(vault.readWithVersion).not.toHaveBeenCalled();
+      expect(vault.writeAtVersion).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });
 
@@ -340,14 +376,14 @@ describe('ConnectorOauthAppService', () => {
       await svc.upsert('Monday', ACTOR, { clientSecret: 's3cr3t' });
 
       expect(repo.findOne).toHaveBeenCalledWith({ where: { vendor: 'monday' }, withDeleted: true });
-      expect(vault.write.mock.calls[0][0]).toBe('connector-apps/monday');
+      expect(vault.writeAtVersion.mock.calls[0][0]).toBe('connector-apps/monday');
       expect(txRepo.save.mock.calls[0][0].vendor).toBe('monday');
       expect(emitted('connector_app.updated')['vendor']).toBe('monday');
     });
 
     it('treats a Vault 404 on the existing blob as an empty blob rather than an error', async () => {
       repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday' }));
-      vault.read.mockRejectedValue(new VaultOperationError('Vault read failed (404)', 404));
+      vault.readWithVersion.mockResolvedValue({ value: null, version: 0 });
 
       await svc.upsert('monday', ACTOR, { clientSecret: 'fresh' });
 
@@ -356,13 +392,13 @@ describe('ConnectorOauthAppService', () => {
 
     it('ABORTS the rotation when the existing blob cannot be read (never overwrite unread secrets)', async () => {
       repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday' }));
-      vault.read.mockRejectedValue(new VaultOperationError('Vault read failed (403)', 403));
+      vault.readWithVersion.mockRejectedValue(new VaultOperationError('Vault read failed (403)', 403));
 
       await expect(svc.upsert('monday', ACTOR, { clientSecret: 'fresh' })).rejects.toThrow();
 
       // A body-only write here would have destroyed the clientId/signingSecret
       // that the failed read did not return.
-      expect(vault.write).not.toHaveBeenCalled();
+      expect(vault.writeAtVersion).not.toHaveBeenCalled();
       expect(repo.manager.transaction).not.toHaveBeenCalled();
       expect(txRepo.save).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
@@ -370,7 +406,7 @@ describe('ConnectorOauthAppService', () => {
 
     it('never echoes the stored blob when it fails to parse', async () => {
       repo.findOne.mockResolvedValue(buildRow('monday', { credentialsVaultPath: 'connector-apps/monday' }));
-      vault.read.mockResolvedValue('{"clientSecret":"sk_live_leak"');
+      vault.readWithVersion.mockResolvedValue({ value: '{"clientSecret":"sk_live_leak"', version: 3 });
 
       const err: unknown = await svc.upsert('monday', ACTOR, { clientSecret: 'fresh' }).then(
         () => null,
@@ -382,7 +418,7 @@ describe('ConnectorOauthAppService', () => {
       // here IS the credential blob. Logger redaction is key-based and cannot
       // scrub a message string, so the message must be fixed text.
       expect((err as Error).message).not.toContain('sk_live_leak');
-      expect(vault.write).not.toHaveBeenCalled();
+      expect(vault.writeAtVersion).not.toHaveBeenCalled();
     });
   });
 

@@ -4,9 +4,11 @@ import { Test } from '@nestjs/testing';
 import { DataSource, In, IsNull } from 'typeorm';
 import request from 'supertest';
 import type { Response } from 'supertest';
-import { ConnectorOauthApp, Permission, PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, RolePermission, SecretAccessLog, User } from '@kineticflux/shared-dto';
+import { ConnectorOauthApp, Permission, PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, RolePermission, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM, User } from '@kineticflux/shared-dto';
 import type { ConnectorOauthAppViewDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { ConnectorOauthAppService } from '../src/connector-apps/services/connectorOauthApp.service.js';
+import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -363,6 +365,34 @@ describeVault('Connector OAuth apps — /admin/connector-apps (e2e)', () => {
       expect(row!.hasClientSecret).toBe(true);
       expect(row!.hasSigningSecret).toBe(true);
       expectNoSecretLeak(listRes, CLIENT_SECRET_CANARY, SIGNING_SECRET_CANARY);
+    });
+
+    it('two administrators at once keep the secrets of each other, also when one save fails (svc-1008-06)', async () => {
+      const vendor = 'two-admins';
+      const service = app.get(ConnectorOauthAppService, { strict: false });
+      const vault = app.get(VaultClient, { strict: false });
+      const stored = async () => JSON.parse(await vault.read(`connector-apps/${vendor}`, { organizationId: null, actorType: SecretAccessActorTypeENUM.SYSTEM, actorId: 'e2e', source: SecretAccessSourceENUM.SVC })) as object;
+      const actor = platformAdmin.user.userId;
+      const { manager } = (service as unknown as { repo: { manager: { transaction: (...args: unknown[]) => Promise<unknown> } } }).repo;
+      try {
+        await service.upsert(vendor, actor, { clientId: 'id-1', clientSecret: 'cs-1' });
+        await Promise.all([service.upsert(vendor, actor, { clientSecret: 'cs-2' }), service.upsert(vendor, actor, { signingSecret: 'sign-2' })]);
+        expect(await stored()).toEqual({ clientId: 'id-1', clientSecret: 'cs-2', signingSecret: 'sign-2' });
+
+        const spy = jest.spyOn(manager, 'transaction').mockImplementationOnce(async () => {
+          await service.upsert(vendor, actor, { signingSecret: 'sign-3' });
+          throw new Error('connection lost');
+        });
+        await expect(service.upsert(vendor, actor, { clientId: 'id-4' })).rejects.toThrow('connection lost');
+        expect(await stored()).toMatchObject({ signingSecret: 'sign-3' });
+        spy.mockImplementationOnce(() => Promise.reject(new Error('connection lost')));
+        const before = await stored();
+        await expect(service.upsert(vendor, actor, { clientId: 'id-5' })).rejects.toThrow('connection lost');
+        expect(await stored()).toEqual(before);
+      } finally {
+        await service.remove(vendor, actor);
+        await ds.getRepository(ConnectorOauthApp).delete({ vendor });
+      }
     });
   });
 

@@ -292,6 +292,46 @@ export class VaultClient {
     });
   }
 
+  /** `read` with the version of the value, for `writeAtVersion`. Without a value it is null; the version is 0 if there never was one. */
+  async readWithVersion(path: string, ctx: AccessContext): Promise<{ value: string | null; version: number }> {
+    const encodedPath = this.encodePath(path);
+    return this.execute<{ value: string | null; version: number }>(path, ctx, SecretAccessActionENUM.READ, async (token) => {
+      const res = await this.vaultFetch(`${this.deps.baseUrl}/v1/secret/data/${encodedPath}`, { headers: { 'X-Vault-Token': token } }, 'read');
+      if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
+      if (!res.ok && res.status !== 404) return { kind: 'error', status: res.status };
+      // A 404 says the version too when the last value was deleted.
+      const { data } = this.assertObject(await res.json(), 'read', 'root');
+      if (res.status === 404) {
+        const metadata = (data as { metadata?: { version?: unknown } } | null | undefined)?.metadata;
+        return { kind: 'ok', value: { value: null, version: metadata ? this.assertNumber(metadata.version, 'read', 'data.metadata.version') : 0 } };
+      }
+      const outer = this.assertObject(data, 'read', 'data');
+      const value = this.assertString(this.assertObject(outer.data, 'read', 'data.data').value, 'read', 'data.data.value');
+      return { kind: 'ok', value: { value, version: this.assertNumber(this.assertObject(outer.metadata, 'read', 'data.metadata').version, 'read', 'data.metadata.version') } };
+    });
+  }
+
+  /** Writes only when the path still has this version (0: nothing). Returns the new version, or null when somebody else wrote meanwhile. */
+  async writeAtVersion(path: string, value: string, version: number, ctx: AccessContext): Promise<number | null> {
+    const encodedPath = this.encodePath(path);
+    return this.execute<number | null>(path, ctx, SecretAccessActionENUM.WRITE, async (token) => {
+      const res = await this.vaultFetch(
+        `${this.deps.baseUrl}/v1/secret/data/${encodedPath}`,
+        {
+          method: 'POST',
+          headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ options: { cas: version }, data: { value } }),
+        },
+        'write',
+      );
+      if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
+      if (res.status === 400 && (await res.text()).includes('check-and-set')) return { kind: 'ok', value: null };
+      if (!res.ok) return { kind: 'error', status: res.status };
+      const data = this.assertObject(this.assertObject(await res.json(), 'write', 'root').data, 'write', 'data');
+      return { kind: 'ok', value: this.assertNumber(data.version, 'write', 'data.version') };
+    });
+  }
+
   async write(path: string, value: string, ctx: AccessContext): Promise<void> {
     const encodedPath = this.encodePath(path);
     await this.execute<void>(path, ctx, SecretAccessActionENUM.WRITE, async (token) => {
