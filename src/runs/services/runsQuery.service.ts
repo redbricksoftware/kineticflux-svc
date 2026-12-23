@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Flow, FlowDiagnosis, FlowRun, FlowRunKindENUM, FlowVersion, RerunOptionsDTO, RunStatusENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowDiagnosis, FlowRun, FlowRunKindENUM, FlowVersion, RerunOptionsDTO, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { FlowInterfaceDTO } from '@kineticflux/shared-dto/runs/flowInterface.dto';
 import { Repository } from 'typeorm';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
@@ -285,6 +285,7 @@ export class RunsQueryService {
       .addSelect('flow.name', 'name')
       .addSelect('flow.standardFields.deletedDate', 'deletedAt')
       .where('run.organizationId = :orgId', { orgId: organizationId })
+      .andWhere('run.triggeredBy != :templateTest', { templateTest: RunTriggerENUM.TEMPLATE_TEST })
       .groupBy('flow.flowId')
       .addGroupBy('flow.name')
       .addGroupBy('flow.standardFields.deletedDate')

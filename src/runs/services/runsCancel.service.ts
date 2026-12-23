@@ -200,12 +200,12 @@ export class RunsCancelService {
    * all tiers share one instance but the semantics are correct either way).
    */
   private async publishCancel(run: FlowRun): Promise<void> {
-    // bullmq's Queue.client getter resolves to bullmq's own IRedisClient,
+    // the client of BullMQ's backend resolves to bullmq's own IRedisClient,
     // not the ioredis Redis it is at runtime, so a plain `: Redis`
     // annotation fails to compile (IRedisClient is the narrower type).
     // Assert through unknown so `.publish` is typed (not unsafe-call).
     const deadline = Date.now() + QUEUE_COMMAND_TIMEOUT_MS;
-    const client = (await this.queueForTier(run.priorityTier).client) as unknown as Redis;
+    const client = (await this.queueForTier(run.priorityTier).getBackend().client) as unknown as Redis;
     if (Date.now() >= deadline) return; // reported as failed already
     await client.publish(`run:${run.flowRunId}:cancel`, '1');
   }

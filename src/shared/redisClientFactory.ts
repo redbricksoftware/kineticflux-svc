@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
-import { createIORedisClient, RedisConnection } from 'bullmq';
-import type { Redis, RedisOptions } from 'ioredis';
-import { GuardedRedis } from './guardedRedis.js';
+import { createIORedisClient, RedisConnection, type RedisOptions as BullRedisOptions } from 'bullmq';
+import type { Redis } from 'ioredis';
+import { GuardedRedis, type GuardedRedisOptions } from './guardedRedis.js';
 import { redisAddress } from './redisAddress.js';
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from './shared.constants.js';
 
@@ -80,7 +80,7 @@ export function attachSampledErrorListener(client: Redis, label: string, interva
 }
 
 /** Every client of svc is made here, those of BullMQ as well. What it reports does not show its password. (svc-973-01) */
-function newClient(label: string, address: string, options: RedisOptions): Redis {
+function newClient(label: string, address: string, options: GuardedRedisOptions): Redis {
   const url = redisAddress(address, label);
   const client = new GuardedRedis(url, options);
   const { password } = new URL(url);
@@ -119,7 +119,7 @@ export const WITHOUT_COMMAND_TIMEOUT = { commandTimeout: undefined };
  * recovers from a connection that froze: `socketTimeout`, which a client with a
  * blocking read longer than 10 s must raise, and a heartbeat.
  */
-export function makeRedisClient(label: string, url: string, options: Omit<RedisOptions, 'enableReadyCheck'> = {}, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS): Redis {
+export function makeRedisClient(label: string, url: string, options: Omit<GuardedRedisOptions, 'enableReadyCheck'> = {}, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS): Redis {
   const client = newClient(label, url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS, ...options });
   attachSampledErrorListener(client, label);
   startHeartbeat(client, heartbeatIntervalMs);
@@ -135,9 +135,9 @@ export function defaultRedisUrl(): string {
  * The connection of every BullMQ queue and worker. BullMQ makes a client of its own for
  * each, by the factory that is set here: they need the same care as ours.
  */
-export function bullRedisConnection(): RedisOptions & { url: string } {
+export function bullRedisConnection(): BullRedisOptions & { url: string } {
   RedisConnection.clientFactory = (merged) => {
-    const { url, ...options } = merged as RedisOptions & { url: string };
+    const { url, ...options } = merged as GuardedRedisOptions & { url: string };
     const client = newClient('REDIS_URL of BullMQ', url, options);
     startHeartbeat(client, HEARTBEAT_INTERVAL_MS);
     return createIORedisClient(client);

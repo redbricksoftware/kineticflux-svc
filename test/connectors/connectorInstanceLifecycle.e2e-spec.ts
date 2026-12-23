@@ -208,14 +208,14 @@ describe('connector instance lifecycle (e2e)', () => {
     const redis = app.select(ConnectorsModule).get<Redis>(IB_REDIS_CLIENT, { strict: true });
     const secrets = app.get(SecretRefService, { strict: false });
     const set = redis.set.bind(redis) as (...args: unknown[]) => Promise<'OK' | null>;
-    jest.spyOn(redis, 'set').mockImplementation(async (...args: unknown[]) => {
+    jest.spyOn(redis, 'set').mockImplementation((async (...args: unknown[]) => {
       const answer = await set(...args);
       if (String(args[0]).includes('rotated-secret') && minted === 1) {
         await set(connectorRefreshLeaseKey(secretRefId!), 'other-server', 'PX', 5_000);
         await secrets.update(orgId, secretRefId!, { value: JSON.stringify(newer) }, 'system-oauth-refresh');
       }
       return answer;
-    });
+    }) as Redis['set']);
     // It uses the newer token too, and does not redeem it once more.
     await expect(app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(connectorInstanceId, orgId)).resolves.toMatchObject({ creds: { accessToken: 'access-newer' } });
     expect(minted).toBe(1);

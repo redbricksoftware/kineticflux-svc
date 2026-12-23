@@ -25,8 +25,10 @@ describe('the queries of the vendor health (real DB)', () => {
         SELECT uuidv7(), uuidv7(), 'v', 'c', CASE WHEN n % 10 = 0 THEN 'slack' ELSE 'core' END,
           (CASE WHEN n % 200 = 0 OR n % 10 = 1 THEN 'FAILED' ELSE 'BUILT' END)::vertex_result_status_enum, n, now() - n * interval '1 minute'
         FROM generate_series(1, 40000) n`);
+      await em.query(`INSERT INTO flow_runs ("flowRunId", "organizationId", "flowId", status, "triggeredBy", "priorityTier", inputs, "flowSnapshot", "enqueuedAt")
+        SELECT "flowRunId", "organizationId", uuidv7(), 'SUCCEEDED', 'API', 'DEFAULT', '{}', '{}', "createdAt" FROM flow_run_vertex_results`);
     });
-    await ds.query(`ANALYZE flow_run_vertex_results`);
+    await ds.query(`ANALYZE flow_run_vertex_results, flow_runs`);
   }, 180_000);
 
   afterAll(async () => {

@@ -45,9 +45,9 @@ describe('RunsCancelService', () => {
   let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, never>>;
   const redisClient = { publish: jest.fn() };
   const queues = {
-    'runs-default': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-default' },
-    'runs-high': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-high' },
-    'runs-low': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-low' },
+    'runs-default': { getBackend: () => ({ client: Promise.resolve(redisClient) }), remove: jest.fn(), name: 'runs-default' },
+    'runs-high': { getBackend: () => ({ client: Promise.resolve(redisClient) }), remove: jest.fn(), name: 'runs-high' },
+    'runs-low': { getBackend: () => ({ client: Promise.resolve(redisClient) }), remove: jest.fn(), name: 'runs-low' },
   };
   const events = { sendMessage: jest.fn(), sendAndWait: jest.fn() };
   const sharedRedis = { set: jest.fn() };
@@ -364,9 +364,9 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   const lowClient = { publish: jest.fn() };
 
   const queues = {
-    'runs-default': { client: Promise.resolve(defaultClient), remove: jest.fn(), name: 'runs-default' },
-    'runs-high': { client: Promise.resolve(highClient), remove: jest.fn(), name: 'runs-high' },
-    'runs-low': { client: Promise.resolve(lowClient), remove: jest.fn(), name: 'runs-low' },
+    'runs-default': { getBackend: () => ({ client: Promise.resolve(defaultClient) }), remove: jest.fn(), name: 'runs-default' },
+    'runs-high': { getBackend: () => ({ client: Promise.resolve(highClient) }), remove: jest.fn(), name: 'runs-high' },
+    'runs-low': { getBackend: () => ({ client: Promise.resolve(lowClient) }), remove: jest.fn(), name: 'runs-low' },
   };
 
   const events = { sendMessage: jest.fn() };

@@ -1,12 +1,12 @@
 /**
  * The schedule of the polling triggers in a real Redis, with BullMQ's own workers.
- * Servers of the version before (repeatable jobs) share it, as during a rollout and
- * after a rollback. Needs only Redis. Run via `npm run test:int`.
+ * Entries of the version before (repeatable jobs of BullMQ 5) may be left in it.
+ * Needs only Redis. Run via `npm run test:int`.
  */
 import { config as loadEnv } from 'dotenv';
 loadEnv();
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Logger } from '@nestjs/common';
 import { Queue, Worker, type Job } from 'bullmq';
@@ -32,23 +32,25 @@ interface Row {
   every: number;
 }
 
-/** What svc did with repeatable jobs, call for call. */
-const before = {
-  add: (queue: Queue<PollJobData>, triggerId: string, every = EVERY) => queue.add(triggerId, { triggerId, organizationId: ORG }, { repeat: { every }, jobId: `poll:${triggerId}`, removeOnComplete: { age: 3600 }, removeOnFail: { age: 86400 } }),
-  async unschedule(queue: Queue<PollJobData>, triggerId: string): Promise<void> {
-    const job = (await queue.getRepeatableJobs()).find((j) => j.name === triggerId);
-    if (job) await queue.removeRepeatableByKey(job.key);
-  },
-  async schedule(queue: Queue<PollJobData>, triggerId: string, every = EVERY): Promise<void> {
-    await before.unschedule(queue, triggerId);
-    await before.add(queue, triggerId, every);
-  },
-  async boot(queue: Queue<PollJobData>, active: string[]): Promise<void> {
-    const jobs = await queue.getRepeatableJobs();
-    for (const job of jobs) if (!active.includes(job.name)) await queue.removeRepeatableByKey(job.key);
-    for (const id of active) if (!jobs.some((j) => j.name === id)) await before.add(queue, id);
-  },
-};
+/** What BullMQ 5 stored for a repeatable job of svc, key for key: the entry, and its next poll. */
+async function addOldEntry(queue: Queue<PollJobData>, triggerId: string, every = EVERY): Promise<string> {
+  const redis = (await queue.getBackend().client) as unknown as Redis;
+  const key = createHash('md5').update(`${triggerId}:${every}`).digest('hex');
+  const now = Date.now();
+  const next = Math.floor(now / every) * every + every;
+  const jobId = `repeat:${key}:${next}`;
+  const age = { removeOnComplete: { age: 3600 }, removeOnFail: { age: 86400 } };
+  const opts = { prevMillis: next, timestamp: now, repeat: { jobId: `poll:${triggerId}`, count: 1, every }, ...age, jobId, delay: next - now, attempts: 0 };
+  await redis
+    .multi()
+    .zadd(queue.toKey('repeat'), next, key)
+    .hset(queue.toKey(`repeat:${key}`), { name: triggerId, every })
+    .hset(queue.toKey(jobId), { name: triggerId, data: JSON.stringify({ triggerId, organizationId: ORG }), opts: JSON.stringify(opts), rjk: key, timestamp: now, delay: next - now, priority: 0 })
+    .zadd(queue.toKey('delayed'), next * 4096, jobId)
+    .zadd(queue.toKey('marker'), next, '1')
+    .exec();
+  return key;
+}
 
 describe('schedule of the polling triggers — integration', () => {
   let name: string;
@@ -109,24 +111,17 @@ describe('schedule of the polling triggers — integration', () => {
     return { scheduler, queue: own };
   }
 
-  /** Polls with svc's processor, or with one of the version before, that only polls. */
-  async function worker(scheduler?: TriggerPollScheduler): Promise<Array<{ triggerId: string; at: number }>> {
+  /** Polls with svc's processor. */
+  async function worker(scheduler: TriggerPollScheduler): Promise<Array<{ triggerId: string; at: number }>> {
     const polls: Array<{ triggerId: string; at: number }> = [];
-    if (scheduler) {
-      const real = scheduler.executePoll.bind(scheduler);
-      jest.spyOn(scheduler, 'executePoll').mockImplementation(async (triggerId, organizationId, waitedMs) => {
-        polls.push({ triggerId, at: Date.now() });
-        await real(triggerId, organizationId, waitedMs);
-      });
-    }
+    const real = scheduler.executePoll.bind(scheduler);
+    jest.spyOn(scheduler, 'executePoll').mockImplementation(async (triggerId, organizationId, waitedMs) => {
+      polls.push({ triggerId, at: Date.now() });
+      await real(triggerId, organizationId, waitedMs);
+    });
     const gate = { enter: () => Promise.resolve({ outcome: 'RUN', waitedMs: 0, release: () => Promise.resolve() }) } as unknown as TriggerPollGate;
-    const processor = scheduler && new TriggerPollProcessor(scheduler, gate, {} as ShutdownCoordinator);
-    const process = (job: Job<PollJobData>, token?: string): Promise<void> => {
-      if (processor) return processor.process(job, token);
-      polls.push({ triggerId: job.data.triggerId, at: Date.now() });
-      return Promise.resolve();
-    };
-    const w = new Worker<PollJobData>(name, process, { connection });
+    const processor = new TriggerPollProcessor(scheduler, gate, {} as ShutdownCoordinator);
+    const w = new Worker<PollJobData>(name, (job: Job<PollJobData>, token?: string) => processor.process(job, token), { connection });
     w.on('error', () => undefined);
     open.push(w);
     await w.waitUntilReady();
@@ -167,7 +162,7 @@ describe('schedule of the polling triggers — integration', () => {
 
   it('converts the repeatable jobs once, and keeps the time of the next poll', async () => {
     const ids = [trigger(), trigger(), trigger()];
-    for (const id of ids) await before.add(queue, id);
+    for (const id of ids) await addOldEntry(queue, id);
     const due = new Map((await entries()).map((e) => [e.name, e.next]));
 
     await server().scheduler.onApplicationBootstrap();
@@ -183,17 +178,17 @@ describe('schedule of the polling triggers — integration', () => {
 
   it('an old poll that is due at the conversion counts as polled', async () => {
     const id = trigger();
-    await before.add(queue, id);
+    await addOldEntry(queue, id);
     const [{ key }] = await entries();
     const due = Date.now() - 50;
-    await ((await queue.client) as unknown as Redis).zadd(queue.toKey('repeat'), due, key);
+    await ((await queue.getBackend().client) as unknown as Redis).zadd(queue.toKey('repeat'), due, key);
     await server().scheduler.onApplicationBootstrap();
     expect((await entries()).map((e) => [e.key, e.next])).toEqual([[id, due + EVERY]]);
   });
 
   it('several servers that start together leave one schedule and one next poll per trigger', async () => {
     const ids = Array.from({ length: 20 }, () => trigger());
-    for (const id of ids.slice(0, 15)) await before.add(queue, id);
+    for (const id of ids.slice(0, 15)) await addOldEntry(queue, id);
     await Promise.all(Array.from({ length: 5 }, () => server().scheduler.onApplicationBootstrap()));
     expect((await entries()).map((e) => e.key).sort()).toEqual([...ids].sort());
     expect((await waiting()).map((j) => j.triggerId).sort()).toEqual([...ids].sort());
@@ -201,9 +196,9 @@ describe('schedule of the polling triggers — integration', () => {
 
   it('finishes what a crash between adding the new and removing the old entry left', async () => {
     const id = trigger();
-    await before.add(queue, id);
+    await addOldEntry(queue, id);
     const crashed = server();
-    jest.spyOn(crashed.queue, 'removeRepeatableByKey').mockRejectedValue(new Error('gone'));
+    jest.spyOn(crashed.queue, 'removeJobScheduler').mockRejectedValue(new Error('gone'));
     await crashed.scheduler.onApplicationBootstrap();
     // The poll is never missing: the new entry is there before the old one goes.
     expect((await entries()).map((e) => e.key)).toContain(id);
@@ -214,15 +209,14 @@ describe('schedule of the polling triggers — integration', () => {
     expect(await waiting()).toHaveLength(1);
   });
 
-  it('polls once per interval while old and new servers work side by side', async () => {
+  it('polls once per interval through the conversion, with several servers', async () => {
     const every = 10_000;
     const id = trigger(every);
-    await before.add(queue, id, every);
+    await addOldEntry(queue, id, every);
     const [{ next }] = await entries();
-    const s = server();
-    const polls = [await worker(), await worker(s.scheduler), await worker()];
-    await s.scheduler.onApplicationBootstrap();
-    await before.boot(queue, [id]);
+    const servers = [server(), server()];
+    const polls = await Promise.all(servers.map((s) => worker(s.scheduler)));
+    await Promise.all(servers.map((s) => s.scheduler.onApplicationBootstrap()));
     await sleep(next - Date.now() + every + 1_500);
     const at = polls
       .flat()
@@ -234,31 +228,13 @@ describe('schedule of the polling triggers — integration', () => {
     expect((await entries()).map((e) => e.key)).toEqual([id]);
   }, 40_000);
 
-  it('a server of the version before keeps, changes and removes the new entries', async () => {
-    const [kept, changed, removed] = [trigger(), trigger(), trigger()];
-    for (const id of [kept, changed, removed]) await before.add(queue, id);
-    await server().scheduler.onApplicationBootstrap();
-    await before.boot(queue, [kept, changed, removed]);
-    expect((await entries()).map((e) => e.key).sort()).toEqual([kept, changed, removed].sort());
-
-    await before.schedule(queue, changed, 120_000);
-    await before.unschedule(queue, removed);
-    const left = await entries();
-    expect(left.map((e) => [e.name, e.every]).sort()).toEqual(
-      [
-        [kept, EVERY],
-        [changed, 120_000],
-      ].sort(),
-    );
-    expect((await waiting()).map((j) => j.triggerId).sort()).toEqual([kept, changed].sort());
-  });
-
   it('converts an entry that an old server added after the last start, with its next poll', async () => {
     const id = trigger();
     const s = server();
-    await before.add(queue, id);
+    await addOldEntry(queue, id);
     await s.scheduler.onApplicationBootstrap();
-    await before.schedule(queue, id);
+    await queue.removeJobScheduler(id);
+    await addOldEntry(queue, id);
     const [old] = await entries();
     expect(old.key).not.toBe(id);
     const polls = await worker(s.scheduler);
@@ -274,7 +250,7 @@ describe('schedule of the polling triggers — integration', () => {
     const { scheduler } = server();
     const id = trigger();
     const config = (every: number) => ({ triggerId: id, organizationId: ORG, config: { pollIntervalMs: every } });
-    await before.add(queue, id);
+    await addOldEntry(queue, id);
     await scheduler.scheduleTrigger(config(EVERY));
     const [first] = await entries();
     await scheduler.scheduleTrigger(config(EVERY));
@@ -296,9 +272,9 @@ describe('schedule of the polling triggers — integration', () => {
   it('switching off removes the new and the old entry, and no poll waits', async () => {
     const id = trigger();
     const { scheduler } = server();
-    await before.add(queue, id);
+    await addOldEntry(queue, id);
     await scheduler.scheduleTrigger({ triggerId: id, organizationId: ORG, config: { pollIntervalMs: EVERY } });
-    await before.add(queue, id);
+    await addOldEntry(queue, id);
     expect(await entries()).toHaveLength(2);
     await scheduler.unscheduleTrigger(id);
     expect(await entries()).toEqual([]);
@@ -319,7 +295,7 @@ describe('schedule of the polling triggers — integration', () => {
 
   it.each([1, 2])('a trigger switched off while a server starts keeps no schedule (after read %i)', async (reads) => {
     const id = trigger();
-    await before.add(queue, id);
+    await addOldEntry(queue, id);
     const [starting, other] = [server(), server()];
     afterRead = {
       reads,
@@ -335,7 +311,7 @@ describe('schedule of the polling triggers — integration', () => {
 
   it.each([1, 2])('a trigger switched on while a server starts keeps its schedule (after read %i)', async (reads) => {
     const id = trigger(EVERY, false);
-    await before.add(queue, id); // left over, so that the starting server wants to remove it
+    await addOldEntry(queue, id); // left over, so that the starting server wants to remove it
     const [starting, other] = [server(), server()];
     afterRead = {
       reads,

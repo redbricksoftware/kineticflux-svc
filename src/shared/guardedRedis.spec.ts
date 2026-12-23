@@ -139,8 +139,8 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
     expect([server.times('incr'), server.times('publish')]).toEqual([0, 1]);
   });
 
-  // ioredis sends some commands before it calls the connection ready, and forgets them.
-  it('a command that went out on a connection that never became ready is not forgotten', async () => {
+  // ioredis 5 sent some commands before it called the connection ready, and forgot them.
+  it('a command waits for the connection to be ready, and is not forgotten when it never is', async () => {
     server.mute = ([n]) => n?.toLowerCase() === 'client';
     const early = ended(makeRedisClient('test', url, { maxRetriesPerRequest: null, commandTimeout: undefined, socketTimeout: 600, enableReadyCheck: false } as RedisOptions));
     const listener = ended(makeRedisClient('test', url, { maxRetriesPerRequest: null, commandTimeout: undefined, socketTimeout: 600, enableReadyCheck: false } as RedisOptions));
@@ -152,9 +152,8 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
     server.mute = () => false;
     server.dropConnections();
     await expect(Promise.all([channel, eviction])).resolves.toEqual([1, 1]);
-    // A subscription does not go out before the connection is ready, see below.
-    expect([server.times('publish'), server.times('subscribe')]).toEqual([2, 1]);
-    await expect(transaction).resolves.toBeInstanceOf(UnclearOutcomeError);
+    expect([server.times('publish'), server.times('subscribe')]).toEqual([1, 1]);
+    await expect(transaction).resolves.toBe('OK');
   });
 
   // Sent before ioredis's INFO, it was confirmed, and gone with the connection after that.
@@ -289,7 +288,7 @@ describe('a Redis connection that is lost with commands unanswered (runner-185-0
 
   it('the clients BullMQ makes from our options are of this kind, with a heartbeat', async () => {
     const queue = new Queue('q', { connection: { ...bullRedisConnection(), url }, skipVersionCheck: true });
-    const raw = await queue.client;
+    const raw = await queue.getBackend().client;
     ended(raw as unknown as Redis);
     expect((raw as unknown as { silenceLimitMs: number }).silenceLimitMs).toBe(REDIS_SOCKET_TIMEOUT_MS);
     answersOnlyAfterReconnect('incr');

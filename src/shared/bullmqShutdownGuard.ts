@@ -1,6 +1,6 @@
 import type { Provider } from '@nestjs/common';
 import { getQueueToken } from '@nestjs/bullmq';
-import type { Queue, Worker } from 'bullmq';
+import type { Queue, RedisQueueBackend, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { forceDisconnectClient, isRedisReady } from './redisShutdownGuard.js';
 import { ShutdownCoordinator, type ShutdownCloseable } from './shutdownCoordinator.js';
@@ -20,17 +20,8 @@ import { ShutdownCoordinator, type ShutdownCloseable } from './shutdownCoordinat
  * paths settle on their own.
  */
 
-/** The part of BullMQ's `RedisConnection` used here. */
-interface BullmqConnection {
-  client: Promise<Redis>;
-  close(force: boolean): Promise<void>;
-}
-
-/** BullMQ keeps both of a worker's connections protected and offers no accessor. `blockingConnection` is the `BZPOPMIN` one. */
-interface WorkerConnections {
-  connection: BullmqConnection;
-  blockingConnection: BullmqConnection;
-}
+/** A worker has two connections; `blockingConnection` is the `BZPOPMIN` one. */
+type WorkerBackend = Required<Pick<RedisQueueBackend, 'connection' | 'blockingConnection'>>;
 
 /**
  * The clients behind `promises`, or undefined if any is still unresolved — which
@@ -46,7 +37,7 @@ type NestManagedQueue = Queue & { onApplicationShutdown?: () => Promise<void> };
 
 export function queueCloseable(queue: Queue): ShutdownCloseable {
   const label = `queue:${queue.name}`;
-  const clients = (): Promise<Redis[] | undefined> => resolvedClients([queue.client as unknown as Promise<Redis>]);
+  const clients = (): Promise<Redis[] | undefined> => resolvedClients([queue.getBackend().client as unknown as Promise<Redis>]);
   const disconnect = (open: Redis[] | undefined): void => open?.forEach((client) => forceDisconnectClient(client, label));
   return {
     label,
@@ -74,8 +65,8 @@ export function workerCloseable(worker: Worker, name: string): ShutdownCloseable
   const label = `worker:${name}`;
   const closeWorker = worker.close.bind(worker);
   worker.close = (): Promise<void> => Promise.resolve();
-  const { connection, blockingConnection } = worker as unknown as WorkerConnections;
-  const clients = (): Promise<Redis[] | undefined> => resolvedClients([connection.client, blockingConnection.client]);
+  const { connection, blockingConnection } = worker.getBackend() as WorkerBackend;
+  const clients = (): Promise<Redis[] | undefined> => resolvedClients([connection.client, blockingConnection.client] as unknown as Promise<Redis>[]);
   const disconnect = (open: Redis[] | undefined): void => open?.forEach((client) => forceDisconnectClient(client, label));
   return {
     label,

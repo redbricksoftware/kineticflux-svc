@@ -1,7 +1,7 @@
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 
-/** Runs every command, and keeps the answer to itself while `mute` says so. */
+/** Speaks RESP3. Runs every command, and keeps the answer to itself while `mute` says so. */
 export class ForgetfulRedis {
   readonly ran: string[][] = [];
   mute: (command: string[]) => boolean = () => false;
@@ -62,7 +62,8 @@ export class ForgetfulRedis {
   }
   private reply([name = '']: string[]): string {
     if (name.toLowerCase() === 'info') return '$33\r\nredis_version:7.2.0\r\nloading:0\r\nx:1\r\n'.replace('$33', '$' + 'redis_version:7.2.0\r\nloading:0\r\nx:1'.length);
-    if (/^subscribe$/i.test(name)) return '*3\r\n$9\r\nsubscribe\r\n$6\r\nfanout\r\n:1\r\n';
+    if (/^hello$/i.test(name)) return '%1\r\n$5\r\nproto\r\n:3\r\n';
+    if (/^subscribe$/i.test(name)) return '>3\r\n$9\r\nsubscribe\r\n$6\r\nfanout\r\n:1\r\n';
     if (/^(incr|del|expire|publish|eval|evalsha)$/i.test(name)) return ':1\r\n';
     return '+OK\r\n';
   }

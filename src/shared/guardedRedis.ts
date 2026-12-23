@@ -117,10 +117,8 @@ const REPEATABLE_SCRIPTS: ReadonlySet<string> = new Set([
   'addStandardJob',
   'addDelayedJob',
   'addPrioritizedJob',
-  'addRepeatableJob',
   'addJobScheduler',
   'updateJobScheduler',
-  'updateRepeatableJobMillis',
   'extendLock',
   'extendLocks',
   'releaseLock',
@@ -129,7 +127,6 @@ const REPEATABLE_SCRIPTS: ReadonlySet<string> = new Set([
   'updateData',
   'updateProgress',
   'removeJob',
-  'removeRepeatable',
   'removeJobScheduler',
   'getCounts',
   'getCountsPerPriority',
@@ -176,12 +173,10 @@ function isRepeatable(command: CommandText, scripts: ReadonlyMap<string, string>
   }
 }
 
-const HANDSHAKE: ReadonlySet<string> = new Set(['auth', 'hello', 'select', 'client', 'info', 'readonly']);
-
-/** What changes the channels of a connection. */
-const CHANNEL_COMMANDS: ReadonlySet<string> = new Set(['subscribe', 'unsubscribe', 'psubscribe', 'punsubscribe', 'ssubscribe', 'sunsubscribe']);
-
 const sha1 = (text: string): string => createHash('sha1').update(text).digest('hex');
+
+/** Replies keep the shapes that they have in RESP2, as BullMQ and our own code expect. */
+export type GuardedRedisOptions = Omit<RedisOptions, 'replyMapping'>;
 
 /** Until the address leads to the new primary, a client looks for it at most this often. */
 export const LEAVE_REPLICA_EVERY_MS = 1_000;
@@ -192,8 +187,7 @@ export const LEAVE_REPLICA_EVERY_MS = 1_000;
  *
  * ioredis has an option for each half, and neither can be used. `socketTimeout` is one
  * timer, so it also fires when our own process was busy and could not read the answer
- * that was there. And with `autoResendUnfulfilledCommands: false` ioredis 5.11.1 drops
- * the unanswered commands without telling their callers, who then wait for good.
+ * that was there. And `autoResendUnfulfilledCommands` is for all commands or for none.
  *
  * `socketTimeout` here means: so long without a byte while an answer is due, counting
  * only time in which we could listen. It has to be longer than the longest blocking read.
@@ -212,19 +206,14 @@ export class GuardedRedis extends Redis {
   /** SHA1 of a script → the name it was defined with, without BullMQ's version. */
   private readonly scriptNames = new Map<string, string>();
 
-  constructor(url: string | undefined, { socketTimeout, ...given }: RedisOptions) {
-    // Without the ready check, ioredis 5.11.1 calls a client ready when its own CLIENT
-    // SETINFO is settled, on whatever connection that was sent. With a `commandTimeout`
-    // that also happens while it waits for the next connection, and as it is "ready", it
-    // then makes none any more (svc-913-01).
+  constructor(url: string | undefined, { socketTimeout, ...given }: GuardedRedisOptions) {
     // `this` is not there before super().
     const refused: { answer?: (err: Error) => boolean | 1 | 2 } = {};
-    const options: RedisOptions = { ...given, enableReadyCheck: true, reconnectOnError: (err) => refused.answer?.(err) ?? false };
+    const options: GuardedRedisOptions = { ...given, reconnectOnError: (err) => refused.answer?.(err) ?? false };
     if (url === undefined) super(options);
     else super(url, options);
     this.silenceLimitMs = socketTimeout;
     refused.answer = this.leaveReplica();
-    this.keepEarlyCommands();
     if (socketTimeout !== undefined) this.watchSilence(socketTimeout);
   }
 
@@ -253,32 +242,9 @@ export class GuardedRedis extends Redis {
       return command.promise;
     }
     if (!again) this.noteRejection(command);
-    if (this.status === 'connect' && CHANNEL_COMMANDS.has(command.name.toLowerCase())) return this.queueUntilReady(command, stream);
     const result = super.sendCommand(command, stream);
     if (this.commandQueue.peekBack()?.command === command) this.sent.add(command);
     return result;
-  }
-
-  /**
-   * ioredis sends SUBSCRIBE as soon as the connection stands, before its own INFO. The
-   * connection is in subscriber mode then, where ioredis refuses that INFO, so it connects
-   * anew, and it only takes along the channels of a connection that was ready: the new one
-   * was confirmed and is gone (runner-213-01, svc-932-01). An early UNSUBSCRIBE is undone
-   * when ioredis restores the channels of the lost connection.
-   *
-   * So all of them wait, in their order, where every other command waits: in ioredis's
-   * offline queue. It is emptied after those channels are restored, it outlives further
-   * losses, and `maxRetriesPerRequest` and `commandTimeout` count as for the others.
-   */
-  private queueUntilReady(command: Command, stream: Parameters<Redis['sendCommand']>[1]): unknown {
-    if (!this.options.enableOfflineQueue) {
-      command.reject(new Error("Stream isn't writeable and enableOfflineQueue options is false"));
-      return command.promise;
-    }
-    if (typeof this.options.commandTimeout === 'number') command.setTimeout(this.options.commandTimeout);
-    const { offlineQueue } = this as unknown as { offlineQueue: Redis['commandQueue'] };
-    offlineQueue.push({ command, stream, select: this.condition?.select ?? 0 } as Parameters<typeof offlineQueue.push>[0]);
-    return command.promise;
   }
 
   /** 1: connect anew, and tell the caller of the refusal. 2: connect anew, and send the command again. */
@@ -309,26 +275,6 @@ export class GuardedRedis extends Redis {
       if (about) delete about.args;
       reject(error);
     };
-  }
-
-  /**
-   * ioredis sends some commands (PUBLISH, MULTI) before it calls the
-   * connection ready. When that one is lost first, it forgets them, and their callers
-   * would wait for good.
-   */
-  private keepEarlyCommands(): void {
-    let ready = false;
-    this.on('ready', () => (ready = true));
-    this.on('close', () => {
-      const wasReady = ready;
-      ready = false;
-      if (wasReady) return;
-      for (let item = this.commandQueue.shift(); item; item = this.commandQueue.shift()) {
-        const command = item.command as Command;
-        // What ioredis itself says on a new connection is of no use on the next.
-        if (!HANDSHAKE.has(command.name)) this.sendCommand(command);
-      }
-    });
   }
 
   private watchSilence(limitMs: number): void {

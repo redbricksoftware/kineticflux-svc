@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
+import { InjectRepository } from '@nestjs/typeorm';
+import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM, FlowRun, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { Repository } from 'typeorm';
 import type { TriggerMessageStuckPayload } from '../../triggers/services/triggerPollScheduler.service.js';
 import { AlertService } from '../services/alerts.service.js';
 
@@ -36,7 +38,10 @@ export interface RunTerminalEventPayload {
 export class RunStatusAlertConsumer {
   private readonly log = new Logger(RunStatusAlertConsumer.name);
 
-  constructor(private readonly alerts: AlertService) {}
+  constructor(
+    private readonly alerts: AlertService,
+    @InjectRepository(FlowRun) private readonly runs: Repository<FlowRun>,
+  ) {}
 
   /**
    * `run.timed_out` must trip the same alert path as `run.failed`: a timed-out
@@ -55,6 +60,9 @@ export class RunStatusAlertConsumer {
       this.log.warn(`run.failed payload missing organizationId/flowId; skipping alert`);
       return;
     }
+    // Whoever tests a template sees the result there, and nothing could resolve the alert: its flow never runs again (svc-1024-03).
+    const { flowRunId, organizationId } = payload;
+    if (flowRunId && (await this.runs.existsBy({ flowRunId, organizationId, triggeredBy: RunTriggerENUM.TEMPLATE_TEST }))) return;
     const flowName = payload.flowName ?? payload.flowId;
     await this.alerts.create({
       organizationId: payload.organizationId,
