@@ -201,7 +201,7 @@ describe('connector instance lifecycle (e2e)', () => {
     const credsJson = { tenantId: randomUUID(), clientId: randomUUID(), clientSecret: 's', accessToken: 'access-0', refreshToken: 'refresh-0' };
     const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'Office, slow server', credsJson } as never, actor);
     const { secretRefId } = (await reload(connectorInstanceId)).instance;
-    const newer = { clientSecret: 's', accessToken: 'access-newer', refreshToken: 'refresh-newer', accessTokenExpiresAt: Date.now() + 3_600_000 };
+    const newer = { clientSecret: 's', accessToken: 'access-newer', accessTokenFor: JSON.stringify([credsJson.tenantId, credsJson.clientId]), refreshToken: 'refresh-newer', accessTokenExpiresAt: Date.now() + 3_600_000 };
 
     // The first server stands still between the vendor's answer and Vault; its lease passes to
     // another one, which stores a newer token.
@@ -306,6 +306,14 @@ describe('connector instance lifecycle (e2e)', () => {
       expect(await secretIsActive(second)).toBe(false);
     });
 
+    it('is kept when one of two connections that use it gets another one (svc-034-09)', async () => {
+      const first = await connection('T11', { oauthAccountId: 'T11' });
+      const second = await connection('T11 again', { oauthAccountId: 'T11' }, first);
+      const changed = await service.update(orgId, first.connectorInstanceId, { credsJson: { botToken: 'xoxb-222222222222-222222222222-abcdefghijklmnopqrstuvwx' } }, actor);
+      expect(changed.secretRefId).not.toBe(second.secretRefId);
+      expect(await secretIsActive(second)).toBe(true);
+    });
+
     it('svc-915-06: is revoked with the token that has not reached Vault yet', async () => {
       const revoked: string[] = [];
       jest.spyOn(global, 'fetch').mockImplementation((input, init) => {
@@ -344,7 +352,7 @@ describe('connector instance lifecycle (e2e)', () => {
     });
 
     it('stays known when the metadata is replaced', async () => {
-      const instance = await connection('T4', { oauthAccountId: 'T4' });
+      const instance = await connection('T9', { oauthAccountId: 'T9' });
       const updated = await service.update(orgId, instance.connectorInstanceId, { metadata: { grantedScopes: 'x' } }, actor);
       expect(updated.metadata).toEqual({ grantedScopes: 'x', oauthAccountId: 'T4' });
     });

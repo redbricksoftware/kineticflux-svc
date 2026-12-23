@@ -3358,6 +3358,47 @@ describe('ConnectorInstanceInternalService — concurrent-resolve refresh lease'
     expect(Date.now() - start).toBeLessThan(2_000);
   });
 
+  describe('what can be stored again, and when all wait for it (svc-1009-08)', () => {
+    const env = { ...process.env };
+    afterEach(() => {
+      process.env = { ...env };
+    });
+
+    it.each([
+      ['docusign', ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2, 'DOCUSIGN_OAUTH', { accountId: 'a', baseUrl: 'https://demo.docusign.net' }],
+      ['ringcentral', ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, 'RINGCENTRAL_OAUTH', { environment: 'production', accountId: 'a', extensionId: 'e' }],
+      ['adroll', ConnectorAuthTypeENUM.ADROLL_OAUTH2, 'ADROLL', { advertisableEid: 'a' }],
+      ['airtable', ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, 'AIRTABLE_OAUTH', {}],
+      ['linear', ConnectorAuthTypeENUM.LINEAR_OAUTH2, 'LINEAR_OAUTH', {}],
+    ])('%s: the refresh token that replaces the spent one reaches the vault, with the lease', async (vendor, authType, app, metadata) => {
+      Object.assign(process.env, { [`${app}_CLIENT_ID`]: 'id', [`${app}_CLIENT_SECRET`]: 'secret' });
+      const vaultStore = { value: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() - 1 }) };
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance({ metadata, connector: connectorStub(vendor, authType) }), vaultStore });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(JSON.parse(vaultStore.value)).toMatchObject({ accessToken: 'fresh-oauth-token', refreshToken: 'rotated-oauth-rt' });
+      expect(runExclusiveFn).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['20.5 minutes before the expiry the lease is taken, for the materialiser may renew a moment later', 20.5, 1],
+      ['22 minutes before, it is not', 22, 0],
+    ])('%s', async (_name, minutes, leases) => {
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultValue: JSON.stringify({ accessToken: 'at', refreshToken: 'rt', accessTokenExpiresAt: Date.now() + minutes * 60_000 }) });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(runExclusiveFn).toHaveBeenCalledTimes(leases);
+    });
+
+    it('a good token in the vault is not used when a newer one is still in Redis', async () => {
+      const good = (accessToken: string) => JSON.stringify({ accessToken, refreshToken: 'rt', accessTokenExpiresAt: Date.now() + 3_600_000 });
+      const { svc, runExclusiveFn } = build({ instance: buildGustoInstance(), vaultValue: good('replaced') });
+      const { rotatedSecrets } = svc as unknown as { rotatedSecrets: RotatedSecretStore };
+      jest.spyOn(rotatedSecrets, 'newest').mockResolvedValue(good('newer'));
+      jest.spyOn(rotatedSecrets, 'latest').mockResolvedValue({ value: good('newer'), stored: good('newer') });
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'newer' } });
+      expect(runExclusiveFn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('RingCentral (svc-1009-01)', () => {
     const ENV = ['RINGCENTRAL_OAUTH_CLIENT_ID', 'RINGCENTRAL_OAUTH_CLIENT_SECRET'] as const;
     const saved = ENV.map((key) => process.env[key]);

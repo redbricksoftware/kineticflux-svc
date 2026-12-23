@@ -82,11 +82,17 @@ describe('GitHubWebhookTriggerController', () => {
   let triggersWrite: { update: jest.Mock };
   let secrets: { resolve: jest.Mock };
   let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
-  let deliveries: { claim: jest.Mock; started: jest.Mock; failed: jest.Mock };
+  let deliveries: Record<'claim' | 'started' | 'failed' | 'filterSettings' | 'refusedUnverified', jest.Mock>;
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
-    deliveries = { claim: jest.fn().mockResolvedValue({ webhookDeliveryId: 'claim-1', flowRunId: 'run-of-claim' }), started: jest.fn().mockResolvedValue(undefined), failed: jest.fn().mockResolvedValue(undefined) };
+    deliveries = {
+      claim: jest.fn().mockResolvedValue({ webhookDeliveryId: 'claim-1', flowRunId: 'run-of-claim' }),
+      started: jest.fn().mockResolvedValue(undefined),
+      failed: jest.fn().mockResolvedValue(undefined),
+      filterSettings: jest.fn((t: Trigger) => Promise.resolve(t.config)),
+      refusedUnverified: jest.fn().mockResolvedValue(undefined),
+    };
     triggersWrite = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
@@ -99,9 +105,7 @@ describe('GitHubWebhookTriggerController', () => {
           provide: VendorWebhookDeliveries,
           useValue: {
             ...deliveries,
-            filterSettings: jest.fn((t: Trigger) => Promise.resolve(t.config)),
             ignore: jest.fn().mockResolvedValue(undefined),
-            refusedUnverified: jest.fn().mockResolvedValue(undefined),
             refused: jest.fn().mockResolvedValue(undefined),
           },
         },
@@ -678,8 +682,16 @@ describe('GitHubWebhookTriggerController', () => {
       expect(deliveries.started).toHaveBeenCalledWith('claim-1', expect.anything(), 'run-of-claim');
     });
 
+    it('the published version says which events start a run, not the row of the trigger (svc-1001-03)', async () => {
+      deliveries.filterSettings.mockResolvedValue({ eventTypes: ['issues.opened'] });
+      await expect(deliver()).resolves.toBeUndefined();
+      expect(deliveries.claim).not.toHaveBeenCalled();
+    });
+
     it('claims AFTER signature verification: nobody else can take an id', async () => {
       await expect(deliver('sha256=' + 'e'.repeat(64))).rejects.toThrow(UnauthorizedException);
+      // The author sees that something with a wrong secret arrives (svc-999-01).
+      expect(deliveries.refusedUnverified).toHaveBeenCalledWith(expect.objectContaining({ triggerId: TRIGGER_ID }), expect.anything(), 'SIGNATURE_INVALID', expect.any(String));
       expect(deliveries.claim).not.toHaveBeenCalled();
     });
 
