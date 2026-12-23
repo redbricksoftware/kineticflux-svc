@@ -212,7 +212,7 @@ describe('AdminUserService', () => {
       save: jest.fn(),
       // Closing an account: no organization is at stake here (test/last-administrator.e2e-spec.ts covers that).
       query: jest.fn(() => Promise.resolve([])),
-      update: (_entity: unknown, ...args: unknown[]): unknown => (userRepo.update as jest.Mock)(...args),
+      update: (entity: unknown, ...args: unknown[]): unknown => ((entity === RoleMembership ? membershipRepo : userRepo).update as jest.Mock)(...args),
       increment: (_entity: unknown, ...args: unknown[]): unknown => (userRepo.increment as jest.Mock)(...args),
       delete: jest.fn(() => Promise.resolve({ affected: 0 })), // the sessions: test/session-races.e2e-spec.ts
     };

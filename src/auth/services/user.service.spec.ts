@@ -11,6 +11,7 @@ interface QbState {
 
 interface QbMock {
   comment: jest.Mock;
+  leftJoin: jest.Mock;
   leftJoinAndSelect: jest.Mock;
   where: jest.Mock;
   andWhere: jest.Mock;
@@ -56,6 +57,7 @@ function membershipRepoStub(rows: RoleMembership[]): { repo: MembershipRepoMock;
       qb.comments.push(c);
       return qbObj;
     }),
+    leftJoin: jest.fn(() => qbObj),
     leftJoinAndSelect: jest.fn(() => qbObj),
     where: jest.fn((sql: string, params?: Record<string, unknown>) => {
       qb.whereClauses.push({ sql, params });

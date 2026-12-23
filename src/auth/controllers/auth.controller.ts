@@ -10,19 +10,22 @@ import { Public } from '../decorators/public.decorator.js';
 import { AllowedDuringPasswordChange } from '../decorators/allowedDuringPasswordChange.decorator.js';
 import { AccessTokenGuard } from '../guards/accessToken.guard.js';
 import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.guard.js';
+import { RefreshUserThrottleGuard } from '../guards/refresh-user-throttle.guard.js';
 import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
 import { AuthService, BuiltSession } from '../services/auth.service.js';
 import { countLocallyWithoutRedis } from '../../shared/throttlerRedisStorage.js';
 import { extractFromCookie, REFRESH_COOKIE_NAME, type RefreshTokenPayload } from '../strategies/refreshToken.strategy.js';
 
 // SECURITY (audit C2): tight rate limit on credential-handling routes.
-// 10 requests / minute / IP across login, refresh, change-password,
+// 10 requests / minute / IP across login, change-password,
 // password-reset. The global ThrottlerModule registration in AppModule ships
 // a 300/min default for everything else. This is IP-based; a per-username
 // layer is a follow-up.
 const AUTH_THROTTLE = { default: { ttl: 60_000, limit: 10 } } as const;
 /** Sign-in and session refresh keep working while Redis is down, with the same limit counted by each server (D42). */
-const SESSION_THROTTLE = { default: { ...AUTH_THROTTLE.default, generateKey: countLocallyWithoutRedis } };
+const LOGIN_THROTTLE = { default: { ...AUTH_THROTTLE.default, generateKey: countLocallyWithoutRedis } };
+/** Per address, which many people can share. RefreshUserThrottleGuard limits each person. */
+const REFRESH_THROTTLE = { default: { ttl: 60_000, limit: 300, generateKey: countLocallyWithoutRedis } };
 
 /**
  * True when the inbound request reached us over HTTPS. Trusts ONLY `req.secure`,
@@ -77,7 +80,7 @@ export class AuthController {
   @Post('login')
   @Public()
   @UseGuards(LoginUsernameThrottleGuard)
-  @Throttle(SESSION_THROTTLE)
+  @Throttle(LOGIN_THROTTLE)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Log in with email and password',
@@ -95,9 +98,9 @@ export class AuthController {
 
   @Post('refresh_token')
   @Public()
-  @Throttle(SESSION_THROTTLE)
+  @Throttle(REFRESH_THROTTLE)
   @HttpCode(HttpStatus.OK)
-  @UseGuards(RefreshTokenGuard)
+  @UseGuards(RefreshTokenGuard, RefreshUserThrottleGuard)
   @ApiCookieAuth('kf_refresh')
   @ApiOperation({
     summary: 'Exchange refresh-token cookie for a fresh access token',
