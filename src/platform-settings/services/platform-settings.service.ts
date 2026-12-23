@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformSetting, SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY } from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { isSensitiveKey, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 /**
@@ -26,6 +27,8 @@ function wholeNumber(key: string, raw: string): number | null {
   return Number.isFinite(n) && n >= (LEAST_NUMBER.get(key) ?? -Infinity) ? n : null;
 }
 
+const shown = (key: string, value: string): string => (isSensitiveKey(key) || looksLikeSecret(value) ? PLATFORM_SETTING_MASKED_VALUE : value);
+
 @Injectable()
 export class PlatformSettingsService {
   private readonly logger = new Logger(PlatformSettingsService.name);
@@ -35,6 +38,7 @@ export class PlatformSettingsService {
     private readonly repo: Repository<PlatformSetting>,
     @InjectRepository(PlatformSetting, 'read')
     private readonly readRepo: Repository<PlatformSetting>,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async get(key: string): Promise<string | null> {
@@ -53,11 +57,13 @@ export class PlatformSettingsService {
     if (least !== undefined && (!['string', 'number'].includes(typeof value) || wholeNumber(key, String(value)) === null)) {
       throw new BadRequestException(`${key} must be a whole number of at least ${least}.`);
     }
+    const before = await this.repo.findOne({ where: { key } });
     await this.repo.createQueryBuilder().insert().into(PlatformSetting).values({ key, value, updatedBy }).orUpdate(['value', 'updatedBy', 'updatedAt'], ['key']).execute();
     // Log the key NAME only — never the value (may be a secret / API key).
     // NestJS Logger's second arg is the context string, not structured metadata,
     // so embed the key name in the message string directly.
     this.logger.log(`platform_settings.${key} updated`);
+    this.events.emit('platform_setting.updated', { key, oldValue: before && shown(key, before.value), newValue: shown(key, value), actorUserId: updatedBy });
   }
 
   async list(): Promise<PlatformSetting[]> {
@@ -71,6 +77,6 @@ export class PlatformSettingsService {
     // through untouched. The read/write path is unchanged — get()/getInt()
     // still return the real value to internal consumers; only this admin-facing
     // list projection is masked.
-    return rows.map((row) => (isSensitiveKey(row.key) || looksLikeSecret(row.value) ? { ...row, value: PLATFORM_SETTING_MASKED_VALUE } : row));
+    return rows.map((row) => ({ ...row, value: shown(row.key, row.value) }));
   }
 }
