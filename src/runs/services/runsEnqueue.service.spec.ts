@@ -1043,6 +1043,67 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  describe('masked outputs (runner-003-03)', () => {
+    const preview = (graphData: ReturnType<typeof makeChain>, maskedOutputs: object[], target = 'D') => {
+      flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphData }));
+      recentRunsGetMany.mockResolvedValue([
+        {
+          flowRunId: 'fr-1',
+          status: RunStatusENUM.SUCCEEDED,
+          result: { outputs: { A: { v: 'a' }, B: { v: 'b' }, C: { v: 'c' } }, maskedOutputs },
+          vertexConfigHashes: computeHashesFor(graphData),
+          enqueuedAt: new Date(),
+        } as unknown as FlowRun,
+      ]);
+      return service.previewReuse({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: target });
+    };
+
+    it('names the step whose masked output would be needed, and does not run it again', async () => {
+      const result = await preview(makeChain('A', 'B', 'C', 'D'), [{ vertexId: 'C', mayRepeat: false }]);
+      expect(result.needsMaskedOutputs).toEqual(['C']);
+      expect(result.mustReExecute).toEqual(['D']);
+    });
+
+    it('seeds one that no step needs, and says that it is masked', async () => {
+      const result = await preview(makeChain('A', 'B', 'C', 'D'), [{ vertexId: 'A', mayRepeat: false }]);
+      expect(result.needsMaskedOutputs).toBeUndefined();
+      expect(result.mustReExecute).toEqual(['D']);
+      expect(result.seedOutputs).toEqual({ A: { v: 'a', __masked: true }, B: { v: 'b' }, C: { v: 'c' } });
+    });
+
+    it('runs again only what may be repeated, not what comes before or beside it', async () => {
+      const result = await preview(makeChain('A', 'B', 'C', 'D'), [{ vertexId: 'C', mayRepeat: true }]);
+      expect(result.needsMaskedOutputs).toBeUndefined();
+      expect(result.mustReExecute.sort()).toEqual(['C', 'D']);
+      expect(result.seedOutputs).toEqual({ A: { v: 'a' }, B: { v: 'b' } });
+    });
+
+    it('asks again for what a repeated step needs itself', async () => {
+      const result = await preview(makeChain('A', 'B', 'C', 'D'), [
+        { vertexId: 'B', mayRepeat: false },
+        { vertexId: 'C', mayRepeat: true },
+      ]);
+      expect(result.needsMaskedOutputs).toEqual(['B']);
+    });
+
+    it('sees a step that takes the output by an expression', async () => {
+      const graphData = makeChain('A', 'B', 'C', 'D');
+      (graphData.nodes[3].data as Record<string, unknown>).reason = 'Key: {{A.v}}';
+      expect((await preview(graphData, [{ vertexId: 'A', mayRepeat: false }])).needsMaskedOutputs).toEqual(['A']);
+    });
+
+    it('refuses the run before it starts, with the name of the step', async () => {
+      const graphData = makeChain('A', 'B');
+      (graphData.nodes[0].data as Record<string, unknown>).label = 'Create key';
+      orgReadRepo.findOne.mockResolvedValue({ organizationId: 'org-1', runsPriorityTier: RunPriorityTierENUM.DEFAULT } as Organization);
+      await preview(graphData, [{ vertexId: 'A', mayRepeat: false }], 'B');
+      await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'B', reuseStrategy: 'REUSE' })).rejects.toMatchObject({
+        response: { code: 'PARTIAL_RUN_NEEDS_MASKED_OUTPUT', vertexIds: ['A'], message: expect.stringMatching(/Create key.*Start at this step or run the whole flow\./) as string },
+      });
+      expect(runsRepo.save).not.toHaveBeenCalled();
+    });
+  });
+
   describe('sessionId / principalId threading', () => {
     it('persists sessionId and principalId onto the FlowRun row when provided', async () => {
       const sessionId = 'session-abc-123';
