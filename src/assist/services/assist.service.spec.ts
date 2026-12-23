@@ -1,3 +1,4 @@
+import { recorderWithSlowTokenSvc } from '../../../test/helpers/usageOutboxKit.js';
 import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { z } from 'zod';
@@ -4348,6 +4349,7 @@ describe('AssistService — turn usage metering (site A)', () => {
     opts: {
       source?: 'user' | 'org' | 'platform';
       recordAssistUsage?: jest.Mock;
+      recorder?: AssistUsageRecorder;
       heartbeat?: ReturnType<typeof fakeCreditHeartbeat>;
       budgetGate?: Record<string, jest.Mock>;
       compactionUsage?: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
@@ -4406,7 +4408,7 @@ describe('AssistService — turn usage metering (site A)', () => {
       fakeAssistCompaction(opts.compactionUsage),
       nullOrgConfigRead,
       fakeOrgTitleService(),
-      fakeUsageRecorder(recordAssistUsage),
+      opts.recorder ?? fakeUsageRecorder(recordAssistUsage),
       heartbeat.asService,
       freeTurnLock,
     );
@@ -4416,6 +4418,39 @@ describe('AssistService — turn usage metering (site A)', () => {
 
   beforeEach(() => {
     eventEmitter.emit.mockClear();
+  });
+
+  it('keeps what token-svc does not take, without a word of the turn, and ends the answer before the post (D105)', async () => {
+    const { recorder, kept, refuse } = recorderWithSlowTokenSvc();
+    const { svc, budgetGate } = build({ source: 'platform', recorder });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+    const sink = fakeSink();
+    const turn = svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'a private prompt' }, sink);
+    while (kept.length === 0) await new Promise((r) => setTimeout(r, 5));
+    expect(sink.events.map((e) => e.type)).toContain('done');
+    const id = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)?.id;
+    expect(kept).toEqual([
+      {
+        orgId: 'org-1',
+        name: 'assist_turn',
+        occurredAt: expect.any(String) as string,
+        llm: 'anthropic',
+        model: 'claude-sonnet-5-6',
+        inputTokens: '5',
+        outputTokens: '2',
+        cacheWriteTokens: '3',
+        cacheReadTokens: '7',
+        idempotencyKey: id,
+        providerSource: 'PLATFORM',
+        creditReservationId: 'credit-res-1',
+        metadata: { surface: 'flow', conversationId: expect.any(String) as string, assistantMessageId: id, flowId: 'flow-1', assistPlatformKey: true },
+      },
+    ]);
+    // The hold goes back after the post that names it.
+    expect(budgetGate.releaseCredits).not.toHaveBeenCalled();
+    refuse();
+    await turn;
+    expect(budgetGate.releaseCredits).toHaveBeenCalledWith('org-1', 'credit-res-1');
   });
 
   it('posts the turn totals with the assistant message id as the idempotency key', async () => {

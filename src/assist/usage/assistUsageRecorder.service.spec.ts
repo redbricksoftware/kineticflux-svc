@@ -1,6 +1,7 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { AssistProviderENUM, ProviderSourceENUM } from '@kineticflux/shared-dto';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { outboxOver } from '../../../test/helpers/usageOutboxKit.js';
+import type { UsageOutboxService } from '../../token-svc/services/usageOutbox.service.js';
 import { AssistUsageRecorder, buildAssistUsageBody, type AssistUsageInput } from './assistUsageRecorder.service.js';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000000';
@@ -21,8 +22,9 @@ function input(overrides: Partial<AssistUsageInput> = {}): AssistUsageInput {
   };
 }
 
-function fakeTokenSvc(recordUsageAdmin: jest.Mock): TokenSvcClientService {
-  return { recordUsageAdmin } as unknown as TokenSvcClientService;
+/** The real outbox before a token-svc that answers with `recordUsageAdmin`; without a database if `down`. */
+function fakeTokenSvc(recordUsageAdmin: jest.Mock, down = false): UsageOutboxService {
+  return outboxOver({ recordUsageAdmin }, { down }).outbox;
 }
 
 describe('buildAssistUsageBody', () => {
@@ -135,16 +137,16 @@ describe('AssistUsageRecorder.recordAssistUsage', () => {
   // does NOT reject at the transport layer — `run()` converts it into a thrown
   // HttpException instead. Either way the recorder must swallow it: a metering
   // failure can never break the user's Assist turn.
-  it("catches a 4xx (thrown as an HttpException by the client) and answers 'failed' without throwing", async () => {
+  it("catches a 4xx (thrown as an HttpException by the client) and answers 'waiting' without throwing: it is kept and sent again (D105)", async () => {
     const recordUsageAdmin = jest.fn().mockRejectedValue(new BadRequestException('invalid body'));
     const recorder = new AssistUsageRecorder(fakeTokenSvc(recordUsageAdmin));
 
-    await expect(recorder.recordAssistUsage(input())).resolves.toBe('failed');
+    await expect(recorder.recordAssistUsage(input())).resolves.toBe('waiting');
   });
 
-  it("catches a transport failure and answers 'failed' without throwing", async () => {
+  it("catches a transport failure and answers 'failed' without throwing when the usage could not be kept either", async () => {
     const recordUsageAdmin = jest.fn().mockRejectedValue(new Error('ECONNREFUSED'));
-    const recorder = new AssistUsageRecorder(fakeTokenSvc(recordUsageAdmin));
+    const recorder = new AssistUsageRecorder(fakeTokenSvc(recordUsageAdmin, true));
 
     await expect(recorder.recordAssistUsage(input({ source: 'user' }))).resolves.toBe('failed');
   });
@@ -157,19 +159,20 @@ describe('AssistUsageRecorder.recordAssistUsage', () => {
     await expect(recorder.recordAssistUsage(input({ source: 'org' }))).resolves.toBe('posted');
   });
 
-  // `assist_messages` has no column to stamp a failed post on (blocks, the four
-  // token counters, costUsd, modelId — that is the whole row), and adding one is
-  // a migration this work does not take. So the WARN is the record, and it has
-  // to carry everything a manual replay needs. Asserting its contents is not
-  // log-text pedantry: drop a field and a lost charge becomes unrecoverable.
-  it('logs every field a manual replay needs when the post fails', async () => {
+  // With the database away as well the WARN is the record, so it has to carry
+  // everything a manual replay needs. Asserting its contents is not log-text
+  // pedantry: drop a field and a lost charge becomes unrecoverable.
+  it.each([
+    ['could not be kept either', true],
+    ['is kept and sent again', false],
+  ])('logs every field a manual replay needs when the post fails, and that it %s', async (fate, down) => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     try {
-      const recorder = new AssistUsageRecorder(fakeTokenSvc(jest.fn().mockRejectedValue(new Error('ECONNREFUSED'))));
+      const recorder = new AssistUsageRecorder(fakeTokenSvc(jest.fn().mockRejectedValue(new Error('ECONNREFUSED')), down));
       await recorder.recordAssistUsage(input({ idempotencyKey: MESSAGE_ID }));
 
       const line = String((warn.mock.calls as unknown as unknown[][])[0][0]);
-      for (const fragment of [ORG_ID, 'assist_turn', MESSAGE_ID, 'source=platform', 'llm=anthropic', 'model=claude-sonnet-5-6', 'in=1200', 'out=340', 'cacheWrite=88', 'cacheRead=9000', '2026-08-01T12:00:00.000Z']) {
+      for (const fragment of [ORG_ID, 'assist_turn', MESSAGE_ID, 'source=platform', 'llm=anthropic', 'model=claude-sonnet-5-6', 'in=1200', 'out=340', 'cacheWrite=88', 'cacheRead=9000', '2026-08-01T12:00:00.000Z', fate]) {
         expect(line).toContain(fragment);
       }
     } finally {
@@ -263,7 +266,7 @@ describe('AssistUsageRecorder — the credit-hold verdict on the usage response'
   it('settles the hold in ONE round-trip — no separate consumeCredits call', async () => {
     const recordUsageAdmin = jest.fn().mockResolvedValue({ id: 'evt-1', replayed: false, costCents: '10', costUsd: '$0.10', creditHoldStatus: 'expired' });
     const consumeCredits = jest.fn();
-    const recorder = new AssistUsageRecorder({ recordUsageAdmin, consumeCredits } as unknown as TokenSvcClientService);
+    const recorder = new AssistUsageRecorder(outboxOver({ recordUsageAdmin, consumeCredits } as never).outbox);
 
     await recorder.recordAssistUsage(input({ creditReservationId: CREDIT_RES_ID }));
 

@@ -3,6 +3,7 @@
  * spent tokens on an org's resolved Assist config and posted nothing to
  * token-svc. These pin the metering contract it now honours.
  */
+import { recorderWithSlowTokenSvc } from '../../../test/helpers/usageOutboxKit.js';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUsageRecorder } from '../../assist/usage/assistUsageRecorder.service.js';
@@ -45,7 +46,7 @@ class TestProvider extends AssistConfigProServiceLLMProvider {
 }
 
 describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023)', () => {
-  let recordAssistUsage: jest.Mock;
+  let keepAssistUsage: jest.Mock;
   let recorder: AssistUsageRecorder;
   let resolveForOrg: jest.Mock;
   let assistConfig: AssistConfigService;
@@ -57,12 +58,12 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
   }
 
   function firstPost(): Record<string, unknown> {
-    return (recordAssistUsage.mock.calls as unknown[][])[0][0] as Record<string, unknown>;
+    return (keepAssistUsage.mock.calls as unknown[][])[0][0] as Record<string, unknown>;
   }
 
   beforeEach(() => {
-    recordAssistUsage = jest.fn().mockResolvedValue('posted');
-    recorder = { recordAssistUsage } as unknown as AssistUsageRecorder;
+    keepAssistUsage = jest.fn().mockResolvedValue('posted');
+    recorder = { keepAssistUsage } as unknown as AssistUsageRecorder;
     resolveForOrg = jest.fn();
     assistConfig = { resolveForOrg } as unknown as AssistConfigService;
     complete = jest.fn().mockResolvedValue({ text: GOOD_JSON, usage: usage(), stopReason: 'complete', toolCalls: [] });
@@ -77,7 +78,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     const out = await svc.generateQuoteText(input());
 
     expect(out.headlineSummary).toBe('A quote.');
-    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(keepAssistUsage).toHaveBeenCalledTimes(1);
     expect(firstPost()).toMatchObject({
       organizationId: ORG_ID,
       eventName: 'pro_service_quote',
@@ -133,7 +134,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     const out = await svc.generateQuoteText(input());
 
     expect(out.narrative).toContain('placeholder');
-    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(keepAssistUsage).toHaveBeenCalledTimes(1);
   });
 
   it.each(['max_tokens', 'refusal'])('returns the placeholder, and still meters, when the reply ended with %s', async (stopReason) => {
@@ -143,7 +144,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     const out = await svc.generateQuoteText(input());
 
     expect(out.narrative).toContain('placeholder');
-    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(keepAssistUsage).toHaveBeenCalledTimes(1);
   });
 
   it('asks for low effort and leaves room for reasoning beside the draft', async () => {
@@ -157,7 +158,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     complete.mockRejectedValue(new LlmResponseError('no stop reason', usage()));
 
     expect((await svc.generateQuoteText(input())).narrative).toContain('placeholder');
-    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(keepAssistUsage).toHaveBeenCalledTimes(1);
   });
 
   it('does NOT meter when the provider throws — nothing was spent', async () => {
@@ -167,7 +168,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     const out = await svc.generateQuoteText(input());
 
     expect(out).toMatchObject({ headlineSummary: 'Pro-service estimate (preview).' });
-    expect(recordAssistUsage).not.toHaveBeenCalled();
+    expect(keepAssistUsage).not.toHaveBeenCalled();
   });
 
   it('does NOT meter a zero-token reply — a zero-token event is ledger noise', async () => {
@@ -176,7 +177,7 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
 
     await svc.generateQuoteText(input());
 
-    expect(recordAssistUsage).not.toHaveBeenCalled();
+    expect(keepAssistUsage).not.toHaveBeenCalled();
   });
 
   it('does NOT meter when config resolution never yields a key', async () => {
@@ -185,12 +186,37 @@ describe('AssistConfigProServiceLLMProvider — token-svc metering (SVC-ARCH-023
     await svc.generateQuoteText(input());
 
     expect(complete).not.toHaveBeenCalled();
-    expect(recordAssistUsage).not.toHaveBeenCalled();
+    expect(keepAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('keeps what token-svc does not take, without a word of the quote, and does not wait for the post (D105)', async () => {
+    resolvedOk('platform');
+    const { recorder: slow, kept, refuse } = recorderWithSlowTokenSvc();
+    svc = new TestProvider(assistConfig, slow);
+    svc.setLlm({ complete, streamTurn: jest.fn() });
+    await expect(svc.generateQuoteText(input())).resolves.toMatchObject({ headlineSummary: 'A quote.' });
+    expect(kept).toEqual([
+      {
+        orgId: ORG_ID,
+        name: 'pro_service_quote',
+        occurredAt: expect.any(String) as string,
+        llm: 'anthropic',
+        model: 'claude-sonnet-5-6',
+        inputTokens: '900',
+        outputTokens: '120',
+        cacheWriteTokens: '32',
+        cacheReadTokens: '64',
+        idempotencyKey: expect.stringMatching(/^pro-service-quote:/) as string,
+        providerSource: 'PLATFORM_COST_CENTER',
+        metadata: { flowId: FLOW_ID, assistPlatformKey: true },
+      },
+    ]);
+    refuse();
   });
 
   it('returns the quote even when metering rejects — billing must never break a preview', async () => {
     resolvedOk('platform');
-    recordAssistUsage.mockRejectedValue(new Error('token-svc exploded'));
+    keepAssistUsage.mockRejectedValue(new Error('token-svc exploded'));
 
     await expect(svc.generateQuoteText(input())).resolves.toMatchObject({ headlineSummary: 'A quote.' });
   });

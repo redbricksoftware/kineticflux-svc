@@ -83,6 +83,7 @@ import { AssistMessage } from './assist/entities/assist-message.entity.js';
 import { AssistTurnLease } from './assist/entities/assist-turn-lease.entity.js';
 import { AssistUndoSnapshot } from './assist/entities/assist-undo-snapshot.entity.js';
 import { AssistUserConfig } from './assist-config/entities/assist-user-config.entity.js';
+import { UnsentUsage } from './token-svc/entities/unsent-usage.entity.js';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
 import { BillingEventDelivery } from './notifications-center/entities/billingEventDelivery.entity.js';
 
@@ -153,6 +154,7 @@ export const ENTITIES = [
   TokenWebhookConfig,
   Trigger,
   TriggerPollCursor,
+  UnsentUsage,
   User,
   WebhookDelivery,
   RunArtifact,

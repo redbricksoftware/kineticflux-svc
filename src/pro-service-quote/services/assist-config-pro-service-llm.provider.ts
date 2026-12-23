@@ -37,7 +37,7 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
    * have to reach the real factory, which resolves and pins the target host and
    * so needs live DNS (the hermeticity bug fixed for AssistService at b26950a9).
    */
-  // maxRetries=0: the quote call is metered (recordAssistUsage below), so an SDK
+  // maxRetries=0: the quote call is metered (keepAssistUsage below), so an SDK
   // retry after the request reached the provider would double-generate on the
   // provider's bill. It is a single-shot call — no retry is intended.
   protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> =>
@@ -126,7 +126,7 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
    *
    * Guarded and never rethrown: this runs in the request's `finally`, so a throw
    * here would replace the real outcome with a billing failure — and a quote
-   * preview must not fail because the meter is down. `recordAssistUsage` already
+   * preview must not fail because the meter is down. `keepAssistUsage` already
    * promises not to throw; this exists so a regression in that promise degrades
    * to an unbilled draft.
    *
@@ -141,7 +141,7 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
     // ledger noise.
     if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
     try {
-      await this.usageRecorder.recordAssistUsage({
+      await this.usageRecorder.keepAssistUsage({
         organizationId: ctx.organizationId,
         eventName: 'pro_service_quote',
         idempotencyKey: proServiceQuoteUsageKey(ctx.requestId),

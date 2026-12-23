@@ -1,3 +1,4 @@
+import { recorderWithSlowTokenSvc } from '../../../test/helpers/usageOutboxKit.js';
 import { Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -45,13 +46,13 @@ function build(createImpl?: () => Promise<unknown>) {
   // now takes an LlmProvider and calls llm.complete() (which calls messages.create).
   const llm = new AnthropicProvider({ messages: { create } } as unknown as Anthropic);
 
-  const recordAssistUsage = jest.fn().mockResolvedValue('posted');
-  const svc = new OrgConversationTitleService(convRepo, emitter, cost, { recordAssistUsage } as unknown as AssistUsageRecorder);
+  const keepAssistUsage = jest.fn().mockResolvedValue('posted');
+  const svc = new OrgConversationTitleService(convRepo, emitter, cost, { keepAssistUsage } as unknown as AssistUsageRecorder);
 
   const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
   const sink: SseSink = { emit: (e) => sinkEvents.push(e), close: jest.fn() };
 
-  return { svc, convRepo, update, events, emitter, cost, cache, create, llm, recordAssistUsage, sink, sinkEvents };
+  return { svc, convRepo, update, events, emitter, cost, cache, create, llm, keepAssistUsage, sink, sinkEvents };
 }
 
 /** The generateAndPersist argument object, with the per-test bits overridable. */
@@ -114,12 +115,36 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
   // into the turn, because it runs CONCURRENTLY with the turn on a different
   // provider call — there is no assistant message row it belongs to.
 
+  it('keeps what token-svc does not take, without the title or the prompt, and does not wait for the post (D105)', async () => {
+    const h = build();
+    const { recorder, kept, refuse } = recorderWithSlowTokenSvc();
+    const svc = new OrgConversationTitleService(h.convRepo, h.emitter, h.cost, recorder);
+    await svc.generateAndPersist(args(h, { userText: 'a private prompt' }));
+    expect(kept).toEqual([
+      {
+        orgId: ORG,
+        name: 'assist_title',
+        occurredAt: expect.any(String) as string,
+        llm: 'anthropic',
+        model: MODEL,
+        inputTokens: '10',
+        outputTokens: '4',
+        cacheWriteTokens: '0',
+        cacheReadTokens: '0',
+        idempotencyKey: `assist-title:${CONV}`,
+        providerSource: 'PLATFORM',
+        metadata: { conversationId: CONV, assistPlatformKey: true },
+      },
+    ]);
+    refuse();
+  });
+
   it('meters the title call under a per-conversation idempotency key', async () => {
     const h = build();
     await h.svc.generateAndPersist(args(h, { source: 'platform' }));
 
-    expect(h.recordAssistUsage).toHaveBeenCalledTimes(1);
-    expect((h.recordAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({
+    expect(h.keepAssistUsage).toHaveBeenCalledTimes(1);
+    expect((h.keepAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({
       organizationId: ORG,
       eventName: 'assist_title',
       idempotencyKey: `assist-title:${CONV}`,
@@ -133,7 +158,7 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
   it('threads the funding source through, so a BYO org is recorded and not charged', async () => {
     const h = build();
     await h.svc.generateAndPersist(args(h, { source: 'org' }));
-    expect((h.recordAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ source: 'org' });
+    expect((h.keepAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ source: 'org' });
   });
 
   // The tokens burned whether or not the reply survived sanitizing. Metering
@@ -144,8 +169,8 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
     await h.svc.generateAndPersist(args(h));
 
     expect(h.update).not.toHaveBeenCalled();
-    expect(h.recordAssistUsage).toHaveBeenCalledTimes(1);
-    expect((h.recordAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ usage: { inputTokens: 9, outputTokens: 1 } });
+    expect(h.keepAssistUsage).toHaveBeenCalledTimes(1);
+    expect((h.keepAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ usage: { inputTokens: 9, outputTokens: 1 } });
   });
 
   it.each(['max_tokens', 'refusal'])('keeps the fallback title, but meters, when the reply ended with %s', async (stop_reason) => {
@@ -153,7 +178,7 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
     await h.svc.generateAndPersist(args(h));
 
     expect(h.update).not.toHaveBeenCalled();
-    expect(h.recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(h.keepAssistUsage).toHaveBeenCalledTimes(1);
   });
 
   it('posts nothing when the call reported no tokens at all', async () => {
@@ -161,7 +186,7 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
     await h.svc.generateAndPersist(args(h));
 
     expect(h.update).toHaveBeenCalled();
-    expect(h.recordAssistUsage).not.toHaveBeenCalled();
+    expect(h.keepAssistUsage).not.toHaveBeenCalled();
   });
 
   // Titling is decorative; billing is not allowed to break it. The recorder
@@ -169,7 +194,7 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
   // persisted and streamed before metering is even attempted.
   it('a metering failure never breaks titling', async () => {
     const h = build();
-    h.recordAssistUsage.mockRejectedValueOnce(new Error('token-svc exploded'));
+    h.keepAssistUsage.mockRejectedValueOnce(new Error('token-svc exploded'));
 
     await expect(h.svc.generateAndPersist(args(h))).resolves.toBeUndefined();
     expect(h.update).toHaveBeenCalledWith({ id: CONV, organizationId: ORG }, { title: 'A Great Title' });
@@ -179,8 +204,8 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
   it('meters a response it could not use', async () => {
     const h = build(() => Promise.resolve({ content: [], stop_reason: null, usage: { input_tokens: 9, output_tokens: 1 } }));
     await h.svc.generateAndPersist(args(h));
-    expect(h.recordAssistUsage).toHaveBeenCalledTimes(1);
-    expect((h.recordAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ usage: { inputTokens: 9, outputTokens: 1 } });
+    expect(h.keepAssistUsage).toHaveBeenCalledTimes(1);
+    expect((h.keepAssistUsage.mock.calls as unknown as unknown[][])[0][0]).toMatchObject({ usage: { inputTokens: 9, outputTokens: 1 } });
   });
 
   it('does not meter a call that never happened (provider threw)', async () => {
@@ -188,7 +213,7 @@ describe('OrgConversationTitleService.generateAndPersist', () => {
     try {
       const h = build(() => Promise.reject(new Error('anthropic down')));
       await h.svc.generateAndPersist(args(h));
-      expect(h.recordAssistUsage).not.toHaveBeenCalled();
+      expect(h.keepAssistUsage).not.toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
     }
