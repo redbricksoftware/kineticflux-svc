@@ -1,3 +1,5 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { BadRequestException } from '@nestjs/common';
 import { isTransientMintError } from '../internal/mintErrorClassifier.js';
 import { OauthRefreshTokenService, oauthExpiresInSec } from './oauthRefreshToken.service.js';
@@ -47,6 +49,25 @@ describe('OauthRefreshTokenService', () => {
     expect(url).toBe(expected);
     expect(headers.Authorization).toBe(`Basic ${Buffer.from('client-id:client-secret-value').toString('base64')}`);
     expect(body).toEqual({ grant_type: 'refresh_token', refresh_token: 'old-refresh-value' });
+  });
+
+  it('follows no redirect: it would take the refresh token and the client secret along', async () => {
+    const asked: string[] = [];
+    const store = http.createServer((req, res) => {
+      asked.push(req.url!);
+      res.writeHead(307, { location: '/elsewhere' }).end();
+    });
+    await new Promise<void>((resolve) => store.listen(0, '127.0.0.1', resolve));
+    fetchSpy.mockRestore();
+    const real = fetch;
+    fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((_url, init) => real(`http://127.0.0.1:${(store.address() as AddressInfo).port}/token`, init));
+    try {
+      expect(isTransientMintError(await service.refresh('docusign', OPTS).catch((e: unknown) => e))).toBe(true);
+      expect(asked).toEqual(['/token']);
+    } finally {
+      store.closeAllConnections();
+      await new Promise((resolve) => store.close(resolve));
+    }
   });
 
   it('uses the documented lifetime when the answer has none', () => {

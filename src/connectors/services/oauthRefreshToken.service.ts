@@ -57,7 +57,8 @@ export class OauthRefreshTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(url, { method: 'POST', headers, body: body.toString(), signal: AbortSignal.timeout(30_000) });
+      // No redirect: it would take the refresh token and the client secret to another address.
+      resp = await fetch(url, { method: 'POST', redirect: 'error', headers, body: body.toString(), signal: AbortSignal.timeout(30_000) });
     } catch (err) {
       throw new TransientMintError(`Unable to reach the ${label} token endpoint: ${err instanceof Error ? err.name : 'network error'}`);
     }
