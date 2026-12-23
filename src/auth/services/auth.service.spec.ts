@@ -627,7 +627,7 @@ describe('AuthService.changePassword', () => {
       newPassword: 'correct-horse-battery-staple-92',
     });
 
-    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false });
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false, passwordResetCodeHash: null, passwordResetCodeExpiresAt: null });
     expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalled();
     // D5: the caller just proved the new password — mint them a fresh session

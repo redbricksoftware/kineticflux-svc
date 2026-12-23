@@ -238,6 +238,22 @@ describe('The link to set a first password (e2e)', () => {
       await confirm(second.token).expect(204);
     });
 
+    it('ends when the person changes the password another way (svc-976-01)', async () => {
+      const { userId, email, token } = await invite();
+      await confirm(token).expect(204);
+      const link = await ask(email);
+      link.arrive();
+      await until(async () => (await codeOf(userId)) !== null);
+      const { accessToken } = jsonBody<{ accessToken: string }>(await login(email).expect(200));
+      await request(httpServer(app))
+        .post('/auth/change-password')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ oldPassword: PASSWORD, newPassword: `${PASSWORD}-2` })
+        .expect((res) => expect(res.status).toBeLessThan(300));
+      await confirm(link.token, `${PASSWORD}-3`).expect(400);
+      await login(email, `${PASSWORD}-2`).expect(200);
+    });
+
     it('ends with a new one from staff, also while its mail is on its way', async () => {
       const { userId, email } = await invite();
       const link = await ask(email);

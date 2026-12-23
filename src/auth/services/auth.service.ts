@@ -185,20 +185,16 @@ export class AuthService {
   }
 
   /**
-   * Sets the password and ends all sessions, in one transaction: a refresh in between
+   * Sets the password and ends all sessions and every link to set one (svc-976-01), in one transaction: a refresh in between
    * would get an access token that carries the new tokenVersion (svc-914-02). `false`
    * when `mayReplace` no longer holds for the locked row.
    */
-  private replacePassword(
-    userId: string,
-    fields: Partial<Pick<User, 'hashedPassword' | 'userVerified' | 'passwordResetCodeHash' | 'passwordResetCodeExpiresAt'>>,
-    mayReplace: (row: User, em: EntityManager) => boolean | Promise<boolean>,
-  ): Promise<boolean> {
+  private replacePassword(userId: string, fields: Partial<Pick<User, 'hashedPassword' | 'userVerified'>>, mayReplace: (row: User, em: EntityManager) => boolean | Promise<boolean>): Promise<boolean> {
     return this.sessionRepo.manager.transaction(async (em) => {
       const users = em.withRepository(this.userRepo);
       const row = await users.findOne({ where: { userId, isAccountActive: true }, lock: { mode: 'pessimistic_write' } });
       if (!row || !(await mayReplace(row, em))) return false;
-      await users.update({ userId }, { ...fields, tokenVersion: row.tokenVersion + 1, mustChangePassword: false });
+      await users.update({ userId }, { ...fields, tokenVersion: row.tokenVersion + 1, mustChangePassword: false, passwordResetCodeHash: null, passwordResetCodeExpiresAt: null });
       await endPendingLinks(em, userId);
       await em.withRepository(this.sessionRepo).createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
       return true;
@@ -290,11 +286,7 @@ export class AuthService {
     const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
     // The code is part of the condition, so of two requests that use it at once
     // only one sets the password.
-    const replaced = await this.replacePassword(
-      userId,
-      { hashedPassword, userVerified: true /* the link went to this address */, passwordResetCodeHash: null, passwordResetCodeExpiresAt: null },
-      async (row, em) => row.passwordResetCodeHash === used || (await pendingLinks(em, userId)).includes(used),
-    );
+    const replaced = await this.replacePassword(userId, { hashedPassword, userVerified: true /* the link went to this address */ }, async (row, em) => row.passwordResetCodeHash === used || (await pendingLinks(em, userId)).includes(used));
     if (!replaced) throw new BadRequestException();
   }
 
