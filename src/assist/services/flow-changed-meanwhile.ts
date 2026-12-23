@@ -114,12 +114,16 @@ export const flowChangedMeanwhile = (missing: string): ConflictException =>
 export const flowNotSeen = (): ConflictException => refusal('A person changed the flow while you were working on it. Nothing was started. Look at the flow as it is now, and tell the user before you try again.');
 
 /** For a yes to a question about a draft that was changed, or a live version that was replaced, after it. */
-export const flowChangedSinceQuestion = (which: ConfirmedVersion['which']): ConflictException =>
+export const flowChangedSinceQuestion = ({ which, forTest }: Pick<ConfirmedVersion, 'which' | 'forTest'>): ConflictException =>
   refusal(
     which === 'published'
       ? 'Another version of the flow was published after you asked the user, so the yes was for another one. It was not run. Tell the user that there is a new version, and ask again if they still want to run it.'
-      : 'The flow was changed after you asked the user, so the yes was for another version. Nothing was published. Tell the user that the flow was changed, and ask again if they still want to publish it.',
+      : `The flow was changed after you asked the user, so the yes was for another version. Nothing was ${forTest ? 'run' : 'published'}. Tell the user that the flow was changed, and ask again if they still want to ${forTest ? 'test' : 'publish'} it.`,
   );
+
+/** For a yes to a run that would now send to another target, or as somebody else. */
+export const connectionChangedSinceQuestion = (): ConflictException =>
+  refusal('A connection of the flow was changed after you asked the user, so the yes was for another target or sign-in. Nothing was run. Tell the user that the connection was changed, and ask again if they still want to test it.');
 
 /** Tells the model, whose own calls all say that they were applied. */
 export const noteForModel = (message: string): string => `System note: ${message} Do not say that these changes are in the flow.`;

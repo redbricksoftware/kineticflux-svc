@@ -275,10 +275,7 @@ describe('OrganizationService', () => {
     const { sut, orgReadRepo } = build(orgs, [], [{ rows: orgs, total: 2 }], [{ rows: [], total: 0, raw: [] }]);
     const out = await sut.list({
       sub: 'u1',
-      username: 'a@b',
-      tokenVersion: 0,
       userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
-      mustChangePassword: false,
     });
     expect(out.items.map((o) => o.organizationId)).toEqual(['org-A', 'org-B']);
     expect(out.total).toBe(2);
@@ -304,15 +301,12 @@ describe('OrganizationService', () => {
     );
     const out = await sut.list({
       sub: 'u1',
-      username: 'a@b',
-      tokenVersion: 0,
       userPermissions: [
         {
           organizationId: 'org-B',
           permissions: [PermissionENUM.ORGANIZATION_READ],
         },
       ],
-      mustChangePassword: false,
     });
     expect(out.items.map((o) => o.organizationId)).toEqual(['org-B']);
     const orgListQb = orgReadRepo.qbCalls[0];
@@ -340,10 +334,7 @@ describe('OrganizationService', () => {
     );
     const out = await sut.list({
       sub: 'u1',
-      username: 'a@b',
-      tokenVersion: 0,
       userPermissions: [{ organizationId: 'org-A', permissions: [PermissionENUM.ORGANIZATION_READ] }],
-      mustChangePassword: false,
     });
     expect(out.items.map((o) => o.organizationId).sort()).toEqual(['org-A', 'org-B']);
     expect(out.items.map((o) => o.organizationId)).not.toContain('org-C');
@@ -357,10 +348,7 @@ describe('OrganizationService', () => {
     const { sut, orgReadRepo } = build([], []);
     const out = await sut.list({
       sub: 'u-noaccess',
-      username: 'x@y',
-      tokenVersion: 0,
       userPermissions: [],
-      mustChangePassword: false,
     });
     expect(out).toEqual({ items: [], total: 0, page: 1, pageSize: 20 });
     expect(orgReadRepo.qbCalls).toHaveLength(0);
@@ -371,10 +359,7 @@ describe('OrganizationService', () => {
     const out = await sut.list(
       {
         sub: 'p',
-        username: 'p@p',
-        tokenVersion: 0,
         userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
-        mustChangePassword: false,
       },
       { search: 'AcMe', isActive: 'true', page: 2, pageSize: 5 },
     );
@@ -392,10 +377,7 @@ describe('OrganizationService', () => {
     const { sut } = build(orgs, [], [{ rows: orgs, total: 2 }], [{ rows: [], total: 0, raw: [{ organizationId: 'org-A', memberCount: '3' }] }]);
     const out = await sut.list({
       sub: 'p',
-      username: 'p@p',
-      tokenVersion: 0,
       userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
-      mustChangePassword: false,
     });
     const a = out.items.find((i) => i.organizationId === 'org-A');
     const b = out.items.find((i) => i.organizationId === 'org-B');

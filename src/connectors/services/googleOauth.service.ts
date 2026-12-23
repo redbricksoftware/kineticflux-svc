@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -214,7 +215,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
       refresh_token: input.refreshToken,
       grant_type: 'refresh_token',
     });
-    const resp = await fetch(GOOGLE_TOKEN_URL, {
+    const resp = await fetchNoRedirect(GOOGLE_TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
@@ -284,7 +285,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
       grant_type: 'authorization_code',
     });
 
-    const resp = await fetch(GOOGLE_TOKEN_URL, {
+    const resp = await fetchNoRedirect(GOOGLE_TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
@@ -303,7 +304,7 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
   }
 
   private async fetchUser(accessToken: string): Promise<{ sub?: string; email: string }> {
-    const resp = await fetch(GOOGLE_USERINFO_URL, {
+    const resp = await fetchNoRedirect(GOOGLE_USERINFO_URL, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(30_000),
     });

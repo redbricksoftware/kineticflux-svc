@@ -260,6 +260,32 @@ const SECRET_CANDIDATE_RX = /[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g;
  */
 const BEARER_CONTEXT_RX = /\b((?:Authorization:\s*)?Bearer\s+)(\S+)/gi;
 
+/**
+ * The password of an address or a connection string, in group 1. One that is not encoded can hold an `@`, a `/`, a `?` or a blank:
+ * it ends at the last `@` before the host, but not at one of the next value in a list or in JSON. A number that
+ * ends there or before the path is the port. A sentence after the address is no password: no word of one ends
+ * with a comma or the like. Linear in the length of the text: each address is read once, and up to the next.
+ */
+const ADDRESS_PASSWORD_RX =
+  /(?<=[a-z0-9]:(?:\/\/|\\\/\\\/)(?!\[)[^\s/?#:"]{0,200}:)(?!\d{1,5}(?:[\s/?#,;"'\\)\]}<>&|]|$))((?:(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]|"(?![,:}\]\s]))+|(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]){1,100}(?:(?<![,;.)\]}'>]) {1,3}(?:(?!:(?:\/\/|\\\/\\\/))[^\s"@]){1,100}){1,8})(?:@[^\s/?#@"',;]+)*)(?=@)/gi;
+
+/** The user name of a web address that has no password: many vendors take an API key there, and git a token. */
+const ADDRESS_USER_RX = /(?<=https?:(?:\/\/|\\\/\\\/))([^\s/?#:"@\\]{1,2000})(?=:?@)/gi;
+
+/** `user:password@tcp(host)`, the address of a database as Go writes it. */
+const GO_DSN_PASSWORD_RX = /(?<=(?:^|[\s"'`=])[^\s:@/"'`=]{1,100}:)([^\s"]{1,200})(?=@(?:tcp|unix)\()/gi;
+
+/** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
+const ADDRESS_PASSWORD_PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
+const isAddressPassword = (password: string): boolean => !ADDRESS_PASSWORD_PLACEHOLDER.test(password);
+
+/** The credentials inside an address, in group 1 of each form, and which of them are real. */
+export const ADDRESS_CREDENTIALS: ReadonlyArray<[form: RegExp, holds: (value: string) => boolean]> = [
+  [ADDRESS_PASSWORD_RX, isAddressPassword],
+  [ADDRESS_USER_RX, looksLikeBearerToken],
+  [GO_DSN_PASSWORD_RX, isAddressPassword],
+];
+
 /** Trailing sentence/wrapper punctuation to peel off a captured bearer token so the
  *  secret core is tested in isolation and the punctuation is re-attached verbatim
  *  (`Bearer aB3xK9qLmZ2p.` → `Bearer [REDACTED].`). Deliberately EXCLUDES secret-body
@@ -330,7 +356,9 @@ export function looksLikeBearerToken(token: string): boolean {
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
   if (isTooLongToRead(text)) return SECRET_REDACTION_SENTINEL;
-  const bearerScrubbed = text.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
+  let withoutPasswords = text;
+  for (const [form, holds] of ADDRESS_CREDENTIALS) withoutPasswords = withoutPasswords.replace(form, (value: string) => (holds(value) ? SECRET_REDACTION_SENTINEL : value));
+  const bearerScrubbed = withoutPasswords.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
     const [core, suffix] = splitTrailing(token, BEARER_TRAILING_PUNCT);
     return looksLikeBearerToken(core) ? prefix + SECRET_REDACTION_SENTINEL + suffix : match;
   });

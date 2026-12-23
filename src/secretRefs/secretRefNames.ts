@@ -58,3 +58,6 @@ export async function notForFlows(m: Pick<EntityManager, 'query'>, organizationI
   const rows: Array<{ secretRefId: string }> = await m.query(`SELECT "secretRefId" FROM "secret_refs" WHERE "organizationId" = $1 AND "secretRefId" = ANY($2::uuid[]) AND "madeFor" IS NOT NULL`, [organizationId, secretRefIds]);
   return new Set(rows.map((r) => r.secretRefId));
 }
+
+/** Marks the log of a value that a person entered for a secret, not one that svc renewed. */
+export const VALUE_SET_BY_PERSON = 'value-set-by-person';

@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { resolveSrv } from 'node:dns/promises';
 import { assertPublicUrlAsync, assertPublicUrlSync } from '@kineticflux/shared-dto/network';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
+import { isDnsUnavailable } from '../../shared/network/dnsUnavailable.js';
 
 /**
  * Machine-readable discriminator on every ssrf-constraint rejection this guard
@@ -39,6 +40,10 @@ export const INVALID_DATADOG_SITE = 'INVALID_DATADOG_SITE';
  * actually wrong (the target host) instead of implicating the credential values.
  */
 const HOST_NOT_ALLOWED_MESSAGE = 'host not allowed (resolves to private/loopback/metadata address)';
+
+/** Discriminator of the 503 for a host that DNS could not say anything about just now. */
+export const CONNECTOR_DNS_UNAVAILABLE = 'CONNECTOR_DNS_UNAVAILABLE';
+const DNS_UNAVAILABLE_MESSAGE = 'The address could not be looked up just now. Try again in a moment.';
 
 /**
  * User-facing message for a target that failed to PARSE, before any DNS query
@@ -88,14 +93,7 @@ const AZURE_ACCOUNT_NAME_RE = /^[a-z0-9]{3,24}$/;
  * must agree exactly: a stricter svc set rejects a site the runner would dial, a
  * looser one leaves the host-injection gap this allowlist exists to close.
  */
-const DATADOG_ALLOWED_SITES = new Set([
-  'datadoghq.com',
-  'datadoghq.eu',
-  'us3.datadoghq.com',
-  'us5.datadoghq.com',
-  'ap1.datadoghq.com',
-  'ddog-gov.com',
-]);
+const DATADOG_ALLOWED_SITES = new Set(['datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com', 'us5.datadoghq.com', 'ap1.datadoghq.com', 'ddog-gov.com']);
 
 /**
  * True when `err` is shared-dto's PRE-DNS "the string does not parse as a URL"
@@ -247,6 +245,8 @@ export function parseMongoConnectionHosts(connectionString: string): string[] {
  */
 @Injectable()
 export class CredentialSsrfGuardService {
+  private readonly logger = new Logger(CredentialSsrfGuardService.name);
+
   /**
    * The one place an ssrf-constraint rejection is built. Every public guard
    * returns THIS exception, so `message` / `code` / `errors[0]` cannot drift
@@ -264,6 +264,12 @@ export class CredentialSsrfGuardService {
         },
       ],
     });
+  }
+
+  /** DNS gave no answer, which says nothing about the host: a run tries again, a person can too (svc-1007-03). */
+  private dnsUnavailable(property: string): ServiceUnavailableException {
+    this.logger.warn(`${property}: DNS did not answer; the target was not checked and not used`);
+    return new ServiceUnavailableException({ message: DNS_UNAVAILABLE_MESSAGE, code: CONNECTOR_DNS_UNAVAILABLE, errors: [{ property, constraints: { dns: `${property} could not be looked up` } }] });
   }
 
   /** Sibling of `hostNotAllowed` for the pre-DNS parse failure — see NOT_A_VALID_URL_MESSAGE. */
@@ -314,6 +320,9 @@ export class CredentialSsrfGuardService {
       await assertPublicUrlAsync(rawUrl, field);
     } catch (err) {
       if (isMalformedUrlError(err, field)) throw this.notAValidUrl(field);
+      // The refusal has one text for all reasons; only its cause tells them apart, and that is for us.
+      if (isDnsUnavailable(err)) throw this.dnsUnavailable(field);
+      if (err instanceof Error && err.cause !== undefined) this.logger.warn(`${field}: refused, the name does not exist`);
       throw this.hostNotAllowed(field);
     }
   }
@@ -889,7 +898,8 @@ export class CredentialSsrfGuardService {
     let srvRecords: Array<{ name: string; port: number; priority: number; weight: number }>;
     try {
       srvRecords = await resolveSrv(srvName);
-    } catch {
+    } catch (err) {
+      if (isDnsUnavailable(err)) throw this.dnsUnavailable('connectionString');
       // Fail closed: an unresolvable SRV record is treated like a blocked host.
       // Do NOT log the seed hostname — SSRF oracle risk.
       throw new BadRequestException({

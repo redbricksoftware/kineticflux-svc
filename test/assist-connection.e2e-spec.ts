@@ -115,6 +115,22 @@ describe('Assist creates a connection (e2e)', () => {
       model.enqueue([textDelta('No.'), stop()]);
       const turn = await post(`/organizations/${orgId}/flows/${flowId}/assist/messages`, { text: 'connect Slack' });
       expect(turn.text).toContain('"code":"tool_permission_denied"');
+
+      // With the right, but the session ends, or the person loses it, between two answers of the model (svc-1008-02).
+      const list = (id: string) => [toolUse(id, 'get_credential_schema', { vendor: 'slack' }), stop()];
+      const endSession = () => ds.query(`UPDATE impersonation_sessions SET "endedAt" = now() WHERE "adminUserId" = $1`, [staff.user.userId]);
+      const asked = async (between: () => Promise<unknown>) => {
+        async function* answer(id: string, first: () => Promise<unknown>) {
+          await first();
+          yield* list(id);
+        }
+        model.messages.stream.mockReturnValueOnce(answer('before', () => Promise.resolve())).mockReturnValueOnce(answer('after', between));
+        model.enqueue([textDelta('Done.'), stop()]);
+        const { text } = await post(`/organizations/${orgId}/flows/${flowId}/assist/messages`, { text: 'which fields has Slack' });
+        return ['before', 'after'].map((id) => text.split('\n').some((l) => l.includes('"type":"tool-result"') && l.includes(`"callId":"${id}"`) && !l.includes('tool_permission_denied')));
+      };
+      expect(await asked(() => Promise.resolve())).toEqual([true, true]);
+      expect(await asked(endSession)).toEqual([true, false]);
     } finally {
       await ds.query(`DELETE FROM impersonation_elevations WHERE "sessionId" IN (SELECT id FROM impersonation_sessions WHERE "adminUserId" = $1)`, [staff.user.userId]);
       for (const [table, column] of [

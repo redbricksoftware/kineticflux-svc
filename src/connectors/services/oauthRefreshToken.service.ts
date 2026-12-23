@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /** Vendors whose refresh grant is the plain RFC 6749 one at a fixed URL. */
@@ -67,7 +68,7 @@ export class OauthRefreshTokenService {
     let resp: Response;
     try {
       // No redirect: it would take the refresh token and the client secret to another address.
-      resp = await fetch(url, { method: 'POST', redirect: 'error', headers, body: body.toString(), signal: AbortSignal.timeout(30_000) });
+      resp = await fetchNoRedirect(url, { method: 'POST', headers, body: body.toString(), signal: AbortSignal.timeout(30_000) });
     } catch (err) {
       throw new TransientMintError(`Unable to reach the ${label} token endpoint: ${err instanceof Error ? err.name : 'network error'}`);
     }

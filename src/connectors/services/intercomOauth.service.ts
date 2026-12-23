@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, SecretRef } from '@kineticflux/shared-dto';
@@ -165,7 +166,7 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
       redirect_uri: redirectUri,
     });
 
-    const resp = await fetch('https://api.intercom.io/auth/eagle/token', {
+    const resp = await fetchNoRedirect('https://api.intercom.io/auth/eagle/token', {
       method: 'POST',
       headers: {
         Authorization: `Basic ${credentials}`,
@@ -190,7 +191,7 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
 
   /** The workspace the token belongs to: https://developers.intercom.com/docs/build-an-integration/learn-more/authentication/setting-up-oauth */
   private async fetchWorkspaceId(accessToken: string): Promise<string> {
-    const resp = await fetch('https://api.intercom.io/me', { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
+    const resp = await fetchNoRedirect('https://api.intercom.io/me', { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
     const id = resp.ok ? ((await resp.json()) as { app?: { id_code?: unknown } }).app?.id_code : undefined;
     if (typeof id !== 'string' || !id) {
       this.logger.warn(`Intercom /me gave no workspace id (HTTP ${resp.status})`);

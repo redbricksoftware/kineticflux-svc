@@ -1,5 +1,5 @@
 import { withDefaultInputs } from '../../cost/default-inputs.js';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SessionKeyStrategyENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SessionKeyStrategyENUM, SignatureStrategyENUM, type Trigger } from '@kineticflux/shared-dto';
 import { eventFilterFor, eventNamesOf, filterHeaders } from '@kineticflux/runner/challenges';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { MIN_VERIFY_TOKEN_LENGTH, MAX_VERIFY_TOKEN_LENGTH } from '@kineticflux/runner/challenges';
@@ -92,6 +92,9 @@ export const SECRET_PROVENANCE_KEY = 'secretProvenance';
  * secret ref.
  */
 export const SIGNING_SECRET_SUPPLIED_KEY = 'signingSecretSupplied';
+
+/** Whether a request was ever verified with the secret that was supplied last. */
+export const SIGNING_SECRET_PROVEN_KEY = 'signingSecretProven';
 
 /** The subset of `WebhookTriggerConfig` that describes how a request is verified. */
 export interface ConnectorWebhookSignatureSpec {
@@ -938,6 +941,17 @@ export function handshakeTokenOf(componentId: unknown, body: Record<string, unkn
   const token = body[field];
   return typeof token === 'string' && /^[\x21-\x7e]{16,512}$/.test(token) ? token : null;
 }
+
+/** Whether the supplied secret has not verified a request yet. It can be a wrong one, such as the token of a stranger. */
+export function awaitsProof({ config, lastTriggeredAt }: Pick<Trigger, 'config' | 'lastTriggeredAt'>): boolean {
+  const proven = config?.[SIGNING_SECRET_PROVEN_KEY];
+  // Without the mark the secret is older than the mark: then a run says that it was right.
+  return proven === undefined ? !lastTriggeredAt : proven !== true;
+}
+
+/** Whether a handshake is kept and shown: until a secret that was supplied has verified a request, never after (svc-1006-04). */
+export const takesHandshake = (trigger: Pick<Trigger, 'config' | 'lastTriggeredAt'>): boolean =>
+  HANDSHAKE_TOKEN_FIELD.has(String(trigger.config?.componentId)) && isVendorMintedConfig(trigger.config) && (awaitsVendorSecret(trigger.config) || awaitsProof(trigger));
 
 /**
  * True when this trigger is VENDOR_MINTED and no operator has supplied the

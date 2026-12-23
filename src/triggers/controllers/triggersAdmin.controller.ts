@@ -8,7 +8,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { SetTriggerSigningSecretDTO } from '../dto/setTriggerSigningSecret.dto.js';
 import { ListWebhookDeliveriesQueryDTO, WebhookDeliveryListDTO } from '../dto/webhookDeliveryList.dto.js';
 import { WebhookHandshakesDTO } from '../dto/webhookHandshake.dto.js';
-import { awaitsVendorSecret } from '../services/connectorWebhookTriggers.js';
+import { awaitsVendorSecret, takesHandshake } from '../services/connectorWebhookTriggers.js';
 import { TriggerCrudService } from '../services/triggerCrud.service.js';
 import { WebhookDeliveryListService } from '../services/webhookDeliveryList.service.js';
 import { WebhookHandshakeService } from '../services/webhookHandshake.service.js';
@@ -185,9 +185,9 @@ export class TriggersAdminController {
   @ApiOperation({
     summary: 'The tokens that a vendor sent to verify the address of a trigger',
     description:
-      'Notion sends its `verification_token` once, unsigned, and shows it nowhere. While the trigger is published, enabled and without a secret, the token is kept for one hour. ' +
+      'Notion sends its `verification_token` once, unsigned, and shows it nowhere. While the trigger is published, enabled and without a secret that has verified a request, the token is kept for one hour. ' +
       'ANYBODY who knows the address can send such a token, so none is used by itself: the person pastes it in Notion first, which accepts only its own, and then supplies the same value through `PUT …/signing-secret`. ' +
-      'That deletes the tokens. A trigger that has its secret takes no new token: a new subscription in Notion needs a new trigger step. Requires FLOW_EDIT on the org.',
+      'That deletes the tokens. Until a request was verified with that value, new tokens are still taken: it can have been a wrong one. After that none is: a new subscription in Notion needs a new trigger step. Requires FLOW_EDIT on the org.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Owning flow id.' })
@@ -196,8 +196,8 @@ export class TriggersAdminController {
   @ApiNotFoundResponse({ description: 'Trigger not found in this flow/org.' })
   async listHandshakes(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('triggerId', ParseUUIDPipe) triggerId: string): Promise<WebhookHandshakesDTO> {
     const trigger = await this.crud.findOne(organizationId, flowId, triggerId);
-    const awaitsSecret = awaitsVendorSecret(trigger.config);
-    return { awaitsSecret, handshakes: awaitsSecret ? await this.handshakes.list(trigger.triggerId) : [] };
+    const takesTokens = takesHandshake(trigger);
+    return { awaitsSecret: awaitsVendorSecret(trigger.config), takesTokens, handshakes: takesTokens ? await this.handshakes.list(trigger.triggerId) : [] };
   }
 
   @Get(':triggerId/deliveries')

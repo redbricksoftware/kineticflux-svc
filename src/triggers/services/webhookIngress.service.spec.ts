@@ -1,6 +1,7 @@
 import type { Redis } from 'ioredis';
 import type { WebhookHandshakeService } from './webhookHandshake.service.js';
 import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
+import { RunAlreadyExistsError } from '../../runs/exceptions/runAlreadyExists.exception.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { createHmac } from 'node:crypto';
 import { type HttpException, ConflictException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
@@ -106,7 +107,7 @@ function makeClaimTable(): {
   const rows = new Map<string, AcceptedClaimRow>();
   const byId = new Map<string, string>();
   let seq = 0;
-  const keyOf = (triggerId: string, bodyHash: string): string => `${triggerId}|${bodyHash}`;
+  const keyOf = (triggerId: string, bodyHash: string | null): string => `${triggerId}|${bodyHash}`;
 
   const delivery = {
     record: jest.fn().mockResolvedValue(undefined),
@@ -118,9 +119,9 @@ function makeClaimTable(): {
       const webhookDeliveryId = live && stale ? live.webhookDeliveryId : `wd-${(seq += 1)}`;
       rows.set(key, { webhookDeliveryId, flowRunId: null, receivedAt: new Date() });
       byId.set(webhookDeliveryId, key);
-      return Promise.resolve({ won: true, webhookDeliveryId });
+      return Promise.resolve({ won: true, webhookDeliveryId, flowRunId: `run-of-${webhookDeliveryId}` });
     }),
-    findAcceptedClaim: jest.fn((_organizationId: string, triggerId: string, bodyHash: string): Promise<AcceptedClaimRow | null> => {
+    findAcceptedClaim: jest.fn((_organizationId: string, triggerId: string, { bodyHash }: { bodyHash: string | null }): Promise<AcceptedClaimRow | null> => {
       const live = rows.get(keyOf(triggerId, bodyHash));
       return Promise.resolve(live ? { ...live } : null);
     }),
@@ -322,6 +323,37 @@ describe('WebhookIngressService — an event that the trigger does not accept st
     const { result, enqueue } = await deliver(step, body, headers);
     expect(result).toMatchObject({ flowRunId: 'run-1' });
     expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WebhookIngressService — the event as its vendor names it (svc-1007-01)', () => {
+  const deliver = async (config: object, over: Parameters<typeof makeSvc>[0] = {}) => {
+    const step = { componentId: 'stripe.stripe_events_trigger' };
+    const made = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue({ ...makeHappyTrigger(), signingSecretRefId: 'ref-1', config: { ...step, ...config } }) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'ref-1' }) },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('secret') },
+      enqueue: { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1', status: RunStatusENUM.QUEUED, enqueuedAt: new Date() }) },
+      flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-1', data: step }] } }) },
+      ...over,
+    });
+    const result = await made.svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ id: 'evt_1' })) });
+    return { result, claimed: (made.delivery.claimAccepted!.mock.calls as [ClaimAcceptedArgs][])[0][0], made };
+  };
+
+  it.each([
+    [SignatureStrategyENUM.HMAC_SHA256, 'evt_1'],
+    [SignatureStrategyENUM.NONE, null],
+  ])('is read only from a request that is verified: %s', async (signatureStrategy, vendorEventId) => {
+    expect((await deliver({ signatureStrategy })).claimed.vendorEventId).toBe(vendorEventId);
+  });
+
+  it('a run that a server made before it stopped is the run of the repeat', async () => {
+    const enqueue = jest.fn((input: { flowRunId: string }) => Promise.reject(new RunAlreadyExistsError(input.flowRunId)));
+    const { result, made } = await deliver({ signatureStrategy: SignatureStrategyENUM.HMAC_SHA256 }, { enqueue: { enqueue } });
+    expect(result).toMatchObject({ flowRunId: 'run-of-wd-1' });
+    expect(made.delivery.attachRunToClaim).toHaveBeenCalledWith('wd-1', 'run-of-wd-1', expect.any(Number));
+    expect(made.delivery.releaseClaim).not.toHaveBeenCalled();
   });
 });
 
@@ -707,7 +739,7 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
     it('is kept for a person, and starts nothing', async () => {
       const { outcome, keep, delivery } = await send({}, { verification_token: token });
       expect(outcome).toEqual({ challenge: { status: 200, body: '{"status":"received"}' } });
-      expect(keep.mock.calls).toEqual([[TRIGGER_ID, token]]);
+      expect(keep.mock.calls).toEqual([[TRIGGER_ID, token, baseArgs.sourceIp]]);
       expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.CHALLENGE, status: 200, flowRunId: null }));
     });
 
@@ -720,11 +752,17 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
       ['a list', {}, [{ verification_token: token }]],
       ['the trigger of another vendor', { componentId: 'stripe.stripe_events_trigger' }, { verification_token: token }],
       ['a trigger that is switched off', {}, { verification_token: token }, false],
-      ['a trigger that has its secret', { signingSecretSupplied: true }, { verification_token: token }],
+      ['a trigger whose secret has verified a request', { signingSecretSupplied: true, signingSecretProven: true }, { verification_token: token }],
     ])('is refused as before: %s', async (...[, config, body, enabled]) => {
       const { outcome, keep } = await send(config, body, { enabled });
       expect(outcome).toBe(401);
       expect(keep).not.toHaveBeenCalled();
+    });
+
+    it('is kept also after a secret was supplied that has verified nothing: it can be a wrong one (svc-1006-04)', async () => {
+      const { outcome, keep } = await send({ signingSecretSupplied: true, signingSecretProven: false }, { verification_token: token });
+      expect(outcome).toEqual({ challenge: { status: 200, body: '{"status":"received"}' } });
+      expect(keep).toHaveBeenCalledTimes(1);
     });
 
     it('is answered with 503 when it could not be kept, so that it is sent again', async () => {

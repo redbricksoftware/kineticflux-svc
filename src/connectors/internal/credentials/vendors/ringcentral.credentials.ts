@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
 import { readMetadataString } from '../helpers.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken, RINGCENTRAL_SAFETY_MS } from '../refreshedAccessToken.js';
 
 /**
  * RingCentral OAuth2 (authType=RINGCENTRAL_OAUTH2). Four-field envelope:
@@ -44,6 +44,8 @@ export const ringcentralEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('ringcentral'),
+    renewalMarginMs: RINGCENTRAL_SAFETY_MS,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, creds: await materialiseRingcentralOAuth2(ctx) }),
   },
 ];

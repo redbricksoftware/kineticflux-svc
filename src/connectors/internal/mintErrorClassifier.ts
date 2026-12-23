@@ -22,7 +22,7 @@ export class TransientMintError extends ServiceUnavailableException {
 
 /** The error for a refusal by a token endpoint: transient when a later try can succeed. */
 export function mintErrorForStatus(status: number, message: string): TransientMintError | BadRequestException {
-  return status >= 500 || status === 429 ? new TransientMintError(message) : new BadRequestException(message);
+  return status >= 500 || status === 429 || status === 408 ? new TransientMintError(message) : new BadRequestException(message);
 }
 
 /**

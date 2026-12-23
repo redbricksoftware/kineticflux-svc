@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const JIRA_TOKEN_URL = 'https://auth.atlassian.com/oauth/token';
@@ -69,7 +70,7 @@ export class JiraTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(JIRA_TOKEN_URL, {
+      resp = await fetchNoRedirect(JIRA_TOKEN_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',

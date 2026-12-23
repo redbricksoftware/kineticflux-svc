@@ -101,12 +101,14 @@ type Materialise<C extends MaterialiseContext> = (ctx: C) => ResolvedConnectorCr
  * concurrent resolves of one secret made to wait for each other (svc-029-01). It must
  * keep the expiry in the secret as `accessTokenExpiresAt`, and must not renew earlier than `renewalMarginMs` before it
  * (TOKEN_EXPIRY_SAFETY_MS when that is not given). A function says for which secrets it renews.
+ * `hasApp` is false when this deployment has no OAuth app for the vendor: then the stored token is all there is.
  * `storedTokenFits` is for tokens that end earlier than their expiry says, because the connection was changed.
  */
 export type MaterialiserEntry =
   | (EntryKey & { readonly renewsStoredToken?: undefined; readonly materialise: Materialise<MaterialiseContext> })
   | (EntryKey & {
       readonly renewsStoredToken: true | ((secret: Record<string, unknown>) => boolean);
+      readonly hasApp?: () => boolean;
       readonly renewalMarginMs?: number;
       readonly storedTokenFits?: (secret: SecretOfInstance) => boolean;
       readonly materialise: Materialise<RenewingMaterialiseContext>;

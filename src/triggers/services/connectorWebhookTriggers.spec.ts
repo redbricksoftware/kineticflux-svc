@@ -12,6 +12,7 @@ import {
   SecretProvenanceENUM,
   allowsArrayBody,
   awaitsVendorSecret,
+  takesHandshake,
   buildConnectorWebhookExtraConfig,
   buildConnectorWebhookSignatureConfig,
   buildConnectorWebhookTriggerIndex,
@@ -424,6 +425,20 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       for (const id of VENDOR_MINTED_IDS) {
         expect({ id, strategy: CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get(id)?.signatureStrategy }).not.toEqual({ id, strategy: SignatureStrategyENUM.NONE });
       }
+    });
+
+    describe('takesHandshake (svc-1006-04)', () => {
+      const notion = { componentId: 'notion.notion_webhook_trigger', secretProvenance: 'VENDOR_MINTED' };
+      it.each([
+        ['without a secret', notion, null, true],
+        ['with one that has verified nothing', { ...notion, signingSecretSupplied: true, signingSecretProven: false }, new Date(), true],
+        ['with one that has verified a request', { ...notion, signingSecretSupplied: true, signingSecretProven: true }, null, false],
+        ['with one from before the mark, and a run', { ...notion, signingSecretSupplied: true }, new Date(), false],
+        ['with one from before the mark, and no run', { ...notion, signingSecretSupplied: true }, null, true],
+        ['of a vendor that sends none', { ...notion, componentId: 'stripe.stripe_events_trigger' }, null, false],
+      ])('a trigger %s', (_name, config, lastTriggeredAt, expected) => {
+        expect(takesHandshake({ config, lastTriggeredAt })).toBe(expected);
+      });
     });
 
     describe('awaitsVendorSecret — the fail-closed predicate the UI prompts on', () => {

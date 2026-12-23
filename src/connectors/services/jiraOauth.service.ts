@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -191,7 +192,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('JIRA_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetch('https://auth.atlassian.com/oauth/token', {
+    const resp = await fetchNoRedirect('https://auth.atlassian.com/oauth/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
@@ -217,7 +218,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
    * be embedded in any URL. This prevents SSRF via a crafted cloud ID.
    */
   private async fetchCloudId(accessToken: string, where: { organizationId: string; connectorId: string }): Promise<string> {
-    const resp = await fetch('https://api.atlassian.com/oauth/token/accessible-resources', {
+    const resp = await fetchNoRedirect('https://api.atlassian.com/oauth/token/accessible-resources', {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(30_000),
     });

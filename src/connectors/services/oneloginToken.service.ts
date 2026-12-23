@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /**
@@ -83,7 +84,7 @@ export class OneloginTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await fetchNoRedirect(url, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,

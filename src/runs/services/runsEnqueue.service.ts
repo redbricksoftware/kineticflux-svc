@@ -4,9 +4,25 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { MASKED_SEED, type MaskedOutput } from '@kineticflux/shared-dto/runs/maskedOutputs';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, ComponentKindENUM, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RUN_QUEUE_BY_TIER, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import {
+  COMPONENT_NODE_TYPE,
+  ComponentKindENUM,
+  ERROR_OUTPUT_HANDLE,
+  Flow,
+  FlowRun,
+  FlowRunKindENUM,
+  FlowVersion,
+  ModelSourceENUM,
+  Organization,
+  RUN_QUEUE_BY_TIER,
+  RunPriorityTierENUM,
+  RunStatusENUM,
+  RunTriggerENUM,
+  computeVertexConfigHash,
+} from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import { mapFlowDataToEngineGraph, mayMakeAgain, savedOutputsToMakeAgain } from '@kineticflux/runner/engine';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
@@ -1165,6 +1181,8 @@ export class RunsEnqueueService {
         const result = r.result as { outputs?: Record<string, unknown>; maskedOutputs?: MaskedOutput[] } | null;
         const ro = result?.outputs?.[id];
         if (rh === ch && ro !== undefined) {
+          // A step that failed there, and was handled, is to run again (runner-157-05).
+          if (typeof ro === 'object' && ro !== null && Object.hasOwn(ro, ERROR_OUTPUT_HANDLE)) break;
           candidateByVertex.set(id, { run: r, output: ro, masked: result?.maskedOutputs?.find((m) => m.vertexId === id) });
           break;
         }
@@ -1181,18 +1199,37 @@ export class RunsEnqueueService {
       if (ancestorsReusable && candidateByVertex.has(id)) reusableSet.add(id);
     }
 
-    // 5b. A masked output is good enough to show, but not for a step that runs. One that
+    // 5b. What a saved output lacks, because it was a live connection, a file or another secret, is made
+    //     again when a step that runs needs it. The worker decides it by the same function (runner-157-05).
+    const cone = sliceToUpstreamCone(graphData, input.targetVertexId);
+    const engineGraph = mapFlowDataToEngineGraph({ ...cone, nodes: cone.nodes.filter((n) => n.type === COMPONENT_NODE_TYPE) });
+    const makeAgain = (): boolean => {
+      const saved = Object.fromEntries([...reusableSet].map((id) => [id, candidateByVertex.get(id)!.output]));
+      const again = savedOutputsToMakeAgain(engineGraph, saved, (type) => {
+        const manifest = MANIFEST_BY_ID.get(type);
+        return manifest && { manifest, repeatSafety: mayMakeAgain(manifest, (id) => MANIFEST_BY_ID.get(id)) };
+      });
+      for (const id of again) reusableSet.delete(id);
+      return again.size > 0;
+    };
+    makeAgain();
+
+    // 5c. A masked output is good enough to show, but not for a step that runs. One that
     //     may be repeated runs again, on its own; for others the run is refused.
     const dataOf = new Map(graphData.nodes.map((n) => [n.id, JSON.stringify(n.data ?? null)]));
     const isNeeded = (id: string): boolean => [...subgraphIds].some((other) => !reusableSet.has(other) && ((upstream.get(other) ?? []).includes(id) || dataOf.get(other)?.includes(id)));
-    const needsMaskedOutputs: string[] = [];
-    // From the target back: what runs again needs its own inputs.
-    for (const id of order.toReversed()) {
-      const masked = reusableSet.has(id) ? candidateByVertex.get(id)?.masked : undefined;
-      if (!masked || !isNeeded(id)) continue;
-      if (masked.mayRepeat) reusableSet.delete(id);
-      else needsMaskedOutputs.push(id);
-    }
+    let needsMaskedOutputs: string[];
+    // Again when one more step runs than before, for that one can need both kinds.
+    do {
+      needsMaskedOutputs = [];
+      // From the target back: what runs again needs its own inputs.
+      for (const id of order.toReversed()) {
+        const masked = reusableSet.has(id) ? candidateByVertex.get(id)?.masked : undefined;
+        if (!masked || !isNeeded(id)) continue;
+        if (masked.mayRepeat) reusableSet.delete(id);
+        else needsMaskedOutputs.push(id);
+      }
+    } while (makeAgain());
 
     const reusable = [...reusableSet];
     const mustReExecute = [...subgraphIds].filter((id) => !reusableSet.has(id));

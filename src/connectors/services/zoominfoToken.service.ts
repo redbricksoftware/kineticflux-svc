@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { createSign } from 'node:crypto';
 
 /**
@@ -91,7 +92,7 @@ export class ZoominfoTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(ZoominfoTokenService.AUTH_URL, {
+      resp = await fetchNoRedirect(ZoominfoTokenService.AUTH_URL, {
         method: 'POST',
         headers: {
           // clientJwt is the signed RS256 JWT — NOT the private key.

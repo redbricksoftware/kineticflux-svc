@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Redis } from 'ioredis';
@@ -222,7 +223,7 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
     });
 
     const credentials = Buffer.from(`${this.envOr('AIRTABLE_OAUTH_CLIENT_ID')!}:${this.envOr('AIRTABLE_OAUTH_CLIENT_SECRET')!}`).toString('base64');
-    const resp = await fetch('https://airtable.com/oauth2/v1/token', {
+    const resp = await fetchNoRedirect('https://airtable.com/oauth2/v1/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${credentials}` },
       body: body.toString(),
@@ -238,7 +239,7 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
 
   /** The Airtable user who signed in. The endpoint needs no scope: https://airtable.com/developers/web/api/get-user-id-scopes */
   private async fetchUserId(accessToken: string): Promise<string> {
-    const resp = await fetch('https://api.airtable.com/v0/meta/whoami', { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(30_000) });
+    const resp = await fetchNoRedirect('https://api.airtable.com/v0/meta/whoami', { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(30_000) });
     const id = resp.ok ? ((await resp.json()) as { id?: unknown }).id : undefined;
     if (typeof id !== 'string' || !id) {
       this.logger.warn(`Airtable /v0/meta/whoami gave no user id (HTTP ${resp.status})`);

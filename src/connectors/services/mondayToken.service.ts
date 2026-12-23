@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /**
@@ -85,7 +86,7 @@ export class MondayTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(MONDAY_TOKEN_URL, {
+      resp = await fetchNoRedirect(MONDAY_TOKEN_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',

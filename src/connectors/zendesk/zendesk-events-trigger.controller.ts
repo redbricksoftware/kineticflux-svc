@@ -321,7 +321,7 @@ export class ZendeskEventsTriggerController {
     // is array-first. The signature + replay-window checks above still gate
     // every delivery; this decides only which VERIFIED deliveries are
     // interesting.
-    if (!matchesEventTypeFilter(withCurrentEventTypes(await this.deliveries.filterSettings(trigger)), payloadEventType)) {
+    if (!matchesEventTypeFilter(withCurrentEventTypes(await this.deliveries.filterSettings(trigger, request, payloadEventType)), payloadEventType)) {
       await this.deliveries.ignore(trigger, request, payloadEventType);
       // 204 so Zendesk does not retry.
       return;

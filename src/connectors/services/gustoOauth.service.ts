@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -182,7 +183,7 @@ export class GustoOauthService extends AuthCodeOauthBaseService {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await fetchNoRedirect(url, {
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',

@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /** Fixed Square hosts, keyed by environment. Closed map — no user string ever reaches a hostname. */
@@ -116,7 +117,7 @@ export class SquareTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await fetchNoRedirect(url, {
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',
@@ -159,7 +160,7 @@ export class SquareTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await fetchNoRedirect(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

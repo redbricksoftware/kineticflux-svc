@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -201,7 +202,7 @@ export class MondayOauthService extends AuthCodeOauthBaseService {
   private async fetchMe(accessToken: string): Promise<{ accountId: string; accountName: string | null; userId: string | null }> {
     let resp: Response;
     try {
-      resp = await fetch(MONDAY_API_URL, {
+      resp = await fetchNoRedirect(MONDAY_API_URL, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,

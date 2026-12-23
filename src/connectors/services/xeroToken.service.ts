@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const XERO_TOKEN_URL = 'https://identity.xero.com/connect/token';
@@ -65,7 +66,7 @@ export class XeroTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(XERO_TOKEN_URL, {
+      resp = await fetchNoRedirect(XERO_TOKEN_URL, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${basicCredential}`,

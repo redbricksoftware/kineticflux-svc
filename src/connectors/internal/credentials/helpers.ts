@@ -1,4 +1,4 @@
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, type HttpException, ServiceUnavailableException } from '@nestjs/common';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
 import { isTransientMintError } from '../mintErrorClassifier.js';
 import { CONNECTOR_HOST_NOT_ALLOWED } from '../../services/credentialSsrfGuard.service.js';
@@ -80,6 +80,18 @@ export function withTextForUser(err: unknown, vendorName: string, connectionName
         ? 'Its credentials are incomplete or were not accepted. Open the connection, check or enter them again, and test it.'
         : 'One of its settings is not valid. Open the connection, check the address and the other settings, and test it.';
   return new BadRequestException({ statusCode: 400, code: CONNECTION_NOT_USABLE, message: err.message, userMessage: `The ${vendorName} connection "${connectionName}" cannot be used. ${what}` }, { cause: err });
+}
+
+/** Why a token could not be renewed, for the person who tests the connection: never what the vendor answered, nor an id (svc-1009-07). */
+export function reasonForUser(err: HttpException, vendorName: string, connectionName: string): string {
+  const response = (withTextForUser(err, vendorName, connectionName) as HttpException).getResponse();
+  if (typeof response === 'object') {
+    const { userMessage, code, message } = response as { userMessage?: string; code?: string; message?: string };
+    if (userMessage) return userMessage;
+    // One with a code is of svc itself, and written for people.
+    if (code && message) return message;
+  }
+  return `The access to ${vendorName} could not be renewed just now. Try again in a moment.`;
 }
 
 export function throwClassifiedMintError(vendor: string, connectorInstanceId: string, err: unknown): never {

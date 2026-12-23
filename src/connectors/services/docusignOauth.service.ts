@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -148,7 +149,7 @@ export class DocusignOauthService extends AuthCodeOauthBaseService {
     const what = new URL(url).pathname;
     let resp: Response;
     try {
-      resp = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30_000) });
+      resp = await fetchNoRedirect(url, { ...init, signal: AbortSignal.timeout(30_000) });
     } catch (err) {
       this.logger.warn(`DocuSign ${what} could not be reached: ${err instanceof Error ? err.name : 'unknown'}`);
       throw new BadRequestException({ code: 'DOCUSIGN_OAUTH_UNREACHABLE', message: 'Unable to reach DocuSign. Try connecting again.' });

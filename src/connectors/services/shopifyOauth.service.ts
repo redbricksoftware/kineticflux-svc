@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
@@ -243,7 +244,7 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
       code,
     };
 
-    const resp = await fetch(`https://${shop}/admin/oauth/access_token`, {
+    const resp = await fetchNoRedirect(`https://${shop}/admin/oauth/access_token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),

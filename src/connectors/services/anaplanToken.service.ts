@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 
 /**
  * Anaplan Basic-auth JIT token minting service.
@@ -44,7 +45,7 @@ export class AnaplanTokenService {
     try {
       // password is consumed inline — it is never assigned to a named variable
       // that could be captured in a stack trace or log statement.
-      resp = await fetch(AnaplanTokenService.AUTH_URL, {
+      resp = await fetchNoRedirect(AnaplanTokenService.AUTH_URL, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,

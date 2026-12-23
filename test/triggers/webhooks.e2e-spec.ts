@@ -192,7 +192,7 @@ describe('Webhook ingress (e2e)', () => {
     const shown = (token = userEdit.accessToken) => request(httpServer(app)).get(`${base}/handshakes`).set('Authorization', `Bearer ${token}`);
     const [foreign, real] = ['secret_of_a_stranger_who_knows_the_address', 'secret_tMrlL1qK5vuQAh1b6cZGhFChZTSYJlce98V0pYn7yBl'];
 
-    expect((await shown().expect(200)).body).toEqual({ awaitsSecret: true, handshakes: [] });
+    expect((await shown().expect(200)).body).toEqual({ awaitsSecret: true, takesTokens: true, handshakes: [] });
     for (const token of [foreign, real, real]) await send({ verification_token: token }).expect(200);
 
     const list = await shown().expect(200);
@@ -200,7 +200,7 @@ describe('Webhook ingress (e2e)', () => {
     expect(jsonBody<{ handshakes: Array<{ token: string }> }>(list).handshakes.map((h) => h.token)).toEqual([real, foreign]);
     const redis = app.get<Redis>(IB_REDIS_CLIENT, { strict: false });
     const stored = await redis.lrange(`kf:webhook:handshake:${triggerId}`, 0, -1);
-    expect(stored).toHaveLength(3);
+    expect(stored).toHaveLength(2);
     expect(stored.join()).not.toContain('secret_');
     expect(await redis.pttl(`kf:webhook:handshake:${triggerId}`)).toBeGreaterThan(3_500_000);
 
@@ -213,13 +213,24 @@ describe('Webhook ingress (e2e)', () => {
     const event = { type: 'page.created', id: 'e1' };
     for (const token of [foreign, real]) await send(event, token).expect(401);
 
-    await request(httpServer(app)).put(`${base}/signing-secret`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ signingSecret: real }).expect(204);
-    expect((await shown().expect(200)).body).toEqual({ awaitsSecret: false, handshakes: [] });
+    const supply = (signingSecret: string) => request(httpServer(app)).put(`${base}/signing-secret`).set('Authorization', `Bearer ${userEdit.accessToken}`).send({ signingSecret }).expect(204);
+    // A wrong one verifies nothing, so Notion can be asked to send its own again (svc-1006-04).
+    await supply(foreign);
+    expect((await shown().expect(200)).body).toEqual({ awaitsSecret: false, takesTokens: true, handshakes: [] });
+    await send(event, real).expect(401);
+    await send({ verification_token: real }).expect(200);
+    expect(jsonBody<{ handshakes: Array<{ token: string }> }>(await shown().expect(200)).handshakes.map((h) => h.token)).toEqual([real]);
+
+    await supply(real);
+    await send({ verification_token: foreign }).expect(200);
+    await send(event, real).expect(202);
+    // It has verified a request: nothing takes its place, and nothing is shown.
+    expect((await shown().expect(200)).body).toEqual({ awaitsSecret: false, takesTokens: false, handshakes: [] });
     expect(await redis.exists(`kf:webhook:handshake:${triggerId}`)).toBe(0);
     await send(event, foreign).expect(401);
     await send({ verification_token: foreign }).expect(401);
     expect(await redis.exists(`kf:webhook:handshake:${triggerId}`)).toBe(0);
-    await send(event, real).expect(202);
+    await send({ ...event, id: 'e2' }, real).expect(202);
   });
 
   it('empty {} body is valid and produces 202', async () => {
@@ -377,6 +388,30 @@ describe('Webhook ingress (e2e)', () => {
       expect(pages).toBe(3);
       expect(new Set(seen).size).toBe(5);
       expect(seen).toEqual([...seen].sort().reverse());
+    });
+
+    it('shows no row twice when the last one of a page is accepted again meanwhile (svc-1006-02)', async () => {
+      const t = await shopify([]);
+      const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000);
+      const base = { organizationId: org.org.organizationId, triggerId: t.triggerId, flowId: org.flow.flowId, result: WebhookDeliveryResultENUM.BAD_REQUEST, status: 400, verified: true };
+      const [, second, third] = await ds.getRepository(WebhookDelivery).save([1, 2, 3].map((minutes) => ({ ...base, receivedAt: at(minutes) })));
+      const first = jsonBody<List>(await list(t.triggerId, '?limit=2').expect(200));
+      expect(first.deliveries[1].webhookDeliveryId).toBe(second.webhookDeliveryId);
+      await ds.getRepository(WebhookDelivery).update({ webhookDeliveryId: second.webhookDeliveryId }, { receivedAt: new Date() });
+      const next = jsonBody<List>(await list(t.triggerId, `?limit=2&before=${first.nextBefore}`).expect(200));
+      expect(next.deliveries.map((d) => d.webhookDeliveryId)).toEqual([third.webhookDeliveryId]);
+    });
+
+    it('names the event that came last when an accepted row is used again (svc-1006-05)', async () => {
+      const t = await shopify([]);
+      await t.send(1, 'orders/create').expect(202);
+      await ds.getRepository(WebhookDelivery).update({ triggerId: t.triggerId }, { receivedAt: new Date(Date.now() - 3_600_000) });
+      const redis = app.get<Redis>(IB_REDIS_CLIENT, { strict: false });
+      const keys = await redis.keys(`*${t.triggerId}*`);
+      if (keys.length) await redis.del(keys); // the guard against repeats remembers longer than the row
+      await t.send(1, 'orders/paid').expect(202);
+      const { deliveries } = jsonBody<List>(await list(t.triggerId).expect(200));
+      expect(deliveries.map((d) => [d.result, d.eventType])).toEqual([['ACCEPTED', 'orders/paid']]);
     });
 
     it('keeps one line of at most 100 characters of the name', async () => {
