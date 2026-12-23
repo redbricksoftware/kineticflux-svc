@@ -35,6 +35,9 @@ export const quickbooksEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
     renewsStoredToken: true,
+    // https://developer.intuit.com/app/developer/qbo/docs/develop/authentication-and-authorization/faq. After five years it ends for good.
+    // Known from a search only: the page itself could not be read.
+    refreshTokenDays: 100,
     hasApp: hasAppOf('quickbooks'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, creds: await materialiseQuickbooksOAuth2(ctx) }),
   },

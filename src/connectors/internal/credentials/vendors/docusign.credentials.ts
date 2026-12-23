@@ -18,6 +18,8 @@ export const docusignEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2,
     renewsStoredToken: true,
+    // https://www.docusign.com/blog/developers/authorization-code-grant-refresh-tokens, with the scope `extended`
+    refreshTokenDays: 30,
     hasApp: hasAppOf('docusign'),
     materialise: async (ctx) => {
       const metadata = ctx.instance.metadata;

@@ -35,6 +35,7 @@ import { ConnectorInstanceService } from './services/connectorInstance.service.j
 import { CredentialSsrfGuardService } from './services/credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './services/credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from './internal/connectorInstanceInternal.service.js';
+import { SignInRenewalSchedule } from './internal/credentials/signInRenewal.schedule.js';
 import { RotatedSecretStore } from './internal/credentials/rotatedSecret.store.js';
 import { ConnectorRefreshLeaseService } from './internal/credentials/refreshLease.service.js';
 import { ConnectorSeedService } from './services/connectorSeed.service.js';
@@ -147,6 +148,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     // refresh token. Vendor-agnostic: no materialiser references it.
     ConnectorRefreshLeaseService,
     RotatedSecretStore,
+    SignInRenewalSchedule,
     ConnectorInstanceInternalService,
     AdpProxyService,
     SlackOauthService,

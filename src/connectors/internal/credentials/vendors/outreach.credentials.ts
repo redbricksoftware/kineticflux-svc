@@ -25,6 +25,8 @@ export const outreachEntries: MaterialiserEntry[] = [
     vendor: 'outreach',
     // A pasted token has no refresh token: it works until Outreach ends it, after two hours (runner-104-03).
     renewsStoredToken: isSignedIn,
+    // https://developers.outreach.io/api/getting-started
+    refreshTokenDays: 14,
     hasApp: hasAppOf('outreach'),
     materialise: async (ctx) => ({ vendor: 'outreach', authType: ConnectorAuthTypeENUM.API_KEY, creds: { accessToken: await accessTokenOf(ctx) } }),
   },
