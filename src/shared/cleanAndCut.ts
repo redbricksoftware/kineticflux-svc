@@ -6,10 +6,17 @@ const LOOKAHEAD = 8000;
 /** How much of a text `cleanAndCut` needs, for who reads it from the database: the last character says that there is more. */
 export const readLengthFor = (max: number): number => max + LOOKAHEAD + 1;
 
-/** The text up to its last space or double quotation mark. No credential has one in it, and JSON often has no spaces. */
+/**
+ * After what a text can be cut without splitting a word: a space, a double quotation mark (JSON often has no
+ * spaces), punctuation that is not ASCII, and a character of a script that is written without spaces, where
+ * a whole text would count as one word (svc-963-03). No credential has one of these in it.
+ */
+const WORD_END = /[\s"]|(?![\0-\x7f])\p{P}|[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/u;
+
+/** The text up to the last place where a word ends. */
 function withoutLastWord(text: string): string {
   let end = text.length;
-  while (end > 0 && !/[\s"]/.test(text[end - 1])) end--;
+  while (end > 0 && !WORD_END.test(text[end - 1])) end--;
   return text.slice(0, end);
 }
 

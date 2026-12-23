@@ -33,6 +33,15 @@ describe('cleanAndCut (svc-954-01)', () => {
     expect(cleanAndCut('x'.repeat(50), 20, '[cut]')).toBe('[cut]');
   });
 
+  it('keeps the start of a text in a script without spaces (svc-963-03)', () => {
+    const japanese = '接続できませんでした。サーバーが応答しません。'.repeat(20);
+    expect(cleanAndCut(japanese, 100)).toBe(japanese.slice(0, 100));
+    expect(cleanAndCut('ไม่สามารถเชื่อมต่อได้'.repeat(10), 50, '[cut]')).toMatch(/^ไม่สามารถ.{30,}\[cut\]$/);
+    // What is split there is still left out, and so is a word with a letter that is not ASCII.
+    expect(cleanAndCut(`接続できません：postgres://app:hunter2pw9@db.invalid/orders`, 30)).toBe('接続できません：');
+    expect(cleanAndCut('refused: password=geheimö2pw9', 26)).toBe('refused: ');
+  });
+
   it('keeps to the limit with the suffix, in the unit asked for', () => {
     const bytes = (value: string) => Buffer.byteLength(value);
     const shown = cleanAndCut('größe '.repeat(100), 100, '[cut]', bytes);
