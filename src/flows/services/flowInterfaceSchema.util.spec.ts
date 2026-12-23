@@ -50,7 +50,7 @@ describe('deriveFlowInputSchema', () => {
 
 describe('evaluateFlowToolEligibility', () => {
   it('NOT_PUBLISHED when the flow has no published version', () => {
-    expect(evaluateFlowToolEligibility({ publishedVersionId: null }, undefined)).toEqual({ eligible: false, reason: 'NOT_PUBLISHED' });
+    expect(evaluateFlowToolEligibility({ publishedVersionId: null, isActive: true }, undefined)).toEqual({ eligible: false, reason: 'NOT_PUBLISHED' });
   });
 
   it.each([
@@ -58,11 +58,15 @@ describe('evaluateFlowToolEligibility', () => {
     ['the version has no stamped interface', { flowInterface: null }],
     ['the interface is not callable', { flowInterface: { inputs: [], outputs: [], hash: 'h', callable: false } }],
   ])('NOT_CALLABLE when %s', (_label, version) => {
-    expect(evaluateFlowToolEligibility({ publishedVersionId: 'v1' }, version as { flowInterface?: FlowInterfaceDTO | null })).toEqual({ eligible: false, reason: 'NOT_CALLABLE' });
+    expect(evaluateFlowToolEligibility({ publishedVersionId: 'v1', isActive: true }, version as { flowInterface?: FlowInterfaceDTO | null })).toEqual({ eligible: false, reason: 'NOT_CALLABLE' });
+  });
+
+  it('FLOW_DISABLED when the flow is switched off, though it could run otherwise (svc-064-01)', () => {
+    expect(evaluateFlowToolEligibility({ publishedVersionId: 'v1', isActive: false }, { flowInterface: iface({ inputs: [] }) })).toEqual({ eligible: false, reason: 'FLOW_DISABLED' });
   });
 
   it('SCHEMA_UNDERIVABLE when a callable interface no longer derives', () => {
-    const verdict = evaluateFlowToolEligibility({ publishedVersionId: 'v1' }, { flowInterface: iface({ inputs: [{ name: 'bogus', type: 'banana' as unknown as FlowIoTypeENUM, required: true }] }) });
+    const verdict = evaluateFlowToolEligibility({ publishedVersionId: 'v1', isActive: true }, { flowInterface: iface({ inputs: [{ name: 'bogus', type: 'banana' as unknown as FlowIoTypeENUM, required: true }] }) });
 
     expect(verdict.eligible).toBe(false);
     if (verdict.eligible) return;
@@ -71,7 +75,7 @@ describe('evaluateFlowToolEligibility', () => {
   });
 
   it('eligible flows carry the derived input schema, so callers never re-derive it', () => {
-    const verdict = evaluateFlowToolEligibility({ publishedVersionId: 'v1' }, { flowInterface: iface({ inputs: [{ name: 'name', type: FlowIoTypeENUM.STRING, required: true }] }) });
+    const verdict = evaluateFlowToolEligibility({ publishedVersionId: 'v1', isActive: true }, { flowInterface: iface({ inputs: [{ name: 'name', type: FlowIoTypeENUM.STRING, required: true }] }) });
 
     expect(verdict.eligible).toBe(true);
     if (!verdict.eligible) return;
@@ -82,7 +86,7 @@ describe('evaluateFlowToolEligibility', () => {
   it('reports NOT_PUBLISHED ahead of any interface problem', () => {
     // Order matters for the admin-facing message: "publish it" is the actionable
     // instruction, not "your field type is wrong on a version nobody runs".
-    const verdict = evaluateFlowToolEligibility({ publishedVersionId: null }, { flowInterface: iface({ inputs: [{ name: 'bogus', type: 'banana' as unknown as FlowIoTypeENUM, required: true }] }) });
+    const verdict = evaluateFlowToolEligibility({ publishedVersionId: null, isActive: true }, { flowInterface: iface({ inputs: [{ name: 'bogus', type: 'banana' as unknown as FlowIoTypeENUM, required: true }] }) });
 
     expect(verdict).toEqual({ eligible: false, reason: 'NOT_PUBLISHED' });
   });

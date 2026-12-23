@@ -52,6 +52,7 @@ function makeFlow(overrides: Partial<Flow> = {}): Flow {
     name: 'Get Worker',
     description: null,
     publishedVersionId: null,
+    isActive: true,
     ...overrides,
   } as Flow;
 }
