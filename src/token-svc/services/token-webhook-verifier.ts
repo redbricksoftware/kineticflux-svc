@@ -26,3 +26,19 @@ export function verifyWebhookSignature(secret: string, rawBody: string, headerVa
   // timingSafeEqual requires identical length buffers.
   return a.length === b.length && timingSafeEqual(a, b);
 }
+
+/** How far the time of a request may be from ours, in either direction. */
+export const TOKEN_WEBHOOK_TOLERANCE_MS = 5 * 60_000;
+
+/**
+ * Verifies `X-KF-Signature-V2`, which covers the time a request was sent and the id of
+ * its event as well as the body, so that a recorded request is good for five minutes
+ * and not for ever (svc-931-01). The signed text cannot be a body of the first form,
+ * which is a JSON object.
+ */
+export function verifyTimestampedWebhook(secret: string, rawBody: string, request: { timestamp: string; eventId: string; signature: string }, now = Date.now()): 'valid' | 'invalid' | 'expired' {
+  const { timestamp, eventId, signature } = request;
+  if (!/^\d{1,12}$/.test(timestamp) || !eventId) return 'invalid';
+  if (!verifyWebhookSignature(secret, `v2.${timestamp}.${eventId}.${rawBody}`, signature)) return 'invalid';
+  return Math.abs(now - Number(timestamp) * 1000) <= TOKEN_WEBHOOK_TOLERANCE_MS ? 'valid' : 'expired';
+}

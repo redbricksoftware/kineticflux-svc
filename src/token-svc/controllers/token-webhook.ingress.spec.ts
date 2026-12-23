@@ -7,15 +7,18 @@ import request from 'supertest';
 import { AlertService, type CreateAlertInput } from '../../alerts/services/alerts.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { TokenWebhookController } from './token-webhook.controller.js';
-import { TOKEN_SVC_ALERT_SECRET, TOKEN_SVC_BILLING_SECRET, TOKEN_SVC_ORG_ID, TOKEN_SVC_REQUESTS } from '../../../test/fixtures/tokenSvcWebhookRequests.js';
+import { TOKEN_SVC_ALERT_SECRET, TOKEN_SVC_BILLING_SECRET, TOKEN_SVC_ORG_ID, TOKEN_SVC_REQUESTS, TOKEN_SVC_SENT_AT } from '../../../test/fixtures/tokenSvcWebhookRequests.js';
 
 /** What token-svc really sends, over HTTP and through the real guard (svc-111-01, svc-112-01). */
 describe('webhooks from token-svc', () => {
   let app: INestApplication;
   const create = jest.fn<Promise<unknown>, [CreateAlertInput]>();
   const emit = jest.fn();
+  const known = new Set<string>();
+  const set = jest.fn((key: string) => Promise.resolve(known.has(key) ? null : (known.add(key), 'OK')));
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -23,6 +26,7 @@ describe('webhooks from token-svc', () => {
       providers: [
         { provide: AlertService, useValue: { create } },
         { provide: KFEventEmitterV2, useValue: { emit } },
+        { provide: SHARED_REDIS_CLIENT, useValue: { set } },
         { provide: getRepositoryToken(TokenWebhookConfig, 'read'), useValue: { findOne: () => Promise.resolve({ organizationId: TOKEN_SVC_ORG_ID, alertWebhookSecretRefId: 'alert', billingWebhookSecretRefId: 'billing' }) } },
         { provide: SecretRefService, useValue: { resolve: (_org: string, ref: string) => Promise.resolve(ref === 'alert' ? TOKEN_SVC_ALERT_SECRET : TOKEN_SVC_BILLING_SECRET) } },
       ],
@@ -36,6 +40,13 @@ describe('webhooks from token-svc', () => {
   beforeEach(() => {
     create.mockReset().mockResolvedValue({ alertId: 'a1' });
     emit.mockReset();
+    known.clear();
+    set.mockClear();
+    jest.spyOn(Date, 'now').mockReturnValue(TOKEN_SVC_SENT_AT + 2_000);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    delete process.env.TOKEN_SVC_WEBHOOK_REQUIRE_V2;
   });
 
   const send = (r: { path: string; headers: Record<string, string>; body: string }, body = r.body) =>
@@ -77,5 +88,56 @@ describe('webhooks from token-svc', () => {
     await send({ ...PCT_80, path: billing.path }).expect(401);
     expect(create).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
+  });
+
+  describe('a recorded request that is sent again (svc-931-01)', () => {
+    type Sent = { path: string; headers: Record<string, string>; body: string };
+    /** As a token-svc sends it that signs the body only. */
+    const oldForm = ({ headers, ...rest }: Sent): Sent => ({ ...rest, headers: { 'content-type': headers['content-type'], 'x-kf-signature': headers['x-kf-signature'] } });
+    const { PCT_80, billing } = TOKEN_SVC_REQUESTS;
+    const at = (minutes: number) => jest.spyOn(Date, 'now').mockReturnValue(TOKEN_SVC_SENT_AT + minutes * 60_000);
+
+    it.each([6, -6])('is refused %i minutes from its time', async (minutes) => {
+      at(minutes);
+      await send(PCT_80).expect(401);
+      await send(billing).expect(401);
+      expect(create).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('is confirmed and does nothing more within its time', async () => {
+      await send(billing).expect(200, { received: true });
+      await send(billing).expect(200, { received: true });
+      expect(emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts as new when Redis does not answer', async () => {
+      set.mockRejectedValueOnce(new Error('Command timed out'));
+      await send(billing).expect(200, { received: true });
+      expect(emit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['another time', { 'x-kf-timestamp': String(TOKEN_SVC_SENT_AT / 1000 + 1) }],
+      ['another event id', { 'x-kf-event-id': '33333333-3333-4333-8333-333333333333' }],
+      ['no event id', { 'x-kf-event-id': '' }],
+      ['no signature of the new form', { 'x-kf-signature-v2': '' }],
+    ])('is refused with %s, although the signature of its body is right', async (_what, headers) => {
+      await send({ ...billing, headers: { ...billing.headers, ...headers } }).expect(401);
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('is accepted in the old form until that is switched off', async () => {
+      at(600);
+      await send(oldForm(PCT_80)).expect(200);
+      await send(oldForm(billing)).expect(200);
+      expect(set).not.toHaveBeenCalled();
+
+      process.env.TOKEN_SVC_WEBHOOK_REQUIRE_V2 = 'true';
+      await send(oldForm(PCT_80)).expect(401);
+      await send(oldForm(billing)).expect(401);
+      at(0);
+      await send(PCT_80).expect(200);
+    });
   });
 });

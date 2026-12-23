@@ -13,6 +13,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { AlertService } from '../../alerts/services/alerts.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { TokenWebhookSignatureGuard } from '../guards/token-webhook-signature.guard.js';
 import { TokenWebhookController } from './token-webhook.controller.js';
 
@@ -22,6 +23,7 @@ describe('TokenWebhookController', () => {
   let eventsMock: { emit: jest.Mock };
 
   const ORG_ID = '00000000-0000-0000-0000-000000000001';
+  const REQUEST = { params: { orgId: ORG_ID }, headers: {} };
 
   beforeEach(async () => {
     alertServiceMock = { create: jest.fn().mockResolvedValue(null) };
@@ -32,6 +34,7 @@ describe('TokenWebhookController', () => {
       providers: [
         { provide: AlertService, useValue: alertServiceMock },
         { provide: KFEventEmitterV2, useValue: eventsMock },
+        { provide: SHARED_REDIS_CLIENT, useValue: {} },
       ],
     })
       .overrideGuard(TokenWebhookSignatureGuard)
@@ -91,7 +94,7 @@ describe('TokenWebhookController', () => {
     };
 
     it('emits token_webhook.billing.received with the full payload shape', async () => {
-      await controller.receiveBilling(ORG_ID, billingPayload);
+      await controller.receiveBilling(ORG_ID, billingPayload, REQUEST);
 
       expect(eventsMock.emit).toHaveBeenCalledWith('token_webhook.billing.received', {
         organizationId: ORG_ID,
@@ -105,12 +108,12 @@ describe('TokenWebhookController', () => {
     });
 
     it('does not call AlertService (billing has no Alert row in v1)', async () => {
-      await controller.receiveBilling(ORG_ID, billingPayload);
+      await controller.receiveBilling(ORG_ID, billingPayload, REQUEST);
       expect(alertServiceMock.create).not.toHaveBeenCalled();
     });
 
     it('returns { received: true }', async () => {
-      await expect(controller.receiveBilling(ORG_ID, billingPayload)).resolves.toEqual({ received: true });
+      await expect(controller.receiveBilling(ORG_ID, billingPayload, REQUEST)).resolves.toEqual({ received: true });
     });
   });
 });

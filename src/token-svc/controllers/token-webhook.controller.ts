@@ -1,9 +1,11 @@
-import { Body, Controller, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Inject, Logger, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
+import type { Redis } from 'ioredis';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
 import { AlertService } from '../../alerts/services/alerts.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { TokenWebhookSignatureGuard, WebhookKindAlert, WebhookKindBilling } from '../guards/token-webhook-signature.guard.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { type TokenWebhookRequest, TokenWebhookSignatureGuard, WebhookKindAlert, WebhookKindBilling } from '../guards/token-webhook-signature.guard.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 /** Inbound alert webhook payload shape emitted by token-svc (CreditAlertDeliveryService). */
@@ -30,6 +32,9 @@ function warningTitle({ thresholdKind, percent }: AlertWebhookPayload): string {
   if (percent !== undefined) return `${percent}% of the credits of this period are used`;
   return `Credit threshold ${thresholdKind} of this period is reached`;
 }
+
+/** Well beyond the nine hours in which token-svc repeats a billing request. */
+const KNOWN_BILLING_EVENT_SECONDS = 3 * 24 * 60 * 60;
 
 /** Inbound billing webhook payload shape emitted by token-svc. */
 interface BillingWebhookPayload {
@@ -68,6 +73,7 @@ export class TokenWebhookController {
   constructor(
     private readonly alertService: AlertService,
     private readonly events: KFEventEmitterV2,
+    @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   /**
@@ -93,8 +99,8 @@ export class TokenWebhookController {
       title: stoppedTitle ?? warningTitle(payload),
       body: `Period ${periodKey}: ${spentCredits} of ${allotmentCredits} credits used.`,
       source: AlertSourceENUM.SYSTEM,
-      // token-svc repeats a request whose answer it did not get, and nothing in a
-      // request tells a repetition from the first. A threshold fires once per period.
+      // token-svc repeats a request whose answer it did not get. A threshold fires once
+      // per period, so this is what its event id is made of; older ones send no id.
       sourceId: `credit:${periodKey}:${thresholdKind}`,
       once: true,
       impact: { periodKey, thresholdKind, spentCredits, allotmentCredits, ...(percent === undefined ? {} : { percent }) },
@@ -114,15 +120,21 @@ export class TokenWebhookController {
    *
    * Fires once a month with the org's billing export. Emits a domain event
    * for downstream consumers (billing UI, finance integrations). No entity
-   * stored in svc v1 — token-svc is the source of truth. A repeated request only
-   * adds a second line to the audit log.
+   * stored in svc v1 — token-svc is the source of truth. A request that
+   * token-svc repeats, or someone else, is confirmed and does nothing more; one of the
+   * old form has no event id and adds a second line to the audit log.
    */
   @Post(':orgId/billing')
   @HttpCode(HttpStatus.OK)
   @WebhookKindBilling()
   @UseGuards(TokenWebhookSignatureGuard)
-  receiveBilling(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() payload: BillingWebhookPayload): Promise<{ received: true }> {
+  async receiveBilling(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() payload: BillingWebhookPayload, @Req() req: TokenWebhookRequest): Promise<{ received: true }> {
     this.log.log(`token-svc billing webhook: org=${orgId} period=${payload.period.start}→${payload.period.end} totalCents=${payload.totalCents}`);
+
+    if (req.tokenWebhookEventId && (await this.isKnownBillingEvent(orgId, req.tokenWebhookEventId))) {
+      this.log.log(`token-svc billing webhook: org=${orgId} event=${req.tokenWebhookEventId} was received before`);
+      return { received: true };
+    }
 
     this.events.emit('token_webhook.billing.received', {
       organizationId: orgId,
@@ -134,6 +146,16 @@ export class TokenWebhookController {
       lineItemsUrl: payload.lineItemsUrl,
     });
 
-    return Promise.resolve({ received: true });
+    return { received: true };
+  }
+
+  /** Remembers the event. Without Redis it counts as new: a second audit line is better than none. */
+  private async isKnownBillingEvent(orgId: string, eventId: string): Promise<boolean> {
+    try {
+      return (await this.redis.set(`kf:token-webhook:billing:${orgId}:${eventId}`, '1', 'EX', KNOWN_BILLING_EVENT_SECONDS, 'NX')) === null;
+    } catch (err) {
+      this.log.warn(`token-svc billing webhook: cannot tell whether org=${orgId} event=${eventId} is a repetition: ${(err as Error).message}`);
+      return false;
+    }
   }
 }
