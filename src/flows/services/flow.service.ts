@@ -40,6 +40,7 @@ import { type FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowW
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
 import { cancelWaitingRunsOfDeletedFlows } from '../../runs/services/runsOfDeletedFlows.js';
+import { personOrNull } from '../../shared/events/personOrNull.js';
 
 /** A trigger that publishing leaves off, because a person switched it off or no reason is known. */
 export interface TriggerSwitchedOffWarning {
@@ -1418,7 +1419,7 @@ export class FlowService {
 }
 
 /** Says in the events of a change who made it. */
-const by = (actorUserId: string | undefined, events: PendingEmit[]): PendingEmit[] => events.map((e) => ({ ...e, payload: { ...(e.payload as object), actorUserId } }));
+const by = (actorUserId: string | undefined, events: PendingEmit[]): PendingEmit[] => events.map((e) => ({ ...e, payload: { ...(e.payload as object), actorUserId: personOrNull(actorUserId) } }));
 
 /** A row as inserted into `flow_secret_bindings` (see FlowSecretBinding). */
 interface BindingRow {
