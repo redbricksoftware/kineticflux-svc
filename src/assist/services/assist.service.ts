@@ -278,7 +278,7 @@ interface SavedFlow {
 }
 
 /** The question, as it is stored, with the version of the flow that it is about. Older ones have none. */
-type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null; askedAt: string };
+type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null; isAboutDraft?: boolean; askedAt: string };
 
 type Written = Awaited<ReturnType<FlowsServiceLike['updateData']>> & Pick<SavedFlow, 'moved'>;
 type SavedByPerson = SavedFlow & { byPerson: true };
@@ -970,7 +970,7 @@ export class AssistService {
       },
       onSuspendPersist: async () => {
         // The question is about the flow as this turn knows it: what a person changed meanwhile is not in the yes.
-        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.toolName === (AssistToolNameENUM.PUBLISH_FLOW as string));
+        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && (b as ConfirmationQuestion).isAboutDraft === true);
         if (question) question.flowVersionId = saved.versionId;
         // Before a form-prompt pause, so the resumed turn re-reads any mid-turn mutations.
         try {
@@ -2103,11 +2103,37 @@ export class AssistService {
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
       const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow, turnPerms);
 
+      const answer = this.confirmationStatus(history, tu.id);
+
+      // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
+      // Bound runaway self-driven test re-runs. A test-mode run_flow initiated as
+      // part of an ongoing run→fix→run loop (no fresh user instruction since the
+      // last USER message) counts toward the cap. Outside an autonomous session the
+      // user approves every fix via propose_flow_fix's confirmation gate; inside one
+      // (begin_autonomous_fix consented) safe set_field fixes auto-apply and THIS cap
+      // is the primary bound. Prod runs are gated by the confirmation block below, not
+      // here. It comes before that block: nobody is asked about a run that is refused anyway. `blocks` already contains this run's tool-call block (pushed before
+      // dispatch), so the assessment count includes the attempt. The cap is per-org
+      // configurable (autonomyOverrides), clamped to safe bounds in resolveAutonomyCaps.
+      // SVC-SEC-171: gate BOTH run_flow (flow surface) and run_flow_by_id (org surface)
+      // against the self-driven-run cap. The org by-id variant enqueues real executions and
+      // previously escaped the count + this backstop entirely. Prod runs are gated by the
+      // confirmation block below, not here (hence the mode !== 'prod' guard).
+      if ((tu.name === (AssistToolNameENUM.RUN_FLOW as string) || tu.name === (AssistToolNameENUM.RUN_FLOW_BY_ID as string)) && (parsed as { mode?: string }).mode !== 'prod' && answer !== 'declined') {
+        const caps = autonomyCaps;
+        const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
+        if (isOverAutonomyCap(assessment, caps)) {
+          const message = `Reached ${reachedLimit(assessment, caps)} for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
+          return failed('autonomy_cap_reached', message);
+        }
+      }
+
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
       // typed args) and BEFORE invoke. A tool is consequential when
-      // consequenceFor(args) (or the static `consequence`) resolves to 'confirm'.
-      const consequence = tool.consequenceFor ? tool.consequenceFor(parsed) : tool.consequence;
+      // consequenceFor(args, ctx) (or the static `consequence`) resolves to 'confirm'.
+      // A call that was asked about stays one, whatever the flow holds by now: the answer counts.
+      const consequence = answer !== undefined ? 'confirm' : tool.consequenceFor ? await tool.consequenceFor(parsed, ctx) : tool.consequence;
       // B1: under an active autonomous-fix consent, a propose_flow_fix whose changes
       // are all safe `set_field` edits skips the per-fix confirmation card and applies
       // directly. Any other tool, any non-set_field change, or no active consent →
@@ -2131,9 +2157,8 @@ export class AssistService {
         // actually matches what the code enforces.
         !fixTargetsSecretField(parsed, workingFlowData, ctx.services.components);
       if (consequence === 'confirm' && !autoApplyFix) {
-        const status = this.confirmationStatus(history, tu.id);
         const confirms = await tool.confirmsVersionOf?.(parsed, ctx);
-        if (status === undefined) {
+        if (answer === undefined) {
           // First time we see this consequential call this conversation: suspend
           // with a confirmation-required block instead of invoking. Mirrors the
           // form-deferral suspend — the caller finalizes + returns.
@@ -2143,12 +2168,13 @@ export class AssistService {
           const summary = tool.resolveConfirmationSummary ? await tool.resolveConfirmationSummary(parsed, ctx) : tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
           const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary, askedAt: new Date().toISOString() };
           // For the draft of the FLOW surface onSuspendPersist corrects it, after the save.
-          if (confirms) question.flowVersionId = (await this.flowsService.currentVersion(orgId, confirms.flowId, confirms.which))?.flowVersionId ?? null;
+          if (confirms) question.flowVersionId = confirms.flowVersionId !== undefined ? confirms.flowVersionId : ((await this.flowsService.currentVersion(orgId, confirms.flowId, confirms.which))?.flowVersionId ?? null);
+          if (confirms?.which === 'draft') question.isAboutDraft = true;
           blocks.push(question);
           this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
           return { kind: 'suspend' };
         }
-        if (status === 'declined') {
+        if (answer === 'declined') {
           // The user cancelled: DO NOT invoke. Feed the model a { declined: true }
           // tool_result so it can acknowledge and move on. (Same callId so the
           // tool_use ⇄ tool_result pairing across the suspend turn is satisfied.)
@@ -2157,31 +2183,8 @@ export class AssistService {
           this.stream.emitToolResult(sink, assistantMessageId, tu.id, declined);
           return { kind: 'result', content: JSON.stringify(declined) };
         }
-        // status === 'confirmed' → fall through and invoke exactly once below.
+        // answer === 'confirmed' → fall through and invoke exactly once below.
         if (confirms) ctx.confirmedVersionId = await this.versionOfYes(orgId, confirms, history, tu.id);
-      }
-
-      // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
-      // Bound runaway self-driven test re-runs. A test-mode run_flow initiated as
-      // part of an ongoing run→fix→run loop (no fresh user instruction since the
-      // last USER message) counts toward the cap. Outside an autonomous session the
-      // user approves every fix via propose_flow_fix's confirmation gate; inside one
-      // (begin_autonomous_fix consented) safe set_field fixes auto-apply and THIS cap
-      // is the primary bound. Prod runs are gated by the confirmation block above, not
-      // here. `blocks` already contains this run's tool-call block (pushed before
-      // dispatch), so the assessment count includes the attempt. The cap is per-org
-      // configurable (autonomyOverrides), clamped to safe bounds in resolveAutonomyCaps.
-      // SVC-SEC-171: gate BOTH run_flow (flow surface) and run_flow_by_id (org surface)
-      // against the self-driven-run cap. The org by-id variant enqueues real executions and
-      // previously escaped the count + this backstop entirely. Prod runs are gated by the
-      // confirmation block above, not here (hence the mode !== 'prod' guard).
-      if ((tu.name === (AssistToolNameENUM.RUN_FLOW as string) || tu.name === (AssistToolNameENUM.RUN_FLOW_BY_ID as string)) && (parsed as { mode?: string }).mode !== 'prod') {
-        const caps = autonomyCaps;
-        const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
-        if (isOverAutonomyCap(assessment, caps)) {
-          const message = `Reached ${reachedLimit(assessment, caps)} for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
-          return failed('autonomy_cap_reached', message);
-        }
       }
 
       let result = await tool.handler(parsed, ctx);
@@ -2302,7 +2305,7 @@ export class AssistService {
    * about. Otherwise it throws, for nobody was asked about the change (svc-955-06). A step that was only moved does not
    * count. Undefined for a question that was stored without a version.
    */
-  private async versionOfYes(orgId: string, { flowId, which }: ConfirmedVersion, history: AssistMessage[], callId: string): Promise<string | undefined> {
+  private async versionOfYes(orgId: string, { flowId, which, forTest }: ConfirmedVersion, history: AssistMessage[], callId: string): Promise<string | undefined> {
     const question = history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
     const asked = question?.flowVersionId;
     if (asked === undefined) return undefined;
@@ -2310,7 +2313,7 @@ export class AssistService {
     if (!now) return undefined;
     if (now.flowVersionId !== asked) {
       const before = asked && (await this.flowsService.graphOfVersion(orgId, flowId, asked));
-      if (!before || !isSameFlow(before, now.graph)) throw flowChangedSinceQuestion(which);
+      if (!before || !isSameFlow(before, now.graph)) throw flowChangedSinceQuestion({ which, forTest });
     }
     return now.flowVersionId;
   }

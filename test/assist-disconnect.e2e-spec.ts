@@ -11,6 +11,7 @@ import { AssistConfigService } from '../src/assist-config/services/assist-config
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
 import { AssistTurnLease } from '../src/assist/entities/assist-turn-lease.entity.js';
 import type { LlmProvider, LlmStreamEvent } from '../src/assist/llm/types.js';
+import { ConnectorInstanceService } from '../src/connectors/services/connectorInstance.service.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
 import { AssistTurnLock, TURN_LEASE_MS } from '../src/assist/services/assist-turn-lock.service.js';
 import { AssistUndoService } from '../src/assist/services/assist-undo.service.js';
@@ -810,13 +811,13 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
         const runner = servers[0].app.get(RunsEnqueueService);
         const enqueue = runner.enqueue.bind(runner);
         const spy = jest.spyOn(runner, 'enqueue').mockImplementationOnce(async (input) => {
-          if (late) await personSaves({ method: 'PUT' });
+          if (late) await personSaves({ method: 'HEAD' });
           return enqueue(input);
         });
         const { model } = servers[0];
         const think = model.streamTurn.bind(model);
         const slow = jest.spyOn(model, 'streamTurn').mockImplementationOnce(async function* (req, signal) {
-          if (!late) await personSaves({ method: 'PUT' });
+          if (!late) await personSaves({ method: 'HEAD' });
           yield* think(req, signal);
         });
         const a = open(panel(), { text: 'try it' });
@@ -1000,6 +1001,106 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
           });
           expect(await versionsRun()).toEqual([await live()]);
         });
+      });
+    });
+
+    describe('a test run of a draft with a step that changes something waits for a yes to that draft (svc-016-05)', () => {
+      const resultOf = async (callId: string) => (await answers()).flatMap((m) => m.blocks).find((b) => b.kind === 'tool-result' && b.callId === callId);
+      const testRun = (name: string) => ({ type: 'tool-call', id: 'toolu_test', name, input: { mode: 'test', ...(name === 'run_flow_by_id' && { flowId }) } }) as LlmStreamEvent;
+
+      describe.each([
+        ['the panel of a flow', () => panel(), 'run_flow'],
+        ['the assistant of the organization', () => 'assist/messages', 'run_flow_by_id'],
+      ])('%s', (_surface, path, name) => {
+        const ask = async () => {
+          servers[0].model.scripts.push(calls(testRun(name)));
+          const question = open(path(), { text: 'try it' });
+          await until('the question', question.ended);
+          expect(question.text()).toContain('confirmation-required');
+          expect(await runs()).toBe(0);
+          return { text: question.text(), conversationId: /"conversationId":"([^"]+)"/.exec(question.text())?.[1] };
+        };
+        const answer = async (conversationId: string | undefined, confirmed = true) => {
+          servers[1].model.scripts.push(says('done'));
+          const a = open(path(), { ...(conversationId && { conversationId }), formSubmission: { callId: 'toolu_test', values: { __confirmation: true, confirmed } } });
+          await until('the answer', a.ended);
+        };
+        const refused = () => expect.objectContaining({ isError: true, result: { error: { code: 'tool_error', message: expect.stringMatching(/changed after you asked.*Nothing was run/) as string } } }) as object;
+
+        it('the card names the step, and after the yes it runs once', async () => {
+          await personSaves({ method: 'POST' });
+          const { text, conversationId } = await ask();
+          expect(text).toMatch(/something: ..HTTP Request/i);
+          await answer(conversationId);
+          expect(await resultOf('toolu_test')).not.toMatchObject({ isError: true });
+          const started = await servers[0].ds.getRepository(FlowRun).findBy({ organizationId: orgId });
+          const flow = await servers[0].ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId });
+          expect(started.map((r) => r.flowVersionId)).toEqual([flow.draftVersionId]);
+        });
+
+        it('a draft that was changed after the question does not run', async () => {
+          await personSaves({ method: 'POST' });
+          const { conversationId } = await ask();
+          await personSaves({ url: 'https://person.example' });
+          await answer(conversationId);
+          expect(await resultOf('toolu_test')).toEqual(refused());
+          expect(await runs()).toBe(0);
+        });
+
+        it('nor one that was changed while the card was made', async () => {
+          await personSaves({ method: 'POST' });
+          const instances = servers[0].app.get(ConnectorInstanceService);
+          const list = instances.listForOrg.bind(instances);
+          const spy = jest.spyOn(instances, 'listForOrg').mockImplementationOnce(async (...args) => {
+            await personSaves({ url: 'https://person.example' });
+            return list(...args);
+          });
+          const { conversationId } = await ask();
+          spy.mockRestore();
+          await answer(conversationId);
+          expect(await resultOf('toolu_test')).toEqual(refused());
+          expect(await runs()).toBe(0);
+        });
+
+        it('a no counts, also when the draft only reads by then', async () => {
+          await personSaves({ method: 'POST' });
+          const { conversationId } = await ask();
+          await personSaves({ method: 'GET' });
+          await answer(conversationId, false);
+          expect(await resultOf('toolu_test')).toMatchObject({ result: { declined: true } });
+          expect(await runs()).toBe(0);
+        });
+
+        it('a flow that only reads runs without a question', async () => {
+          servers[0].model.scripts.push(calls(testRun(name)), says('done'));
+          const a = open(path(), { text: 'try it' });
+          await until('the answer', a.ended);
+          expect(a.text()).not.toContain('confirmation-required');
+          expect(await runs()).toBe(1);
+        });
+      });
+
+      it('what the assistant changed in the same turn is in the question and in the run', async () => {
+        servers[0].model.scripts.push(calls(set('method', 'DELETE'), testRun('run_flow')));
+        const question = open(panel(), { text: 'delete it' });
+        await until('the question', question.ended);
+        expect(question.text()).toContain('confirmation-required');
+        servers[1].model.scripts.push(says('done'));
+        const a = open(panel(), { formSubmission: { callId: 'toolu_test', values: { __confirmation: true, confirmed: true } } });
+        await until('the answer', a.ended);
+        expect(await resultOf('toolu_test')).not.toMatchObject({ isError: true });
+        expect(await runs()).toBe(1);
+      });
+
+      it('a run over the limit is refused without a question', async () => {
+        const assist = servers[0].app.get<{ loadAutonomyOverrides: () => Promise<object> }>(AssistService);
+        const cap = jest.spyOn(assist, 'loadAutonomyOverrides').mockResolvedValue({ maxSelfDrivenRuns: 1 });
+        servers[0].model.scripts.push(calls({ type: 'tool-call', id: 'toolu_first', name: 'run_flow', input: { mode: 'test' } }), calls(set('method', 'POST'), testRun('run_flow')), says('done'));
+        const a = open(panel(), { text: 'try it' });
+        await until('the answer', a.ended);
+        cap.mockRestore();
+        expect(a.text()).not.toContain('confirmation-required');
+        expect(await resultOf('toolu_test')).toMatchObject({ isError: true, result: { error: { code: 'autonomy_cap_reached' } } });
       });
     });
 

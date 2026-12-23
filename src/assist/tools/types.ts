@@ -100,6 +100,10 @@ export interface AssistToolServices {
 export interface ConfirmedVersion {
   flowId: string;
   which: 'draft' | 'published';
+  /** The draft is only run, as a test (svc-016-05). */
+  forTest?: boolean;
+  /** The version that the card describes, when the tool has read it: the yes is for that one. */
+  flowVersionId?: string | null;
 }
 
 export interface AssistToolDefinition<I = unknown, O = unknown> {
@@ -139,8 +143,8 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   requiredPermissions: PermissionENUM | PermissionENUM[];
   /** When set, the dispatcher gates invoke behind explicit user confirmation. */
   consequence?: 'confirm';
-  /** Resolve consequence from args (e.g. run_flow is consequential only for mode='prod'). */
-  consequenceFor?: (args: I) => 'confirm' | undefined;
+  /** Resolve the consequence from the args and the flow (e.g. a test run is consequential only with a step that changes something). */
+  consequenceFor?: (args: I, ctx: AssistToolContext) => 'confirm' | undefined | Promise<'confirm' | undefined>;
   /** What the yes is for. The tool is refused when there is another draft, or another live version, by then (svc-955-06, svc-968-04). */
   confirmsVersionOf?: (args: I, ctx: AssistToolContext) => ConfirmedVersion | undefined | Promise<ConfirmedVersion | undefined>;
   /** Human summary rendered in the confirmation card (synchronous — no I/O). */
