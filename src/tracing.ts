@@ -17,10 +17,12 @@ export function initTracing(serviceName: string): void {
       [SEMRESATTRS_SERVICE_NAME]: serviceName,
     }),
     traceExporter: new OTLPTraceExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
-    metricReader: new PeriodicExportingMetricReader({
-      exporter: new OTLPMetricExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
-      exportIntervalMillis: 60_000,
-    }),
+    metricReaders: [
+      new PeriodicExportingMetricReader({
+        exporter: new OTLPMetricExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
+        exportIntervalMillis: 60_000,
+      }),
+    ],
     instrumentations: [getNodeAutoInstrumentations()],
   });
 
