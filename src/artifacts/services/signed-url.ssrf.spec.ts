@@ -22,6 +22,7 @@ describe('SignedUrlService — endpoint SSRF', () => {
   let hits: string[];
   let service: SignedUrlService;
   let platformStore: S3ArtifactStore;
+  let instance: { metadata: Record<string, string> };
 
   beforeEach(async () => {
     hits = [];
@@ -34,7 +35,7 @@ describe('SignedUrlService — endpoint SSRF', () => {
     port = (server.address() as AddressInfo).port;
 
     const manager = { connection: {} };
-    const instance = { connectorInstanceId: 'ci-1', organizationId: 'org-1', secretRefId: 'sr-1', metadata: { accessKeyId: 'AKIA', region: 'us-east-1', bucket: 'b' } };
+    instance = { connectorInstanceId: 'ci-1', organizationId: 'org-1', secretRefId: 'sr-1', metadata: { accessKeyId: 'AKIA', region: 'us-east-1', bucket: 'b' } } as { metadata: Record<string, string> };
     const connectors = { findOne: jest.fn().mockResolvedValue(instance), manager } as unknown as Repository<ConnectorInstance>;
     const secretRefs = { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-1' }) } as unknown as Repository<SecretRef>;
     const secrets = { resolve: jest.fn().mockResolvedValue(JSON.stringify({ secretAccessKey: 's' })) } as unknown as SecretRefService;
@@ -118,6 +119,36 @@ describe('SignedUrlService — endpoint SSRF', () => {
       await expect(service.mint('org-1', artifact(build()))).resolves.toBeNull();
     }
     expect(hits).toEqual([]);
+  });
+
+  // The browser of a user opens the link, so it may only lead to the storage of the connector.
+  describe('the host of a download link (web-022-01)', () => {
+    const R2 = 'https://account.r2.cloudflarestorage.com';
+
+    it.each([
+      ['the connector has the same', R2, R2],
+      ['the connector has the same, written another way', 'https://Account.R2.cloudflarestorage.com:443/', R2],
+    ])('is that of the row if %s', async (_what, configured, endpoint) => {
+      instance.metadata.endpoint = configured;
+      expect(await service.mint('org-1', artifact(endpoint))).toMatch(/^https:\/\/account\.r2\.cloudflarestorage\.com\/my-index\/_doc\/1\?/);
+    });
+
+    it('is AWS for a row without an endpoint', async () => {
+      instance.metadata.endpoint = R2;
+      expect(await service.mint('org-1', artifact(undefined))).toMatch(/^https:\/\/my-index\.s3\.us-east-1\.amazonaws\.com\/_doc\/1\?/);
+    });
+
+    it.each([
+      ['another host', R2, 'https://evil.example'],
+      ['another port', R2, `${R2}:8443`],
+      ['no https any more', R2, 'http://account.r2.cloudflarestorage.com'],
+      ['a host in front of which the right one stands', R2, `${R2}.evil.example`],
+      ['no address', R2, 'evil'],
+      ['a host, while the connector has none', '', 'https://evil.example'],
+    ])('there is none if the row has %s', async (_what, configured, endpoint) => {
+      instance.metadata.endpoint = configured;
+      expect(await service.mint('org-1', artifact(endpoint))).toBeNull();
+    });
   });
 
   describe('a server that accepts and never answers', () => {
