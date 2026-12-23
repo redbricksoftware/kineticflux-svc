@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource, type EntityManager } from 'typeorm';
 import request from 'supertest';
-import { Organization, PermissionENUM, PlatformAuditLog, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { Organization, PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { MailService, type SendMailParams } from '../src/mail/mail.service.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -209,6 +209,28 @@ describe('The last administrator of an organization (e2e)', () => {
       expect([await active(last), await owners()]).toEqual([true, [last.user.userId]]);
     });
 
+    // Each could wait for the other if two such requests took them in another order (svc-992-01).
+    it.each(['first', 'second'])('locks the people in the order of their id, also when the closed one is the %s', async (which) => {
+      const [low, high] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER)].sort((a, b) => (a.user.userId < b.user.userId ? -1 : 1));
+      const [last, heir] = which === 'first' ? [low, high] : [high, low];
+      const { roleId } = await ds.getRepository(Role).findOneByOrFail({ roleENUM: RoleENUM.OWNER });
+      const member = await ds.getRepository(Role).findOneByOrFail({ roleENUM: RoleENUM.MEMBER });
+      await ds.getRepository(RoleMembership).update({ roleMembershipId: last.roleMembershipId, organizationId: orgId }, { roleId });
+      await ds.getRepository(RoleMembership).update({ roleMembershipId: heir.roleMembershipId, organizationId: orgId }, { roleId: member.roleId });
+      // The order in the table is the opposite one.
+      for (const p of [high, low]) await ds.query(`UPDATE "users" SET "name" = "name" || '.' WHERE "userId" = $1`, [p.user.userId]);
+      const free = async (p: BootstrappedUser): Promise<boolean> => (await ds.query<unknown[]>(`SELECT 1 FROM "users" WHERE "userId" = $1 FOR UPDATE SKIP LOCKED`, [p.user.userId])).length === 1;
+
+      const hold = (em: EntityManager): Promise<unknown> => em.query(`SELECT 1 FROM "users" WHERE "userId" = $1 FOR UPDATE`, [low.user.userId]);
+      const closing = await closeWhileHeld(
+        last,
+        hold,
+        async () => expect(await free(high)).toBe(true),
+        () => close(last, [{ organizationId: orgId, email: heir.user.emailOrUserName }]),
+      );
+      expect(closing.status).toBe(200);
+    });
+
     it('stands when a mail cannot be sent, and says so', async () => {
       const [last, heir] = [await person(RoleENUM.OWNER), await person(RoleENUM.MEMBER)];
       jest.spyOn(app.get(MailService, { strict: false }), 'send').mockRejectedValue(new Error('no mail today'));
@@ -229,11 +251,11 @@ describe('The last administrator of an organization (e2e)', () => {
   };
   const isFree = async (organizationId: string): Promise<boolean> => (await ds.query<unknown[]>(`SELECT 1 FROM "organizations" WHERE "organizationId" = $1 FOR NO KEY UPDATE SKIP LOCKED`, [organizationId])).length === 1;
   /** Close the account while another transaction holds what `hold` took; look at the locks; let go. */
-  async function closeWhileHeld(target: BootstrappedUser, hold: (em: EntityManager) => Promise<unknown>, look: () => Promise<void>): Promise<request.Response> {
+  async function closeWhileHeld(target: BootstrappedUser, hold: (em: EntityManager) => Promise<unknown>, look: () => Promise<void>, close = () => attempt('account closed', target, staff)): Promise<request.Response> {
     let closing!: Promise<request.Response>;
     await ds.transaction(async (em) => {
       await hold(em);
-      closing = attempt('account closed', target, staff).then((r) => r);
+      closing = close().then((r) => r);
       expect(await somebodyWaitsFor(em)).toBe(true);
       await look();
     });
@@ -279,8 +301,9 @@ describe('The last administrator of an organization (e2e)', () => {
   it.each(WAYS.flatMap((a) => WAYS.map((b) => [a, b] as const)))('of two at once, one %s and one %s, one stays', async (a, b) => {
     for (let i = 0; i < 4; i++) {
       const organizationId = await newOrg();
-      const [x, y] = [await person(RoleENUM.OWNER, organizationId), await person(RoleENUM.ADMIN, organizationId)];
-      const answers = await Promise.all([attempt(a, x, x, organizationId), attempt(b, y, staff, organizationId)]);
+      // Two owners: an admin beside the last owner may go in any case (D82), so that would be no race (svc-992-01).
+      const [x, y] = [await person(RoleENUM.OWNER, organizationId), await person(RoleENUM.OWNER, organizationId)];
+      const answers = await Promise.all([attempt(a, x, x, organizationId), attempt(b, y, y, organizationId)]);
       expect(answers.map((r) => (r.status < 300 ? 'done' : r.status)).sort()).toEqual([409, 'done']);
       expect(await administrators(organizationId)).toBe(1);
     }
