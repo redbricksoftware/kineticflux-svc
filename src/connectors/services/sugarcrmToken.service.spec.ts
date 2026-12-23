@@ -73,6 +73,31 @@ describe('SugarcrmTokenService', () => {
       expect(JSON.parse(fetchSpy.mock.calls[0][1].body as string)).toMatchObject({ platform: 'kineticflux' });
     });
 
+    const REFUSED = 'does not accept the Platform';
+    const WRONG_PASSWORD = 'SugarCRM credentials are invalid';
+    it.each([
+      ['the name of the user holds the word', 'kineticflux', 401, { error: 'unauthorized', error_message: 'No login for platform.admin@acme.com' }, WRONG_PASSWORD],
+      ['need_login', 'kineticflux', 401, { error: 'need_login', error_message: 'Log in to this platform again' }, WRONG_PASSWORD],
+      ["Sugar has 'base' always", 'base', 401, { error: 'invalid_grant', error_message: 'No login on this platform' }, WRONG_PASSWORD],
+      ['another reason', 'kineticflux', 400, { error: 'invalid_grant', error_message: 'Invalid credentials' }, 'verify the instance URL, username, and password, and that the Platform "kineticflux" is registered'],
+      ['a platform that is refused', 'kineticflux', 422, { error: 'invalid_platform' }, REFUSED],
+    ])('takes the word for the platform only where it is about that (D114): %s', async (_name, platform, status, body, wanted) => {
+      fetchSpy.mockResolvedValueOnce(fetchJson(status, body));
+      await expect(service.mintToken(MOCK_INSTANCE_URL, 'platform.admin@acme.com', MOCK_PASSWORD, MOCK_CLIENT_ID, '', platform)).rejects.toThrow(wanted);
+    });
+
+    it('is tried again when Sugar is asked too often, whatever the answer says (D114)', async () => {
+      fetchSpy.mockResolvedValueOnce(fetchJson(429, { error_message: 'Too many logins on this platform' }));
+      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, '', 'kineticflux')).rejects.toThrow(ServiceUnavailableException);
+    });
+
+    it('shows no text of the vendor (XC-secrets-F2)', async () => {
+      fetchSpy.mockResolvedValueOnce(fetchJson(500, { error_message: 'pw-REPEAT-xyz is invalid' }));
+      const refused = service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
+      await expect(refused).rejects.toThrow(/HTTP 500/);
+      await expect(refused).rejects.not.toThrow(/pw-REPEAT-xyz/);
+    });
+
     it('says that the address is not allowed when the SSRF guard refuses it', async () => {
       fetchSpy.mockRejectedValueOnce(new real.SsrfPolicyError('host 169.254.169.254 is not allowed'));
       await expect(service.mintToken('http://169.254.169.254/', MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('host 169.254.169.254 is not allowed');
@@ -113,46 +138,6 @@ describe('SugarcrmTokenService', () => {
 
       const [, init] = fetchSpy.mock.calls[0];
       expect((init as { redirect?: string }).redirect).toBe('manual');
-    });
-  });
-
-  describe('testCredentials', () => {
-    it('returns ok: true when mint succeeds', async () => {
-      fetchSpy.mockResolvedValueOnce(fetchJson(200, { access_token: MOCK_ACCESS_TOKEN, token_type: 'bearer', expires_in: 3600 }));
-
-      const result = await service.testCredentials(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
-
-      expect(result).toEqual({ ok: true });
-    });
-
-    it('returns ok: false when credentials are invalid', async () => {
-      fetchSpy.mockResolvedValueOnce(fetchJson(401, { error: 'invalid_grant', error_description: 'Authentication failure' }));
-
-      const result = await service.testCredentials(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
-
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.reason).toMatch(/authentication failed/i);
-        expect(result.reason).not.toContain(MOCK_PASSWORD);
-      }
-    });
-
-    it('XC-secrets-F2: vendor error_message is NOT included in the user-facing reason', async () => {
-      const sensitiveVendorText = 'pw-REPEAT-xyz is invalid for tenant sugarcrm-xyz.example.com';
-      // The vendor echoes sensitive text in error_message — after our fix this
-      // must never reach the user-facing reason string.
-      fetchSpy.mockResolvedValueOnce(fetchJson(500, { error_message: sensitiveVendorText }));
-
-      const result = await service.testCredentials(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
-
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        // Vendor error_message must NOT appear in the reason.
-        expect(result.reason).not.toContain(sensitiveVendorText);
-        expect(result.reason).not.toContain('pw-REPEAT-xyz');
-        // The reason should be a safe, actionable string.
-        expect(result.reason).toMatch(/HTTP 500/i);
-      }
     });
   });
 });
