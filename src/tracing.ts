@@ -1,3 +1,4 @@
+import { register } from 'node:module';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
@@ -28,6 +29,11 @@ export function initTracing(serviceName: string): void {
 
   // svc-35-F5: guard start() against init failures.
   try {
+    // NestJS 12 is ESM only. Without this hook OTEL cannot patch it, nor express, which
+    // it imports: spans lose their route, and nothing says so. Only for these two: the
+    // hook rewrites a module, and loses a name that a package exports by two paths, as
+    // shared-dto does. svc would then not start.
+    register('@opentelemetry/instrumentation/hook.mjs', import.meta.url, { data: { include: [/\/node_modules\/(@nestjs\/core|express)\//] } });
     sdk.start();
   } catch (err) {
     // eslint-disable-next-line no-console -- initTracing() runs before Nest's DI container exists (called pre-bootstrap in main.ts), so there is no Logger to use.
