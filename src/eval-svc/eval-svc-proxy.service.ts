@@ -87,7 +87,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
   /**
    * Forward a streaming request to eval-svc (SSE / large response).
    * Caller is responsible for piping `axiosResponse.data` (Node Readable) to
-   * the Express response.
+   * the Express response. A refusal of eval-svc is thrown, as by `forward`.
    */
   async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string | string[]>; body?: unknown; userId?: string; signal?: AbortSignal }): Promise<AxiosResponse<IncomingMessage>> {
     const { method, path, params, body, userId, signal } = opts;
@@ -108,7 +108,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     try {
-      return await this.client.request<IncomingMessage>({
+      const res = await this.client.request<IncomingMessage>({
         method,
         url: path,
         params,
@@ -118,12 +118,14 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
         signal: connectCtrl.signal,
         // No timeout for streaming endpoints — connection lives for the run duration.
         timeout: 0,
-        // For streams we want axios to resolve regardless of status so the caller
-        // can inspect upstream.status and emit a well-formed SSE error frame.
+        // The body of a refusal is a stream too, which `toHttp` cannot read.
         validateStatus: () => true,
       });
+      if (res.status < 400) return res;
+      res.data.destroy();
+      throw this.fromUpstream({ ...res, data: undefined }, path);
     } catch (err) {
-      throw this.toHttp(err, path);
+      throw err instanceof HttpException ? err : this.toHttp(err, path);
     } finally {
       clearTimeout(connectTimer);
       signal?.removeEventListener('abort', abort);
