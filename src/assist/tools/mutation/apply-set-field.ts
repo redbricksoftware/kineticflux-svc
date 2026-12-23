@@ -39,7 +39,7 @@ function flattenConfigErrors(errs: ClassValidationError[], parentPath = ''): str
  */
 function validateDataMapperConfig(fieldName: string, value: unknown): void {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`field "${fieldName}" expects a DataMapperConfigDTO object (keys: mode, source, target, mappings[], dynamicFields[], outputMode, errorMode, cacheMode); got ${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}`);
+    throw new Error(`field "${fieldName}" expects a DataMapperConfigDTO object (keys: mode, source, target, mappings[], dynamicFields[], outputMode, errorMode); got ${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}`);
   }
   const errs = validateSync(plainToInstance(DataMapperConfigDTO, value), { stopAtFirstError: false });
   if (errs.length === 0) return;

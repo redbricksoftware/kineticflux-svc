@@ -60,7 +60,7 @@ The Data Mapper reshapes one JSON record into another by copying source paths to
     { "id": "m1", "scope": "$", "sourcePath": "$.data.order.number", "targetPath": "$.order_number", "transforms": [] },
     { "id": "m2", "scope": "$", "sourcePath": "$.data.order.customer.email", "targetPath": "$.email", "transforms": [{ "kind": "builtin", "op": "LOWERCASE" }] }
   ],
-  "dynamicFields": [], "outputMode": "single", "errorMode": "emitEmpty", "cacheMode": "byHash" }
+  "dynamicFields": [], "outputMode": "single", "errorMode": "emitEmpty" }
 - Paths are JSONPath from the record root: \`$\`, then \`.key\` or \`[index]\` (e.g. \`$.data.order.line_items[0].sku\`). sourcePath reads from the input record; targetPath writes into the output object. One mapping per output field.
 - \`transforms\` is an ordered chain applied to that one field's value. The ONLY ops are: TRIM, LOWERCASE, UPPERCASE, IF_BLANK ({replacement}), DEFAULT ({value}), PARSE_NUMBER, PARSE_DATE ({format?}), FORMAT_DATE ({format}), REGEX_REPLACE ({pattern, flags?, replacement}). \`[]\` = direct copy.
 - HARD LIMIT: the manual Data Mapper only copies a single source field and applies those builtin ops. It CANNOT do arithmetic (e.g. cents→dollars), concatenate two fields (e.g. first + last name), or aggregate an array (sum/count of line items). If the user asks for computed/derived values, do NOT fake or omit them silently — tell them the Data Mapper can't, and offer an LLM/agent component (which can compute) for those fields instead.
