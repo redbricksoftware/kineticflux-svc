@@ -221,6 +221,20 @@ describe('connector instance lifecycle (e2e)', () => {
     expect((await reload(connectorInstanceId)).stored).toMatchObject({ clientSecret: 's-2', refreshToken: 'typed-in' });
   });
 
+  it('svc-1015-01: an edit that sends all credentials waits for the lease, too', async () => {
+    const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('gitlab'), name: 'gitlab, all credentials', credsJson: { baseUrl: 'https://one.invalid', accessToken: 'first-token-0000000000' } } as never, actor);
+    const { secretRefId } = (await reload(connectorInstanceId)).instance;
+    let edited = false;
+    let edit: Promise<unknown> | undefined;
+    await app.get(ConnectorRefreshLeaseService, { strict: false }).runExclusive(secretRefId!, async () => {
+      edit = service.update(orgId, connectorInstanceId, { credsJson: { baseUrl: 'https://one.invalid', accessToken: 'second-token-000000000' } }, actor).then(() => (edited = true));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(edited).toBe(false);
+    });
+    await edit;
+    expect((await reload(connectorInstanceId)).stored).toMatchObject({ accessToken: 'second-token-000000000' });
+  });
+
   it('svc-1015-01: an edit that waited begins again when the secret is another one by then', async () => {
     const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('gitlab'), name: 'gitlab, two edits', credsJson: { baseUrl: 'https://one.invalid', accessToken: 'first-token-0000000000' } } as never, actor);
     const lease = app.get(ConnectorRefreshLeaseService, { strict: false });
