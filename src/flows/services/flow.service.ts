@@ -139,8 +139,8 @@ export class FlowService {
   ) {}
 
   /**
-   * The new flow is live at once only if its creator may publish and `publish()` would accept the graph.
-   * Otherwise it is a draft: this route asks for FLOW_EDIT alone (svc-057-02, svc-058-04).
+   * The new flow is live at once only if its creator may publish and `publish()` would accept the graph
+   * and its schedules. Otherwise it is a draft: this route asks for FLOW_EDIT alone (svc-057-02, svc-058-04, D116).
    */
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string, mayPublish = false): Promise<FlowWithTriggerSecretsDTO> {
     // The secrets of its triggers are named after it, before the transaction that creates it.
@@ -150,6 +150,7 @@ export class FlowService {
       triggerSecrets,
       events,
     } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
+      if (dto.basedOnTemplateId) await this.assertTemplateVisible(em, organizationId, dto.basedOnTemplateId);
       const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : this.withHiddenValues(dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, null);
 
       return this.insertFlowWithV1(
@@ -196,6 +197,19 @@ export class FlowService {
     }
 
     return withTriggerSecrets(flow, triggerSecrets);
+  }
+
+  /** The flow keeps a template from being deleted, so it may name only one that its organization can see. */
+  private async assertTemplateVisible(em: EntityManager, organizationId: string, templateId: string): Promise<void> {
+    const visible = await em.getRepository(Template).findOne({
+      where: [
+        { templateId, scope: TemplateScopeENUM.PLATFORM },
+        { templateId, scope: TemplateScopeENUM.COMMUNITY, reviewStatus: TemplateReviewStatusENUM.LIVE },
+        { templateId, organizationId },
+      ],
+      select: { templateId: true },
+    });
+    if (!visible) throw new NotFoundException(`Template ${templateId} not found`);
   }
 
   /**
@@ -325,7 +339,7 @@ export class FlowService {
   /**
    * Shared transactional body for create() and duplicate(): saves the Flow row,
    * bootstraps v1, wires pointers, and rebuilds secret bindings and triggers. `publish` asks
-   * for publishedVersionId to be set to v1, which is done if the graph is complete.
+   * for publishedVersionId to be set to v1, which is done if the graph is complete and its schedules can run.
    * MUST run inside a transaction (`em`).
    */
   private async insertFlowWithV1(
@@ -351,7 +365,8 @@ export class FlowService {
     if (fields.validate) {
       await this.validateGraphStructure(graphData, fields.organizationId, em);
     }
-    const publish = fields.publish && (await this.whyNotPublishable(graphData, fields.organizationId, em)) === null;
+    // Decided before anything is saved, so that a flow which goes live never lacks one of its triggers.
+    const publish = fields.publish && (await this.whyNotPublishable(graphData, fields.organizationId, em)) === null && (await this.triggerSync.findInvalidSchedules(em, fields.organizationId, graphData)).length === 0;
     // Like publish(): a flow that goes live needs its connections (D19, svc-929-01).
     if (publish) await this.flowVersionService.lockConnectorInstances(em, fields.organizationId, graphData);
 
@@ -400,8 +415,6 @@ export class FlowService {
     // (create/update), where a dangling ref is a real user error to reject.
     const bindingEvents = by(actorUserId, await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate));
     const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, graphData, actorUserId);
-    // Whoever installs a template can set its schedule only afterwards; publishing that change checks it.
-    if (publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
 
     return { created, triggerSecrets: triggers.secrets, events: [...bindingEvents, ...triggers.events] };
   }
