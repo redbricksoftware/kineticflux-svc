@@ -10,6 +10,8 @@ const byKey = (fields: readonly CredentialFieldDTO[]): Map<string, CredentialFie
 /** The names that carry a host in one vendor or another; a whole host or a label of one. */
 const HOST_KEYS = /url$|host|domain|server|endpoint|^(brokers|port|region|site|instance|instanceName|account|accountName|shop|munchkinId|datacenterId|applicationId|dataCenter|environment)$/i;
 
+const refusal = (response: object): Error => expect.objectContaining({ response: expect.objectContaining({ code: SECRET_REENTRY_REQUIRED, ...response }) as unknown }) as Error;
+
 describe('a new address needs the secret again (D70)', () => {
   it('sees the vendors of the runner', () => {
     expect(vendors.length).toBeGreaterThan(150);
@@ -29,7 +31,7 @@ describe('a new address needs the secret again (D70)', () => {
     const check = (next: Record<string, unknown>, supplied: Record<string, unknown>): boolean => assertSecretsForNewAddress(byKey(fields), stored, { metadata, vault: next }, supplied, false);
 
     if (secrets.length > 0) {
-      expect(() => check(vault, {})).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: SECRET_REENTRY_REQUIRED, changedFields: [key], requiredFields: secrets, reconnect: false }) as unknown }));
+      expect(() => check(vault, {})).toThrow(refusal({ changedFields: [key], requiredFields: secrets, reconnect: false }));
     }
     const entered = Object.fromEntries(secrets.map((k) => [k, 'entered']));
     expect(check(entered, entered)).toBe(true);
@@ -77,7 +79,7 @@ describe('a new address needs the secret again (D70)', () => {
     ]);
     const stored = { metadata: { host: 'a.invalid' }, vault: { password: 'p', passphrase: 'q', accessToken: 't' } };
     const next = { metadata: { host: 'b.invalid' }, vault: { password: 'new', passphrase: 'q', accessToken: 't' } };
-    expect(() => assertSecretsForNewAddress(fields, stored, next, { password: 'new' }, false)).toThrow(expect.objectContaining({ response: expect.objectContaining({ requiredFields: ['passphrase'] }) as unknown }));
+    expect(() => assertSecretsForNewAddress(fields, stored, next, { password: 'new' }, false)).toThrow(refusal({ requiredFields: ['passphrase'] }));
     // A secret that is cleared is sent nowhere.
     expect(assertSecretsForNewAddress(fields, stored, { ...next, vault: { password: 'new' } }, { password: 'new', passphrase: '' }, false)).toBe(true);
   });
