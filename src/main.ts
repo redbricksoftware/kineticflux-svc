@@ -28,20 +28,7 @@ import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/se
 import { installProcessGuards } from './process-guards.js';
 import { assertRecognizedNodeEnv } from './shared/config/assertRecognizedNodeEnv.js';
 import { describePoolBudget } from './shared/config/dbPoolConfig.js';
-
-/**
- * Refuse to boot in production OR staging if REDIS_URL appears to be
- * publicly bound. Matches the auth-secret gate (isProductionLike) so
- * staging exercises the same fail-fast controls as production.
- * (XC-jwt-cors-cookies-F2)
- */
-function assertRedisNotPublic(redisUrl: string): void {
-  if (!isProductionLike()) return;
-  const url = new URL(redisUrl);
-  if (url.hostname === '0.0.0.0' || url.hostname === '*') {
-    throw new Error('FATAL: REDIS_URL appears to be publicly bound (hostname is 0.0.0.0 or *). Refusing to boot.');
-  }
-}
+import { assertRedisNotPublic } from './shared/redisStartupAssertions.js';
 
 // SVC-SEC-133: NODE_ENV must be one of the four recognized values BEFORE any
 // other assertion runs — every one of them derives its posture from it.
@@ -62,13 +49,7 @@ function assertRedisNotPublic(redisUrl: string): void {
 // local dev (NODE_ENV=development on line 1 of .env) is unaffected.
 assertRecognizedNodeEnv();
 
-assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');
-if (process.env.HEALTH_REDIS_URL && process.env.HEALTH_REDIS_URL !== process.env.REDIS_URL) {
-  assertRedisNotPublic(process.env.HEALTH_REDIS_URL);
-}
-if (process.env.FANOUT_REDIS_URL && process.env.FANOUT_REDIS_URL !== process.env.REDIS_URL) {
-  assertRedisNotPublic(process.env.FANOUT_REDIS_URL);
-}
+assertRedisNotPublic();
 assertVaultProductionConfig();
 assertAuthProductionConfig();
 assertMailProductionConfig();
