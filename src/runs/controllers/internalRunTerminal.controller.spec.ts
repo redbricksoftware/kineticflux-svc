@@ -5,6 +5,8 @@ import { InternalRunTerminalController } from './internalRunTerminal.controller.
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { requestRunCancel } from '../../shared/runCancelRequest.js';
+import { getImpersonationContext, withImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 
 describe('InternalRunTerminalController', () => {
   let controller: InternalRunTerminalController;
@@ -132,6 +134,20 @@ describe('InternalRunTerminalController', () => {
     await controller.postTerminal(flowRunId, body('CANCELLED'));
     expect(redis.get).toHaveBeenCalledWith(`kf:run:cancel-requested:${flowRunId}`);
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ actorUserId: userId }));
+  });
+
+  it('says in which impersonation staff cancelled the run (svc-969-04)', async () => {
+    const impersonation = { sessionId: '55555555-5555-4555-8555-555555555555', adminUserId: '99999999-9999-4999-8999-999999999999', effectiveUserId: 'u', effectiveOrgId: 'o' };
+    await withImpersonationContext(impersonation, () => requestRunCancel(redis as never, flowRunId, impersonation.adminUserId));
+    const [, stored] = redis.set.mock.lastCall as [string, string];
+    qb.getOne.mockResolvedValueOnce(row());
+    redis.get.mockResolvedValueOnce(stored);
+    emitter.sendMessage.mockImplementationOnce(() => {
+      expect(getImpersonationContext()).toEqual(impersonation); // where the audit finds it
+      return Promise.resolve();
+    });
+    await controller.postTerminal(flowRunId, body('CANCELLED'));
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ actorUserId: impersonation.adminUserId }));
   });
 
   it('returns 404 when the FlowRun does not exist', async () => {
