@@ -27,7 +27,11 @@ const DYNAMICS365_RESOURCE: MicrosoftOauthResourceConfig = {
   notConfiguredErrorCode: 'DYNAMICS365_OAUTH_NOT_CONFIGURED',
 };
 
-const DATAVERSE_URL_REGEX = /^https:\/\/[^\s/]+\.dynamics\.com$/i;
+/**
+ * Not all of dynamics.com: names under cloud.dynamics.com are virtual machines of
+ * customers, and this host gets the token. The runner has the same rule. (runner-226-04)
+ */
+const DATAVERSE_URL_REGEX = /^https:\/\/[a-z0-9_-]+(\.api)?\.crm\d*\.dynamics\.com$/i;
 
 /**
  * Normalise a user-supplied Dataverse URL: drop trailing slashes and any
@@ -107,7 +111,7 @@ export class Dynamics365OauthService extends MicrosoftOauthBaseService<Dynamics3
     if (!DATAVERSE_URL_REGEX.test(normalised)) {
       throw new BadRequestException({
         code: 'DYNAMICS365_DATAVERSE_URL_INVALID',
-        message: 'dataverseUrl must be an https URL ending in .dynamics.com (e.g. https://yourorg.crm.dynamics.com)',
+        message: 'dataverseUrl must be the https URL of a Dataverse environment, such as https://yourorg.crm.dynamics.com',
       });
     }
     return normalised;
