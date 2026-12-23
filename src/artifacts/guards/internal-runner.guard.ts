@@ -36,11 +36,16 @@ import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
  * session bearer (Phase 3). For now any valid bearer token that matches
  * SVC_INTERNAL_TOKEN is accepted.
  *
+ * To change the token without an outage, svc also takes SVC_INTERNAL_TOKEN_PREVIOUS
+ * while it is set: svc first with both, then the callers (runner, sse-gateway) with the
+ * new one, then remove the previous one from svc. (006-03)
+ *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.3
  */
 @Injectable()
 export class InternalRunnerGuard implements CanActivate {
   private readonly logger = new Logger(InternalRunnerGuard.name);
+  private warnedOfPreviousAt = 0;
 
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
 
@@ -77,9 +82,10 @@ export class InternalRunnerGuard implements CanActivate {
     }
 
     const token = rawHeader.slice('Bearer '.length).trim();
-    const tokenBuf = Buffer.from(token);
-    const expectedBuf = Buffer.from(expectedToken as string);
-    if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
+    const previousToken = process.env['SVC_INTERNAL_TOKEN_PREVIOUS'];
+    const isCurrent = this.same(token, expectedToken as string);
+    const isPrevious = !StringUtil.isUndefinedOrBlank(previousToken) && this.same(token, previousToken as string);
+    if (!isCurrent && !isPrevious) {
       this.logger.warn(`InternalRunnerGuard: invalid token from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       throw new UnauthorizedException('Invalid internal token');
     }
@@ -113,7 +119,7 @@ export class InternalRunnerGuard implements CanActivate {
     // hash the exact bytes we received (req.rawBody). Bodyless GETs ⇒ ''.
     const body = request.rawBody ? request.rawBody.toString('utf8') : '';
 
-    const result = verifyInternalHmac(expectedToken as string, request.method ?? 'POST', signedPath, ts, nonce, body, sig);
+    const result = verifyInternalHmac(token, request.method ?? 'POST', signedPath, ts, nonce, body, sig);
     if (result !== HmacVerifyResult.VALID) {
       this.logger.warn(`InternalRunnerGuard: HMAC ${result} from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       // Don't echo the specific result to the caller: EXPIRED vs INVALID is a
@@ -122,6 +128,8 @@ export class InternalRunnerGuard implements CanActivate {
       // above for ops. (F5-FU1)
       throw new UnauthorizedException('HMAC verification failed');
     }
+
+    if (!isCurrent) this.warnOfPreviousToken(request.ip);
 
     // Replay protection: record the nonce in Redis so that an identical
     // (nonce, body, timestamp) triple cannot be replayed within the skew window.
@@ -156,6 +164,19 @@ export class InternalRunnerGuard implements CanActivate {
 
     this.logger.log(`${request.method ?? '?'} ${request.url ?? '?'} from ${request.ip ?? 'unknown'}`);
     return true;
+  }
+
+  private same(token: string, expected: string): boolean {
+    const a = Buffer.from(token);
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  /** Every worker calls all the time, so one line a minute is enough to see that some still need the new token. */
+  private warnOfPreviousToken(ip: string | undefined): void {
+    if (Date.now() - this.warnedOfPreviousAt < 60_000) return;
+    this.warnedOfPreviousAt = Date.now();
+    this.logger.warn(`InternalRunnerGuard: a caller (${ip ?? 'unknown'}) still uses SVC_INTERNAL_TOKEN_PREVIOUS. Remove it only when this line no longer appears`);
   }
 
   private headerStr(h: string | string[] | undefined): string | undefined {

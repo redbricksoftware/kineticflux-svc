@@ -103,4 +103,6 @@ export function assertAuthProductionConfig(jwtAccessSecret: string | undefined =
   // through the auth DI factories.
   assertWebOrigin(process.env.WEB_ORIGIN);
   assertSecret('SVC_INTERNAL_TOKEN', process.env.SVC_INTERNAL_TOKEN);
+  // Only set while the token is being changed; it opens the same doors. (006-03)
+  if (process.env.SVC_INTERNAL_TOKEN_PREVIOUS) assertSecret('SVC_INTERNAL_TOKEN_PREVIOUS', process.env.SVC_INTERNAL_TOKEN_PREVIOUS);
 }
