@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { createIORedisClient, RedisConnection } from 'bullmq';
 import type { Redis, RedisOptions } from 'ioredis';
 import { GuardedRedis } from './guardedRedis.js';
+import { redisAddress } from './redisAddress.js';
 import { SHARED_REDIS_COMMAND_TIMEOUT_MS } from './shared.constants.js';
 
 /**
@@ -78,6 +79,22 @@ export function attachSampledErrorListener(client: Redis, label: string, interva
   });
 }
 
+/** Every client of svc is made here, those of BullMQ as well. What it reports does not show its address. (svc-973-01) */
+function newClient(label: string, address: string, options: RedisOptions): Redis {
+  const url = redisAddress(address, label);
+  const client = new GuardedRedis(url, options);
+  const { hostname, password } = new URL(url);
+  const secrets = [password, decodeURIComponent(password), hostname].filter(Boolean);
+  const hide = (text: string): string => secrets.reduce((rest, secret) => rest.replaceAll(secret, '***'), text);
+  // The first listener, so that all others get it like this.
+  client.on('error', (err: Error & { hostname?: string }) => {
+    err.message = hide(err.message);
+    if (err.stack) err.stack = hide(err.stack);
+    if (err.hostname) err.hostname = hide(err.hostname);
+  });
+  return client;
+}
+
 /**
  * For a client that blocks or subscribes, and for one whose commands nobody waits for:
  * those are sent when Redis is back.
@@ -104,7 +121,7 @@ export const WITHOUT_COMMAND_TIMEOUT = { commandTimeout: undefined };
  * blocking read longer than 10 s must raise, and a heartbeat.
  */
 export function makeRedisClient(label: string, url: string, options: Omit<RedisOptions, 'enableReadyCheck'> = {}, heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS): Redis {
-  const client = new GuardedRedis(url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS, ...options });
+  const client = newClient(label, url, { socketTimeout: REDIS_SOCKET_TIMEOUT_MS, commandTimeout: SHARED_REDIS_COMMAND_TIMEOUT_MS, ...options });
   attachSampledErrorListener(client, label);
   startHeartbeat(client, heartbeatIntervalMs);
   return client;
@@ -121,8 +138,8 @@ export function defaultRedisUrl(): string {
  */
 export function bullRedisConnection(): RedisOptions & { url: string } {
   RedisConnection.clientFactory = (merged) => {
-    const { url, ...options } = merged as RedisOptions & { url?: string };
-    const client = new GuardedRedis(url, options);
+    const { url, ...options } = merged as RedisOptions & { url: string };
+    const client = newClient('REDIS_URL of BullMQ', url, options);
     startHeartbeat(client, HEARTBEAT_INTERVAL_MS);
     return createIORedisClient(client);
   };
