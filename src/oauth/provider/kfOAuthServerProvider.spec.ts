@@ -234,13 +234,20 @@ describe('KfOAuthServerProvider', () => {
       expect(res.redirect).not.toHaveBeenCalled();
     });
 
-    it('defaults scopes to [] when params.scopes is absent', async () => {
+    it.each([undefined, [], ['mcp', 'mcp']])('asks the user for mcp when the client asks for %j (svc-070-01)', async (scopes) => {
       const { provider, authorization } = build();
       authorization.createPendingAuthorization.mockResolvedValue('t');
 
-      await provider.authorize(makeSdkClient(), { codeChallenge: CHALLENGE, redirectUri: REDIRECT, resource: new URL(RESOURCE) }, makeRes());
+      await provider.authorize(makeSdkClient(), { codeChallenge: CHALLENGE, redirectUri: REDIRECT, scopes, resource: new URL(RESOURCE) }, makeRes());
 
-      expect(authorization.createPendingAuthorization).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ scopes: [] }));
+      expect(authorization.createPendingAuthorization).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ scopes: ['mcp'] }));
+    });
+
+    it('refuses a scope that does not exist with invalid_scope (svc-070-01)', async () => {
+      const { provider, authorization } = build();
+      const asked = provider.authorize(makeSdkClient(), { codeChallenge: CHALLENGE, redirectUri: REDIRECT, scopes: ['mcp', 'admin'], resource: new URL(RESOURCE) }, makeRes());
+      await expect(asked).rejects.toMatchObject({ errorCode: 'invalid_scope' });
+      expect(authorization.createPendingAuthorization).not.toHaveBeenCalled();
     });
   });
 
