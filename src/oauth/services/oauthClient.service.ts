@@ -6,7 +6,9 @@ import { randomBytes } from 'node:crypto';
 import * as argon2 from 'argon2';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
+import { CustomOAuthError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { mayReceiveCode } from '../redirectAddress.js';
 import { OauthAuditService } from './oauthAudit.service.js';
 import { OAUTH_EVENTS } from '../events/oauth.events.js';
 
@@ -45,6 +47,9 @@ export class OAuthClientService {
    * Those are provisioned out-of-band via `mintConfidentialClient` instead.
    */
   async registerDynamicClient(meta: { client_name?: string; redirect_uris: string[]; grant_types?: string[]; scope?: string }): Promise<OAuthClientInformationFull> {
+    if (!meta.redirect_uris.every(mayReceiveCode)) {
+      throw new CustomOAuthError('invalid_redirect_uri', 'redirect_uris must be https, http to this computer (localhost, 127.0.0.1, [::1]), or the scheme of an app');
+    }
     const clientId = generateClientId();
     const grantTypes = meta.grant_types ?? ['authorization_code', 'refresh_token'];
     const scope = meta.scope ?? 'mcp';
@@ -125,12 +130,17 @@ export class OAuthClientService {
     return this.clients.findOne({ where: { clientId } });
   }
 
-  /** Projects a persisted row to the SDK's client-info shape. NEVER includes secret material — `client_secret` is always omitted. */
+  /**
+   * Projects a persisted row to the SDK's client-info shape. NEVER includes secret material — `client_secret` is always omitted.
+   *
+   * Nor an address where no code may go: a client can have one from before svc-972-01. The SDK then
+   * refuses it with a plain 400, whereas it sends an error of `authorize` to that address.
+   */
   toSdkClient(row: OAuthClient): OAuthClientInformationFull {
     return {
       client_id: row.clientId,
       client_id_issued_at: Math.floor(row.createdAt.getTime() / 1000),
-      redirect_uris: row.redirectUris,
+      redirect_uris: row.redirectUris.filter(mayReceiveCode),
       token_endpoint_auth_method: row.tokenEndpointAuthMethod,
       grant_types: row.grantTypes,
       client_name: row.clientName,
