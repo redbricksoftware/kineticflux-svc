@@ -220,8 +220,14 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     try {
       const res = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${who.accessToken}`, 'Last-Event-ID': beforeEvents }, redirect: 'manual', signal: leave.signal });
       status = res.status;
-      for await (const chunk of (res.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
-        text += Buffer.from(chunk).toString();
+      const reader = res.body?.getReader();
+      // nock sends every fetch through a `Request`, whose signal is lost when Node collects garbage
+      // while the stream is open: without this the read never ended, now and then, in a full run.
+      const stop = (): void => void reader?.cancel().catch(() => undefined);
+      leave.signal.addEventListener('abort', stop);
+      if (leave.signal.aborted) stop();
+      for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) {
+        text += Buffer.from(part.value).toString();
         if (isOfRun && text.includes(LAST)) leave.abort();
       }
     } catch (e) {
