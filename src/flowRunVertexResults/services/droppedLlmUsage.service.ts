@@ -1,10 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { IsNull, LessThan, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 import type { DroppedLlmUsageRecordDTO, DroppedLlmUsageAggregateRowDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
+import type { UnresolvedDroppedUsagePageDTO } from '../dto/unresolvedDroppedUsage.dto.js';
 import { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 import { DroppedUsageSourceENUM } from '../enums/droppedUsageSource.enum.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -76,6 +77,12 @@ const CONNECTOR_REPLAY_REQUIRED_BODY_FIELDS = ['orgId', 'connectorSlug', 'method
  */
 function isConnectorSubmissionBody(body: Record<string, unknown>): boolean {
   return typeof body['connectorSlug'] === 'string' && body['connectorSlug'].length > 0;
+}
+
+/** The fields without which token-svc cannot take the body again. */
+function missingForReplay(body: Record<string, unknown>): string[] {
+  const required = isConnectorSubmissionBody(body) ? CONNECTOR_REPLAY_REQUIRED_BODY_FIELDS : REPLAY_REQUIRED_BODY_FIELDS;
+  return required.filter((f) => typeof body[f] !== 'string' || body[f].length === 0);
 }
 
 export interface DroppedUsageRejectionInput {
@@ -189,10 +196,12 @@ export class DroppedLlmUsageService {
       .orIgnore() // ON CONFLICT DO NOTHING on uq_dropped_llm_usage_reject_idem
       .returning('id')
       .execute();
-    const inserted = (res.raw as unknown[]).length > 0;
-    if (inserted) {
-      this.logger.warn(`metering-record-rejected org=${input.organizationId} run=${input.flowRunId} reason=${input.reason}`);
+    const [record] = res.raw as Array<{ id: string }>;
+    if (record) {
+      this.logger.warn(`metering-record-rejected id=${record.id} org=${input.organizationId} run=${input.flowRunId} reason=${input.reason}`);
       this.events.emit('metering.record_dropped', {
+        // What the replay asks for.
+        id: record.id,
         organizationId: input.organizationId,
         flowRunId: input.flowRunId,
         source: DroppedUsageSourceENUM.TOKEN_SVC_REJECT,
@@ -200,7 +209,40 @@ export class DroppedLlmUsageService {
         count: 1,
       });
     }
-    return inserted;
+    return record !== undefined;
+  }
+
+  /**
+   * Read-replica: the submissions of all organizations, or of one, that token-svc did not take
+   * and that nobody settled since, newest first. (svc-053-03)
+   */
+  async listUnresolved(limit: number, before?: string, organizationId?: string): Promise<UnresolvedDroppedUsagePageDTO> {
+    const rows = await withPlatformContext({ actorUserId: '__dropped_usage_list__', actorRole: 'PLATFORM_ADMIN' }, () =>
+      this.readRepo.find({
+        where: { source: DroppedUsageSourceENUM.TOKEN_SVC_REJECT, resolvedAt: IsNull(), ...(before && { id: LessThan(before) }), ...(organizationId && { organizationId }) },
+        // A uuidv7, so by the time it was written.
+        order: { id: 'DESC' },
+        take: limit + 1,
+      }),
+    );
+    const items = rows.slice(0, limit).map((r) => ({
+      id: r.id,
+      organizationId: r.organizationId,
+      flowRunId: r.flowRunId,
+      vertexId: r.vertexId,
+      reason: r.reason,
+      missingFields: r.submissionBody ? missingForReplay(r.submissionBody) : ['submissionBody'],
+      idempotencyKey: r.idempotencyKey,
+      model: typeof r.submissionBody?.model === 'string' && r.submissionBody.model ? r.submissionBody.model : null,
+      connectorSlug: typeof r.submissionBody?.connectorSlug === 'string' ? r.submissionBody.connectorSlug : null,
+      inputTokens: r.inputTokens,
+      outputTokens: r.outputTokens,
+      cacheCreationTokens: r.cacheCreationTokens,
+      cacheReadTokens: r.cacheReadTokens,
+      occurredAt: r.occurredAt.toISOString(),
+      createdAt: r.createdAt.toISOString(),
+    }));
+    return { items, nextCursor: rows.length > limit ? items[items.length - 1].id : null };
   }
 
   /** Settles the open record of a submission that was billed in another way since. */
@@ -241,11 +283,7 @@ export class DroppedLlmUsageService {
     // price lookup; fail here with the actual reason and the remedy instead.
     const body = record.submissionBody;
     const isConnector = isConnectorSubmissionBody(body);
-    const required = isConnector ? CONNECTOR_REPLAY_REQUIRED_BODY_FIELDS : REPLAY_REQUIRED_BODY_FIELDS;
-    const missing = required.filter((f) => {
-      const v = body[f];
-      return typeof v !== 'string' || v.length === 0;
-    });
+    const missing = missingForReplay(body);
     if (missing.length > 0) {
       throw new UnprocessableEntityException(
         `record ${id} is not replayable as-is: its stored submission body is missing ${missing.join(', ')} (reason=${record.reason}). ` +

@@ -249,6 +249,25 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
    * mocked-repo `orIgnore()` call in the unit specs. Same idempotencyKey
    * submitted twice must resolve to exactly one persisted row.
    */
+  it('listUnresolved() pages through what can be replayed, and says why not (svc-053-03)', async () => {
+    const body = { orgId, llm: 'openai', model: 'gpt-x', occurredAt: '2026-07-18T00:00:00.000Z', inputTokens: '3' };
+    const reject = (key: string, submissionBody: Record<string, unknown>) =>
+      svc.insertRejection({ organizationId: orgId, flowRunId: runId, vertexId: 'v', idempotencyKey: `${runId}:${key}`, reason: 'upstream_catalog_miss', submissionBody: { ...submissionBody, idempotencyKey: `${runId}:${key}` } });
+    for (const key of ['a', 'b', 'c']) await reject(key, body);
+    await reject('d', { ...body, model: '' });
+    await svc.resolveBilled(orgId, `${runId}:b`, 'evt');
+
+    const first = await svc.listUnresolved(2, undefined, orgId);
+    expect(first.items).toMatchObject([
+      { idempotencyKey: `${runId}:d`, missingFields: ['model'], model: null },
+      { idempotencyKey: `${runId}:c`, missingFields: [], model: 'gpt-x', reason: 'upstream_catalog_miss', inputTokens: 3 },
+    ]);
+    const second = await svc.listUnresolved(2, first.nextCursor!, orgId);
+    expect(second).toMatchObject({ items: [{ idempotencyKey: `${runId}:a` }], nextCursor: null });
+    // Over all organizations, with the org-filter guard armed.
+    expect((await svc.listUnresolved(200)).items.map((r) => r.id)).toEqual(expect.arrayContaining(first.items.map((r) => r.id)));
+  });
+
   it('insertRejection is idempotent on redelivery of the same idempotencyKey (real unique index)', async () => {
     const occurredAt = new Date().toISOString();
     const submissionBody = { inputTokens: '20', outputTokens: '8', cacheWriteTokens: '0', cacheReadTokens: '0', occurredAt };
