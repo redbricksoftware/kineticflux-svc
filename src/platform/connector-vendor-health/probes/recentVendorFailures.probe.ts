@@ -4,6 +4,7 @@ import { FlowRunVertexResult, VertexResultStatusENUM } from '@kineticflux/shared
 import type { VendorFailureRowDTO } from '@kineticflux/shared-dto/health/connectorVendorHealth.dto';
 import { Repository } from 'typeorm';
 import { withPlatformContext } from '../../helpers/withPlatformContext.js';
+import { BUILT_IN_NAMESPACES } from '../builtInNamespaces.const.js';
 
 type RawRow = {
   flowRunVertexResultId: string;
@@ -48,11 +49,12 @@ export class RecentVendorFailuresProbe {
            LEFT JOIN organizations o ON o."organizationId" = r."organizationId"
            LEFT JOIN flow_runs fr    ON fr."flowRunId"     = r."flowRunId"
            LEFT JOIN flows f         ON f."flowId"         = fr."flowId"
-           WHERE r."vendor" IS NOT NULL
+           WHERE r."vendor" <> ALL($1) -- which leaves a NULL out as well
              AND r."status" IN ('FAILED', 'FAILED_HANDLED', 'TIMED_OUT')
              AND r."createdAt" > now() - interval '7 days'
            ORDER BY r."createdAt" DESC
            LIMIT 50`,
+        [BUILT_IN_NAMESPACES],
       ),
     );
 
