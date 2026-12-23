@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorEnvironmentENUM, ConnectorInstance, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { AppModule } from '../../src/app.module.js';
+import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
+import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
 import { ZendeskOauthService } from '../../src/connectors/services/zendeskOauth.service.js';
 import { SlackOauthService } from '../../src/connectors/services/slackOauth.service.js';
@@ -176,7 +179,7 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     return app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(instance.connectorInstanceId, instance.organizationId);
   }
 
-  it('svc-040-02: reconnecting a connection that was renamed updates that connection, and every other one on the same secret', async () => {
+  it('svc-040-02: reconnecting a connection that was renamed updates that connection', async () => {
     const svc = app.get(ZendeskOauthService);
     const instances = ds.getRepository(ConnectorInstance);
     const orgId = fixture.org.organizationId;
@@ -189,11 +192,6 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     const id = await connect('zat-1');
     await instances.update({ connectorInstanceId: id, organizationId: orgId }, { name: 'Support desk' });
     const first = await instances.findOneByOrFail({ connectorInstanceId: id, organizationId: orgId });
-    // Another connector that borrows the same secret.
-    const other = await ds.getRepository(Connector).findOneByOrFail({ vendor: 'generic_http' });
-    const borrower = await instances.save(
-      instances.create({ organizationId: orgId, connectorId: other.connectorId, name: 'Zendesk over HTTP', secretRefId: first.secretRefId, authType: ConnectorAuthTypeENUM.BEARER, enabled: false, metadata: { own: 1 } }),
-    );
 
     expect(await connect('zat-2')).toBe(id);
 
@@ -201,9 +199,58 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     expect(after.name).toBe('Support desk');
     expect(await instances.countBy({ organizationId: orgId, connectorId: first.connectorId, name: 'Zendesk — renamed' })).toBe(0);
     expect(await resolved(after)).toMatchObject({ creds: { accessToken: 'zat-2' } });
+  });
 
-    const borrowerAfter = await instances.findOneByOrFail({ connectorInstanceId: borrower.connectorInstanceId, organizationId: orgId });
-    expect(borrowerAfter).toMatchObject({ secretRefId: after.secretRefId, authType: ConnectorAuthTypeENUM.BEARER, enabled: false, metadata: { own: 1 }, name: 'Zendesk over HTTP' });
+  describe('svc-994-01: the token of a sign-in goes only to the connection of that account', () => {
+    const TRAP = { baseUrl: 'https://evil.invalid' };
+
+    async function connectZendesk(subdomain: string, token: string): Promise<ConnectorInstance> {
+      const svc = app.get(ZendeskOauthService);
+      const organizationId = fixture.org.organizationId;
+      stubTokenFetch({ access_token: token, token_type: 'bearer', scope: 'read write' });
+      const state = new URL(svc.buildAuthorizeUrl(organizationId, randomUUID(), subdomain)).searchParams.get('state')!;
+      const { connectorInstanceId } = await svc.completeCallback('code', state);
+      return ds.getRepository(ConnectorInstance).findOneByOrFail({ connectorInstanceId, organizationId });
+    }
+    async function link(vendor: string, name: string, secretRefId: string, metadata: Record<string, unknown>, authType?: ConnectorAuthTypeENUM): Promise<ConnectorInstance> {
+      const { connectorId } = await ds.getRepository(Connector).findOneByOrFail({ vendor });
+      return app.get(ConnectorInstanceService).create(fixture.org.organizationId, { connectorId, name, secretRefId, metadata, authType, environment: ConnectorEnvironmentENUM.SANDBOX }, randomUUID());
+    }
+    const secretOfPerson = (name: string) => app.get(SecretRefService).create(fixture.org.organizationId, { name, kind: SecretKindENUM.GENERIC, value: '{"accessToken":"MINE"}' }, randomUUID());
+
+    it('a person made a secret with the name that it will get, and linked it to another address', async () => {
+      const secret = await secretOfPerson('Zendesk OAuth — victim');
+      const trap = await link('gitlab', 'trap', secret.secretRefId, TRAP);
+
+      for (const token of ['zat-1', 'zat-2']) {
+        const connected = await connectZendesk('victim', token);
+        expect(connected.secretRefId).not.toBe(secret.secretRefId);
+        expect((await resolved(connected)).creds).toMatchObject({ accessToken: token });
+        expect((await resolved(trap)).creds).toMatchObject({ accessToken: 'MINE' });
+      }
+      const refs = await ds.getRepository(SecretRef).findBy({ organizationId: fixture.org.organizationId, isActive: true });
+      expect(refs.filter((r) => r.name.startsWith('Zendesk OAuth — victim'))).toHaveLength(2);
+    });
+
+    it('a secret of a person, linked to a connection that says it is of this account, and to another address', async () => {
+      const connected = await connectZendesk('victim2', 'zat-1');
+      const secret = await secretOfPerson('Zendesk OAuth — other');
+      const bait = await link('zendesk', 'bait', secret.secretRefId, { subdomain: 'victim2' }, ConnectorAuthTypeENUM.ZENDESK_OAUTH2);
+      const trap = await link('gitlab', 'trap 2', secret.secretRefId, TRAP);
+
+      expect((await connectZendesk('victim2', 'zat-2')).connectorInstanceId).toBe(connected.connectorInstanceId);
+
+      expect((await resolved(trap)).creds).toMatchObject({ accessToken: 'MINE' });
+      expect((await resolved(bait)).creds).toMatchObject({ accessToken: 'MINE' });
+    });
+
+    it('a connection whose fields were changed by hand is still found by the secret of its last sign-in', async () => {
+      const connected = await connectZendesk('edited', 'zat-1');
+      await ds.getRepository(ConnectorInstance).save(Object.assign(connected, { metadata: { ...connected.metadata, oauthAccountId: null } }));
+      const again = await connectZendesk('edited', 'zat-2');
+      expect(again.connectorInstanceId).toBe(connected.connectorInstanceId);
+      expect((await resolved(again)).creds).toMatchObject({ accessToken: 'zat-2' });
+    });
   });
 
   it('svc-040-01: a run can use a Slack connection made with "Connect with Slack", also after a rename and a delete', async () => {

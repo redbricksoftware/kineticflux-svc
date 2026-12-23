@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
 import { ShopifyOauthService } from './shopifyOauth.service.js';
-import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, SecretMadeForENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import type { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -249,7 +249,9 @@ describe('ShopifyOauthService.completeCallback', () => {
 
     const { svc, instanceWrite, secretRefService, events } = buildSvc();
     // Simulate a prior connect: an instance already exists for (org, shop).
-    instanceWrite.find.mockResolvedValue([{ connectorId: CONNECTOR_ID, connectorInstanceId: 'existing-shopify-id', secretRefId: 'old-secret-id', name: `Shopify — ${SHOP}`, metadata: { oauthAccountId: SHOP } }]);
+    instanceWrite.find.mockResolvedValue([
+      { connectorId: CONNECTOR_ID, connectorInstanceId: 'existing-shopify-id', secretRefId: 'old-secret-id', secretRef: { madeFor: SecretMadeForENUM.OAUTH }, name: `Shopify — ${SHOP}`, metadata: { oauthAccountId: SHOP } },
+    ]);
     const state = new URL(svc.buildAuthorizeUrl(ORG, USER, SHOP)).searchParams.get('state')!;
     const query = makeQuery('auth-code-123', SHOP, state);
 

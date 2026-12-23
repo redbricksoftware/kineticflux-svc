@@ -1,7 +1,21 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { DataSource } from 'typeorm';
-import { Connector, ConnectorAuthTypeENUM, FlowRun, OrganizationVault, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessActorTypeENUM, SecretAccessLog, SecretAccessSourceENUM, SecretRef } from '@kineticflux/shared-dto';
+import {
+  Connector,
+  ConnectorAuthTypeENUM,
+  FlowRun,
+  OrganizationVault,
+  PermissionENUM,
+  RunPriorityTierENUM,
+  RunStatusENUM,
+  RunTriggerENUM,
+  SecretAccessActorTypeENUM,
+  SecretAccessLog,
+  SecretAccessSourceENUM,
+  SecretMadeForENUM,
+  SecretRef,
+} from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { ConnectorCategoryENUM } from '@kineticflux/shared-dto/enums/connectorCategory.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
@@ -1847,6 +1861,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
     const o = await org(1);
     const [id] = [...o.values.keys()];
     const { name } = await ds.getRepository(SecretRef).findOneByOrFail({ secretRefId: id, organizationId: o.orgId });
+    await ds.getRepository(SecretRef).update({ secretRefId: id, organizationId: o.orgId }, { madeFor: SecretMadeForENUM.OAUTH });
     let lastStep: Promise<unknown> | undefined;
     c.setHook(async ({ kind, what }, when) => {
       if (lastStep || kind !== 'sql' || when !== 'after' || !what.startsWith('UPDATE "secret_refs"')) return;
@@ -1858,7 +1873,7 @@ describeVault('the keys of an organization through rotate, resume, recover and m
       lastStep.catch(() => undefined);
       while ((await ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).length === 0) await new Promise((r) => setTimeout(r, 10));
     });
-    const reissued = await c.secrets.reissueActive(o.orgId, { name, kind: SecretKindENUM.API_KEY, value: 'newer' }, o.userId, (_em, secret) => Promise.resolve(secret.secretRefId));
+    const reissued = await c.secrets.reissueActive(o.orgId, { name, kind: SecretKindENUM.API_KEY, value: 'newer', madeFor: SecretMadeForENUM.OAUTH }, o.userId, (_em, secret) => Promise.resolve(secret.secretRefId));
     await lastStep;
     o.values.clear();
     o.values.set(reissued, 'newer');
