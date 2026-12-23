@@ -288,8 +288,9 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
    * ConcurrentModificationError (mapped to 409) — the caller must not persist,
    * emit, or clear the flow flag. Mirrors submit()'s conditional flag claim.
    */
-  private async claimStatusTransition(em: EntityManager, quoteId: string, from: QuoteStatusENUM, to: QuoteStatusENUM): Promise<void> {
-    const claim = await em.createQueryBuilder().update(ProServiceQuote).set({ status: to }).where('id = :id AND status = :from', { id: quoteId, from }).execute();
+  private async claimStatusTransition(em: EntityManager, { id, organizationId }: ProServiceQuote, from: QuoteStatusENUM, to: QuoteStatusENUM): Promise<void> {
+    // With the organization: the guard of main.ts refuses the statement without it (svc-1018-01).
+    const claim = await em.createQueryBuilder().update(ProServiceQuote).set({ status: to }).where('id = :id AND "organizationId" = :organizationId AND status = :from', { id, organizationId, from }).execute();
     if (claim.affected !== 1) throw new ConcurrentModificationError();
   }
 
@@ -396,7 +397,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
         // observed status) lets exactly ONE win under the row lock. The loser
         // matches zero rows and throws, rolling back before em.save / the flag
         // clear / the emit — so no duplicate `closed` event and no flag drift.
-        await this.claimStatusTransition(em, quote.id, expectedStatus, quote.status);
+        await this.claimStatusTransition(em, quote, expectedStatus, quote.status);
       }
       const savedQuote = await this.saveChanges(em, before, quote);
       if (touchedStatus && savedQuote.status === QuoteStatusENUM.CLOSED && savedQuote.flowId) {
@@ -522,7 +523,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
         // snapshot out-of-txn; this lets exactly one win. The loser throws and
         // rolls back before em.save / the flag clear / the emit — no duplicate
         // in_progress/closed events, no proServiceQuoteActive drift.
-        await this.claimStatusTransition(em, quote.id, expectedStatus, statusTo);
+        await this.claimStatusTransition(em, quote, expectedStatus, statusTo);
       }
       const savedQuote = await this.saveChanges(em, before, quote);
       if (statusTo === QuoteStatusENUM.CLOSED && savedQuote.flowId) {
