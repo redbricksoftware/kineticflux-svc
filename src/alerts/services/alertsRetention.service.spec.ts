@@ -5,6 +5,7 @@ import { ALERTS_RETENTION_ENABLED_ENV, AlertsRetentionService } from './alertsRe
 function build() {
   const deleteExec = jest.fn().mockResolvedValue({ affected: 0 });
   const deleteQb = {
+    comment: jest.fn().mockReturnThis(),
     delete: jest.fn().mockReturnThis(),
     from: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
