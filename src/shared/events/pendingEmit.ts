@@ -1,3 +1,4 @@
+import type { EventName, TwoPartEventName } from './eventNames.js';
 import type { KFEventEmitterV2 } from './kfEventEmitterV2.service.js';
 
 /**
@@ -18,11 +19,7 @@ import type { KFEventEmitterV2 } from './kfEventEmitterV2.service.js';
  * when TriggerCrudService/TriggerSyncService adopted the same pipeline, so the
  * two feature areas cannot drift into incompatible shapes.
  */
-export interface PendingEmit {
-  via: 'send' | 'emit';
-  name: string;
-  payload: unknown;
-}
+export type PendingEmit = { payload: unknown } & ({ via: 'send'; name: TwoPartEventName } | { via: 'emit'; name: EventName });
 
 /**
  * Emit a batch of collected events. ALWAYS call this after the surrounding

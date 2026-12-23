@@ -4,7 +4,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import * as argon2 from 'argon2';
-import { Agent, AgentStatusENUM, Flow, CreateAgentDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
+import { Agent, AgentStatusENUM, Flow, Organization, CreateAgentDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
@@ -267,6 +267,8 @@ export class AgentsService {
       tokenOk = false;
     }
     if (!tokenOk) throw OPAQUE_401;
+    // Finds no deleted one. (svc-973-05)
+    if (!(await this.ds.manager.existsBy(Organization, { organizationId: agent.organizationId }))) throw OPAQUE_401;
 
     const sessionToken = generateToken();
     const sessionHash = await argon2.hash(sessionToken, { type: argon2.argon2id });

@@ -1,3 +1,5 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { jest as jestEsm } from '@jest/globals';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -57,8 +59,10 @@ const { UnrecoverableError: UnrecoverableErrorCls, DelayedError: DelayedErrorCls
 // file — a no-op stub is sufficient. See shutdownCoordinator.spec.ts.
 const mockShutdownCoordinator = { register: jest.fn() };
 
-// RES-SVC-11: the processor now emits a terminal `webhook.outbound.permanentlyFailed`.
-const mockEvents = { sendMessage: jest.fn(() => Promise.resolve(undefined)) };
+// RES-SVC-11: the processor now emits a terminal `webhook.outbound.permanently_failed`.
+// The real one refuses a name that it does not like. (svc-083-03, svc-103-02)
+const mockEvents = new KFEventEmitterV2(new EventEmitter2());
+jest.spyOn(mockEvents, 'emit');
 
 /**
  * RES-SVC-11r: a CLOSED breaker, so every pre-existing assertion in this file
@@ -291,7 +295,7 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
     processor.onFailed(failedJob(2), new Error('ECONNRESET'));
     await new Promise((r) => setImmediate(r));
     expect(repo.save).not.toHaveBeenCalled();
-    expect(mockEvents.sendMessage).not.toHaveBeenCalled();
+    expect(mockEvents.emit).not.toHaveBeenCalled();
   });
 
   it('puts no part of a credential in the row, the event or the stored answer (svc-954-01)', async () => {
@@ -300,7 +304,7 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
     await new Promise((r) => setImmediate(r));
     respondWith({ ok: false, status: 500, body: `${'word '.repeat(202)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)}` });
     await expect(processor.process(makeJob())).rejects.toThrow();
-    const written = JSON.stringify([repo.create.mock.calls, mockEvents.sendMessage.mock.calls]);
+    const written = JSON.stringify([repo.create.mock.calls, jest.mocked(mockEvents.emit).mock.calls]);
     expect(repo.create).toHaveBeenCalledTimes(2);
     expect(written).toContain('word');
     expect(written).not.toContain('ghp_');
@@ -312,7 +316,7 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
 
     expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org1', flowId: 'f1', flowRunId: 'r1', result: 'ERROR' }));
     expect(repo.save).toHaveBeenCalled();
-    expect(mockEvents.sendMessage).toHaveBeenCalledWith('webhook.outbound.permanentlyFailed', expect.objectContaining({ organizationId: 'org1', flowId: 'f1', flowRunId: 'r1', attempts: 5 }));
+    expect(mockEvents.emit).toHaveBeenCalledWith('webhook.outbound.permanently_failed', expect.objectContaining({ organizationId: 'org1', flowId: 'f1', flowRunId: 'r1', attempts: 5 }));
   });
 
   it('does not double-write the ERROR row for an UnrecoverableError, which already wrote its own', async () => {
@@ -321,7 +325,7 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
 
     expect(repo.save).not.toHaveBeenCalled();
     // ...but the terminal event still fires — the delivery IS finished.
-    expect(mockEvents.sendMessage).toHaveBeenCalledWith('webhook.outbound.permanentlyFailed', expect.anything());
+    expect(mockEvents.emit).toHaveBeenCalledWith('webhook.outbound.permanently_failed', expect.anything());
   });
 
   it('never throws out of the event-handler callback when the row write fails', async () => {
@@ -334,13 +338,13 @@ describe('WebhookDeliveryProcessor — terminal failure hook (RES-SVC-11)', () =
 
   it('RES-SVC-11r: ignores a DelayedError — a breaker deferral is not a failed delivery', async () => {
     // Reachable only if BullMQ's own DelayedError short-circuit ever regresses.
-    // If it does, the damage is a bogus ERROR row plus a permanentlyFailed event
+    // If it does, the damage is a bogus ERROR row plus a permanently_failed event
     // for a delivery that is still queued and will be retried, so the guard is
     // asserted independently of the library behaviour that makes it unreachable.
     processor.onFailed(failedJob(5), new DelayedErrorCls('webhook circuit breaker open for host=down.test'));
     await new Promise((r) => setImmediate(r));
     expect(repo.save).not.toHaveBeenCalled();
-    expect(mockEvents.sendMessage).not.toHaveBeenCalled();
+    expect(mockEvents.emit).not.toHaveBeenCalled();
   });
 });
 

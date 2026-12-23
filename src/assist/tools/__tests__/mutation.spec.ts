@@ -519,6 +519,13 @@ describe('mutation tools', () => {
       expect((nodes[1].data as { text: string }).text).toBe(`Hi {{${newSrc}.body.name}}`);
     });
 
+    it('takes a step without settings, as an old template may hold one (svc-015-04)', async () => {
+      const ctx = buildCtx();
+      (ctx.services.templates as { applyTo: jest.Mock }).applyTo = jest.fn().mockResolvedValue({ vertices: [{ id: 'note', type: 'note', position: { x: 0, y: 0 } }], edges: [] });
+      await applyTemplateTool.handler({ templateId: 't-3' }, ctx);
+      expect(ctx.workingFlowData!.nodes).toMatchObject([{ type: 'note', data: {} }]);
+    });
+
     it('gives the two ends of a loop the new ids of each other (svc-015-04)', async () => {
       const ctx = buildCtx();
       (ctx.services.templates as { applyTo: jest.Mock }).applyTo = jest.fn().mockResolvedValue({

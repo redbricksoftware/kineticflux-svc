@@ -1,4 +1,3 @@
-import { withStorableText } from '../../shared/storableText.js';
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
@@ -73,7 +72,7 @@ interface ComponentAIMetadataServiceLike {
 interface FlowNodeLike {
   id: string;
   type?: string;
-  /** The settings stand beside the componentId, each under the name of its input. */
+  /** The values of the inputs stand beside the `componentId`. */
   data?: { componentId?: string } & Record<string, unknown>;
 }
 
@@ -107,7 +106,7 @@ interface PopoverSpendHolds {
  * an S3 object or a `pageToken` is none. What looks like a credential, and what stands under such a
  * name inside a value, is hidden in every field; an ordinary identifier is not, however random it looks.
  */
-function redactProposedPatch(patch: Record<string, unknown>, inputs: readonly { name: string; type: unknown }[]): Record<string, unknown> {
+function withoutSecrets(patch: Record<string, unknown>, inputs: readonly { name: string; type: unknown }[]): Record<string, unknown> {
   const secret = new Set(inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name));
   return Object.fromEntries(
     Object.entries(patch).map(([name, value]) => [
@@ -122,22 +121,25 @@ function redactProposedPatch(patch: Record<string, unknown>, inputs: readonly { 
   );
 }
 
-/** What the settings of the step may take up in the prompt, in characters of JSON. */
-const MAX_SETTINGS_CHARS = 20_000;
-const NOT_SHOWN = /\[\d+ more characters are not shown\]/;
+/** About 8,000 tokens. */
+const MAX_SETTINGS_CHARS = 24_000;
+const NOT_SHOWN = '[NOT SHOWN: ';
 
-/** What the step has set, without secrets. Too much of it is cut, the longest settings first. */
+/**
+ * The settings of the step for the prompt: those of its inputs, without secrets. One that does not
+ * fit is only named. A part of it would come back as the whole value in a proposal.
+ */
 function settingsForPrompt(data: Record<string, unknown>, inputs: ComponentManifestLike['inputs']): Record<string, unknown> {
-  const set = Object.fromEntries(inputs.filter((i) => data[i.name] !== undefined).map((i) => [i.name, data[i.name]]));
-  const shown = redactProposedPatch(set, inputs);
-  const text = (name: string): string => (typeof shown[name] === 'string' ? shown[name] : JSON.stringify(shown[name]));
+  const known = new Set(inputs.map((i) => i.name));
+  const settings = withoutSecrets(Object.fromEntries(Object.entries(data).filter(([name, value]) => known.has(name) && value !== undefined)), inputs);
   let left = MAX_SETTINGS_CHARS;
-  for (const name of Object.keys(shown).sort((a, b) => text(a).length - text(b).length)) {
-    const whole = text(name);
-    if (whole.length > left) shown[name] = withStorableText(`${whole.slice(0, left)}[${whole.length - left} more characters are not shown]`);
-    left = Math.max(0, left - whole.length);
+  // The short ones first, so that a long one takes the place of none of them.
+  const lengths = Object.entries(settings).map(([name, value]) => ({ name, length: JSON.stringify(value).length }));
+  for (const { name, length } of lengths.sort((a, b) => a.length - b.length)) {
+    if (length > left) settings[name] = `${NOT_SHOWN}${length} characters]`;
+    else left -= length;
   }
-  return shown;
+  return settings;
 }
 
 @Injectable()
@@ -189,7 +191,8 @@ export class ComponentAssistService {
     return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null, source: r.source };
   }
 
-  async stream$(orgId: string, flowId: string, vertexId: string, userPrompt: string, sink: SseSink): Promise<void> {
+  /** @param settings what the canvas has for this step, saved or not. Without it the stored settings count. */
+  async stream$(orgId: string, flowId: string, vertexId: string, userPrompt: string, sink: SseSink, settings?: Record<string, unknown>): Promise<void> {
     // Stream lifecycle (W15): abort all Anthropic streams on SSE client
     // disconnect. We wrap the incoming sink so abort fires exactly once.
     const abortCtrl = new AbortController();
@@ -234,7 +237,7 @@ export class ComponentAssistService {
     // Prompt-injection mitigation (AS1 MEDIUM): wrap the user-controlled config
     // in XML delimiters so the model can distinguish canvas field values from
     // surrounding instruction text, per Anthropic's prompt hardening guidance.
-    const targetCfg = settingsForPrompt(target.data ?? {}, manifest.inputs);
+    const targetCfg = settingsForPrompt(settings ?? target.data ?? {}, manifest.inputs);
     // XML-escape the JSON-serialised config so a crafted field value containing
     // `</vertex_config>` cannot break out of the delimiter (AS1 MEDIUM).
     const systemPrompt = buildComponentSystemPrompt({
@@ -447,10 +450,9 @@ export class ComponentAssistService {
           continue;
         }
 
-        // The browser would put the shortened text in the place of the whole one.
-        const shortened = Object.keys(proposedPatch).filter((k) => NOT_SHOWN.test(JSON.stringify(proposedPatch[k])));
-        if (shortened.length > 0) {
-          lastError = `You see only the start of ${shortened.join(', ')}. Leave it out, or write a complete new value.`;
+        const echoed = Object.keys(proposedPatch).filter((k) => JSON.stringify(proposedPatch?.[k])?.includes(NOT_SHOWN));
+        if (echoed.length > 0) {
+          lastError = `The value of ${echoed.join(', ')} is too long to be shown to you, so you cannot change a part of it. Leave the field out, or write its whole new value.`;
           continue;
         }
 
@@ -462,8 +464,8 @@ export class ComponentAssistService {
         // Mirrors AssistService.dispatchOneTool — redactSecretsDeep on the tool
         // args (whole-value / sensitive-key matches), redactSecretsFromText on the
         // free-form rationale (inline token matches). The browser applies this copy, and
-        // leaves out every field with the sentinel in it: see redactProposedPatch.
-        const redactedPatch = redactProposedPatch(proposedPatch, manifest.inputs);
+        // leaves out every field with the sentinel in it: see withoutSecrets.
+        const redactedPatch = withoutSecrets(proposedPatch, manifest.inputs);
         const redactedRationale = redactSecretsFromText(proposedRationale);
         this.logger.debug(`emitting proposal — keys=${Object.keys(proposedPatch).join(',')}`);
         this.stream.emitToolCall(sink, messageId, toolUseId, AssistToolNameENUM.PROPOSE_CONFIG_UPDATE, { patch: redactedPatch, rationale: redactedRationale });
@@ -551,8 +553,8 @@ export class ComponentAssistService {
    * scaled down to this surface's much smaller call shape: at most
    * MAX_VALIDATION_RETRIES real provider calls, each up to its output cap, with
    * input bounded at ~12K tokens
-   * (system prompt + manifest schema + up to MAX_SETTINGS_CHARS of settings + one user prompt — no conversation
-   * history, unlike the panel).
+   * (system prompt + manifest schema + the settings of the step + one user
+   * prompt — no conversation history, unlike the panel).
    *
    * Over-estimating only reserves headroom — it never over-CHARGES, because
    * token-svc prices the real spend from the token counts on the usage POST at
@@ -566,7 +568,7 @@ export class ComponentAssistService {
       return '0';
     }
     const PER_REQUEST_OUTPUT_TOKENS = MAX_VALIDATION_RETRIES * POPOVER_MAX_OUTPUT_TOKENS;
-    const PER_REQUEST_INPUT_TOKENS = MAX_VALIDATION_RETRIES * (4096 + 8192);
+    const PER_REQUEST_INPUT_TOKENS = MAX_VALIDATION_RETRIES * 12_288;
     const { costUsd } = this.cost.calculate({
       modelId,
       inputTokens: PER_REQUEST_INPUT_TOKENS,

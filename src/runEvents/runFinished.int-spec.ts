@@ -69,7 +69,7 @@ function openView(flowRunId: string): { ended: Promise<string>; close: () => voi
   return { ended: view.then(() => body), close: () => res.emit('close') };
 }
 
-it.each<[string, string, { errorType?: string | null }, string]>([
+it.each<[string, 'run.failed' | 'run.cancelled' | 'run.completed' | 'run.timed_out', { errorType?: string | null }, string]>([
   ['its worker was lost', 'run.failed', { errorType: 'worker_lost' }, 'FAILED'],
   ['its job was lost', 'run.failed', { errorType: 'enqueue_lost' }, 'FAILED'],
   ['it was cancelled while it waited', 'run.cancelled', { errorType: null }, 'CANCELLED'],

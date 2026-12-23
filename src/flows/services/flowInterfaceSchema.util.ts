@@ -99,9 +99,11 @@ export type FlowToolEligibility = { eligible: true; publishedVersionId: string; 
  * caller's batch read did not find it) — resolving it is the caller's job
  * because the read shape differs (batched `In(...)` map vs single `findOne`).
  */
-export function evaluateFlowToolEligibility(flow: { publishedVersionId: string | null }, version: { flowInterface?: FlowInterfaceDTO | null } | undefined | null): FlowToolEligibility {
+export function evaluateFlowToolEligibility(flow: { publishedVersionId: string | null; isActive: boolean }, version: { flowInterface?: FlowInterfaceDTO | null } | undefined | null): FlowToolEligibility {
   const publishedVersionId = flow.publishedVersionId;
   if (!publishedVersionId) return { eligible: false, reason: 'NOT_PUBLISHED' };
+  // Every run of it is refused, so it is no tool until it is switched on again (svc-064-01).
+  if (!flow.isActive) return { eligible: false, reason: 'FLOW_DISABLED' };
 
   const iface = version?.flowInterface;
   if (!version || !iface || iface.callable !== true) return { eligible: false, reason: 'NOT_CALLABLE' };

@@ -469,6 +469,9 @@ export class SecretRefService {
       // Two reconnects at once would both find the same prior ref, or none, and the second
       // insert would fail with "A secret with that name already exists". Held to the end of the txn.
       await em.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`secret-ref-reissue:${organizationId}`]);
+      // It may have been deleted while the user was at the vendor. (svc-973-05)
+      const live: unknown[] = await em.query(`SELECT 1 FROM "organizations" WHERE "organizationId" = $1 AND "deletedDate" IS NULL FOR SHARE`, [organizationId]);
+      if (live.length === 0) throw new NotFoundException('Organization not found');
       // The prior ACTIVE ref for this exact (org, name) slot — the columns of the partial unique index.
       const prior = await em.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true } });
       if (prior) await this.markInactive(em, organizationId, prior.secretRefId, actorUserId);

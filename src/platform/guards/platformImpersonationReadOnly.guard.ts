@@ -1,7 +1,9 @@
 import { BadRequestException, CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ImpersonationElevation } from '@kineticflux/shared-dto';
+import { IS_READ_KEY } from '../decorators/isRead.decorator.js';
 import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware.js';
 import { decodeImpersonationReason } from '../helpers/impersonationReasonTransport.js';
 
@@ -11,12 +13,16 @@ const MAX_REASON = 500;
 
 @Injectable()
 export class PlatformImpersonationReadOnlyGuard implements CanActivate {
-  constructor(@InjectRepository(ImpersonationElevation) private readonly elevations: Repository<ImpersonationElevation>) {}
+  constructor(
+    @InjectRepository(ImpersonationElevation) private readonly elevations: Repository<ImpersonationElevation>,
+    private readonly reflector: Reflector,
+  ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<RequestWithImpersonation & { method: string; header: (n: string) => string | undefined; params?: Record<string, string>; route?: { path?: string }; path?: string }>();
     if (!req.impersonation) return true;
     if (READ_METHODS.has(req.method)) return true;
+    if (this.reflector.get<boolean | undefined>(IS_READ_KEY, ctx.getHandler())) return true;
 
     const elevate = req.header('x-impersonation-elevate');
     if (elevate !== '1') {

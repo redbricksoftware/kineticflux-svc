@@ -3,6 +3,8 @@ import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { ComponentAssistController, StreamComponentAssistDTO } from './component-assist.controller.js';
 
+const response = () => Object.assign(new EventEmitter(), { destroyed: false, headersSent: false, setHeader: jest.fn(), write: jest.fn(), end: jest.fn() });
+
 // ──────────────────────────────────────────────────────────────────────────────
 // Throttle metadata — sec H1 (unbounded LLM spend gate)
 // ──────────────────────────────────────────────────────────────────────────────
@@ -19,8 +21,6 @@ describe('ComponentAssistController — throttle metadata', () => {
 });
 
 describe('ComponentAssistController — a client that goes away (svc-926-07)', () => {
-  const response = () => Object.assign(new EventEmitter(), { destroyed: false, headersSent: false, setHeader: jest.fn(), write: jest.fn(), end: jest.fn() });
-
   it('the close of the response ends the request to the model', async () => {
     const res = response();
     let closed: () => void = () => undefined;
@@ -86,5 +86,23 @@ describe('StreamComponentAssistDTO — @MaxLength(4000) on userPrompt', () => {
     const errors = await validate(instance);
     const promptError = errors.find((e) => e.property === 'userPrompt');
     expect(promptError).toBeUndefined();
+  });
+});
+
+describe('StreamComponentAssistDTO — the settings that the canvas has', () => {
+  const errorsOf = (settings?: unknown) => validate(plainToInstance(StreamComponentAssistDTO, { vertexId: '0198b2a4-7c1e-7abc-8def-0123456789ab', userPrompt: 'p', settings }), { whitelist: true, forbidNonWhitelisted: true });
+
+  it.each([[{ url: 'https://a.example', headers: { a: [1] } }], [undefined]])('takes %j', async (settings) => {
+    expect(await errorsOf(settings)).toEqual([]);
+  });
+
+  it.each([['text'], [[1]], [3]])('refuses %j', async (settings) => {
+    expect(await errorsOf(settings)).toHaveLength(1);
+  });
+
+  it('hands them to the service', async () => {
+    const stream$ = jest.fn().mockResolvedValue(undefined);
+    await new ComponentAssistController({ stream$ } as never).stream('o', 'f', { vertexId: 'v', userPrompt: 'p', settings: { url: 'u' } }, response() as never);
+    expect(stream$).toHaveBeenCalledWith('o', 'f', 'v', 'p', expect.anything(), { url: 'u' });
   });
 });

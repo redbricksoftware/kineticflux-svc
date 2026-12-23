@@ -210,7 +210,7 @@ export const CORS_ALLOWED_HEADERS = ['Authorization', 'Content-Type', 'Idempoten
 export const RESULTS_TRUNCATED_HEADER = 'X-Results-Truncated';
 
 /** The response headers that web may read when it is on another origin than svc. */
-export const CORS_EXPOSED_HEADERS = [RESULTS_TRUNCATED_HEADER] as const;
+export const CORS_EXPOSED_HEADERS = [RESULTS_TRUNCATED_HEADER, 'Retry-After'] as const;
 
 /**
  * Whether to mount Swagger UI / openapi.json at all. Enabled by default outside

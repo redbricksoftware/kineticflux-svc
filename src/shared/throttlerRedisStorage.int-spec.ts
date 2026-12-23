@@ -18,7 +18,7 @@
  */
 import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { Redis } from 'ioredis';
-import { ThrottlerRedisStorage } from './throttlerRedisStorage.js';
+import { keyCountedLocallyWithoutRedis, ThrottlerRedisStorage } from './throttlerRedisStorage.js';
 
 let container: StartedTestContainer;
 let redis: Redis;
@@ -119,5 +119,21 @@ describe('ThrottlerRedisStorage.increment (real Redis Lua)', () => {
     const [a, b] = await Promise.all([storage.increment('ip:race', 60_000, 100, 0, throttlerName), storage.increment('ip:race', 60_000, 100, 0, throttlerName)]);
     const hits = [a.totalHits, b.totalHits].sort((x, y) => x - y);
     expect(hits).toEqual([1, 2]);
+  });
+});
+
+describe('ThrottlerRedisStorage.takeBack (real Redis Lua)', () => {
+  const key = keyCountedLocallyWithoutRedis('take-back');
+  const hit = () => storage.increment(key, 60_000, 2, 0, throttlerName);
+
+  it('takes one attempt back, here and in Redis, and never goes below none (svc-962-07)', async () => {
+    await storage.takeBack(key, throttlerName);
+    expect(await redis.exists(`kf:throttle:${throttlerName}:${key}`)).toBe(0);
+    await hit();
+    await hit();
+    await storage.takeBack(key, throttlerName);
+    expect(await redis.pttl(`kf:throttle:${throttlerName}:${key}`)).toBeGreaterThan(0);
+    expect(await hit()).toMatchObject({ totalHits: 2, isBlocked: false });
+    expect(await hit()).toMatchObject({ isBlocked: true });
   });
 });

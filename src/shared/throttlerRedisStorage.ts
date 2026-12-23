@@ -16,14 +16,16 @@ const DEFAULT_LIMIT = 'default-limit:';
 /** While Redis is down, one request in this time asks it again. The others do not wait for its timeout. */
 export const REDIS_RETRY_INTERVAL_MS = 5_000;
 
+/** The key of a count that each server keeps by itself while Redis is down. */
+export const keyCountedLocallyWithoutRedis = (what: string): string => COUNTED_LOCALLY_WITHOUT_REDIS + createHash('sha256').update(what).digest('hex');
+
 /**
  * `generateKey` for `@Throttle` on a route that has to keep working while Redis
  * is down and still needs a limit (D42): each server then counts by itself, so
  * the limit is per server. Every guard of the route takes the key from here, the
  * one per address and the one per account.
  */
-export const countLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) =>
-  COUNTED_LOCALLY_WITHOUT_REDIS + createHash('sha256').update(`${context.getClass().name}-${context.getHandler().name}-${throttlerName}-${tracker}`).digest('hex');
+export const countLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) => keyCountedLocallyWithoutRedis(`${context.getClass().name}-${context.getHandler().name}-${throttlerName}-${tracker}`);
 
 /** The same for the default limit of all routes, counted apart: a flood of ordinary requests must not push out the counts of sign-in attempts. */
 export const countDefaultLimitLocallyWithoutRedis: ThrottlerGenerateKeyFunction = (context, tracker, throttlerName) =>
@@ -97,6 +99,8 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
     return { totalHits, timeToExpire, isBlocked, timeToBlockExpire }
   `;
 
+  private static readonly TAKE_BACK_LUA = `if tonumber(redis.call('get', KEYS[1]) or '0') > 0 then redis.call('decr', KEYS[1]) end return 0`;
+
   private readonly logger = new Logger(ThrottlerRedisStorage.name);
   private readonly local = new LocalThrottleCounters();
   private readonly localDefaultLimit = new LocalThrottleCounters();
@@ -145,6 +149,17 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
       this.askRedisAgainAt = this.lastOutageAt + REDIS_RETRY_INTERVAL_MS;
       return local;
     }
+  }
+
+  /**
+   * Undoes one `increment` without a block duration, for what is counted before it is done
+   * and then was not done. If Redis does not answer, the attempt stays counted there.
+   */
+  async takeBack(key: string, throttlerName: string): Promise<void> {
+    (key.startsWith(COUNTED_LOCALLY_WITHOUT_REDIS + DEFAULT_LIMIT) ? this.localDefaultLimit : this.local).takeBack(`${throttlerName}:${key}`);
+    await this.redis.eval(ThrottlerRedisStorage.TAKE_BACK_LUA, 1, `kf:throttle:${throttlerName}:${key}`).catch((err: unknown) => {
+      this.logger.warn(`an attempt stays counted, Redis did not take it back: ${err instanceof Error ? err.message : String(err)}`);
+    });
   }
 
   private async incrementInRedis(key: string, ttl: number, limit: number, blockDuration: number, throttlerName: string): Promise<ThrottlerStorageRecord> {

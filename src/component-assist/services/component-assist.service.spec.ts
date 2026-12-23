@@ -66,7 +66,7 @@ describe('ComponentAssistService', () => {
           id: 'v-1',
           type: 'component',
           position: { x: 0, y: 0 },
-          data: { componentId: 'http.request' },
+          data: { componentId: 'http.request', componentVersion: '1.0.0', url: 'https://a.example' },
         },
       ],
       edges: [],
@@ -310,6 +310,56 @@ describe('ComponentAssistService', () => {
     });
   });
 
+  // A flow keeps the values of a step beside its componentId, as the canvas writes them (svc-023-01, web-027-04).
+  describe('shows the model the settings of the step', () => {
+    const inputs = [
+      { name: 'bucket', type: InputTypeENUM.STRING },
+      { name: 'body', type: InputTypeENUM.STRING },
+      { name: 'headers', type: InputTypeENUM.DATA },
+      { name: 'signing', type: InputTypeENUM.SECRET },
+    ];
+    const stored = { componentId: 'http.request', componentVersion: '1.0.0', errorPolicy: 'stop', bucket: 'a', headers: { Accept: 'text/csv', authorization: 'Bearer x1' }, signing: 'hunter2', leftover: 'of an older version' };
+
+    async function ask(data: Record<string, unknown>, settings?: Record<string, unknown>, patch: Record<string, unknown> = { bucket: 'b' }) {
+      const flow = { ...baseFlow, data: { ...baseFlow.data, nodes: [{ ...baseFlow.data.nodes[0], data }] } };
+      const send = jest.fn((_: { system: unknown }) => asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch, rationale: 'r' } } }]));
+      const svc = new ComponentAssistService(new AssistStreamService(), { getById: jest.fn().mockResolvedValue(flow) }, { listManifests: () => [{ ...enabledManifest, inputs }] }, ai, okConfig, passingBudget, recorder, cost, heartbeat);
+      svc.setProviderForTest(new AnthropicProvider({ messages: { stream: send } } as never));
+      const sink = fakeSink();
+      await svc.stream$('org-1', 'flow-1', 'v-1', 'append .csv', sink, settings);
+      const text = /<vertex_config>(.*)<\\?\/vertex_config>/.exec(JSON.stringify(send.mock.calls[0][0].system))![1];
+      return { text, events: sink.events, calls: send.mock.calls.length };
+    }
+
+    it('those that are stored, without what is no input, and without secrets', async () => {
+      const { text } = await ask(stored);
+      expect(text).toContain('bucket');
+      expect(text).toContain('text/csv');
+      expect(text).toContain(SECRET_REDACTION_SENTINEL);
+      for (const absent of ['hunter2', 'x1', 'leftover', 'componentVersion', 'errorPolicy']) expect(text).not.toContain(absent);
+    });
+
+    it('those that the canvas has, where these are not saved yet', async () => {
+      const { text } = await ask(stored, { ...stored, bucket: 'not-saved-yet', signing: 'hunter3' });
+      expect(text).toContain('not-saved-yet');
+      expect(text).not.toContain('hunter3');
+    });
+
+    it('says of a value that is too long that it is not shown, and shows the others', async () => {
+      const { text } = await ask({ ...stored, body: 'long '.repeat(20_000) });
+      expect(text).toContain('[NOT SHOWN: 100002 characters]');
+      expect(text).not.toContain('long long');
+      expect(text).toContain('text/csv');
+    });
+
+    it('takes no proposal that would write such a note over the value', async () => {
+      const { events, calls } = await ask({ ...stored, body: 'long '.repeat(20_000) }, undefined, { body: '[NOT SHOWN: 100002 characters].csv' });
+      expect(calls).toBe(2);
+      expect(events.map((e) => e.type)).not.toContain('tool-result');
+      expect(events).toContainEqual(expect.objectContaining({ type: 'error', code: 'invalid_proposal' }));
+    });
+  });
+
   it('SVC-XUX-006: logs only rawLen (never raw content) when streamed tool input fails to parse', async () => {
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder, cost, heartbeat);
@@ -466,38 +516,6 @@ describe('ComponentAssistService', () => {
     expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
   });
 
-  /** Asks with these settings on the step; gives the prompt of each request, and what the browser got. */
-  async function askWith(data: Record<string, unknown>, patches: Record<string, unknown>[]) {
-    const inputs = ['bucket', 'key', 'body', 'config'].map((name) => ({ name, type: 'string' }));
-    const manifest = { ...enabledManifest, componentId: 's3.upload', inputs: [...inputs, { name: 'password', type: 'SECRET' }] };
-    const flow = { getById: jest.fn().mockResolvedValue({ ...baseFlow, data: { nodes: [{ id: 'v-1', data: { componentId: 's3.upload', componentVersion: '1.0.0', ...data } }], edges: [] } }) };
-    const svc = new ComponentAssistService(new AssistStreamService(), flow, { listManifests: () => [manifest] }, ai, okConfig, passingBudget, recorder, cost, heartbeat);
-    const stream = jest.fn();
-    for (const patch of patches) stream.mockReturnValueOnce(asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch, rationale: 'r' } } }]));
-    svc.setProviderForTest(new AnthropicProvider({ messages: { stream } } as never));
-    const sink = fakeSink();
-    await svc.stream$('org-1', 'flow-1', 'v-1', 'append .csv to the key', sink);
-    const requests = (stream.mock.calls as unknown as Array<[{ system: unknown; messages: unknown }]>).map((c) => c[0]);
-    const system = requests[0].system;
-    const prompt = typeof system === 'string' ? system : (system as Array<{ text: string }>).map((b) => b.text).join('');
-    const xml = /<vertex_config>(.*)<\/vertex_config>/.exec(prompt)![1];
-    const settings = JSON.parse(xml.replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')) as Record<string, unknown>;
-    return { settings, requests, sink };
-  }
-
-  it('the model sees what the step has set, without secrets and without what is no input (svc-023-01)', async () => {
-    const { settings } = await askWith({ bucket: 'a', key: 'b/<c>', config: { mappings: [1] }, body: 'postgres://ann:hunter2pw@db/x', password: 'hunter2pw', label: 'My step' }, [{ key: 'b.csv' }]);
-    expect(settings).toMatchObject({ bucket: 'a', key: 'b/<c>', config: { mappings: [1] }, password: '[REDACTED]' });
-    expect(JSON.stringify(settings)).not.toMatch(/hunter2pw|My step|componentVersion/);
-  });
-
-  it('long settings are cut, and the start of one never takes the place of the whole (svc-023-01)', async () => {
-    const { settings, requests, sink } = await askWith({ body: 'x'.repeat(50_000), key: 'b', bucket: 'a' }, [{ body: `${'x'.repeat(9)}[30002 more characters are not shown]` }, { key: 'b.csv' }]);
-    expect(settings).toEqual({ key: 'b', bucket: 'a', body: `${'x'.repeat(19_998)}[30002 more characters are not shown]` });
-    expect(JSON.stringify(requests[1].messages)).toContain('You see only the start of body.');
-    expect(sink.events.filter((e) => e.type === 'tool-call').map((e) => (e.args as { patch: unknown }).patch)).toEqual([{ key: 'b.csv' }]);
-  });
-
   it('rejects vertex on a component with assistEnabled: false (404)', async () => {
     const disabledManifest = { ...enabledManifest, assistEnabled: false };
     const componentsDisabled = { listManifests: () => [disabledManifest] };
@@ -529,7 +547,7 @@ describe('ComponentAssistService', () => {
     const noComponentIdFlow = {
       id: 'flow-1',
       data: {
-        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: {} }],
+        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { config: {} } }],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       },
@@ -548,7 +566,7 @@ describe('ComponentAssistService', () => {
     const unknownComponentFlow = {
       id: 'flow-1',
       data: {
-        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'does.not.exist' } }],
+        nodes: [{ id: 'v-1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'does.not.exist', config: {} } }],
         edges: [],
         viewport: { x: 0, y: 0, zoom: 1 },
       },

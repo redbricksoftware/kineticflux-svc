@@ -1231,6 +1231,20 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
+  describe('resolveCredentialsEnvelope for one kind of connection only (svc-979-01)', () => {
+    it('refuses another kind before it reads, refreshes or writes a secret', async () => {
+      const vaultValue = JSON.stringify({ clientSecret: 's', accessToken: 'a', refreshToken: 'r' });
+      const { svc, microsoftRefreshFn, secretRefUpdateFn, secretRefResolveFn, vaultReadFn } = build({ instance: buildMicrosoftInstance('m365'), vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID, ConnectorAuthTypeENUM.OLLAMA_CONNECTION)).rejects.toThrow(/MICROSOFT_OAUTH2/);
+
+      expect(secretRefResolveFn).not.toHaveBeenCalled();
+      expect(vaultReadFn).not.toHaveBeenCalled();
+      expect(microsoftRefreshFn).not.toHaveBeenCalled();
+      expect(secretRefUpdateFn).not.toHaveBeenCalled();
+    });
+  });
+
   describe('resolveCredentialsEnvelope (Microsoft OAUTH2 — svc-refreshes-only)', () => {
     // Vault payload: the three secrets + (after a prior refresh) the cached
     // accessTokenExpiresAt. clientSecret/refreshToken must NEVER reach the runner.

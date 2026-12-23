@@ -1,4 +1,5 @@
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import ipaddr from 'ipaddr.js';
 import type { Redis } from 'ioredis';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
@@ -138,20 +139,18 @@ export class WebhookRateLimitGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<{ params?: { triggerId?: string }; ip?: string }>();
-    const triggerId = req.params?.triggerId;
-    if (!triggerId || typeof triggerId !== 'string') {
-      // Belt-and-braces: ParseUUIDPipe at the controller will already have
-      // rejected non-UUIDs, but guards run BEFORE pipes — so we still need
-      // a basic shape check here.
-      throw new HttpException({ error: 'bad_request' }, HttpStatus.BAD_REQUEST);
-    }
 
     // Layer 1 — per-source-IP abuse cap. Checked first so a flood from one source
     // is rejected before we even touch the per-trigger counter.
     await this.enforceIpLimit(req.ip ?? 'unknown');
 
+    // Guards run BEFORE pipes, so ParseUUIDPipe has not seen the id yet: it is any text. As part of a
+    // key it could name another counter, such as that of a sender's address. (svc-990-01)
+    if (!isUUID(req.params?.triggerId)) throw new HttpException({ error: 'bad_request' }, HttpStatus.BAD_REQUEST);
+    const triggerId = (req.params!.triggerId as string).toLowerCase();
+
     // Layer 2 — per-trigger functional cap.
-    const key = `kf:wh:${triggerId}:rl`;
+    const key = `kf:wh:trigger:${triggerId}:rl`;
     let count: number;
     try {
       // Atomic increment-and-conditionally-set-TTL via a Lua script.

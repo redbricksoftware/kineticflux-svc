@@ -83,21 +83,21 @@ export class FlowTodosService {
       fieldsChanged = true;
     }
 
-    let completionEvent: 'completed' | 'uncompleted' | null = null;
+    let completionEvent: 'flow_todo_item.completed' | 'flow_todo_item.uncompleted' | null = null;
     if (b.completed === true && item.completedAt === null) {
       item.completedAt = new Date();
       item.completedByUserId = args.actorUserId;
-      completionEvent = 'completed';
+      completionEvent = 'flow_todo_item.completed';
     } else if (b.completed === false && item.completedAt !== null) {
       item.completedAt = null;
       item.completedByUserId = null;
       // Reopened items rejoin the END of the open list, not their old slot.
       item.sortOrder = (await this.maxOpenSortOrder(args)) + SORT_GAP;
-      completionEvent = 'uncompleted';
+      completionEvent = 'flow_todo_item.uncompleted';
     }
 
     const saved = await this.writeRepo.save(item);
-    if (completionEvent) this.events.emit(`flow_todo_item.${completionEvent}`, this.eventPayload(saved, args.actorUserId));
+    if (completionEvent) this.events.emit(completionEvent, this.eventPayload(saved, args.actorUserId));
     if (fieldsChanged) this.events.emit('flow_todo_item.updated', this.eventPayload(saved, args.actorUserId));
     return this.toRead(saved, await this.namesOn(args.organizationId, [saved]));
   }

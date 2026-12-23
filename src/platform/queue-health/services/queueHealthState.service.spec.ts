@@ -8,6 +8,7 @@ const baseSnap = (workers: WorkerRowDTO[]): QueueHealthSnapshotDTO => ({
   workers,
   wedgedCount: 0,
   recentFailures: [],
+  unavailable: { queues: false, workers: false, recentFailures: false },
   generatedAt: 'iso',
 });
 

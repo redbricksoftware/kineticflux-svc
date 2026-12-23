@@ -24,7 +24,7 @@ function mockCtx(headers: Record<string, string>, params: { flowId?: string; tri
 }
 
 function buildGuard({ trigger, secretRef, resolveValue, resolveThrows }: { trigger: Partial<Trigger> | null; secretRef?: Partial<SecretRef> | null; resolveValue?: string; resolveThrows?: Error }) {
-  const triggers = { findOne: jest.fn().mockResolvedValue(trigger) } as unknown as Repository<Trigger>;
+  const triggers = { findOne: jest.fn().mockResolvedValue(trigger && { organization: {}, ...trigger }) } as unknown as Repository<Trigger>;
   const secretRefs = { findOne: jest.fn().mockResolvedValue(secretRef ?? null) } as unknown as Repository<SecretRef>;
   // Phase-aware resolve mock — replaces the old vault.read mock (XC-secrets-F1).
   const secretRefService = {

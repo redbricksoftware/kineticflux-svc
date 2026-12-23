@@ -268,6 +268,43 @@ describe('OAuth 2.1 dance (e2e)', () => {
     });
   });
 
+  describe('3b. An address where no code may go (svc-972-01)', () => {
+    const authorize = (client_id: string, redirect_uri: string): request.Test =>
+      request(httpServer(app)).get('/authorize').query({ client_id, response_type: 'code', code_challenge: pkcePair().challenge, code_challenge_method: 'S256', redirect_uri, resource, scope: 'mcp' });
+    const consent = (method: 'get' | 'post', path: string): request.Test => request(httpServer(app))[method](path).set('Authorization', `Bearer ${eligibleUser.accessToken}`);
+
+    it('cannot be registered, also not beside a good one', async () => {
+      const res = await request(httpServer(app))
+        .post('/register')
+        .send({ redirect_uris: [redirectUri, 'intent://evil.example/cb'] })
+        .expect(400);
+      expect(jsonBody(res)).toMatchObject({ error: 'invalid_redirect_uri' });
+    });
+
+    it('an app keeps its own scheme', async () => {
+      const app1 = 'vscode://anthropic.claude/callback';
+      const { client_id } = await clientService.registerDynamicClient({ redirect_uris: [app1] });
+      await authorize(client_id, app1).expect(302);
+      await ds.getRepository(OAuthClient).delete({ clientId: client_id });
+    });
+
+    it('of a client that is registered already is refused without going there, before and at the consent', async () => {
+      const bad = 'intent://evil.example/cb';
+      const { client_id } = await clientService.registerDynamicClient({ redirect_uris: [redirectUri] });
+      const location = String((await authorize(client_id, redirectUri).expect(302)).headers['location']);
+      const open = new URL(location).searchParams.get('ticket')!;
+      const second = new URL(String((await authorize(client_id, redirectUri).expect(302)).headers['location'])).searchParams.get('ticket')!;
+      await ds.getRepository(OAuthClient).update({ clientId: client_id }, { redirectUris: [bad] });
+      await ds.query(`UPDATE oauth_pending_authorizations SET "redirectUri" = $1 WHERE "clientId" = $2`, [bad, client_id]);
+
+      expect((await authorize(client_id, bad).expect(400)).headers['location']).toBeUndefined();
+      await consent('get', `/oauth/consent-requests/${open}`).expect(404);
+      await consent('post', `/oauth/consent-requests/${open}/approve`).expect(404);
+      await consent('post', `/oauth/consent-requests/${second}/deny`).expect(404);
+      await ds.getRepository(OAuthClient).delete({ clientId: client_id });
+    });
+  });
+
   // ───────────────────────────────────────────────────────────────────────────
   // 4. /authorize → 302 to the web consent page carrying a ticket
   // ───────────────────────────────────────────────────────────────────────────

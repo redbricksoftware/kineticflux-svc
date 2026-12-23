@@ -75,7 +75,7 @@ describe('AgentsService', () => {
   let agentsWrite: jest.Mocked<{ count: jest.Mock; save: jest.Mock; findOne: jest.Mock; update: jest.Mock; delete: jest.Mock; find: jest.Mock }>;
   let agentsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; count: jest.Mock }>;
   let flowsRead: jest.Mocked<{ count: jest.Mock }>;
-  let dsManager: jest.Mocked<{ findOne: jest.Mock }>;
+  let dsManager: jest.Mocked<{ findOne: jest.Mock; existsBy: jest.Mock }>;
   let events: EventsStub;
   let auth: AuthStub;
   let liveMembers: jest.Mock;
@@ -87,7 +87,7 @@ describe('AgentsService', () => {
     agentsWrite = { count: jest.fn(), save: jest.fn(), findOne: jest.fn(), update: jest.fn(), delete: jest.fn(), find: jest.fn() };
     agentsRead = { find: jest.fn(), findOne: jest.fn(), count: jest.fn() };
     flowsRead = { count: jest.fn() };
-    dsManager = { findOne: jest.fn() };
+    dsManager = { existsBy: jest.fn().mockResolvedValue(true), findOne: jest.fn() };
     events = { emit: jest.fn() } as unknown as EventsStub;
     auth = { invalidate: jest.fn() } as unknown as AuthStub;
     liveMembers = jest.fn().mockResolvedValue(new Set());

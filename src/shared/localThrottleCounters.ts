@@ -43,6 +43,12 @@ export class LocalThrottleCounters {
     return { totalHits: window.hits, timeToExpire: secondsLeft, isBlocked, timeToBlockExpire: isBlocked ? secondsLeft : 0, startedAt: window.startedAt };
   }
 
+  /** Undoes one `hit`. */
+  takeBack(key: string): void {
+    const window = this.windows.get(key);
+    if (window && window.hits > 0) window.hits -= 1;
+  }
+
   /**
    * Drops the finished windows and, if that is not enough, the tenth with the
    * fewest hits. Not the oldest: otherwise a flood of made-up user names would

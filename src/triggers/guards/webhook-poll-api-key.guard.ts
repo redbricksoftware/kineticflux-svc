@@ -69,8 +69,9 @@ export class WebhookPollApiKeyGuard implements CanActivate {
     // on flow F1 trying to read T's record while claiming flow F2 — also 404
     // here, even though the trigger row exists, because flowId is part of the
     // where clause.
-    const trigger = await this.triggers.findOne({ where: { triggerId, flowId } });
-    if (!trigger) throw new NotFoundException({ error: 'not_found' });
+    const trigger = await this.triggers.findOne({ where: { triggerId, flowId }, relations: { organization: true } });
+    // The join finds no deleted organization. (svc-973-05)
+    if (!trigger?.organization) throw new NotFoundException({ error: 'not_found' });
 
     if (!trigger.pollingSecretRefId) {
       throw new UnauthorizedException({ error: 'polling_not_enabled' });

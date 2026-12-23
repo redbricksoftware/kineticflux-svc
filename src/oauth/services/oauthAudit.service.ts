@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { OauthEventName } from '../events/oauth.events.js';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 
 /**
@@ -30,7 +31,7 @@ export class OauthAuditService {
   constructor(private readonly events: KFEventEmitterV2) {}
 
   /** Emit an OAuth audit event. `payload` carries ids/kinds/grantType/reason/counts ONLY. */
-  record(event: string, payload: Record<string, unknown>): void {
+  record(event: OauthEventName, payload: Record<string, unknown>): void {
     const offending = Object.keys(payload).filter((key) => DISALLOWED_KEY_RE.test(key));
     if (offending.length === 0) {
       this.events.emit(event, payload);

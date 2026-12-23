@@ -915,19 +915,6 @@ export class MutationAuditConsumer {
     });
   }
 
-  @OnEvent('token_svc.budget_config.updated')
-  async onTokenSvcBudgetConfigUpdated(p: Record<string, unknown>): Promise<void> {
-    await this.write({
-      actorUserId: SYSTEM_ACTOR_USER_ID,
-      actorRole: SYSTEM_ACTOR_ROLE,
-      action: 'token_svc.budget_config.updated',
-      targetOrgId: asStringOrNull(p['orgId']),
-      targetResourceType: 'organization',
-      targetResourceId: asStringOrNull(p['orgId']),
-      metadata: null,
-    });
-  }
-
   @OnEvent('token_svc.webhooks.updated')
   async onTokenSvcWebhooksUpdated(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);
