@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from '../context.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * Airtable personal access token credentials (authType=AIRTABLE_PAT).
@@ -43,6 +43,7 @@ export const airtableEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('airtable'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, creds: { accessToken: await refreshedAccessToken('airtable', ctx) } satisfies ResolvedAirtableOAuth2Credentials }),
   },
 ];

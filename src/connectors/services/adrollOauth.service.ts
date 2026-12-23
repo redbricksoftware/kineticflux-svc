@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
@@ -191,7 +192,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       client_secret: clientSecret,
     });
 
-    const resp = await fetch('https://services.adroll.com/auth/token', {
+    const resp = await fetchNoRedirect('https://services.adroll.com/auth/token', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -227,7 +228,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
     const clientId = this.envOr('ADROLL_CLIENT_ID')!;
     const url = `https://api.nextroll.com/api/v1/organization/get_advertisables?apikey=${encodeURIComponent(clientId)}`;
 
-    const resp = await fetch(url, {
+    const resp = await fetchNoRedirect(url, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',

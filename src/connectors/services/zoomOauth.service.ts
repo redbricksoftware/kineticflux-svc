@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -190,7 +191,7 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('ZOOM_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetch('https://zoom.us/oauth/token', {
+    const resp = await fetchNoRedirect('https://zoom.us/oauth/token', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -220,7 +221,7 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
    * Fails with ZOOM_OAUTH_MISSING_USER_ID if the response has no id field.
    */
   private async fetchUserIdentity(accessToken: string): Promise<{ userId: string; accountId: string }> {
-    const resp = await fetch('https://api.zoom.us/v2/users/me', {
+    const resp = await fetchNoRedirect('https://api.zoom.us/v2/users/me', {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',

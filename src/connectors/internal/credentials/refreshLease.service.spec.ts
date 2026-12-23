@@ -31,6 +31,7 @@ function makeRedis(): { redis: Redis; keys: Map<string, { value: string; expires
   };
 
   const redis = {
+    get: jest.fn((key: string): Promise<string | null> => Promise.resolve(live(key)?.value ?? null)),
     set: jest.fn((key: string, value: string, _px: string, ttlMs: number, _nx: string): Promise<'OK' | null> => {
       if (live(key)) return Promise.resolve(null);
       keys.set(key, { value, expiresAt: Date.now() + ttlMs });

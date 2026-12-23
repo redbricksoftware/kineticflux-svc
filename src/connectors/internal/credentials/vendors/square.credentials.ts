@@ -121,6 +121,7 @@ export const squareEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.SQUARE_OAUTH2,
     renewsStoredToken: true,
+    hasApp: () => Boolean(process.env['SQUARE_CLIENT_ID'] && process.env['SQUARE_CLIENT_SECRET']),
     renewalMarginMs: SQUARE_TOKEN_EXPIRY_SAFETY_MS,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.SQUARE_OAUTH2, creds: await materialiseSquareOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
   },

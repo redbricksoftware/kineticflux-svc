@@ -27,6 +27,15 @@ export function stepTraceKey(organizationId: string, flowRunId: string): string 
   return `step-traces/${organizationId}/${flowRunId}/steps.jsonl`;
 }
 
+/** Far more than a step gives. A longer line is neither stored nor read into memory. */
+export const STEP_TRACE_MAX_LINE_CHARS = 16 * 1024 * 1024;
+
+/** Stands in a step trace for a line that is left out. Clients show it like an error of the step. */
+export function omittedTraceLine(why: 'too long' | 'unreadable', of: { vertexId?: unknown; ts?: unknown } = {}): string {
+  const message = why === 'too long' ? 'This part of the trace is too large to be shown.' : 'This part of the trace could not be read.';
+  return JSON.stringify({ vertexId: of.vertexId ?? '', ts: of.ts ?? '', block: { type: 'error', reason: 'unknown', message } });
+}
+
 /**
  * `metadataJson.kind` discriminator on the step-trace sentinel row. Together
  * with {@link RUN_SENTINEL_VERTEX_ID} this is the identity of a run's step

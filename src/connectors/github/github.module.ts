@@ -19,7 +19,7 @@ import { GitHubWebhookTriggerController } from './github-webhook-trigger.control
  * this module owns ONLY the webhook ingress controller.
  *
  * Provides its own IB_REDIS_CLIENT (same per-module Redis-factory pattern as
- * ConnectorsModule / TriggersModule) for the W10 delivery-dedup claim.
+ * ConnectorsModule / TriggersModule) for the rate limit and the count of ignored events.
  */
 @Module({
   imports: [TypeOrmModule.forFeature([Trigger, WebhookDelivery]), TypeOrmModule.forFeature([Trigger, Flow, FlowVersion], 'read'), SecretRefsModule, RunsModule],

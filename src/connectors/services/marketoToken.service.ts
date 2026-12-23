@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 
 export interface MarketoToken {
   readonly accessToken: string;
@@ -74,7 +75,7 @@ export class MarketoTokenService {
     const askedAt = Date.now();
     let resp: Response;
     try {
-      resp = await fetch(tokenUrl, {
+      resp = await fetchNoRedirect(tokenUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -140,7 +141,7 @@ export class MarketoTokenService {
     const probeUrl = `https://${munchkinId}.mktorest.com/rest/v1/leads/describe.json`;
     let probeResp: Response;
     try {
-      probeResp = await fetch(probeUrl, {
+      probeResp = await fetchNoRedirect(probeUrl, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${accessToken}`,

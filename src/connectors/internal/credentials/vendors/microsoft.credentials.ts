@@ -78,7 +78,8 @@ async function materialiseMicrosoftOAuth2(
   const storedAccessToken = typeof merged.accessToken === 'string' && merged.accessToken ? merged.accessToken : undefined;
   const storedExpiresAt = parseEpochMs(merged.accessTokenExpiresAt);
   const now = Date.now();
-  if (storedAccessToken && storedExpiresAt !== undefined && now < storedExpiresAt - TOKEN_EXPIRY_SAFETY_MS) {
+  const accessTokenFor = accessTokenForOf(merged, vendor);
+  if (storedAccessToken && merged.accessTokenFor === accessTokenFor && storedExpiresAt !== undefined && now < storedExpiresAt - TOKEN_EXPIRY_SAFETY_MS) {
     return buildMicrosoftEnvelope(tenantId, clientId, storedAccessToken, grantedScopes, dataverseUrl);
   }
 
@@ -103,6 +104,7 @@ async function materialiseMicrosoftOAuth2(
     ...parsed,
     accessToken: refreshed.accessToken,
     refreshToken: refreshed.refreshToken,
+    accessTokenFor,
     accessTokenExpiresAt,
   };
   try {
@@ -114,6 +116,9 @@ async function materialiseMicrosoftOAuth2(
 
   return buildMicrosoftEnvelope(tenantId, clientId, refreshed.accessToken, grantedScopes, dataverseUrl);
 }
+
+/** What a token is for. All of it can change without the secret (svc-1009-03). */
+const accessTokenForOf = ({ tenantId, clientId, dataverseUrl }: Record<string, unknown>, vendor: string | undefined): string => JSON.stringify([tenantId, clientId, ...(vendor === 'dynamics365' ? [dataverseUrl] : [])]);
 
 /** Vendor-specific Azure AD refresh scope. */
 function microsoftRefreshScope(vendor: string | undefined, dataverseUrl: string | undefined): string {
@@ -138,6 +143,7 @@ export const microsoftEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
     renewsStoredToken: true,
+    storedTokenFits: ({ instance, parsed }) => parsed.accessTokenFor === accessTokenForOf({ ...(instance.metadata ?? {}), ...parsed }, instance.connector?.vendor),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, creds: await materialiseMicrosoftOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.vendor, ctx.deps) }),
   },
 ];

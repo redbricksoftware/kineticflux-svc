@@ -14,8 +14,8 @@ type FetchStubResponse = { ok: boolean; status?: number; json: () => Promise<unk
 function stubFetch(...responses: FetchStubResponse[]): jest.Mock {
   const fn = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
   for (const r of responses) fn.mockResolvedValueOnce({ status: 200, ...r } as unknown as Response);
-  global.fetch = fn as unknown as typeof fetch;
-  return fn as unknown as jest.Mock;
+  global.fetch = fn;
+  return fn;
 }
 const ORIGINAL_FETCH = global.fetch;
 
@@ -115,9 +115,7 @@ describe('SquareTokenService', () => {
 
     it('fails when the response carries no access_token', async () => {
       stubFetch({ ok: true, json: () => Promise.resolve({}) });
-      await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(
-        /access_token/i,
-      );
+      await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(/access_token/i);
     });
   });
 
@@ -127,7 +125,13 @@ describe('SquareTokenService', () => {
     it('reads GET /v2/locations with the bearer and the pinned version', async () => {
       const fetchSpy = stubFetch({
         ok: true,
-        json: () => Promise.resolve({ locations: [{ id: 'L1', name: 'Main' }, { id: 'L2', name: 'Second' }] }),
+        json: () =>
+          Promise.resolve({
+            locations: [
+              { id: 'L1', name: 'Main' },
+              { id: 'L2', name: 'Second' },
+            ],
+          }),
       });
 
       const result = await svc.listLocations('production', 'at');
@@ -183,18 +187,14 @@ describe('SquareTokenService', () => {
 
     it('maps a 5xx to a generic retry message', async () => {
       stubFetch({ ok: false, status: 503, json: () => Promise.resolve({}) });
-      await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(
-        /returned an error \(503\)/,
-      );
+      await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(/returned an error \(503\)/);
     });
 
     // "Unable to reach …" is the phrase isTransientMintError keys on, which is
     // what turns an IdP blip into a retryable 503 on the resolve path.
     it('phrases a transport failure so the mint-error classifier sees it as transient', async () => {
-      global.fetch = jest.fn().mockRejectedValue(new Error('ECONNRESET')) as unknown as typeof fetch;
-      await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(
-        /Unable to reach the Square token endpoint/,
-      );
+      global.fetch = jest.fn().mockRejectedValue(new Error('ECONNRESET'));
+      await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(/Unable to reach the Square token endpoint/);
     });
 
     it('scrubs the submitted secrets out of anything a hostile IdP echoes back into the log', async () => {
@@ -218,9 +218,7 @@ describe('SquareTokenService', () => {
 
     it('handles a non-JSON error body without throwing a parse error', async () => {
       stubFetch({ ok: false, status: 502, json: () => Promise.reject(new Error('not json')) });
-      await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(
-        ServiceUnavailableException,
-      );
+      await expect(svc.refresh({ environment: 'production', ...BASE, refreshToken: 'rt1' })).rejects.toThrow(ServiceUnavailableException);
     });
   });
 });

@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
@@ -184,7 +185,7 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
       scope: 'read write',
     });
 
-    const resp = await fetch(`https://${subdomain}.zendesk.com/oauth/tokens`, {
+    const resp = await fetchNoRedirect(`https://${subdomain}.zendesk.com/oauth/tokens`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),

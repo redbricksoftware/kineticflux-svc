@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
+import { AWS_CLIENT_BOUNDS, uploadBounds } from '../../shared/aws/awsClientBounds.js';
 
 /**
  * Platform-managed S3 store for internally-produced artifacts (e.g. step traces).
@@ -31,6 +31,8 @@ export interface S3UploadInput {
   body: Buffer;
   /** MIME type for Content-Type header */
   mimeType: string;
+  /** The upload ends after this time at the latest, whatever its size. */
+  withinMs?: number;
 }
 
 export interface S3UploadResult {
@@ -48,6 +50,8 @@ export interface S3UploadResult {
 export class S3ArtifactStore implements OnModuleDestroy {
   private readonly logger = new Logger(S3ArtifactStore.name);
   private readonly client: S3Client | null;
+  /** With connections of its own: people who read slowly must not keep the uploads waiting. */
+  private readonly readers: S3Client | null;
   private readonly bucket: string | null;
   private readonly region: string;
   private readonly endpoint: string | undefined;
@@ -68,26 +72,24 @@ export class S3ArtifactStore implements OnModuleDestroy {
         this.logger.warn('KF_S3_BUCKET is not set — artifact uploads will fail at runtime');
       }
       this.client = null;
+      this.readers = null;
       return;
     }
 
-    this.client = new S3Client({
-      region,
-      // SVC-PERF-003: smithy's default Node HTTP handler imposes no request
-      // timeout, so a stalled S3 socket would otherwise hang the awaiting
-      // caller (upload() is awaited inline in the run-events persistence
-      // consumer) until OS TCP teardown. RES-SVC-10 moved the literal into
-      // AWS_CLIENT_BOUNDS (shared by all five AWS clients) and added the
-      // explicit maxAttempts the per-attempt timeouts need to state a worst
-      // case.
-      ...AWS_CLIENT_BOUNDS,
-      ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
-      ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
-    });
+    const newClient = (): S3Client =>
+      new S3Client({
+        region,
+        ...AWS_CLIENT_BOUNDS,
+        ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
+        ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
+      });
+    this.client = newClient();
+    this.readers = newClient();
   }
 
   onModuleDestroy(): void {
     this.client?.destroy();
+    this.readers?.destroy();
   }
 
   /** Returns true if this store is configured and ready. Used by e2e guards. */
@@ -95,14 +97,21 @@ export class S3ArtifactStore implements OnModuleDestroy {
     return this.client !== null && this.bucket !== null;
   }
 
-  /** For SignedUrlService, to read and delete what `upload` stored. Null if not configured. */
+  /** For what people read through svc. Null if not configured. */
+  bucketForReaders(): { s3: S3Client; bucket: string } | null {
+    return this.readers && this.bucket ? { s3: this.readers, bucket: this.bucket } : null;
+  }
+
+  /** For SignedUrlService, to delete what `upload` stored. Null if not configured. */
   platformBucket(): { s3: S3Client; bucket: string } | null {
     return this.client && this.bucket ? { s3: this.client, bucket: this.bucket } : null;
   }
 
   /**
    * Upload a buffer to platform S3.
-   * Throws if S3 is not configured or the PutObject fails.
+   * Throws if S3 is not configured or the PutObject fails, or does not end in time: the
+   * consumer of the run events waits for it, and with it every later event of every
+   * organization. (svc-1013-01)
    */
   async upload(input: S3UploadInput): Promise<S3UploadResult> {
     if (!this.client || !this.bucket) {
@@ -116,11 +125,13 @@ export class S3ArtifactStore implements OnModuleDestroy {
       ContentType: input.mimeType,
     });
 
+    const bounds = uploadBounds(input.body.byteLength, input.withinMs);
     try {
-      await this.client.send(command);
+      await this.client.send(command, bounds);
     } catch (err) {
-      this.logger.error(`S3 PutObject failed for key=${input.key} flowRunId=${input.flowRunId}: ${(err as Error).message}`);
-      throw err;
+      const why = bounds.abortSignal.aborted ? new Error('the upload did not end in time') : (err as Error);
+      this.logger.error(`S3 PutObject failed for key=${input.key} flowRunId=${input.flowRunId}: ${why.message}`);
+      throw why;
     }
 
     return {

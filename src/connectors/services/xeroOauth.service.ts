@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
@@ -200,7 +201,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
       redirect_uri: this.envOr('XERO_OAUTH_REDIRECT_URI')!,
     });
 
-    const resp = await fetch('https://identity.xero.com/connect/token', {
+    const resp = await fetchNoRedirect('https://identity.xero.com/connect/token', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -231,7 +232,7 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
    * or header. This prevents SSRF/injection via a crafted tenant ID.
    */
   private async fetchTenantId(accessToken: string, where: { organizationId: string; connectorId: string }): Promise<string> {
-    const resp = await fetch('https://api.xero.com/connections', {
+    const resp = await fetchNoRedirect('https://api.xero.com/connections', {
       headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(30_000),
     });

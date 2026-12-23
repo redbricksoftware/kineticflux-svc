@@ -41,7 +41,7 @@ export const publishFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchem
     // Org-guard: findOne throws NotFoundException if the flow does not exist in this org.
     await flows.findOne(ctx.organizationId, args.flowId);
     const r = await flows.publish(ctx.organizationId, args.flowId, ctx.actorUserId, ctx.confirmedVersionId).catch((e: unknown) => {
-      throw isStaleVersion(e) ? flowChangedSinceQuestion('draft') : e;
+      throw isStaleVersion(e) ? flowChangedSinceQuestion({ which: 'draft' }) : e;
     });
     return {
       publishedVersionId: r.publishedVersionId,

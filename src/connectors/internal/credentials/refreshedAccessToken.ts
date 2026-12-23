@@ -21,7 +21,8 @@ interface VendorOfTokens {
  * RingCentral ends the old access token as soon as there is a new one, so renewing early would stop the runs that
  * still hold it. https://developers.ringcentral.com/guide/authentication/refresh-tokens
  */
-const RINGCENTRAL = { label: 'RingCentral', appEnv: 'RINGCENTRAL_OAUTH', safetyMs: 5 * 60 * 1000 };
+export const RINGCENTRAL_SAFETY_MS = 5 * 60 * 1000;
+const RINGCENTRAL = { label: 'RingCentral', appEnv: 'RINGCENTRAL_OAUTH', safetyMs: RINGCENTRAL_SAFETY_MS };
 
 const VENDORS: Readonly<Record<OauthRefreshVendor | 'jira' | 'quickbooks' | 'xero' | 'zoom', VendorOfTokens>> = {
   airtable: { label: 'Airtable', appEnv: 'AIRTABLE_OAUTH' },
@@ -36,6 +37,9 @@ const VENDORS: Readonly<Record<OauthRefreshVendor | 'jira' | 'quickbooks' | 'xer
   xero: { label: 'Xero', appEnv: 'XERO_OAUTH', refresh: (deps, client) => deps.xeroToken.refresh(client) },
   zoom: { label: 'Zoom', appEnv: 'ZOOM_OAUTH', refresh: (deps, client) => deps.zoomToken.refresh(client) },
 };
+
+/** For `hasApp` of a MaterialiserEntry. */
+export const hasAppOf = (vendor: keyof typeof VENDORS) => (): boolean => Boolean(process.env[`${VENDORS[vendor].appEnv}_CLIENT_ID`] && process.env[`${VENDORS[vendor].appEnv}_CLIENT_SECRET`]);
 
 /**
  * The access token of an OAuth2 connection, renewed first when it is about to expire

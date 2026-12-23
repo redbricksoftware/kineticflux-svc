@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /**
@@ -42,7 +43,7 @@ export class PaypalTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await fetchNoRedirect(url, {
         method: 'POST',
         headers: {
           Authorization: authHeader,

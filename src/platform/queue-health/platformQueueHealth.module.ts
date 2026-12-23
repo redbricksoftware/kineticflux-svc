@@ -7,6 +7,8 @@ import type { Redis } from 'ioredis';
 import type { Repository } from 'typeorm';
 import { Flow, FlowRun, Organization, RoleMembership, RUN_QUEUE_BY_TIER } from '@kineticflux/shared-dto';
 import { AuthModule } from '../../auth/auth.module.js';
+import { CostModule } from '../../cost/cost.module.js';
+import { TokenSvcModule } from '../../token-svc/token-svc.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { bullmqQueueShutdownGuardProvider } from '../../shared/bullmqShutdownGuard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
@@ -38,6 +40,8 @@ function envInt(name: string, fallback: number): number {
 @Module({
   imports: [
     AuthModule,
+    CostModule,
+    TokenSvcModule,
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
     BullModule.registerQueue({ name: RUN_QUEUE_BY_TIER.DEFAULT }, { name: RUN_QUEUE_BY_TIER.HIGH }, { name: RUN_QUEUE_BY_TIER.LOW }, { name: 'usage-retry' }),

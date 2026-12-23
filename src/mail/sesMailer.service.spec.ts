@@ -84,7 +84,7 @@ describe('SesMailerService', () => {
       new SesMailerService(new EmailTemplateService());
       expect(sesClientCtorMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          requestHandler: { connectionTimeout: AWS_CONNECTION_TIMEOUT_MS, requestTimeout: AWS_REQUEST_TIMEOUT_MS },
+          requestHandler: { connectionTimeout: AWS_CONNECTION_TIMEOUT_MS, requestTimeout: AWS_REQUEST_TIMEOUT_MS, throwOnRequestTimeout: false },
           maxAttempts: AWS_MAX_ATTEMPTS,
         }),
       );

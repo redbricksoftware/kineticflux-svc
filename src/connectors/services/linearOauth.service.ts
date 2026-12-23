@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, SecretRef } from '@kineticflux/shared-dto';
@@ -173,7 +174,7 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
       client_secret: clientSecret,
     });
 
-    const resp = await fetch('https://api.linear.app/oauth/token', {
+    const resp = await fetchNoRedirect('https://api.linear.app/oauth/token', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',

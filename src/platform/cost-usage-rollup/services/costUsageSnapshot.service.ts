@@ -11,6 +11,9 @@ import { RunnerComputeProbe } from '../probes/runnerCompute.probe.js';
 
 const TOP_N = 10;
 
+/** Usage of models without a price is no spend, and yet it was there. (D100) */
+const hasUnknownCost = (count: string | undefined): boolean => BigInt(count ?? '0') > 0n;
+
 @Injectable()
 export class CostUsageSnapshotService {
   constructor(
@@ -31,7 +34,7 @@ export class CostUsageSnapshotService {
       r.organizationName = nameMap.get(r.organizationId) ?? null;
     }
 
-    const filtered = merged.filter((r) => r.spend7dCents !== '0' || r.computeMs7d !== '0');
+    const filtered = merged.filter((r) => r.spend7dCents !== '0' || r.computeMs7d !== '0' || hasUnknownCost(r.unknownCostEventCount7d));
 
     const kpi = this.deriveKpi(filtered);
 
@@ -63,7 +66,7 @@ export class CostUsageSnapshotService {
       const c24 = BigInt(r.computeMs24h);
       totalSpend += s24;
       totalCompute += c24;
-      if (s24 > 0n || c24 > 0n) active++;
+      if (s24 > 0n || c24 > 0n || hasUnknownCost(r.unknownCostEventCount24h)) active++;
     }
     return {
       totalSpend24hCents: totalSpend.toString(),

@@ -16,7 +16,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { PermissionENUM, PlatformAuditLog, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -66,7 +66,7 @@ describe('Platform impersonation — RBAC propagation (e2e)', () => {
     usersToClean.push(admin.user.userId);
 
     // Target: ADMIN role in orgs[0], so the impersonated user has FLOW_READ via that role.
-    target = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
+    target = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.MEMBERSHIP_MANAGE], RoleENUM.ADMIN);
     membershipsToClean.push(target.roleMembershipId);
     usersToClean.push(target.user.userId);
   });
@@ -80,6 +80,49 @@ describe('Platform impersonation — RBAC propagation (e2e)', () => {
     await Promise.all(usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })));
     await seeded.cleanup();
     await app.close();
+  });
+
+  it('a role that staff give in the name of a member is in the audit log, with who got which (svc-1010-01)', async () => {
+    const [{ organizationId }, other] = seeded.orgs;
+    const auth = { Authorization: `Bearer ${admin.accessToken}`, 'X-Impersonation-Elevate': '1', 'X-Impersonation-Reason': Buffer.from('gives a role for ticket SUP-9002').toString('base64') };
+    const added = await ds.getRepository(User).save(ds.getRepository(User).create({ emailOrUserName: `added-${Date.now()}@e2e.test`, name: 'Added', isAccountActive: true, tokenVersion: 1 }));
+    usersToClean.push(added.userId);
+    // The person that staff act as is in a second organization too, which the session is not for (svc-1008-03).
+    const second = await ds.getRepository(RoleMembership).save({ userId: target.user.userId, organizationId: other.organizationId, roleId: (await ds.getRepository(Role).findOneByOrFail({ roleENUM: RoleENUM.VIEWER })).roleId, isActive: true });
+    membershipsToClean.push(second.roleMembershipId);
+    const byStaff = () => ds.getRepository(PlatformAuditLog).find({ where: { targetResourceId: added.userId, targetResourceType: 'role_membership' }, order: { createdAt: 'ASC' } });
+
+    const own = await request(httpServer(app)).post(`/organizations/${organizationId}/memberships`).set('Authorization', `Bearer ${target.accessToken}`).send({ userId: added.userId, roleENUM: RoleENUM.VIEWER }).expect(201);
+    const ownId = jsonBody<RoleMembership>(own).roleMembershipId;
+    await request(httpServer(app)).delete(`/organizations/${organizationId}/memberships/${ownId}`).set('Authorization', `Bearer ${target.accessToken}`).expect(204);
+
+    await request(httpServer(app)).post('/platform/impersonate').set(auth).send({ targetUserId: target.user.userId, targetOrgId: organizationId, reason: 'Roles e2e (SUP-9002)' }).expect(201);
+    try {
+      const listed = await request(httpServer(app)).get('/organizations').set(auth).expect(200);
+      expect(jsonBody<{ items: { organizationId: string }[] }>(listed).items.map((o) => o.organizationId)).toEqual([organizationId]);
+
+      const made = await request(httpServer(app)).post(`/organizations/${organizationId}/memberships`).set(auth).send({ userId: added.userId, roleENUM: RoleENUM.VIEWER }).expect(201);
+      const { roleMembershipId } = jsonBody<RoleMembership>(made);
+      await request(httpServer(app)).patch(`/organizations/${organizationId}/memberships/${roleMembershipId}`).set(auth).send({ roleENUM: RoleENUM.OPERATOR }).expect(200);
+      await request(httpServer(app)).delete(`/organizations/${organizationId}/memberships/${roleMembershipId}`).set(auth).expect(204);
+
+      // The rows are written after the answer.
+      let rows = await byStaff();
+      for (let i = 0; rows.length < 3 && i < 50; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        rows = await byStaff();
+      }
+      // What the person did without staff has none.
+      expect(rows.map((r) => [r.action, r.metadata])).toEqual([
+        ['membership.created', expect.objectContaining({ roleENUM: RoleENUM.VIEWER, roleMembershipId })],
+        ['membership.updated', expect.objectContaining({ roleENUM: RoleENUM.OPERATOR, isActive: true })],
+        ['membership.deleted', expect.objectContaining({ roleENUM: RoleENUM.OPERATOR })],
+      ]);
+      for (const row of rows) expect(row).toMatchObject({ actorUserId: admin.user.userId, targetOrgId: organizationId, impersonationSessionId: expect.any(String) as string });
+    } finally {
+      await request(httpServer(app)).post('/platform/impersonate/end').set(auth).expect(204);
+      await ds.getRepository(RoleMembership).delete({ userId: added.userId });
+    }
   });
 
   it('admin → impersonated → restored: full RBAC propagation', async () => {

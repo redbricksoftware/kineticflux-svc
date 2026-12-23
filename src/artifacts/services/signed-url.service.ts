@@ -34,9 +34,7 @@ import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
 const MAX_SIGNED_URL_TTL_SECONDS = 15 * 60; // 15 minutes
 
 /**
- * Whole budget of one DeleteObject, retries included. Smithy's `requestTimeout`
- * (AWS_CLIENT_BOUNDS) only logs a warning when it passes, so a server that accepts
- * and never answers needs a limit that aborts.
+ * Whole budget of one DeleteObject, retries included: AWS_CLIENT_BOUNDS limits each attempt.
  */
 const S3_DELETE_TIMEOUT_MS = 20_000;
 
@@ -145,6 +143,7 @@ export class SignedUrlService implements OnModuleDestroy {
   /**
    * Mint a signed GET URL for an S3 artifact. Returns null if:
    *   - destinationKind is not S3
+   *   - it is a step trace, in the bucket of the platform: see StepTraceController
    *   - the artifact has expired (expiresAt in the past)
    *   - connector instance or credentials cannot be resolved
    */
@@ -152,6 +151,9 @@ export class SignedUrlService implements OnModuleDestroy {
     if (artifact.destinationKind !== DestinationKindENUM.S3) {
       return null;
     }
+
+    // A step trace is read through svc, which takes the credentials out of it. (svc-1011-01)
+    if (isPlatformStored(artifact)) return null;
 
     // If expired, the S3 object has likely been swept
     if (artifact.expiresAt && artifact.expiresAt < new Date()) {

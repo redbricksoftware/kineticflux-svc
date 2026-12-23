@@ -139,7 +139,7 @@ async function materialiseGoogleOAuth2(connectorInstanceId: string, instance: Co
   const storedAccessToken = typeof merged.accessToken === 'string' && merged.accessToken ? merged.accessToken : undefined;
   const storedExpiresAt = parseEpochMs(merged.accessTokenExpiresAt);
   const now = Date.now();
-  if (storedAccessToken && storedExpiresAt !== undefined && now < storedExpiresAt - TOKEN_EXPIRY_SAFETY_MS) {
+  if (storedAccessToken && merged.accessTokenFor === clientId && storedExpiresAt !== undefined && now < storedExpiresAt - TOKEN_EXPIRY_SAFETY_MS) {
     return { clientId, accessToken: storedAccessToken, grantedScopes };
   }
 
@@ -156,6 +156,7 @@ async function materialiseGoogleOAuth2(connectorInstanceId: string, instance: Co
   const updatedSecret: Record<string, unknown> = {
     ...parsed,
     accessToken: refreshed.accessToken,
+    accessTokenFor: clientId,
     accessTokenExpiresAt,
   };
   try {
@@ -173,6 +174,8 @@ export const googleEntries: MaterialiserEntry[] = [
     authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
     // Only with the user's own OAuth app; the runner renews the tokens of the platform's.
     renewsStoredToken: ({ clientSecret }) => Boolean(clientSecret),
+    // The client ID can change without the secret (svc-1009-03).
+    storedTokenFits: ({ instance, parsed }) => parsed.accessTokenFor === (parsed.clientId ?? instance.metadata?.clientId),
     materialise: async (ctx: RenewingMaterialiseContext) => ({ authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2 as const, creds: await materialiseGoogleOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.secretRef, ctx.deps) }),
   },
   {

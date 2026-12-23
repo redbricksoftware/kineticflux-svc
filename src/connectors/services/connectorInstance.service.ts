@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
@@ -24,13 +26,14 @@ import { ConnectorStatusENUM, SecretMadeForENUM, SecretRef } from '@kineticflux/
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { INSTANCE_SECRET_REF_PREFIX, isForAnyUse } from '../../secretRefs/secretRefNames.js';
+import { INSTANCE_SECRET_REF_PREFIX, VALUE_SET_BY_PERSON, isForAnyUse } from '../../secretRefs/secretRefNames.js';
 import { VAULT_UNAVAILABLE_RETRY_AFTER_SECONDS, VaultUnavailableException, isVaultValueMissing } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from '../internal/connectorInstanceInternal.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
+import { reasonForUser } from '../internal/credentials/helpers.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
 import { validDataverseUrl } from '../utils/dataverseUrl.util.js';
 import { assertZuoraUrl } from '../utils/zuoraUrl.util.js';
@@ -245,6 +248,21 @@ export class ConnectorInstanceService {
       },
       order: { name: 'ASC' },
     });
+  }
+
+  /**
+   * Another one when one of these connections gets another target or sign-in, which can also be a new value
+   * of the secret that it uses. A token that svc renews is still the same sign-in (svc-016-05).
+   */
+  async fingerprintOf(organizationId: string, connectorInstanceIds: string[]): Promise<string> {
+    const instances = await this.instanceWrite.find({ where: { organizationId, connectorInstanceId: In(connectorInstanceIds) }, order: { connectorInstanceId: 'ASC' } });
+    const entered: unknown = await this.dataSource.query(`SELECT "secretRefId", max("createdAt") AS "at" FROM "secret_access_logs" WHERE "organizationId" = $1 AND "secretRefId" = ANY($2::uuid[]) AND "errorReason" = $3 GROUP BY 1 ORDER BY 1`, [
+      organizationId,
+      instances.flatMap((i) => i.secretRefId ?? []),
+      VALUE_SET_BY_PERSON,
+    ]);
+    const state = [instances.map((i) => [i.connectorInstanceId, i.connectorId, i.secretRefId, i.authType, i.metadata]), entered];
+    return createHash('sha256').update(JSON.stringify(state)).digest('hex');
   }
 
   async findById(organizationId: string, connectorInstanceId: string): Promise<ConnectorInstance> {
@@ -1306,7 +1324,7 @@ export class ConnectorInstanceService {
           // message that embeds the request URL, all of which would then hold a
           // live refresh token. Google documents both forms; this is the safe
           // one and matches how the Slack/Airtable arms carry theirs (headers).
-          const googleResp = await fetch('https://oauth2.googleapis.com/revoke', {
+          const googleResp = await fetchNoRedirect('https://oauth2.googleapis.com/revoke', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: `token=${encodeURIComponent(token)}`,
@@ -1332,7 +1350,7 @@ export class ConnectorInstanceService {
             this.logger.warn(`OAuth revocation skipped for Slack ConnectorInstance ${instance.connectorInstanceId}: no botToken in vault`);
             return;
           }
-          const slackResp = await fetch('https://slack.com/api/auth.revoke', {
+          const slackResp = await fetchNoRedirect('https://slack.com/api/auth.revoke', {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${botToken}`,
@@ -1362,7 +1380,7 @@ export class ConnectorInstanceService {
             this.logger.warn(`OAuth revocation skipped for Airtable ConnectorInstance ${instance.connectorInstanceId}: no accessToken in vault`);
             return;
           }
-          const airtableResp = await fetch('https://airtable.com/oauth2/v1/token/revoke', {
+          const airtableResp = await fetchNoRedirect('https://airtable.com/oauth2/v1/token/revoke', {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${accessToken}` },
             signal: AbortSignal.timeout(OAUTH_REVOKE_TIMEOUT_MS),
@@ -1502,7 +1520,7 @@ export class ConnectorInstanceService {
     // With something entered now, the vendor is asked whether that works.
     if (renewalError && Object.keys(credsJsonPatch).length === 0) {
       if (!(renewalError instanceof HttpException)) throw renewalError;
-      return { status: CredentialTestStatusENUM.FAILED, durationMs: Date.now() - start, reason: renewalError.message };
+      return { status: CredentialTestStatusENUM.FAILED, durationMs: Date.now() - start, reason: reasonForUser(renewalError, connector.displayName, instance.name) };
     }
 
     // validateAndRun shape-validates then dispatches to the runner adapter.
@@ -1846,7 +1864,8 @@ export class ConnectorInstanceService {
    */
   private async readStoredCredentials(organizationId: string, secretRefId: string): Promise<string> {
     try {
-      return await this.secretRefService.resolve(organizationId, secretRefId);
+      // A renewed token that the vault did not get is in Redis only (svc-1009-06).
+      return await this.rotatedSecrets.newest(secretRefId, await this.secretRefService.resolve(organizationId, secretRefId));
     } catch (err) {
       if (isVaultValueMissing(err)) throw err;
       if (err instanceof HttpException && err.getStatus() < 500) throw err;

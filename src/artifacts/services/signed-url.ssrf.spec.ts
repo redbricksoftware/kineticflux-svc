@@ -75,11 +75,9 @@ describe('SignedUrlService — endpoint SSRF', () => {
         ...over,
       }) as unknown as RunArtifact;
 
-    it('is signed and deleted with the credentials of the platform', async () => {
+    it('is deleted with the credentials of the platform, and never signed: only svc takes the credentials out of it (svc-1011-01)', async () => {
       process.env.NODE_ENV = 'production';
-      const url = await service.mint('org-1', trace());
-      expect(url).toContain(`http://127.0.0.1:${port}/platform/${KEY}?`);
-      expect(url).toContain('X-Amz-Credential=PLATFORMKEY');
+      expect(await service.mint('org-1', trace())).toBeNull();
       expect(await service.deleteObject('org-1', trace())).toBe('deleted');
       expect(hits).toEqual([`DELETE /platform/${KEY}?x-id=DeleteObject`]);
     });

@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, UpdateResult } from 'typeorm';
 import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
-import type { PostAdminUsageWithHoldsDTO } from '../../token-svc/dto/index.js';
+import type { KeyedUsage } from '../../token-svc/entities/unsent-usage.entity.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
 import { LlmResponseError, type LlmCompleteResult, type LlmProvider, type LlmUsage } from '../../assist/llm/types.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
@@ -11,7 +11,7 @@ import { AssistConfigService } from '../../assist-config/services/assist-config.
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { ComponentAIMetadataService } from '../../component-ai-metadata/services/component-ai-metadata.service.js';
 import { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { UsageOutboxService, type UsageSettlement } from '../../token-svc/services/usageOutbox.service.js';
 import { CreditHoldHeartbeat, type CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
@@ -108,7 +108,7 @@ export class DiagnosisJobService {
     private readonly assistConfig: AssistConfigService,
     private readonly componentAiMetadata: ComponentAIMetadataService,
     private readonly cost: CostCalculatorService,
-    private readonly tokenSvc: TokenSvcClientService,
+    private readonly outbox: UsageOutboxService,
     private readonly events: KFEventEmitterV2,
     private readonly creditHeartbeat: CreditHoldHeartbeat,
   ) {}
@@ -301,8 +301,9 @@ export class DiagnosisJobService {
           `${resolved.source}-key spend that already happened, then force-failing the stuck RUNNING row (ORPHANED) so the surfaces do not hang.`,
         err instanceof Error ? err.stack : String(err),
       );
-      await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
+      const { posted } = await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
       await this.markFailed(diagnosis, 'ORPHANED');
+      await posted;
       return;
     }
     if (!done.affected) {
@@ -349,19 +350,23 @@ export class DiagnosisJobService {
         `diagnosis ${diagnosisId}: no longer RUNNING at completion (boot sweep force-failed it to ORPHANED) — the result is DISCARDED, but the ` +
           `${resolved.source}-key LLM spend already happened, so it is still metered (idempotencyKey=${diagnosisId}) rather than silently absorbed. No event emitted.`,
       );
-      await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
+      await (
+        await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold)
+      ).posted;
       return;
     }
 
-    // 6. Meter the spend (single attempt, never retried). A billing-post failure
-    //    keeps the diagnosis COMPLETED and only stamps an advisory USAGE_POST_FAILED.
-    await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
+    // 6. Meter the spend. What token-svc does not take is kept and sent again (D105); only
+    //    if it could not be kept either is an advisory USAGE_POST_FAILED stamped.
+    const { posted } = await this.meterSpend(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
 
     // 7. The diagnosis result is durable — signal success regardless of billing.
     //    `meterSpend` cannot reject, which is what keeps that unconditional: the
     //    result is committed by the time we get here, and no bookkeeping fault may
     //    hide it from the run-detail and canvas surfaces that wait on this event.
     this.events.emit('diagnosis.completed', { diagnosisId, organizationId, flowId, flowRunId });
+    // The hold goes back when `run` ends, so not before the post that names it.
+    await posted;
   }
 
   /**
@@ -374,11 +379,21 @@ export class DiagnosisJobService {
    * not cost the caller the event. `recordUsage` already catches the post itself;
    * this is the structural guarantee that stays true if it ever stops.
    */
-  private async meterSpend(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage, costUsd: string | null, holds: UsageReservationHolds, creditHold: CreditHoldHandle | null): Promise<void> {
+  private async meterSpend(
+    diagnosis: FlowDiagnosis,
+    resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>,
+    usage: LlmUsage,
+    costUsd: string | null,
+    holds: UsageReservationHolds,
+    creditHold: CreditHoldHandle | null,
+  ): Promise<{ posted: Promise<void> }> {
+    const report = (err: unknown): void => this.log.error(`diagnosis ${diagnosis.diagnosisId}: usage metering threw unexpectedly — the diagnosis row is unaffected and the result stands`, err instanceof Error ? err.stack : String(err));
     try {
-      await this.recordUsage(diagnosis, resolved, usage, costUsd, holds, creditHold);
+      const { posted } = await this.recordUsage(diagnosis, resolved, usage, costUsd, holds, creditHold);
+      return { posted: posted.catch(report) };
     } catch (err) {
-      this.log.error(`diagnosis ${diagnosis.diagnosisId}: usage metering threw unexpectedly — the diagnosis row is unaffected and the result stands`, err instanceof Error ? err.stack : String(err));
+      report(err);
+      return { posted: Promise.resolve() };
     }
   }
 
@@ -465,12 +480,19 @@ export class DiagnosisJobService {
    * The `assistant` flag is NEVER set — auto-diagnosis is a metered feature, not the
    * bundled (waived) Assistant.
    */
-  private async recordUsage(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage, costUsd: string | null, holds: UsageReservationHolds, creditHold: CreditHoldHandle | null): Promise<void> {
+  private async recordUsage(
+    diagnosis: FlowDiagnosis,
+    resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>,
+    usage: LlmUsage,
+    costUsd: string | null,
+    holds: UsageReservationHolds,
+    creditHold: CreditHoldHandle | null,
+  ): Promise<{ posted: Promise<void> }> {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
     const platformKey = resolved.source === 'platform';
     if (platformKey) this.trackBilledPlatformSpend(diagnosis, resolved.modelId, costUsd);
     const creditReservationId = this.liveCreditHoldId(diagnosis, holds, creditHold);
-    const body: PostAdminUsageWithHoldsDTO = {
+    const body: KeyedUsage = {
       orgId: organizationId,
       name: 'auto_diagnosis',
       occurredAt: new Date().toISOString(),
@@ -502,32 +524,39 @@ export class DiagnosisJobService {
         ...(platformKey ? { assistPlatformKey: true } : {}),
       },
     };
-    try {
-      const { creditHoldStatus } = await this.tokenSvc.recordUsageAdmin(body);
-      // The hold's fate, reported on the POST itself since token-svc `4b3e49f`.
-      // `liveCreditHoldId` above already dropped a hold the heartbeat PROVED
-      // dead, so an `expired` here is the case it structurally cannot see: the
-      // reaper took the hold between the last five-minute tick and this POST.
-      //
-      // NOT a failure and NOT a USAGE_POST_FAILED stamp — the post succeeded and
-      // the spend is billed (credits are priced from the event's own cost, not
-      // from the hold). The loss is the netting plus the cap guarantee: the
-      // capacity went back to the pool mid-diagnosis and may already be
-      // re-reserved, so this charge can sit over the allotment. Nothing to
-      // repair — the next reserve reads a correct balance — so it is reported,
-      // not raised.
-      if (creditHoldStatus === 'expired') {
-        KFMetrics.creditHoldExpiredAtSettle.add(1, { site: 'auto_diagnosis' });
-        this.log.warn(
-          `diagnosis ${diagnosisId}: usage post settled against an EXPIRED credit hold ${creditReservationId ?? 'null'} for org=${organizationId} — ` +
-            `token-svc's reaper had already reclaimed it, so the capacity may be re-reserved and this charge may be over-cap. The spend IS billed; ` +
-            `only the netting was lost. A recurring rate here means the heartbeat interval is too slack for token-svc's max-hold TTL.`,
-        );
-      }
-    } catch (err) {
-      this.log.warn(`diagnosis ${diagnosisId}: token-svc usage post failed (diagnosis stays COMPLETED, flagging USAGE_POST_FAILED): ${err instanceof Error ? err.message : String(err)}`);
-      await this.stampUsagePostFailed(diagnosis);
+    const { settled } = await this.outbox.send(body);
+    return { posted: settled.then((result) => this.usageSettled(diagnosis, creditReservationId, result)) };
+  }
+
+  /**
+   * An `expired` hold is reported on the post itself. `liveCreditHoldId` already dropped a
+   * hold that the heartbeat PROVED dead, so this is the case it cannot see: the reaper took
+   * the hold between the last five-minute tick and the post.
+   *
+   * NOT a failure and NOT a USAGE_POST_FAILED stamp: the post succeeded and the spend is
+   * billed (credits are priced from the event's own cost, not from the hold). The loss is
+   * the netting plus the cap guarantee: the capacity went back to the pool mid-diagnosis and
+   * may already be re-reserved, so this charge can sit over the allotment. Nothing to
+   * repair, the next reserve reads a correct balance.
+   */
+  private async usageSettled(diagnosis: FlowDiagnosis, creditReservationId: string | null, result: UsageSettlement): Promise<void> {
+    const { diagnosisId, organizationId } = diagnosis;
+    if (result.outcome === 'posted') {
+      if (result.creditHoldStatus !== 'expired') return;
+      KFMetrics.creditHoldExpiredAtSettle.add(1, { site: 'auto_diagnosis' });
+      this.log.warn(
+        `diagnosis ${diagnosisId}: usage post settled against an EXPIRED credit hold ${creditReservationId ?? 'null'} for org=${organizationId} — ` +
+          `token-svc's reaper had already reclaimed it, so the capacity may be re-reserved and this charge may be over-cap. The spend IS billed; ` +
+          `only the netting was lost. A recurring rate here means the heartbeat interval is too slack for token-svc's max-hold TTL.`,
+      );
+      return;
     }
+    const lost = result.outcome === 'lost';
+    this.log.warn(
+      `diagnosis ${diagnosisId}: token-svc usage post failed (diagnosis stays COMPLETED, ${lost ? 'flagging USAGE_POST_FAILED' : 'the usage is kept and sent again'}): ${result.error instanceof Error ? result.error.message : String(result.error)}`,
+    );
+    // Only what will never be charged is marked. (D105)
+    if (lost) await this.stampUsagePostFailed(diagnosis);
   }
 
   /**

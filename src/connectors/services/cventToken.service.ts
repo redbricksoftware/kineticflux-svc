@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 
 /**
  * Cvent event-management platform JIT token minting service.
@@ -40,7 +41,7 @@ export class CventTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(CventTokenService.TOKEN_URL, {
+      resp = await fetchNoRedirect(CventTokenService.TOKEN_URL, {
         method: 'POST',
         headers: {
           Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,

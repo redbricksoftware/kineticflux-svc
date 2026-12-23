@@ -93,18 +93,20 @@ describe('run_flow tool', () => {
     expect(enqueueSvc.enqueue).toHaveBeenCalledWith(expect.objectContaining({ mode: 'prod' }));
   });
 
-  it('consequenceFor returns "confirm" for mode=prod and undefined for mode=test', () => {
-    expect(runFlowTool.consequenceFor?.({ mode: 'prod' })).toBe('confirm');
-    expect(runFlowTool.consequenceFor?.({ mode: 'test' })).toBeUndefined();
+  // A test run asks only when a step changes something: see test-run.spec.ts.
+  it('asks for a production run, and not for a test of a flow that does nothing', async () => {
+    const ctx = buildCtx({ components: { listManifests: () => [] } });
+    expect(await runFlowTool.consequenceFor?.({ mode: 'prod' }, ctx)).toBe('confirm');
+    expect(await runFlowTool.consequenceFor?.({ mode: 'test' }, ctx)).toBeUndefined();
   });
 
-  it('confirmationSummary includes the mode in the detail', () => {
-    const ctx = buildCtx();
-    const summary = runFlowTool.confirmationSummary?.({ mode: 'prod' }, ctx);
+  it('the card names the mode', async () => {
+    const ctx = buildCtx({ components: { listManifests: () => [] } });
+    const summary = await runFlowTool.resolveConfirmationSummary?.({ mode: 'prod' }, ctx);
     expect(summary?.title).toBe('Run flow');
     expect(summary?.detail).toContain('production');
 
-    const summaryTest = runFlowTool.confirmationSummary?.({ mode: 'test' }, ctx);
+    const summaryTest = await runFlowTool.resolveConfirmationSummary?.({ mode: 'test' }, ctx);
     expect(summaryTest?.detail).toContain('test');
   });
 

@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { pathSegment } from '../../shared/http/pathSegment.js';
 import { mintErrorForStatus, TransientMintError } from '../internal/mintErrorClassifier.js';
 
@@ -68,7 +69,7 @@ export class MicrosoftTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(url, {
+      resp = await fetchNoRedirect(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',

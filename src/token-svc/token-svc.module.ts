@@ -7,12 +7,14 @@ import { AlertsModule } from '../alerts/alerts.module.js';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { TokenWebhookConfig } from './entities/token-webhook-config.entity.js';
+import { UnsentUsage } from './entities/unsent-usage.entity.js';
 import { TokenSvcProvisioningService } from './services/token-svc-provisioning.service.js';
 import { TokenSvcProvisioningScheduler } from './services/token-svc-provisioning.scheduler.js';
 import { TokenSvcClientService } from './services/token-svc-client.service.js';
 import { OrgKeyResolverService } from './services/org-key-resolver.service.js';
 import { TopFlowsEnrichmentService } from './services/topFlowsEnrichment.service.js';
 import { CreditEstimateService } from './services/credit-estimate.service.js';
+import { UsageOutboxService } from './services/usageOutbox.service.js';
 import { TokenWebhookSignatureGuard } from './guards/token-webhook-signature.guard.js';
 import { TokenWebhookController } from './controllers/token-webhook.controller.js';
 import { AdminTokenSvcController } from './controllers/admin-token-svc.controller.js';
@@ -22,9 +24,18 @@ import { PublicCatalogController } from './controllers/public-catalog.controller
 const ENTITIES = [TokenWebhookConfig];
 
 @Module({
-  imports: [AuthModule, AlertsModule, SecretRefsModule, ConfigModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), TypeOrmModule.forFeature([Organization], 'read'), TypeOrmModule.forFeature([FlowRun, Flow], 'read')],
+  imports: [
+    AuthModule,
+    AlertsModule,
+    SecretRefsModule,
+    ConfigModule,
+    TypeOrmModule.forFeature([...ENTITIES, UnsentUsage]),
+    TypeOrmModule.forFeature(ENTITIES, 'read'),
+    TypeOrmModule.forFeature([Organization], 'read'),
+    TypeOrmModule.forFeature([FlowRun, Flow], 'read'),
+  ],
   controllers: [TokenWebhookController, AdminTokenSvcController, OrgTokenSvcController, PublicCatalogController],
-  providers: [KFEventEmitterV2, TokenSvcProvisioningService, TokenSvcProvisioningScheduler, TokenSvcClientService, OrgKeyResolverService, TokenWebhookSignatureGuard, TopFlowsEnrichmentService, CreditEstimateService],
-  exports: [TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService],
+  providers: [KFEventEmitterV2, TokenSvcProvisioningService, TokenSvcProvisioningScheduler, TokenSvcClientService, UsageOutboxService, OrgKeyResolverService, TokenWebhookSignatureGuard, TopFlowsEnrichmentService, CreditEstimateService],
+  exports: [TokenSvcProvisioningService, TokenSvcClientService, UsageOutboxService, OrgKeyResolverService],
 })
 export class TokenSvcModule {}

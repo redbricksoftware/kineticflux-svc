@@ -29,6 +29,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
 
 const FLOW_ID = '11111111-1111-1111-1111-111111111111';
 
+const currentVersion = jest.fn().mockResolvedValue({ flowVersionId: 'v-1', graph: { nodes: [], edges: [] } });
 const fakeRun = {
   flowRunId: 'run-1',
   status: RunStatusENUM.QUEUED,
@@ -47,12 +48,9 @@ describe('run_flow_by_id org tool', () => {
     expect(runFlowByIdTool.requiredPermissions).toBe(PermissionENUM.FLOW_EXECUTE);
   });
 
-  it('consequenceFor returns confirm for mode=prod', () => {
-    expect(runFlowByIdTool.consequenceFor!({ flowId: FLOW_ID, mode: 'prod' })).toBe('confirm');
-  });
-
-  it('consequenceFor returns undefined for mode=test', () => {
-    expect(runFlowByIdTool.consequenceFor!({ flowId: FLOW_ID, mode: 'test' })).toBeUndefined();
+  // A test run asks only when a step changes something: see test-run.spec.ts.
+  it('asks for a production run', async () => {
+    expect(await runFlowByIdTool.consequenceFor!({ flowId: FLOW_ID, mode: 'prod' }, buildCtx())).toBe('confirm');
   });
 
   it('calls findOne for org-guard then enqueue and returns flowRunId + status', async () => {
@@ -61,13 +59,13 @@ describe('run_flow_by_id org tool', () => {
     const ctx = buildCtx({
       services: {
         ...buildCtx().services,
-        flows: { findOne },
+        flows: { findOne, currentVersion },
         runsEnqueue: { enqueue } as unknown as AssistToolContext['services']['runsEnqueue'],
       },
     });
     const result = await runFlowByIdTool.handler({ flowId: FLOW_ID, mode: 'test' }, ctx);
     expect(findOne).toHaveBeenCalledWith('org-1', FLOW_ID);
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1', flowId: FLOW_ID, mode: 'test', autoRetry: false }));
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1', flowId: FLOW_ID, mode: 'test', expectedVersionId: 'v-1', autoRetry: false }));
     expect(result).toEqual({ flowRunId: 'run-1', status: RunStatusENUM.QUEUED });
   });
 
@@ -77,7 +75,7 @@ describe('run_flow_by_id org tool', () => {
     const ctx = buildCtx({
       services: {
         ...buildCtx().services,
-        flows: { findOne },
+        flows: { findOne, currentVersion },
         runsEnqueue: { enqueue } as unknown as AssistToolContext['services']['runsEnqueue'],
       },
     });
@@ -100,7 +98,7 @@ describe('run_flow_by_id org tool', () => {
 
   it('resolveConfirmationSummary falls back to the bare id if name resolution fails', async () => {
     const findOne = jest.fn().mockRejectedValue(new Error('not found'));
-    const ctx = buildCtx({ services: { ...buildCtx().services, flows: { findOne } } });
+    const ctx = buildCtx({ services: { ...buildCtx().services, flows: { findOne, currentVersion }, components: { listManifests: () => [] } } });
     const summary = await runFlowByIdTool.resolveConfirmationSummary?.({ flowId: FLOW_ID, mode: 'test' }, ctx);
     expect(summary?.detail).toContain(FLOW_ID);
   });

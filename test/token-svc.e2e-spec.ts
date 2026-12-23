@@ -172,6 +172,12 @@ describe('Token-svc proxy (e2e)', () => {
       expect(jsonBody<{ code: string }>(await as('post', `/${id}/publish`).send({}).expect(409)).code).toBe('TIER_DRAFT_CHANGED');
     });
 
+    it('pass on which revision is published, and the draft as it is now if that is another (web-928-02)', async () => {
+      const current = { ...draft, revision: 3 };
+      tokenSvcAdminNock().post(`/v1/admin/${path}/${id}/publish`, { expectedRevision: 2 }).reply(409, { statusCode: 409, code: 'TIER_DRAFT_CHANGED', message: 'changed', current });
+      expect(jsonBody(await as('post', `/${id}/publish`).send({ expectedRevision: 2 }).expect(409))).toMatchObject({ code: 'TIER_DRAFT_CHANGED', current });
+    });
+
     it('are not for others, and an id has to be one', async () => {
       await as('get', '/drafts', memberA.accessToken).expect(403);
       await as('patch', `/${id}`, memberA.accessToken).send(change).expect(403);
@@ -368,6 +374,15 @@ describe('Token-svc proxy (e2e)', () => {
     it('GET /admin/token-svc/billing-exports forwards filters', async () => {
       tokenSvcAdminNock().get('/v1/admin/billing-exports').query({ status: 'failed' }).reply(200, { items: [], nextCursor: null });
       await request(httpServer(app)).get('/admin/token-svc/billing-exports?status=failed').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+    });
+
+    it('GET /admin/token-svc/billing-exports is narrowed to one organization, named by its id', async () => {
+      const orgId = '11111111-1111-4111-8111-111111111111';
+      tokenSvcAdminNock().get('/v1/admin/billing-exports').query({ orgId, cursor: 'c' }).reply(200, { items: [], nextCursor: null });
+      const get = (query: string) => request(httpServer(app)).get(`/admin/token-svc/billing-exports?${query}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`);
+      await get(`orgId=${orgId}&cursor=c`).expect(200);
+      await get('orgId=acme').expect(400);
+      for (const list of ['orgId[]', 'orgId%5B%5D', 'orgId[0]', 'orgId.x']) await get(`${list}=${orgId}`).expect(400);
     });
   });
 

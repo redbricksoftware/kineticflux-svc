@@ -9,6 +9,9 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlSync: jest.fn(),
 }));
 
+// The guard asks DNS for the reason of a refusal. No test here is about that.
+jestEsm.unstable_mockModule('../../shared/network/classifyPublicUrl.js', () => ({ classifyPublicUrl: () => Promise.resolve('blocked') }));
+
 // Mock node:dns/promises so the mongodb+srv:// SRV path never hits real DNS.
 const resolveSrvMock = jestEsm.fn<() => Promise<Array<{ name: string; port: number; priority: number; weight: number }>>>().mockResolvedValue([]);
 jestEsm.unstable_mockModule('node:dns/promises', () => ({

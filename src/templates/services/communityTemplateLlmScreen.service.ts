@@ -111,7 +111,7 @@ export class CommunityTemplateLlmScreen {
   ) {}
 
   /** Test seam — spec'd via direct property override in unit tests. */
-  // maxRetries=0: the screen call is metered (recordAssistUsage below), so an SDK
+  // maxRetries=0: the screen call is metered (keepAssistUsage below), so an SDK
   // retry after the request reached the provider would double-generate on the
   // provider's bill. It is a single-shot call — no retry is intended.
   protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> =>
@@ -202,7 +202,7 @@ export class CommunityTemplateLlmScreen {
    * here would replace the real verdict with a billing failure — and worse,
    * `CommunityTemplateScanService.scan` treats any throw as fail-closed, so a
    * metering outage would route every template to human review. Fail-closed is
-   * right for a verdict and absurd for a meter. `recordAssistUsage` already
+   * right for a verdict and absurd for a meter. `keepAssistUsage` already
    * promises not to throw; this exists so a regression in that promise degrades
    * to an unbilled screen.
    */
@@ -211,7 +211,7 @@ export class CommunityTemplateLlmScreen {
     // is ledger noise.
     if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
     try {
-      await this.usageRecorder.recordAssistUsage({
+      await this.usageRecorder.keepAssistUsage({
         organizationId: publisherOrgId,
         eventName: 'community_template_screen',
         // Minted per screening pass: a template is screened again on a pending

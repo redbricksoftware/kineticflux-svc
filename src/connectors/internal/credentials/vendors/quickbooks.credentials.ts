@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
 import { readMetadataString } from '../helpers.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * QuickBooks Online OAuth2 credentials (authType=QUICKBOOKS_OAUTH2). Two-field envelope:
@@ -35,6 +35,7 @@ export const quickbooksEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('quickbooks'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, creds: await materialiseQuickbooksOAuth2(ctx) }),
   },
 ];

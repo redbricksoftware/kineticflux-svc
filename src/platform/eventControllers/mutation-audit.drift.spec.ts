@@ -110,12 +110,9 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
   'flow.locked',
   'flow.unlocked',
 
-  // Org-level membership + notifications + flow-todo + taxonomy — ordinary
+  // Notifications + flow-todo + taxonomy — ordinary
   // org-scoped activity; candidates for a future org-level audit surface but
   // out of the SVC-SEC-134 platform-privilege scope.
-  'membership.created',
-  'membership.updated',
-  'membership.deleted',
   'notification.created',
   'notification.read',
   'notification.read_all',

@@ -7,7 +7,7 @@ import type { FlowRunVertexResultService } from '../../flowRunVertexResults/serv
 import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import type { ComponentAIMetadataService } from '../../component-ai-metadata/services/component-ai-metadata.service.js';
 import type { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { outboxOver } from '../../../test/helpers/usageOutboxKit.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { CreditHoldHeartbeat } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
@@ -78,7 +78,7 @@ function makeQb(run: FlowRun | null) {
   return qb;
 }
 
-function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | null } = {}) {
+function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | null; databaseAway?: boolean } = {}) {
   const casResult = { affected: 1 };
   // Plain jest.Mock bags; cast to the real collaborator type only at the
   // constructor boundary, so `expect(dep.method)` is not an unbound-method ref
@@ -125,6 +125,8 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
   const creditHoldHandle = { reservationId: 'cred-1', isAlive: jest.fn(() => true), stop: jest.fn() };
   const creditHeartbeat = { start: jest.fn(() => creditHoldHandle) };
 
+  const { outbox, kept } = outboxOver(tokenSvc, { down: over.databaseAway });
+
   const svc = new DiagnosisJobService(
     diagWrite as unknown as Repository<FlowDiagnosis>,
     runRead as unknown as Repository<FlowRun>,
@@ -132,11 +134,11 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
     assistConfig as unknown as AssistConfigService,
     componentAiMetadata as unknown as ComponentAIMetadataService,
     cost as unknown as CostCalculatorService,
-    tokenSvc as unknown as TokenSvcClientService,
+    outbox,
     events as unknown as KFEventEmitterV2,
     creditHeartbeat as unknown as CreditHoldHeartbeat,
   );
-  return { svc, diagWrite, runRead, vertexResults, assistConfig, componentAiMetadata, cost, tokenSvc, events, creditHeartbeat, creditHoldHandle };
+  return { svc, diagWrite, runRead, vertexResults, assistConfig, componentAiMetadata, cost, tokenSvc, kept, events, creditHeartbeat, creditHoldHandle };
 }
 
 type DiagWriteMock = ReturnType<typeof build>['diagWrite'];
@@ -556,7 +558,7 @@ describe('DiagnosisJobService.run — the boot sweep took the row mid-flight', (
     });
 
     it('does not clobber the sweep’s ORPHANED failReason when the usage post ALSO fails', async () => {
-      const { svc, diagWrite, tokenSvc } = build();
+      const { svc, diagWrite, tokenSvc } = build({ databaseAway: true });
       loseSecondWrite(diagWrite);
       tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new Error('token-svc 503'));
 
@@ -859,8 +861,8 @@ describe('DiagnosisJobService.run — failure paths (never throws)', () => {
 });
 
 describe('DiagnosisJobService.run — billing resilience', () => {
-  it('usage-post failure keeps status COMPLETED and stamps failReason USAGE_POST_FAILED', async () => {
-    const { svc, diagWrite, tokenSvc, events } = build();
+  it('usage that is neither posted nor kept leaves status COMPLETED and stamps failReason USAGE_POST_FAILED', async () => {
+    const { svc, diagWrite, tokenSvc, events } = build({ databaseAway: true });
     tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new Error('token-svc 503'));
     await svc.run(makeDiagnosis());
     // The COMPLETED write still happened.
@@ -871,6 +873,39 @@ describe('DiagnosisJobService.run — billing resilience', () => {
     expect((marker![1] as { status?: string }).status).toBeUndefined();
     // The diagnosis still succeeded, so completed is emitted.
     expect(events.emit).toHaveBeenCalledWith('diagnosis.completed', expect.objectContaining({ diagnosisId: DIAG_ID }));
+  });
+
+  it('keeps what token-svc does not take, without a word of the diagnosis, reports the result before the post, and marks nothing (D105)', async () => {
+    const { svc, diagWrite, tokenSvc, events, kept } = build({ source: 'platform' });
+    let refuse!: () => void;
+    tokenSvc.recordUsageAdmin.mockReturnValueOnce(new Promise((_, reject) => (refuse = () => reject(new Error('Unknown model')))));
+    let over = false;
+    const run = svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' }).then(() => (over = true));
+    for (let i = 0; i < 200 && events.emit.mock.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+
+    expect(events.emit).toHaveBeenCalledWith('diagnosis.completed', expect.objectContaining({ diagnosisId: DIAG_ID }));
+    expect(kept).toEqual([
+      {
+        orgId: ORG,
+        name: 'auto_diagnosis',
+        occurredAt: expect.any(String) as string,
+        llm: 'anthropic',
+        model: 'claude-sonnet-5-6',
+        inputTokens: '100',
+        outputTokens: '50',
+        cacheWriteTokens: '0',
+        cacheReadTokens: '0',
+        idempotencyKey: DIAG_ID,
+        providerSource: ProviderSourceENUM.PLATFORM,
+        creditReservationId: 'cred-1',
+        metadata: { flowId: FLOW_ID, flowRunId: RUN_ID, diagnosisId: DIAG_ID, assistPlatformKey: true },
+      },
+    ]);
+    // The consumer gives the hold back when the run is over.
+    expect(over).toBe(false);
+    refuse();
+    await run;
+    expect(diagWrite.update.mock.calls.filter((c) => 'failReason' in (c[1] as object))).toEqual([]);
   });
 
   it('LLM call is attempted EXACTLY once (never retried — billing-loop guard)', async () => {
@@ -884,7 +919,7 @@ describe('DiagnosisJobService.run — billing resilience', () => {
   // the reason the caller loses that result, and it may never rewrite the reason
   // some OTHER writer terminalized the row for.
   it('guards the advisory stamp on status=COMPLETED — it is an annotation on a completed row, not a status write', async () => {
-    const { svc, diagWrite, tokenSvc } = build();
+    const { svc, diagWrite, tokenSvc } = build({ databaseAway: true });
     tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new Error('token-svc 503'));
 
     await svc.run(makeDiagnosis());
@@ -895,7 +930,7 @@ describe('DiagnosisJobService.run — billing resilience', () => {
   });
 
   it('emits diagnosis.completed even when the advisory stamp itself REJECTS — the result is durable and the caller must hear about it', async () => {
-    const { svc, diagWrite, tokenSvc, events } = build();
+    const { svc, diagWrite, tokenSvc, events } = build({ databaseAway: true });
     tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new Error('token-svc 503'));
     // CAS, then COMPLETED, then the stamp — which the DB refuses.
     diagWrite.update.mockResolvedValueOnce({ affected: 1 }).mockResolvedValueOnce({ affected: 1 }).mockRejectedValueOnce(new Error('connection terminated'));

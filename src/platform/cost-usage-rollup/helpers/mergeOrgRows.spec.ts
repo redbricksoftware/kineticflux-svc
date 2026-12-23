@@ -19,6 +19,12 @@ describe('mergeOrgRows', () => {
     ]);
   });
 
+  it('keeps how many events have an unknown cost, and says nothing for an older token-svc (D100)', () => {
+    const row = { orgId: 'a', spend24hCents: '0', spend7dCents: '0', eventCount24h: '1', eventCount7d: '3', lastEventAt: 'X' };
+    expect(mergeOrgRows([{ ...row, unknownCostEventCount24h: '1', unknownCostEventCount7d: '3' }], [])[0]).toMatchObject({ unknownCostEventCount24h: '1', unknownCostEventCount7d: '3' });
+    expect(mergeOrgRows([row], [])[0]).not.toHaveProperty('unknownCostEventCount7d');
+  });
+
   it('merges right-only org row with zero spend and null lastEventAt', () => {
     const out = mergeOrgRows([], [{ organizationId: 'b', computeMs24h: '1000', computeMs7d: '5000' }]);
     expect(out).toEqual([

@@ -21,8 +21,12 @@ describe('classifyPublicUrl', () => {
     await expect(classifyPublicUrl('https://s3.example.com', answers('93.184.216.34', '10.0.0.1'))).resolves.toBe('blocked');
   });
 
-  it('unresolvable: the lookup fails, or does not answer in time', async () => {
-    await expect(classifyPublicUrl('https://s3.example.com', () => Promise.reject(new Error('EAI_AGAIN')))).resolves.toBe('unresolvable');
-    await expect(classifyPublicUrl('https://s3.example.com', () => new Promise(() => undefined), 20)).resolves.toBe('unresolvable');
+  it('unresolvable: there is no such name', async () => {
+    await expect(classifyPublicUrl('https://s3.example.com', () => Promise.reject(Object.assign(new Error('x'), { code: 'ENOTFOUND' })))).resolves.toBe('unresolvable');
+  });
+
+  it('unanswered: DNS cannot say it now, or not in time (svc-1007-03)', async () => {
+    await expect(classifyPublicUrl('https://s3.example.com', () => Promise.reject(Object.assign(new Error('x'), { code: 'EAI_AGAIN' })))).resolves.toBe('unanswered');
+    await expect(classifyPublicUrl('https://s3.example.com', () => new Promise(() => undefined), 20)).resolves.toBe('unanswered');
   });
 });

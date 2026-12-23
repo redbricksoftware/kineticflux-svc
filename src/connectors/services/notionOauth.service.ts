@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, SecretRef } from '@kineticflux/shared-dto';
@@ -179,7 +180,7 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
       redirect_uri: redirectUri,
     });
 
-    const resp = await fetch('https://api.notion.com/v1/oauth/token', {
+    const resp = await fetchNoRedirect('https://api.notion.com/v1/oauth/token', {
       method: 'POST',
       headers: {
         Authorization: `Basic ${credentials}`,

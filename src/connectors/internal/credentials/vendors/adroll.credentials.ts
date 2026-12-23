@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
 import { readMetadataString } from '../helpers.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * AdRoll (NextRoll) OAuth2 credential shape (authType=ADROLL_OAUTH2).
@@ -50,6 +50,7 @@ export const adrollEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('adroll'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2, creds: await materialiseAdrollOAuth2(ctx) }),
   },
 ];

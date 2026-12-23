@@ -1,9 +1,10 @@
+import { getImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 import { ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { DataSource, type EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
-import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import type { ActingPerson, RequestUser } from '../../auth/decorators/user.decorator.js';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
 import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service.js';
 import { rejectNulls } from '../../shared/rejectNulls.js';
@@ -70,7 +71,8 @@ export class OrganizationService {
     private readonly firstOwner: FirstOwnerService,
   ) {}
 
-  async list(user: RequestUser, query: ListOrgsQueryDTO = {}): Promise<ListOrgsResponseDTO> {
+  /** During an impersonation `user` is the target, and only the organization of the session is listed, as for every other request (svc-085-01, svc-1008-03). */
+  async list(user: ActingPerson, query: ListOrgsQueryDTO = {}): Promise<ListOrgsResponseDTO> {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? DEFAULT_ORG_PAGE_SIZE;
 
@@ -90,7 +92,8 @@ export class OrganizationService {
         .comment('@cross-org: user-scoped membership roll-up; identity layer enumerates orgs the user belongs to.')
         .where('rm.userId = :userId AND rm.isActive = :isActive', { userId: user.sub, isActive: true })
         .getMany();
-      visibleOrgIds = Array.from(new Set(memberships.map((m) => m.organizationId).filter((id): id is string => typeof id === 'string')));
+      const session = getImpersonationContext();
+      visibleOrgIds = Array.from(new Set(memberships.map((m) => m.organizationId).filter((id): id is string => typeof id === 'string' && (!session || id === session.effectiveOrgId))));
       if (visibleOrgIds.length === 0) {
         return { items: [], total: 0, page, pageSize };
       }

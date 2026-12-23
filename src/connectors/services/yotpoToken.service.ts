@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { fetchNoRedirect } from '../../shared/network/fetchNoRedirect.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
@@ -49,7 +50,7 @@ export class YotpoTokenService {
 
     let resp: Response;
     try {
-      resp = await fetch(YotpoTokenService.TOKEN_URL, {
+      resp = await fetchNoRedirect(YotpoTokenService.TOKEN_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

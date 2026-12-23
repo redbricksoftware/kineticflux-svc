@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
 import { readMetadataString } from '../helpers.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * Zoom OAuth2 credentials (authType=ZOOM_OAUTH2). Three-field envelope:
@@ -41,6 +41,7 @@ export const zoomEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('zoom'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, creds: await materialiseZoomOAuth2(ctx) }),
   },
 ];

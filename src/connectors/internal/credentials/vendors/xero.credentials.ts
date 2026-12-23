@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry, RenewingMaterialiseContext } from '../context.js';
 import { readMetadataString } from '../helpers.js';
-import { refreshedAccessToken } from '../refreshedAccessToken.js';
+import { hasAppOf, refreshedAccessToken } from '../refreshedAccessToken.js';
 
 /**
  * Xero OAuth2 credentials (authType=XERO_OAUTH2). Two-field envelope:
@@ -35,6 +35,7 @@ export const xeroEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.XERO_OAUTH2,
     renewsStoredToken: true,
+    hasApp: hasAppOf('xero'),
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.XERO_OAUTH2, creds: await materialiseXeroOAuth2(ctx) }),
   },
 ];
