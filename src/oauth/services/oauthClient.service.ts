@@ -17,6 +17,10 @@ const OPAQUE_401 = () => new UnauthorizedException('invalid client credentials')
 /** The length of the columns for the name and the scope; PostgreSQL counts characters. */
 const MAX_TEXT = 255;
 
+/** Far more than any app needs, and little enough to store for anybody. (svc-980-05) */
+const MAX_REDIRECT_URIS = 20;
+const MAX_REDIRECT_URI_LENGTH = 2048;
+
 /** Anybody can register, so what the database would refuse is refused here, as RFC 7591 says it (svc-974-02, svc-979-03). */
 function checkText(field: 'client_name' | 'scope' | 'redirect_uris' | 'grant_types', text: string): void {
   // PostgreSQL takes neither a NUL nor, in jsonb, half a surrogate pair.
@@ -60,6 +64,9 @@ export class OAuthClientService {
    * Those are provisioned out-of-band via `mintConfidentialClient` instead.
    */
   async registerDynamicClient(meta: { client_name?: string; redirect_uris: string[]; grant_types?: string[]; scope?: string }): Promise<OAuthClientInformationFull> {
+    if (meta.redirect_uris.length < 1 || meta.redirect_uris.length > MAX_REDIRECT_URIS || meta.redirect_uris.some((uri) => uri.length > MAX_REDIRECT_URI_LENGTH)) {
+      throw new InvalidClientMetadataError(`redirect_uris must have 1 to ${MAX_REDIRECT_URIS} addresses of at most ${MAX_REDIRECT_URI_LENGTH} characters`);
+    }
     if (!meta.redirect_uris.every(mayReceiveCode)) {
       throw new CustomOAuthError('invalid_redirect_uri', 'redirect_uris must be https, http to this computer (localhost, 127.0.0.1, [::1]), or the scheme of an app');
     }
