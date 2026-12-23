@@ -19,6 +19,7 @@
  */
 import { GenericContainer, StartedTestContainer } from 'testcontainers';
 import { Redis } from 'ioredis';
+import { makeRedisClient, WITHOUT_COMMAND_TIMEOUT } from '../redisClientFactory.js';
 import { RedisFanoutBus } from './redisFanoutBus.service.js';
 
 let container: StartedTestContainer;
@@ -223,6 +224,31 @@ describe('RedisFanoutBus (real Redis)', () => {
     expect(seen).toEqual([{ n: 'after-reconnect' }]);
     sub.unsubscribe();
   }, 30_000);
+
+  // The first viewer of a channel used to be subscribed on a connection that ioredis gave
+  // up right after. The channel stayed in the map, so no later viewer subscribed it again.
+  it('feeds the first and the later viewers of a channel that was opened while the connection came back (svc-932-01)', async () => {
+    const producer = pod();
+    const subscriber = makeRedisClient('fanout', url, { ...WITHOUT_COMMAND_TIMEOUT, maxRetriesPerRequest: null });
+    opened.push(subscriber);
+    const bus = new RedisFanoutBus(new Redis(url), subscriber);
+    buses.push(bus);
+    const seen: Record<string, unknown[]> = { before: [], first: [], later: [] };
+    await bus.subscribe(`${channel}:before`, (p) => seen.before.push(p)).ready;
+
+    subscriber.stream.destroy();
+    await new Promise<void>((resolve) => subscriber.once('connect', () => resolve()));
+    const first = bus.subscribe(channel, (p) => seen.first.push(p));
+    await new Promise<void>((resolve) => subscriber.once('ready', () => resolve()));
+    await first.ready;
+    await bus.subscribe(channel, (p) => seen.later.push(p)).ready;
+    await new Promise((r) => setTimeout(r, 200));
+
+    await producer.bus.publish(`${channel}:before`, 1);
+    await producer.bus.publish(channel, 2);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen).toEqual({ before: [1], first: [2], later: [2] });
+  });
 
   it('publish resolves without throwing when Redis is unreachable', async () => {
     const dead = new Redis('redis://127.0.0.1:1', { maxRetriesPerRequest: 1, retryStrategy: () => null, lazyConnect: true, enableOfflineQueue: false });
