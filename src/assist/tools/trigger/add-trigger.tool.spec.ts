@@ -119,6 +119,15 @@ describe('add_trigger tool', () => {
     expect(addTriggerTool.inputSchema.safeParse({ componentId: 'generic.schedule_trigger', schedule: { frequency: 'daily', timezone: 'America/New_York' } }).success).toBe(true);
   });
 
+  it.each([
+    ['minutes', 90, false],
+    ['minutes', 59, true],
+    ['hourly', 24, false],
+    ['hourly', 23, true],
+  ])('takes only an interval that the save can compile: %s/%d → %s (svc-017-02)', (frequency, interval, ok) => {
+    expect(addTriggerTool.inputSchema.safeParse({ componentId: 'generic.schedule_trigger', schedule: { frequency, interval } }).success).toBe(ok);
+  });
+
   // FLOWIO-TYPES review: the system prompt tells the model to call add_trigger with
   // generic.flow_input_trigger directly for callable flows, so the trigger's own
   // aiSystemPromptNotes (which carries the "Field type vocabulary" block — runner

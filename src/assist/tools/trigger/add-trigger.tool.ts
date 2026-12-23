@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowNode, PermissionENUM, TriggerKindENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, compileScheduleSpec, FlowNode, PermissionENUM, TriggerKindENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import type { AssistToolDefinition } from '../types.js';
 import { SCHEDULE_TRIGGER_COMPONENT_ID, TRIGGER_COMPONENT_IDS, TRIGGER_KIND_BY_COMPONENT_ID, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
@@ -43,6 +43,14 @@ const inputSchema = z
           .optional(),
         overlapPolicy: z.enum(['SKIP', 'ALLOW']).optional(),
         priorityTier: z.enum(['HIGH', 'DEFAULT', 'LOW']).optional(),
+      })
+      // What the save cannot compile it leaves out without an error, and the flow never fires (svc-017-02).
+      .superRefine((schedule, refinement) => {
+        try {
+          compileScheduleSpec(schedule);
+        } catch (e) {
+          refinement.addIssue({ code: 'custom', message: (e as Error).message });
+        }
       })
       .optional(),
   })
