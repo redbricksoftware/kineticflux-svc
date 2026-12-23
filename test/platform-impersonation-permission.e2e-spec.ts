@@ -135,9 +135,10 @@ describe('Platform impersonation — permission split (e2e)', () => {
     const orgId = seeded.orgs[0].organizationId;
     const [owner, member] = [await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.OWNER), await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.MEMBER)];
     const { roleId } = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.OWNER } });
+    const outsider = await bootstrapTestUser(ds, seeded.orgs[1].organizationId, jwt, [], RoleENUM.MEMBER);
     const own = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: adminWithImpersonate.user.userId, organizationId: orgId, roleId, isActive: true }));
-    membershipsToClean.push(owner.roleMembershipId, member.roleMembershipId, own.roleMembershipId);
-    usersToClean.push(owner.user.userId, member.user.userId);
+    membershipsToClean.push(outsider.roleMembershipId, owner.roleMembershipId, member.roleMembershipId, own.roleMembershipId);
+    usersToClean.push(outsider.user.userId, owner.user.userId, member.user.userId);
 
     const staff = { Authorization: `Bearer ${adminWithImpersonate.accessToken}`, 'X-Impersonation-Elevate': '1', 'X-Impersonation-Reason': Buffer.from('changes a role for ticket SUP-9004').toString('base64') };
     const actAs = async (targetUserId: string): Promise<void> => {
@@ -153,5 +154,13 @@ describe('Platform impersonation — permission split (e2e)', () => {
     await actAs(owner.user.userId);
     await promote(member.roleMembershipId, RoleENUM.OWNER).expect(200);
     await promote(own.roleMembershipId, RoleENUM.ADMIN).expect(403);
+    await ds.getRepository(RoleMembership).delete({ roleMembershipId: own.roleMembershipId });
+    const add = (userId: string) => request(httpServer(app)).post(`/organizations/${orgId}/memberships`).set(staff).send({ userId, roleENUM: RoleENUM.OWNER });
+    await add(adminWithImpersonate.user.userId.toUpperCase()).expect(403);
+    await add(adminWithoutImpersonate.user.userId).expect(403); // also staff
+    await actAs(target.user.userId);
+    await add(outsider.user.userId).expect(403);
+    await actAs(owner.user.userId);
+    await add(outsider.user.userId).expect(201);
   });
 });

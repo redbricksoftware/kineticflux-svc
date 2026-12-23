@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
-import { EntityManager, QueryFailedError, Repository } from 'typeorm';
+import { EntityManager, IsNull, QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { keepAnAdministrator } from '../../auth/helpers/keepAnAdministrator.js';
 import { StringUtil } from '../../utils/string.util.js';
@@ -200,7 +200,7 @@ export class MembershipService {
     // SVC-SEC-002: a PLATFORM-derived MEMBERSHIP_MANAGE holder may not grant a
     // vault-authority role cross-org (throws Forbidden + audits). No-op for
     // MEMBER/VIEWER/OPERATOR and for genuine org ADMIN/OWNER of this org.
-    await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, actingUserId, role, dto.userId, 'create', null);
+    await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, actingUserId, role, user.userId, 'create', null);
 
     const dup = await this.membershipReadRepo.findOne({
       where: { userId: dto.userId, organizationId, isActive: true },
@@ -361,10 +361,11 @@ export class MembershipService {
     }
 
     const conferredForbidden = [...allConferred].filter((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
-    // The session of an impersonation ends; a role that staff gave themselves in it would stay.
-    if (actingUserId !== actorUserId && targetUserId === actorUserId && conferredForbidden.length > 0) {
-      await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, conferredForbidden, roleMembershipId, 'own_account_during_impersonation');
-      throw new ForbiddenException(`You cannot give your own account the role ${role.roleENUM ?? role.name} while you act as somebody else.`);
+    // The session of an impersonation ends; a role that staff gave themselves or each other in it would stay.
+    // As in firstOwner.service.ts: platform staff do not get the vault keys of an organization.
+    if (actingUserId !== actorUserId && conferredForbidden.length > 0 && (targetUserId === actorUserId || (await this.isPlatformStaff(targetUserId)))) {
+      await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, conferredForbidden, roleMembershipId, 'staff_account_during_impersonation');
+      throw new ForbiddenException(`You cannot give platform staff the role ${role.roleENUM ?? role.name} while you act as somebody else.`);
     }
 
     const actor = await this.authorityIn(this.userRepo.manager, actingUserId, organizationId);
@@ -400,6 +401,11 @@ export class MembershipService {
       isOwner: memberships.some((m) => m.role?.roleENUM === RoleENUM.OWNER),
       permissions: new Set(memberships.flatMap((m) => [...rolePermissionEnums(m.role)])),
     };
+  }
+
+  /** From the primary, like `authorityIn`. */
+  private async isPlatformStaff(userId: string): Promise<boolean> {
+    return (await this.userRepo.manager.findOne(RoleMembership, { where: { userId, organizationId: IsNull(), isActive: true } })) !== null;
   }
 
   /**

@@ -15,6 +15,7 @@ function matchWhere(row: Record<string, unknown>, where: Record<string, unknown>
     if (isInOperator(v) && v._type === 'in') {
       return Array.isArray(v._value) && (v._value as unknown[]).includes(row[k]);
     }
+    if (isInOperator(v) && v._type === 'isNull') return row[k] === null;
     return row[k] === v;
   });
 }
@@ -403,11 +404,12 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
       expect(events.sendMessage).toHaveBeenCalledWith('membership.created', expect.objectContaining({ userId: 'u-target', actorUserId: 'p-admin' }));
     });
 
-    it('staff do not give their own account a role that would outlast the session', async () => {
+    it('staff do not give themselves or each other a role that would outlast the session', async () => {
       const { sut, membershipRepo, events } = buildSec([platformMembership, ownerRow]);
       await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin', 'org-owner')).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'other-staff', 'org-owner')).rejects.toBeInstanceOf(ForbiddenException);
       expect(membershipRepo.save).not.toHaveBeenCalled();
-      expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ reason: 'own_account_during_impersonation' }));
+      expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ reason: 'staff_account_during_impersonation' }));
     });
   });
 
