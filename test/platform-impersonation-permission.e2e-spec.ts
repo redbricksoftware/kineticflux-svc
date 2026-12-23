@@ -39,7 +39,6 @@ describe('Platform impersonation — permission split (e2e)', () => {
   let adminWithImpersonate: BootstrappedUser;
   let adminWithoutImpersonate: BootstrappedUser;
   let target: BootstrappedUser; // org-scoped user we'll try to impersonate
-  const membershipsToClean: string[] = [];
   const usersToClean: string[] = [];
 
   beforeAll(async () => {
@@ -56,7 +55,7 @@ describe('Platform impersonation — permission split (e2e)', () => {
 
     // Admin WITH PLATFORM_IMPERSONATE (+ PLATFORM_ADMIN for guard).
     adminWithImpersonate = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
-    const m1 = await ds.getRepository(RoleMembership).save(
+    await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: adminWithImpersonate.user.userId,
         organizationId: undefined,
@@ -64,12 +63,11 @@ describe('Platform impersonation — permission split (e2e)', () => {
         isActive: true,
       }),
     );
-    membershipsToClean.push(m1.roleMembershipId);
     usersToClean.push(adminWithImpersonate.user.userId);
 
     // Admin WITHOUT PLATFORM_IMPERSONATE (but WITH PLATFORM_ADMIN for guard).
     adminWithoutImpersonate = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN]);
-    const m2 = await ds.getRepository(RoleMembership).save(
+    await ds.getRepository(RoleMembership).save(
       ds.getRepository(RoleMembership).create({
         userId: adminWithoutImpersonate.user.userId,
         organizationId: undefined,
@@ -77,13 +75,11 @@ describe('Platform impersonation — permission split (e2e)', () => {
         isActive: true,
       }),
     );
-    membershipsToClean.push(m2.roleMembershipId);
     usersToClean.push(adminWithoutImpersonate.user.userId);
 
     // Target: an org-scoped user in orgs[0]. bootstrapTestUser creates the
     // membership row too, which our PlatformImpersonationService.start() checks.
     target = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
-    membershipsToClean.push(target.roleMembershipId);
     usersToClean.push(target.user.userId);
   });
 
@@ -95,7 +91,7 @@ describe('Platform impersonation — permission split (e2e)', () => {
     }
     // platform_audit_logs FK is nullable (no FK), so its rows can be left or cleaned via separate sweep.
     await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" IN (${usersToClean.map((_, i) => `$${i + 1}`).join(',')})`, usersToClean).catch(() => undefined);
-    await Promise.all(membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })));
+    await Promise.all(usersToClean.map((userId) => ds.getRepository(RoleMembership).delete({ userId })));
     await Promise.all(usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })));
     await seeded.cleanup();
     await app.close();
@@ -137,7 +133,6 @@ describe('Platform impersonation — permission split (e2e)', () => {
     const { roleId } = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.OWNER } });
     const outsider = await bootstrapTestUser(ds, seeded.orgs[1].organizationId, jwt, [], RoleENUM.MEMBER);
     const own = await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: adminWithImpersonate.user.userId, organizationId: orgId, roleId, isActive: true }));
-    membershipsToClean.push(outsider.roleMembershipId, owner.roleMembershipId, member.roleMembershipId, own.roleMembershipId);
     usersToClean.push(outsider.user.userId, owner.user.userId, member.user.userId);
 
     const staff = { Authorization: `Bearer ${adminWithImpersonate.accessToken}`, 'X-Impersonation-Elevate': '1', 'X-Impersonation-Reason': Buffer.from('changes a role for ticket SUP-9004').toString('base64') };
