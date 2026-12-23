@@ -221,6 +221,30 @@ describe('Eval-svc proxy (e2e)', () => {
       expect(body).toContain('event: run.completed');
     });
 
+    it.each([404, 429, 503])('answers with the %s of eval-svc when the stream is refused (svc-050-03)', async (status) => {
+      evalSvcNock().get('/runs/run-abc/events').reply(status, { message: 'no' });
+      const res = await request(httpServer(app)).get('/admin/eval-svc/runs/run-abc/events').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(status);
+      expect(res.headers['content-type']).toMatch(/application\/json/);
+    });
+
+    it('breaks off when the stream of eval-svc does (svc-050-03)', async () => {
+      evalSvcNock()
+        .get('/runs/run-abc/events')
+        .reply(
+          200,
+          () =>
+            Readable.from(
+              (async function* () {
+                yield 'event: cell.status\ndata: {}\n\n';
+                await new Promise((r) => setTimeout(r, 50));
+                throw new Error('gone');
+              })(),
+            ),
+          { 'content-type': 'text/event-stream' },
+        );
+      await expect(request(httpServer(app)).get('/admin/eval-svc/runs/run-abc/events').set('Authorization', `Bearer ${platformAdmin.accessToken}`).buffer(true)).rejects.toThrow(/aborted|hang up|terminated/);
+    });
+
     describe('a client that leaves during the setup (svc-933-06)', () => {
       const active = async () => Number((await app.get<{ get: (key: string) => Promise<string | null> }>(EVAL_SVC_REDIS_CLIENT, { strict: false }).get(EVAL_SVC_SSE_ACTIVE_KEY)) ?? 0);
       const connect = () => {

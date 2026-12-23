@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import type { ComponentManifestDTO, LoadOptionsDeclaration } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, InputTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import { fetchPinned } from '../../shared/network/fetchPinned.js';
 import { ssrfFetch } from './ssrfGuard.js';
 
 export interface LoadedOption {
@@ -77,6 +78,13 @@ function collectSecretValues(inputs: Record<string, unknown>, manifestSecretInpu
   return secrets;
 }
 
+/** The connection is closed once `fetchPinned` returns, so the body is read before. */
+async function buffered(res: Response): Promise<Response> {
+  const body = await res.arrayBuffer();
+  // A 204 may have no body, not even an empty one.
+  return new Response(body.byteLength ? body : null, { status: res.status, headers: [...res.headers] });
+}
+
 @Injectable()
 export class LoadOptionsService {
   private readonly logger = new Logger(LoadOptionsService.name);
@@ -123,18 +131,11 @@ export class LoadOptionsService {
         // Build full URL. Resolve path relative to baseUrl so trailing slashes are handled correctly.
         const fullUrl = new URL(path, baseUrl.endsWith('/') ? baseUrl : baseUrl + '/').toString();
 
-        // XC-injection-sandbox-F4: do NOT auto-add the request hostname to the
-        // allowedHosts — that would tautologically defeat the allowlist, since
-        // every user-supplied URL would pass regardless of its resolved IP.
-        // ssrfFetch's IP denylist (isBlockedIp) already handles the dev exception
-        // (localhost/127.x allowed via the allowedHosts option from the caller's
-        // own dev-aware list — here we pass nothing and let the IP guard do its job).
-        // In dev the NODE_ENV gate in the component's own resolver allows localhost;
-        // loopback is always blocked in prod by the denylist.
-        const isDev = process.env.NODE_ENV !== 'production';
-        const allowedHosts = isDev ? ['localhost', '127.0.0.1', '::1'] : [];
-
-        return await ssrfFetch(fullUrl, { allowedHosts, method: 'GET' });
+        // The customer chose this address, so it is checked as an address and not against
+        // a list of hosts: ssrfFetch refuses every host that is not in its list, and there
+        // is none for the server of a customer. Off a deployed environment a local Ollama
+        // is allowed. (svc-024-01)
+        return await fetchPinned(fullUrl, { method: 'GET', redirect: 'error' }, buffered, { field: 'baseUrl', allowPrivateTargets: true, timeoutMs: 5_000, maxResponseBytes: 1_048_576 });
       } catch (err) {
         logger.warn(`LoadOptionsService.fetchFromConnectorInstance: failed for instance ${instanceId} path ${path} — ${(err as Error).message}`);
         return null;

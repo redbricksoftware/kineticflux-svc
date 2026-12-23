@@ -115,6 +115,19 @@ describe('UsageEventRetrySchedule', () => {
     expect(repo.update).toHaveBeenCalled();
   });
 
+  // svc-055-03: with metering off token-svc accepts usage without an event. That was sent again for 24 hours and then recorded as lost.
+  it('parks what token-svc accepted without an event, and keeps no reject record of it', async () => {
+    const { sched, tokenSvc, droppedUsage, vertexResults, repo } = makeSchedule([makeReplayableRow(['seq-1', 'seq-2'])]);
+    tokenSvc.recordUsageAdmin.mockResolvedValue({ id: null, replayed: false, costCents: '0', costUsd: '$0.00' } as never);
+    await sched.sweep();
+    expect(vertexResults.parkEventSeq.mock.calls).toEqual([
+      ['org-1', 'run-1', 'vertex-1', 'seq-1'],
+      ['org-1', 'run-1', 'vertex-1', 'seq-2'],
+    ]);
+    expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
   it('on a permanent token-svc 4xx for a seq, persists a reject record and does not keep looping the row', async () => {
     const { sched, tokenSvc, droppedUsage, repo } = makeSchedule([makeRow()]);
     tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new BadRequestException('Unknown model'));
@@ -177,7 +190,7 @@ describe('UsageEventRetrySchedule', () => {
     const [sql, params] = repo.query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('"usageEventId" IS NULL');
     expect(sql).toContain('("inputTokens" + "outputTokens") > 0');
-    expect(params).toEqual([200, 24, 40]); // BATCH, MAX_AGE_HOURS, QUIET_MINUTES (svc-18-F8: parameterized)
+    expect(params?.slice(0, 3)).toEqual([200, 24, 40]); // BATCH, MAX_AGE_HOURS, QUIET_MINUTES (svc-18-F8: parameterized)
     expect(sql).toContain('COALESCE("updatedAt", "createdAt") < NOW() - make_interval(mins => $3)');
   });
 

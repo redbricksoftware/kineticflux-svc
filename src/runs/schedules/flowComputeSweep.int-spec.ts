@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto';
 import { GenericContainer, StartedTestContainer, Wait } from 'testcontainers';
 import { DataSource } from 'typeorm';
 import { AddComputeChargedAtToFlowRuns1780470000000 } from '../../migrations/1780470000000-AddComputeChargedAtToFlowRuns.js';
+import { AddFlowRunsComputeAttempts1781400000000 } from '../../migrations/1781400000000-AddFlowRunsComputeAttempts.js';
 import { SWEEP_BATCH_SIZE, SWEEP_GRACE_SECONDS, UNCHARGED_TERMINAL_RUNS_SQL } from './flowComputeSweep.schedule.js';
 
 const uuid = (): string => randomUUID();
@@ -47,6 +48,7 @@ const CREATE_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS "flow_runs" (
     "flowRunId"      uuid NOT NULL,
     "organizationId" text NOT NULL,
+    "flowId"         uuid,
     "status"         run_compute_status_enum NOT NULL,
     "enqueuedAt"     timestamptz NOT NULL,
     "startedAt"      timestamptz,
@@ -145,6 +147,7 @@ beforeAll(async () => {
   const qr = ds.createQueryRunner();
   try {
     await new AddComputeChargedAtToFlowRuns1780470000000().up(qr);
+    await new AddFlowRunsComputeAttempts1781400000000().up(qr);
   } finally {
     await qr.release();
   }
@@ -220,6 +223,13 @@ describe('UNCHARGED_TERMINAL_RUNS_SQL against real Postgres', () => {
   it('ignores a run that never started — queued-then-cancelled is free by ruling', async () => {
     await insertRun({ status: 'CANCELLED', startedAt: null, finishedAt: minutesAgo(10) });
     expect(await pickCandidates()).toEqual([]);
+  });
+
+  it('picks a run that was cancelled while it waited for its next attempt, in the order of the others (svc-986-03)', async () => {
+    const later = await insertRun({ status: 'SUCCEEDED', startedAt: minutesAgo(20), finishedAt: minutesAgo(10) });
+    const waiting = await insertRun({ status: 'CANCELLED', startedAt: null, finishedAt: minutesAgo(15) });
+    await ds.query(`UPDATE "flow_runs" SET "computeAttempts" = '[{"attempt": 1, "ms": 10000}]' WHERE "flowRunId" = $1`, [waiting]);
+    expect(await pickCandidates()).toEqual([waiting, later]);
   });
 
   it('ignores an already-marked run — this is what stops the sweep re-posting forever', async () => {

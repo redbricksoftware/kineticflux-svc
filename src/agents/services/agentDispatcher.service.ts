@@ -6,6 +6,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, LessThanOrEqual, Repository } from 'typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { runEnded } from '../../runs/runTerminalEvent.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { onlyClaimable } from '../../runs/services/runAdmission.js';
 import { PLATFORM_INCIDENT_RUN_ERROR } from '../../runs/platformIncidentError.util.js';
@@ -714,7 +715,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       const runs = await this.flowRunsRead
         .createQueryBuilder('run')
         .comment('@cross-org: stale RUNNING→FAILED reconciler sweeps across all orgs')
-        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId'])
+        .leftJoin('run.flow', 'flow')
+        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId', 'flow.flowId', 'flow.name'])
         .where('run.status = :status', { status: RunStatusENUM.RUNNING })
         .andWhere('run."executionTargetAgentId" IS NOT NULL')
         .andWhere('((run."heartbeatAt" IS NOT NULL AND run."heartbeatAt" < :threshold) OR (run."heartbeatAt" IS NULL AND run."startedAt" < :threshold))', { threshold: staleThreshold })
@@ -723,23 +725,13 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
 
       if (runs.length === 0) return;
 
-      const transitioned = await this.failRunsWithCas(
-        runs,
-        RunStatusENUM.RUNNING,
-        '(("heartbeatAt" IS NOT NULL AND "heartbeatAt" < :threshold) OR ("heartbeatAt" IS NULL AND "startedAt" < :threshold))',
-        { threshold: staleThreshold },
-        {
-          type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_STALE_HEARTBEAT,
-          message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s`,
-        },
-      );
+      const error = { type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_STALE_HEARTBEAT, message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s` };
+      const transitioned = await this.failRunsWithCas(runs, RunStatusENUM.RUNNING, '(("heartbeatAt" IS NOT NULL AND "heartbeatAt" < :threshold) OR ("heartbeatAt" IS NULL AND "startedAt" < :threshold))', { threshold: staleThreshold }, error);
 
       for (const run of runs) {
         if (!transitioned.has(run.flowRunId)) continue;
         this.events.emit(mapStatusToEventName(RunStatusENUM.FAILED), {
-          flowRunId: run.flowRunId,
-          flowId: run.flowId,
-          organizationId: run.organizationId,
+          ...runEnded(run, error),
           status: RunStatusENUM.FAILED,
           actorUserId: run.actorUserId ?? null,
         });
@@ -778,7 +770,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       let qb = this.flowRunsRead
         .createQueryBuilder('run')
         .comment('@cross-org: system sweep marks stale agent-targeted runs as FAILED across all orgs')
-        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId'])
+        .leftJoin('run.flow', 'flow')
+        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId', 'flow.flowId', 'flow.name'])
         .where('run.status = :status', { status: RunStatusENUM.QUEUED })
         .andWhere('run."executionTargetAgentId" IS NOT NULL')
         .andWhere(ageClause, { threshold: offlineThreshold });
@@ -810,16 +803,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       const runs = await this.filterClusterOfflineRuns(candidates);
       if (runs === null || runs.length === 0) return;
 
-      const transitioned = await this.failRunsWithCas(
-        runs,
-        RunStatusENUM.QUEUED,
-        'GREATEST("enqueuedAt", "retryAvailableAt") < :threshold',
-        { threshold: offlineThreshold },
-        {
-          type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_OFFLINE,
-          message: 'Agent was offline for too long',
-        },
-      );
+      const error = { type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_OFFLINE, message: 'Agent was offline for too long' };
+      const transitioned = await this.failRunsWithCas(runs, RunStatusENUM.QUEUED, 'GREATEST("enqueuedAt", "retryAvailableAt") < :threshold', { threshold: offlineThreshold }, error);
 
       for (const run of runs) {
         if (!transitioned.has(run.flowRunId)) continue;
@@ -828,9 +813,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         // branch on success vs failure treated an offline-agent failure as a
         // successful run.
         this.events.emit(mapStatusToEventName(RunStatusENUM.FAILED), {
-          flowRunId: run.flowRunId,
-          flowId: run.flowId,
-          organizationId: run.organizationId,
+          ...runEnded(run, error),
           status: RunStatusENUM.FAILED,
           actorUserId: run.actorUserId ?? null,
         });

@@ -41,6 +41,7 @@ describe('PlatformRunDetailController', () => {
     attempt: 1,
     maxRetries: 3,
     totalCostMicros: '1234',
+    unpricedCallCount: 2,
     error: null,
   };
 

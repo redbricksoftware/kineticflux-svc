@@ -22,7 +22,7 @@ export function evalSvcConfig(): { baseURL: string; internalToken: string; timeo
   // arrive); the body then streams unbounded as before.
   const connectTimeoutMs = requirePosIntEnv('EVAL_SVC_CONNECT_TIMEOUT_MS', process.env.EVAL_SVC_CONNECT_TIMEOUT_MS, 5000);
   const sseMaxConnections = requirePosIntEnv('EVAL_SVC_SSE_MAX_CONNECTIONS', process.env.EVAL_SVC_SSE_MAX_CONNECTIONS, 50);
-  const sseMaxDurationMs = requirePosIntEnv('EVAL_SVC_SSE_MAX_DURATION_MS', process.env.EVAL_SVC_SSE_MAX_DURATION_MS, 300000);
+  const sseMaxDurationMs = requirePosIntEnv('EVAL_SVC_SSE_MAX_DURATION_MS', process.env.EVAL_SVC_SSE_MAX_DURATION_MS, 1_800_000); // like SSE_MAX_STREAM_MS of eval-svc
 
   // W13: Fail-fast when EVAL_INTERNAL_TOKEN is absent in deployed environments.
   // The check is intentionally broader than prod-only: staging also requires

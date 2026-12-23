@@ -251,7 +251,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     expect(call[2]).toBeUndefined();
   });
 
-  it('on unknown model, costMicros=0 and it is still submitted', async () => {
+  it('on unknown model, costMicros=0, the call is counted as unpriced (web-928), and it is still submitted', async () => {
     pricingCache.lookup.mockReturnValue(null); // no pricing entry
 
     const event: RunEvent = {
@@ -266,7 +266,15 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);
 
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.objectContaining({ costMicros: 0n, usageEventId: null }));
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.objectContaining({ costMicros: 0n, unpricedCallCount: 1, usageEventId: null }));
+  });
+
+  it('counts the calls without a price among several of one step (web-928)', async () => {
+    pricingCache.lookup.mockImplementation((model: string) => (model === 'known' ? { inputPerMtok: 3, outputPerMtok: 15 } : null));
+    const call = (model: string) => ({ inputTokens: 100, outputTokens: 0, provider: 'openai', model });
+    const [id, fields] = makeEntry({ type: 'vertex-built', runId: 'fr-1', vertexId: 'v', ts: '2026-05-21T00:00:00Z', usage: [call('known'), call('a'), call('b')], category: 'terminal' });
+    await consumer.processEntry(id, fields);
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.objectContaining({ costMicros: 300n, recordCount: 3, unpricedCallCount: 2 }));
   });
 
   it('multi-record vertex (RAG embed + chat): bills BOTH as distinct line items, aggregates the row, null model', async () => {

@@ -1,3 +1,4 @@
+import { LessThan } from 'typeorm';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { Conversation } from '@kineticflux/shared-dto/conversations/conversation.entity';
@@ -196,7 +197,13 @@ describe('ConversationService (unit)', () => {
     }).compile();
     const svc = mod.get(ConversationService);
     await svc.saveSummary({ organizationId: 'o1', conversationId: 'c1', summary: 'The summary', summarizedThroughSeq: 5 });
-    expect(update).toHaveBeenCalledWith({ conversationId: 'c1', organizationId: 'o1' }, { summary: 'The summary', summarizedThroughSeq: 5 });
+    expect(update).toHaveBeenCalledWith({ conversationId: 'c1', organizationId: 'o1', summarizedThroughSeq: LessThan(5) }, { summary: 'The summary', summarizedThroughSeq: 5 });
     expect(emit).toHaveBeenCalledWith('conversation.summarized', expect.objectContaining({ organizationId: 'o1', conversationId: 'c1', summarizedThroughSeq: 5 }));
+
+    // svc-046-02: a slower run comes with less than what is stored.
+    emit.mockClear();
+    update.mockResolvedValue({ affected: 0 });
+    await svc.saveSummary({ organizationId: 'o1', conversationId: 'c1', summary: 'Older', summarizedThroughSeq: 3 });
+    expect(emit).not.toHaveBeenCalled();
   });
 });

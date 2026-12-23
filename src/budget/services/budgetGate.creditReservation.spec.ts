@@ -98,6 +98,20 @@ describe('BudgetGate credit reservation lifecycle', () => {
     });
 
     it.each([
+      ['DAY', 'This sets aside up to 60 credits, more than is left of the daily credit limit. It resets at 00:00 UTC'],
+      ['WEEK', 'This sets aside up to 60 credits, more than is left of the weekly credit limit. It resets on Monday at 00:00 UTC'],
+    ])('names the %s limit when the hold does not fit in it, and does not advise to add credits (svc-021-02)', async (boundWindow, message) => {
+      const { gate, tokenSvc } = makeGate();
+      tokenSvc.reserveCredits.mockResolvedValue({ ...refused(CreditReserveBlockerENUM.CREDITS), remainingCredits: '900', boundWindow } as ReserveCreditResponse);
+      const err: BudgetExceededException = await gate.reserveCredits(ORG, '60000000', 'allow').then(
+        () => Promise.reject(new Error('not refused')),
+        (e: BudgetExceededException) => e,
+      );
+      expect(err.getResponse()).toMatchObject({ blockedBy: TokenBudgetBlockerENUM.CREDITS, boundWindow, message });
+      expect(err.getResponse()).not.toHaveProperty('requiredCredits');
+    });
+
+    it.each([
       [CreditReserveBlockerENUM.IDEMPOTENCY_REPLAYED, 'a settled hold already exists for this key'],
       [CreditReserveBlockerENUM.IDEMPOTENCY_MISMATCH, 'the key was reused for a different amount'],
       [CreditReserveBlockerENUM.STALE_PERIOD, "token-svc's reaper has not run"],

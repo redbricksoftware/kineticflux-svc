@@ -20,6 +20,8 @@ const PLATFORM_SETTING_MASKED_VALUE = '[hidden]';
 const LEAST_NUMBER: ReadonlyMap<string, number> = new Map([
   ['vertex_payload_retention_days', 1],
   [SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY, 1],
+  // Read by the trigger of AddComputeLossAllowance. With 0 every loss is charged.
+  ['compute_loss_allowance_minutes', 0],
 ]);
 
 /** The whole number in `raw`, or null if there is none or the setting cannot be that low. */
@@ -55,7 +57,7 @@ export class PlatformSettingsService {
   async set(key: string, value: string, actor?: AuditActor): Promise<void> {
     const least = LEAST_NUMBER.get(key);
     // The route does not validate its body, so `value` can be anything.
-    if (least !== undefined && (!['string', 'number'].includes(typeof value) || !Number.isInteger(Number(value)) || wholeNumber(key, String(value)) === null)) {
+    if (least !== undefined && (!['string', 'number'].includes(typeof value) || !/^\s*\d{1,9}\s*$/.test(String(value)) || wholeNumber(key, String(value)) === null)) {
       throw new BadRequestException(`${key} must be a whole number of at least ${least}.`);
     }
     const before = await this.repo.findOne({ where: { key } });

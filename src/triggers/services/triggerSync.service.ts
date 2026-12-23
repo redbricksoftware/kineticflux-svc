@@ -263,25 +263,9 @@ export class TriggerSyncService {
     // For each generic schedule_trigger vertex: insert a new row if missing, or
     // reconcile the existing row's config + recompute nextFireAt when cron/timezone changed.
     // A malformed config is skipped and reported: a draft with it may be saved, but not published.
-    const invalidSchedules: TriggerReconcile['invalidSchedules'] = [];
-    const scheduleVertices = this.extractScheduleVertices(graph);
-    let scheduleFloor = 900;
-    if (scheduleVertices.length) {
-      const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
-      scheduleFloor = org?.runsMinScheduleIntervalSeconds ?? 900;
-    }
-    for (const { vertexId, rawConfig } of scheduleVertices) {
-      let compiled: ReturnType<TriggerCrudService['compileAndSeedSchedule']>;
-      try {
-        compiled = this.crud.compileAndSeedSchedule(rawConfig, scheduleFloor);
-      } catch (err) {
-        const { message } = err as Error;
-        const { zone } = err instanceof BadRequestException ? (err.getResponse() as { zone?: string }) : {};
-        this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${message}`);
-        invalidSchedules.push({ vertexId, message, ...(zone !== undefined && { zone }) });
-        continue;
-      }
-      const { config, nextFireAt } = compiled;
+    const { schedules, invalidSchedules } = await this.compileSchedules(em, organizationId, graph);
+    for (const { vertexId, message } of invalidSchedules) this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${message}`);
+    for (const { vertexId, config, nextFireAt } of schedules) {
       const existing = existingByVertex.get(vertexId);
       if (existing) {
         const prev = existing.config as unknown as { cron?: string; timezone?: string };
@@ -299,7 +283,7 @@ export class TriggerSyncService {
     // Switch off the rows whose vertex is gone from the graph.
     // W14: emit `trigger.disabled` so listeners (audit, metrics) can react to
     // orphan teardowns triggered by graph edits, not just flow deletes.
-    const presentVertexIds = new Set([...webhookVertices.map((v) => v.vertexId), ...manualVertexIds, ...connectorWebhookVertices.map((v) => v.vertexId), ...scheduleVertices.map((v) => v.vertexId)]);
+    const presentVertexIds = new Set([...webhookVertices.map((v) => v.vertexId), ...manualVertexIds, ...connectorWebhookVertices.map((v) => v.vertexId), ...[...schedules, ...invalidSchedules].map((v) => v.vertexId)]);
     for (const row of existingRows) {
       if (presentVertexIds.has(row.vertexId)) continue;
       if (row.enabled) {
@@ -353,6 +337,33 @@ export class TriggerSyncService {
       vertices.push({ vertexId: node.id, requireSignature: raw === true });
     }
     return vertices;
+  }
+
+  /** The schedules of the graph that could not run. Changes nothing, for a caller that has not saved the graph yet. */
+  async findInvalidSchedules(em: EntityManager, organizationId: string, graph: FlowGraph): Promise<TriggerReconcile['invalidSchedules']> {
+    return (await this.compileSchedules(em, organizationId, graph)).invalidSchedules;
+  }
+
+  private async compileSchedules(
+    em: EntityManager,
+    organizationId: string,
+    graph: FlowGraph,
+  ): Promise<{ schedules: Array<{ vertexId: string } & ReturnType<TriggerCrudService['compileAndSeedSchedule']>>; invalidSchedules: TriggerReconcile['invalidSchedules'] }> {
+    const schedules: Array<{ vertexId: string } & ReturnType<TriggerCrudService['compileAndSeedSchedule']>> = [];
+    const invalidSchedules: TriggerReconcile['invalidSchedules'] = [];
+    const vertices = this.extractScheduleVertices(graph);
+    if (vertices.length === 0) return { schedules, invalidSchedules };
+    const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
+    for (const { vertexId, rawConfig } of vertices) {
+      try {
+        schedules.push({ vertexId, ...this.crud.compileAndSeedSchedule(rawConfig, org?.runsMinScheduleIntervalSeconds ?? 900) });
+      } catch (err) {
+        const { message } = err as Error;
+        const { zone } = err instanceof BadRequestException ? (err.getResponse() as { zone?: string }) : {};
+        invalidSchedules.push({ vertexId, message, ...(zone !== undefined && { zone }) });
+      }
+    }
+    return { schedules, invalidSchedules };
   }
 
   /**

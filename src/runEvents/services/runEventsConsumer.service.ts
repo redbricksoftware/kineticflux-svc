@@ -12,7 +12,7 @@ import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/runs/conne
 import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
-import { computeCostMicrosLocal } from '../../cost/compute-cost-micros.js';
+import { computeCostMicrosLocal, isCostKnown } from '../../cost/compute-cost-micros.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import type { UsageRetryJobData } from '../processors/usage-retry.processor.js';
@@ -693,6 +693,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       this.logger.warn(`No pricing for model=${wire.model} provider=${wire.provider}; costMicros=0`);
     }
     const costMicros = pricing ? computeCostMicrosLocal(pricing, wire) : 0n;
+    const unpricedCallCount = isCostKnown(pricing, wire) ? 0 : 1;
 
     // Per-record idempotency key. Record 0 keeps the legacy key so single-record
     // vertices (the common case) dedupe exactly against the cron-retry backstop;
@@ -760,6 +761,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       // Exactly one record — this IS the per-record resolution. aggregateUsageResults
       // sums these when a vertex emitted several (ROULETTE-2B-FU(e)).
       recordCount: 1,
+      unpricedCallCount,
     };
     return { result, job: { type: 'llm', body: usageBody, orgId, flowRunId: runId, vertexId, eventSeq: eventSeqToken(billingSeq, recordIndex) } };
   }
@@ -973,5 +975,6 @@ function aggregateUsageResults(records: UsageResultInput[]): UsageResultInput {
     // tokens. This is what makes the row's aggregate-ness an explicit stored
     // fact rather than something the retry cron infers from a null modelSlug.
     recordCount: records.reduce((s, r) => s + r.recordCount, 0),
+    unpricedCallCount: records.reduce((s, r) => s + r.unpricedCallCount, 0),
   };
 }

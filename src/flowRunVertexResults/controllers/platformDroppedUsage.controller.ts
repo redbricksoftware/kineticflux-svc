@@ -7,6 +7,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { AuditPlatformAccess } from '../../platform/decorators/auditPlatformAccess.decorator.js';
 import { PlatformAdminGuard } from '../../platform/guards/platformAdmin.guard.js';
+import { ListUnresolvedDroppedUsageDTO, UnresolvedDroppedUsagePageDTO } from '../dto/unresolvedDroppedUsage.dto.js';
 import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
 import { DroppedUsageSourceENUM } from '../enums/droppedUsageSource.enum.js';
 
@@ -41,6 +42,13 @@ export class PlatformDroppedUsageController {
       throw new BadRequestException(`source must be one of ${Object.values(DroppedUsageSourceENUM).join(', ')}`);
     }
     return this.svc.aggregate(fromD, toD, orgId, source as DroppedUsageSourceENUM | undefined);
+  }
+
+  @ApiOperation({ summary: 'List the usage submissions that token-svc did not take and that are still open, newest first' })
+  @ApiResponse({ status: 200, type: UnresolvedDroppedUsagePageDTO })
+  @Get('dropped-usage/unresolved')
+  listUnresolved(@Query() { limit, cursor, orgId }: ListUnresolvedDroppedUsageDTO): Promise<UnresolvedDroppedUsagePageDTO> {
+    return this.svc.listUnresolved(limit, cursor, orgId);
   }
 
   @ApiOperation({ summary: 'Replay a TOKEN_SVC_REJECT dropped record to token-svc after the catalog is fixed' })

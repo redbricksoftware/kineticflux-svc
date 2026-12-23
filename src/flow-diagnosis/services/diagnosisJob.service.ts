@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, UpdateResult } from 'typeorm';
-import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { KeyedUsage } from '../../token-svc/entities/unsent-usage.entity.js';
 import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../../assist/llm/provider.factory.js';
@@ -30,7 +30,7 @@ import { buildDiagnosisMessages } from './diagnosisPrompt.js';
  *                         the LLM (D7 fail-closed).
  *   - USAGE_POST_FAILED — the diagnosis COMPLETED but the token-svc usage post
  *                         failed; status stays COMPLETED, this is an advisory flag.
- *   - ORPHANED          — the boot sweep force-failed a stuck PENDING/RUNNING row
+ *   - ORPHANED          — the sweep force-failed a stuck PENDING/RUNNING row
  *                         (see diagnosisSweep.service).
  *
  * ── The one non-terminal member ───────────────────────────────────────────────
@@ -76,7 +76,7 @@ export interface UsageReservationHolds {
  * AUTODIAG task 4 — the diagnosis job. The eligibility consumer fire-and-forgets
  * `run(created)` on a freshly-inserted PENDING row. This:
  *   1. CAS-transitions PENDING → RUNNING (a 0-row update means another instance or
- *      the boot sweep already owns the row — bail).
+ *      the sweep already owns the row — bail).
  *   2. Assembles the org-scoped, secret-sanitized context (fail-closed).
  *   3. Makes a SINGLE, never-retried LLM call under a 120s abort (retrying an LLM
  *      call that may already have billed risks a billing loop).
@@ -84,7 +84,7 @@ export interface UsageReservationHolds {
  *      `diagnosis.completed`. Any failure lands FAILED + `diagnosis.failed`; the
  *      method NEVER throws (it is dispatched detached).
  *
- * Both guarded writes in step 1 and step 5 can lose to the boot sweep, and the two
+ * Both guarded writes in step 1 and step 5 can lose to the sweep, and the two
  * branches answer to one rule: the DB row is the record, and this job never speaks
  * over it. A lost CAS means the work never starts; a lost completion means the
  * result is discarded — but the LLM spend by then is real, so it is still metered.
@@ -103,7 +103,7 @@ export class DiagnosisJobService {
 
   constructor(
     @InjectRepository(FlowDiagnosis) private readonly diagWrite: Repository<FlowDiagnosis>,
-    @InjectRepository(FlowRun, 'read') private readonly runRead: Repository<FlowRun>,
+    @InjectRepository(FlowRun) private readonly runs: Repository<FlowRun>,
     private readonly vertexResults: FlowRunVertexResultService,
     private readonly assistConfig: AssistConfigService,
     private readonly componentAiMetadata: ComponentAIMetadataService,
@@ -145,7 +145,7 @@ export class DiagnosisJobService {
       // any work (and thus any billing) has started. It only LOGS: no terminal
       // event is emitted, because it cannot tell from an arbitrary throw whether
       // the row is in a state an event would agree with, and a disagreeing event
-      // is the exact hazard markFailed guards against. The boot sweep converges
+      // is the exact hazard markFailed guards against. The sweep converges
       // any row this leaves stuck.
       this.log.error(`diagnosis ${diagnosis.diagnosisId}: run() caught an unexpected throw for org=${diagnosis.organizationId} (contract: run never throws) — swallowing`, err instanceof Error ? err.stack : String(err));
     } finally {
@@ -181,7 +181,7 @@ export class DiagnosisJobService {
     //    secret fetch and can THROW on transient infra errors — wrap it (as the
     //    canonical assist-config-pro-service-llm.provider template does) so a throw
     //    lands FAILED/LLM_ERROR + diagnosis.failed rather than rejecting into the
-    //    consumer's .catch and stranding the row RUNNING (the sweep is boot-only).
+    //    consumer's .catch and stranding the row RUNNING until the sweep.
     let resolved: ResolvedAssistConfig;
     try {
       resolved = await this.assistConfig.resolveForOrg(organizationId);
@@ -287,7 +287,7 @@ export class DiagnosisJobService {
       //     lost-race branch below does; `meterSpend` cannot reject. Cost was
       //     priced once above and is reused, so the billed figure matches.
       //  2. The row is stuck RUNNING and nothing terminal has been emitted, so the
-      //     run-detail/canvas surfaces would hang until the boot-only sweep. Force
+      //     run-detail/canvas surfaces would hang until the sweep. Force
       //     it FAILED via `markFailed` — the ONE path that keeps row and event in
       //     agreement: it emits `diagnosis.failed` only after its guarded
       //     RUNNING→FAILED write lands, and stays silent if that write in turn
@@ -307,11 +307,11 @@ export class DiagnosisJobService {
       return;
     }
     if (!done.affected) {
-      // ── LOST RACE: the boot sweep terminalized this row while we were mid-call ──
+      // ── LOST RACE: the sweep terminalized this row while we were mid-call ──
       //
       // Only `DiagnosisSweepService` can move a row out of RUNNING, so this means it
       // force-failed us to FAILED/ORPHANED (the job outlived DIAGNOSIS_ORPHAN_STALE_MS
-      // and an svc instance booted in that window). The RESULT is gone — the sweep's
+      // and the sweep ran in that window). The RESULT is gone — the sweep's
       // row is terminal and re-claiming it would resurrect a status another writer
       // owns. The SPEND is not: the provider was already called and already paid.
       //
@@ -347,7 +347,7 @@ export class DiagnosisJobService {
       // nothing by design (it is a data-convergence pass); this branch matches it.
       KFMetrics.diagnosisResultDiscardedAfterSpend.add(1, { source: resolved.source });
       this.log.warn(
-        `diagnosis ${diagnosisId}: no longer RUNNING at completion (boot sweep force-failed it to ORPHANED) — the result is DISCARDED, but the ` +
+        `diagnosis ${diagnosisId}: no longer RUNNING at completion (sweep force-failed it to ORPHANED) — the result is DISCARDED, but the ` +
           `${resolved.source}-key LLM spend already happened, so it is still metered (idempotencyKey=${diagnosisId}) rather than silently absorbed. No event emitted.`,
       );
       await (
@@ -398,23 +398,22 @@ export class DiagnosisJobService {
   }
 
   /**
-   * Org-scoped context read. The run row (with `flowSnapshot` addSelect'd like
-   * `RunsQueryService.get`) supplies the graph summary + run error; `findByRunId`
+   * Org-scoped context read, from the primary. The run row (with `flowSnapshot` addSelect'd like
+   * `RunsQueryService.get`) supplies the graph summary + run error; `findFailed`
    * supplies per-vertex SUMMARIES only — the `select:false` payload columns are
    * never touched (we never call `findPayload`).
    */
   private async assembleContext(diagnosis: FlowDiagnosis): Promise<DiagnosisContext> {
     const { organizationId, flowRunId } = diagnosis;
 
-    const run = await this.runRead.createQueryBuilder('run').where('run.flowRunId = :flowRunId', { flowRunId }).andWhere('run.organizationId = :organizationId', { organizationId }).addSelect(['run.flowSnapshot']).getOne();
+    const run = await this.runs.createQueryBuilder('run').where('run.flowRunId = :flowRunId', { flowRunId }).andWhere('run.organizationId = :organizationId', { organizationId }).addSelect(['run.flowSnapshot']).getOne();
     if (!run) throw new Error(`FlowRun ${flowRunId} not found for org ${organizationId} (diagnosis ${diagnosis.diagnosisId})`);
 
-    const vertexResults = await this.vertexResults.findByRunId(organizationId, flowRunId);
-    const failing = vertexResults.filter((v) => v.status === VertexResultStatusENUM.FAILED || v.status === VertexResultStatusENUM.TIMED_OUT);
+    const vertexResults = await this.vertexResults.findFailed(organizationId, flowRunId);
 
     // Resolve Assist AI metadata for each DISTINCT failing componentId.
     const componentNotes: Record<string, DiagnosisComponentNote> = {};
-    for (const componentId of new Set(failing.map((v) => v.componentId))) {
+    for (const componentId of new Set(vertexResults.map((v) => v.componentId))) {
       if (!componentId) continue;
       componentNotes[componentId] = await this.componentAiMetadata.resolveForComponent(componentId);
     }
@@ -659,14 +658,14 @@ export class DiagnosisJobService {
 
   private async markFailed(diagnosis: FlowDiagnosis, failReason: DiagnosisFailReason): Promise<void> {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
-    // Guard status='RUNNING' so a boot sweep that already terminalized the row is
+    // Guard status='RUNNING' so a sweep that already terminalized the row is
     // not resurrected; we won the CAS above so the row is RUNNING in the normal case.
     //
     // The write is wrapped because markFailed is itself on the "run() never throws"
     // path — it runs from every failure branch AND from the COMPLETED-persist-reject
     // handler, and the fault that triggers that handler (a rejecting DB) is precisely
     // the one that can make THIS write reject too. A reject leaves the row RUNNING for
-    // the boot sweep to converge, and we emit NOTHING — for the same reason the 0-row
+    // the sweep to converge, and we emit NOTHING — for the same reason the 0-row
     // case does: we cannot confirm the row reads FAILED, so a terminal event would
     // risk disagreeing with it.
     let failed: UpdateResult;
@@ -674,7 +673,7 @@ export class DiagnosisJobService {
       failed = await this.diagWrite.update({ diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING }, { status: FlowDiagnosisStatusENUM.FAILED, failReason });
     } catch (err) {
       this.log.error(
-        `diagnosis ${diagnosisId}: FAILED/${failReason} write REJECTED for org=${organizationId} — the row stays RUNNING for the boot sweep to converge; not emitting diagnosis.failed (cannot confirm the row is terminal)`,
+        `diagnosis ${diagnosisId}: FAILED/${failReason} write REJECTED for org=${organizationId} — the row stays RUNNING for the sweep to converge; not emitting diagnosis.failed (cannot confirm the row is terminal)`,
         err instanceof Error ? err.stack : String(err),
       );
       return;
@@ -685,7 +684,7 @@ export class DiagnosisJobService {
     // consumer then reads back — worse than the silence, because the row is already
     // terminal and nothing is waiting on us.
     if (!failed.affected) {
-      this.log.warn(`diagnosis ${diagnosisId}: FAILED/${failReason} write matched 0 rows — the boot sweep already terminalized it (ORPHANED); suppressing diagnosis.failed so the row and the event cannot disagree`);
+      this.log.warn(`diagnosis ${diagnosisId}: FAILED/${failReason} write matched 0 rows — the sweep already terminalized it (ORPHANED); suppressing diagnosis.failed so the row and the event cannot disagree`);
       return;
     }
     this.events.emit('diagnosis.failed', { diagnosisId, organizationId, flowId, flowRunId, failReason });

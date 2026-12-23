@@ -102,6 +102,13 @@ describe('DroppedLlmUsageService.replayRejection', () => {
       expect(emit).not.toHaveBeenCalled();
     });
 
+    it('422s on the sum of several calls also when it names a model: its calls may have been billed one by one (svc-053-03)', async () => {
+      const { svc, recordUsageAdmin } = makeSvc(withBody(REJECT.submissionBody as Record<string, unknown>));
+      await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(UnprocessableEntityException);
+      await expect(svc.replayRejection('drop-1')).rejects.toThrow(/several billable calls/);
+      expect(recordUsageAdmin).not.toHaveBeenCalled();
+    });
+
     it('names the missing fields and the reason so an operator knows what to do', async () => {
       const { svc } = makeSvc(withBody({ ...(REJECT.submissionBody as Record<string, unknown>), llm: '', model: '' }));
       await expect(svc.replayRejection('drop-1')).rejects.toThrow(/missing llm, model \(reason=retry_age_out_unreplayable\)/);

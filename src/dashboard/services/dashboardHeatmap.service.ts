@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, SuccessHeatmapCellDTO, SuccessHeatmapDTO } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import { ENDED_RUN_STATUSES } from './dashboardSql.js';
 
 interface HeatmapRow {
   flowId: string;
@@ -20,7 +21,7 @@ const WINDOW_DAYS = 30;
  * Execution-success heatmap. Always last-30-days × per-flow regardless of the
  * dashboard time-range selector (the selector is greyed in the widget). Cells
  * are bucketed by calendar day in UTC and returned sparse — only flow/day
- * pairs with at least one run.
+ * pairs with at least one run that ended, and only those runs count.
  *
  * Y-axis ordering: most-active flows first (by total runs over the window),
  * capped at MAX_FLOWS. The widget shows them in the order we return.
@@ -47,6 +48,7 @@ export class DashboardHeatmapService {
          WHERE r."organizationId" = $1
            AND r."enqueuedAt" >= $2
            AND r."enqueuedAt" < $3
+           AND r."status" IN ${ENDED_RUN_STATUSES}
          GROUP BY r."flowId", f."name", bucket
        ),
        top_flows AS (

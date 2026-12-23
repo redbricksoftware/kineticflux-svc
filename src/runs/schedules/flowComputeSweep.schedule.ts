@@ -35,27 +35,37 @@ const TERMINAL_STATUS_SQL = [...TERMINAL_STATUSES].map((s) => `'${s}'`).join(', 
  * grace window in seconds. `$3` and `$4` are the last row of the batch before (or
  * NULL), and `$5` the organizations to leave out.
  *
- * Started, finished, terminal, past the grace window, still unmarked — the exact
- * shape of the partial index `idx_flow_runs_compute_uncharged`. Drop a clause
- * and the sweep falls off the index onto a sequential scan of every run ever
- * executed.
+ * Finished, terminal, past the grace window, still unmarked, and either started or
+ * ended while it waited for its next attempt (`startedAt` is null then, but earlier
+ * attempts have computed). Each half has the exact shape of its partial index,
+ * `idx_flow_runs_compute_uncharged` and `idx_flow_runs_compute_uncharged_waiting`.
+ * Drop a clause and the sweep falls off the index onto a sequential scan of every run
+ * ever executed.
  *
  * Cross-org by design: this is a system sweep with no request org, so it carries
  * the marker the dev-time org-filter guard requires on a tenant-scoped table.
  * Each row is then charged through an org-scoped lookup, so nothing downstream
  * reads across tenants.
  */
-export const UNCHARGED_TERMINAL_RUNS_SQL = `/* @cross-org: system flow-compute sweep re-drives uncharged terminal runs for every org */
-  SELECT "flowRunId", "organizationId", "finishedAt"::text AS "finishedAt"
+const uncharged = (begun: string) => `(
+  SELECT "flowRunId", "organizationId", "finishedAt"
     FROM "flow_runs"
    WHERE "computeChargedAt" IS NULL
-     AND "startedAt" IS NOT NULL
+     AND ${begun}
      AND "finishedAt" IS NOT NULL
      AND "finishedAt" < NOW() - make_interval(secs => $2)
      AND "status" IN (${TERMINAL_STATUS_SQL})
      AND ($3::timestamptz IS NULL OR ("finishedAt", "flowRunId") > ($3::timestamptz, $4::uuid))
      AND "organizationId"::text <> ALL($5::text[])
    ORDER BY "finishedAt" ASC, "flowRunId" ASC
+   LIMIT $1)`;
+export const UNCHARGED_TERMINAL_RUNS_SQL = `/* @cross-org: system flow-compute sweep re-drives uncharged terminal runs for every org */
+  SELECT "flowRunId", "organizationId", "finishedAt"::text AS "finishedAt" FROM (
+    ${uncharged('"startedAt" IS NOT NULL')}
+    UNION ALL
+    ${uncharged('"startedAt" IS NULL AND "computeAttempts" IS NOT NULL')}
+  ) runs
+   ORDER BY runs."finishedAt" ASC, "flowRunId" ASC
    LIMIT $1`;
 
 interface UnchargedRunRow {

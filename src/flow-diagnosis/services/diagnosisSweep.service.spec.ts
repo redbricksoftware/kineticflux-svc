@@ -68,6 +68,11 @@ describe('DiagnosisSweepService', () => {
     expect(calls.comment.some((c) => c.includes('@cross-org'))).toBe(true);
   });
 
+  it('runs again every few minutes: at boot, what the restart killed is still too young (svc-052-01)', () => {
+    const every = Reflect.getMetadata('SCHEDULE_INTERVAL_OPTIONS', DiagnosisSweepService.prototype.sweep) as { timeout: number } | undefined;
+    expect(every?.timeout).toBeLessThanOrEqual(10 * 60 * 1000);
+  });
+
   it('onApplicationBootstrap runs the sweep and NEVER throws when the UPDATE rejects', async () => {
     const { svc } = build(() => Promise.reject(new Error('db down at boot')));
     await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
@@ -78,7 +83,7 @@ describe('DiagnosisSweepService', () => {
  * SVC-DIAG-20: `DIAGNOSIS_ORPHAN_STALE_MS` used to be `parseInt(env ?? default)`,
  * which fails OPEN — a typo yields NaN, `new Date(Date.now() - NaN)` is an Invalid
  * Date, and the parameterized `"createdDate" < :threshold` then errors in the
- * driver. `onApplicationBootstrap`'s never-crash-boot handler swallows that, so the
+ * driver. the handler of `sweep` swallows that, so the
  * sweep is permanently a silent no-op and orphaned diagnoses spin forever in the UI.
  * The knob now goes through `requirePosIntEnv` (the same helper the sibling
  * `runsReconciler` knobs use), which refuses to boot on a malformed operator value.

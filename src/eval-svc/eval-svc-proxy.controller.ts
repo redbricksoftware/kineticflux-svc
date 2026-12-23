@@ -16,8 +16,8 @@
  *
  * SSE limits (M2):
  *   - EVAL_SVC_SSE_MAX_CONNECTIONS (default 50): 429 when exceeded.
- *   - EVAL_SVC_SSE_MAX_DURATION_MS (default 300000 / 5 min): forced close to
- *     clean orphaned connections.
+ *   - EVAL_SVC_SSE_MAX_DURATION_MS (default 1800000 / 30 min, like eval-svc):
+ *     forced close to clean orphaned connections.
  */
 import { All, BadRequestException, Controller, ForbiddenException, Inject, Logger, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
@@ -253,15 +253,6 @@ export class EvalSvcProxyController {
     res.setHeader('X-Accel-Buffering', 'no'); // Nginx: disable proxy buffering for SSE.
     res.flushHeaders();
 
-    // If eval-svc returned a non-2xx for the SSE connect, surface it as an error frame.
-    if (upstream.status >= 400) {
-      this.logger.warn(`eval-svc SSE connect failed: ${upstream.status} ${path}`);
-      res.write(`event: error\ndata: ${JSON.stringify({ status: upstream.status })}\n\n`);
-      res.end();
-      if (slotClaimed) await this.releaseSlot();
-      return;
-    }
-
     const stream = upstream.data;
 
     // M2: Max-duration timer — force-close orphaned connections after sseMaxDurationMs.
@@ -311,14 +302,9 @@ export class EvalSvcProxyController {
     stream.on('error', (err: Error) => {
       this.logger.warn('eval-svc SSE stream error', { path, message: err.message });
       cleanup();
-      // RES-SVC-14: tell the client the stream DIED rather than just ending it.
-      // A silent `res.end()` is indistinguishable from a completed run, so a
-      // half-finished eval rendered as finished. The connect-failure path above
-      // already emits this exact frame shape — this closes the mid-stream half.
-      if (!res.writableEnded) {
-        res.write(`event: error\ndata: ${JSON.stringify({ reason: 'upstream_stream_error' })}\n\n`);
-        res.end();
-      }
+      // The stream broke, so ours breaks too: an EventSource connects again after that. An
+      // end, also one after an error frame, is what a finished run looks like. (svc-050-03)
+      res.destroy();
     });
 
     stream.on('end', () => {

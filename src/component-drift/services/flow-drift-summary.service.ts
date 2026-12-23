@@ -7,8 +7,8 @@ import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { walkDrift } from './walkDrift.js';
 
-/** Same 200 cap the flows-list endpoint uses. Bounds the batch. */
-const MAX_SUMMARY_FLOWS = 200;
+/** So many flows have their graphs in memory at once. */
+const BATCH_FLOWS = 100;
 
 @Injectable()
 export class FlowDriftSummaryService {
@@ -23,14 +23,17 @@ export class FlowDriftSummaryService {
       where: { organizationId },
       select: { flowId: true, publishedVersionId: true, draftVersionId: true, standardFields: { updatedDate: true } },
       order: { standardFields: { updatedDate: 'DESC' } },
-      take: MAX_SUMMARY_FLOWS,
     });
-    if (flows.length === 0) return { items: [] };
+    const manifestsById = new Map(this.allManifests.map((m) => [m.componentId, m]));
+    const items: OrgFlowDriftSummaryRow[] = [];
+    for (let i = 0; i < flows.length; i += BATCH_FLOWS) items.push(...(await this.summarize(organizationId, flows.slice(i, i + BATCH_FLOWS), manifestsById)));
+    return { items };
+  }
 
+  private async summarize(organizationId: string, flows: Flow[], manifestsById: Map<string, ComponentManifestDTO>): Promise<OrgFlowDriftSummaryRow[]> {
     const versionIds = [...new Set(flows.flatMap((f) => [f.publishedVersionId, f.draftVersionId]).filter((id): id is string => !!id))];
     const versions = versionIds.length ? await this.flowVersionRepo.find({ where: { organizationId, flowVersionId: In(versionIds) }, select: { flowVersionId: true, data: true } }) : [];
     const graphById = new Map(versions.map((v) => [v.flowVersionId, v.data]));
-    const manifestsById = new Map(this.allManifests.map((m) => [m.componentId, m]));
 
     const items: OrgFlowDriftSummaryRow[] = [];
     for (const f of flows) {
@@ -44,6 +47,6 @@ export class FlowDriftSummaryService {
         publishedBreaking: publishedDrift.some((r) => r.hasBreaking),
       });
     }
-    return { items };
+    return items;
   }
 }

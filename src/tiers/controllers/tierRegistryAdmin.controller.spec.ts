@@ -125,7 +125,7 @@ describe('TierRegistryAdminController', () => {
     });
 
     it('forwards an edit and audits the names of the changed fields', async () => {
-      const body = { candidates: [{ provider: 'anthropic', modelSlug: 'sonnet' }] };
+      const body = { candidates: [{ provider: 'anthropic', modelSlug: 'sonnet' }], expectedRevision: 2 };
       const row = { id: 'routing-1', tierKey: 'FOCUS', version: '1.0', status: 'DRAFT', ...body };
       clientMock.adminPatch.mockResolvedValueOnce(row);
       expect(await controller.updateDraft('routing-1', body, ADMIN_USER)).toBe(row);

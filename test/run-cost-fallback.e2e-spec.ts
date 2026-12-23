@@ -218,6 +218,20 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
     });
   });
 
+  it('shows a run with a model without a price as one whose cost is not all known (web-928)', async () => {
+    tokenSvcAdminNock().post(TOKEN_SVC_USAGE_PATH).reply(503, { code: 'SERVICE_UNAVAILABLE', message: 'token-svc down' });
+    const flowRunId = await seedRunningRun('v-unpriced');
+    const usage = [{ model: 'nobody-knows-this-model', provider: PROVIDER, inputTokens: 5, outputTokens: 5 }];
+    await redis.xadd(RUN_EVENTS_STREAM_KEY, '*', 'event', JSON.stringify({ type: 'vertex-built', runId: flowRunId, vertexId: 'v-unpriced', ts: new Date().toISOString(), usage }));
+    const run = await pollUntil(
+      () => ds.getRepository(FlowRun).findOne({ where: { flowRunId } }),
+      (r) => (r?.unpricedCallCount ?? 0) > 0,
+    );
+    expect(run).toMatchObject({ unpricedCallCount: 1, totalCostMicros: '0' });
+    expect(await ds.getRepository(FlowRunVertexResult).findOne({ where: { flowRunId, vertexId: 'v-unpriced', organizationId: orgId } })).toMatchObject({ unpricedCallCount: 1, costMicros: '0' });
+    await firstAttemptsFailed([flowRunId]);
+  });
+
   // ─── svc-092-02: token-svc that takes long ────────────────────────────────
 
   it('writes the rows of later events at once while token-svc does not answer', async () => {
