@@ -208,7 +208,9 @@ export class CreateVaultHandoversAndSecretValuePurges1781290000000 implements Mi
       await queryRunner.query('SAVEPOINT "lock_tables"');
       await setLockTimeout(LOCK_WAIT);
       try {
-        await queryRunner.query('LOCK TABLE "organizations" IN SHARE ROW EXCLUSIVE MODE');
+        // down() drops a table that refers to organizations, which needs the stronger lock: taken
+        // here, for later LOCK_WAIT no longer applies.
+        await queryRunner.query(`LOCK TABLE "organizations" IN ${idle ? 'SHARE ROW EXCLUSIVE' : 'ACCESS EXCLUSIVE'} MODE`);
         await queryRunner.query('LOCK TABLE "organization_vaults", "secret_refs" IN ACCESS EXCLUSIVE MODE');
       } catch (err) {
         const busy = err instanceof QueryFailedError && ['55P03', '40P01'].includes((err as QueryFailedError & { code?: string }).code ?? '');
