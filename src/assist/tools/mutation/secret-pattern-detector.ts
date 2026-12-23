@@ -267,7 +267,7 @@ const START = COLON + SLASHES;
 /** A part of a password without blanks: one `@` ends it, or the next address. */
 const WORD = `(?:(?!${START})[^\\s"@]){1,100}`;
 /** A number, or a template, that ends there or before the path. */
-const PORT = String.raw`(?:\d{1,5}|\{\{[^{}]{1,100}\}\})(?:[\s/?#,;"'\\)\]}<>&|]|$)`;
+const PORT = String.raw`(?:\d{1,5}|\{\{[^{}]{1,100}\}\})(?:[\s/?#,;"'\\)\]}<>&|]|:\s|$)`;
 /** Three words or more before what can only be a mail address, for no host and path follow. */
 const SENTENCE = String.raw`(?<=https?${START}[^\s/?#:"]{0,200}:)${WORD}(?:\s{1,3}${WORD}){2,8}@[^\s/?#:@"']+(?:[\s"'?#@]|$)`;
 
@@ -292,6 +292,9 @@ const ENCODED_ADDRESS_PASSWORD_RX = /(?<=[a-z0-9]%(?:25)?3a(?:%(?:25)?2f){2}[^\s
 /** `user:password@tcp(host)`, the address of a database as Go writes it. */
 const GO_DSN_PASSWORD_RX = /(?<=(?:^|[\s"'`=])[^\s:@/"'`=]{1,100}:)([^\s"]{1,200})(?=@(?:tcp|unix)\()/gi;
 
+/** `jdbc:oracle:thin:user/password@host` */
+const ORACLE_PASSWORD_RX = /(?<=\bjdbc:oracle:(?:thin|oci8?):[^\s/@"']{1,100}\/)([^\s@"']{1,200})(?=@)/gi;
+
 /** What stands for a password in a documentation, as in `mongodb://user:pass@host`. */
 const ADDRESS_PASSWORD_PLACEHOLDER = /^(?:pass|password|passwd|pwd|secret|<[^<>]*>|\*+|x{3,})$/i;
 const isAddressPassword = (password: string): boolean => !ADDRESS_PASSWORD_PLACEHOLDER.test(password);
@@ -302,7 +305,10 @@ export const ADDRESS_CREDENTIALS: ReadonlyArray<[form: RegExp, holds: (value: st
   [ENCODED_ADDRESS_PASSWORD_RX, isAddressPassword],
   [ADDRESS_USER_RX, looksLikeBearerToken],
   [GO_DSN_PASSWORD_RX, isAddressPassword],
+  [ORACLE_PASSWORD_RX, isAddressPassword],
 ];
+
+export const hideAddressCredentials = (text: string): string => ADDRESS_CREDENTIALS.reduce((rest, [form, holds]) => rest.replace(form, (value: string) => (holds(value) ? SECRET_REDACTION_SENTINEL : value)), text);
 
 /** Trailing sentence/wrapper punctuation to peel off a captured bearer token so the
  *  secret core is tested in isolation and the punctuation is re-attached verbatim
@@ -374,9 +380,7 @@ export function looksLikeBearerToken(token: string): boolean {
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
   if (isTooLongToRead(text)) return SECRET_REDACTION_SENTINEL;
-  let withoutPasswords = text;
-  for (const [form, holds] of ADDRESS_CREDENTIALS) withoutPasswords = withoutPasswords.replace(form, (value: string) => (holds(value) ? SECRET_REDACTION_SENTINEL : value));
-  const bearerScrubbed = withoutPasswords.replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
+  const bearerScrubbed = hideAddressCredentials(text).replace(BEARER_CONTEXT_RX, (match: string, prefix: string, token: string) => {
     const [core, suffix] = splitTrailing(token, BEARER_TRAILING_PUNCT);
     return looksLikeBearerToken(core) ? prefix + SECRET_REDACTION_SENTINEL + suffix : match;
   });

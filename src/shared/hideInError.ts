@@ -16,8 +16,8 @@ const START_WITHOUT_SPACES = new RegExp(`^(?:${WITHOUT_SPACES.source})+`, 'u');
  * words that no name gives away are looked at one by one, so that the others stay.
  */
 export function hideInMessage(text: string): string {
-  const hide = (part: string): string => hideSecretsInValue(part, undefined, true) as string;
   const known = redactSecretsFromText(text);
+  const hide = (part: string): string => hideSecretsInValue(part, undefined, true) as string;
   const isSecret = (part: string): boolean => hide(part) === SECRET_REDACTION_SENTINEL;
   const hidden = hide(known);
   if (hidden !== SECRET_REDACTION_SENTINEL) return hidden;

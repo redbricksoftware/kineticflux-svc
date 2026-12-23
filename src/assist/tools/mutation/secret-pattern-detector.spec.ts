@@ -408,6 +408,8 @@ describe('redactSecretsFromText', () => {
     'mongodb://user:password@host',
     'http://localhost:8080/users/a@example.com',
     'https://example.com: write to a@example.com',
+    'Server http://10.0.0.1:8080: ask ann@example.com',
+    'jdbc:oracle:thin:@db.example.com:1521:x',
     'mailto:a@example.com',
     'open http://app:web, or write to a@example.com',
     'open http://app:web and look. Then write to a@example.com',
@@ -423,6 +425,10 @@ describe('redactSecretsFromText', () => {
     'app:pw@example.com',
   ])('leaves %s as it is (svc-997-01)', (text) => {
     expect(redactSecretsFromText(text)).toBe(text);
+  });
+
+  it('hides the password in the address of an Oracle database (svc-1017-02)', () => {
+    expect(redactSecretsFromText('jdbc:oracle:thin:app/hunter2@db:1521:x')).toBe('jdbc:oracle:thin:app/[REDACTED]@db:1521:x');
   });
 
   it('is fast for a text made of beginnings of addresses (svc-997-01)', () => {

@@ -102,6 +102,35 @@ describe('StreamToPubSubBridge', () => {
       expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-abc', payload);
     });
 
+    it('lets others go on between large events (svc-1016-07)', async () => {
+      const large = JSON.stringify({ type: 'log', runId: 'run-abc', message: 'x '.repeat(50_000) });
+      streamRedis.xreadgroup.mockResolvedValueOnce([
+        [
+          'kf:run-events',
+          [
+            ['1-0', ['event', large]],
+            ['1-1', ['event', large]],
+          ],
+        ],
+      ]);
+      const order: string[] = [];
+      publishRedis.publish.mockImplementation(() => Promise.resolve(order.push('event')));
+      setImmediate(() => order.push('others'));
+      await bridge.poll();
+      expect(order).toEqual(['event', 'others', 'event']);
+    });
+
+    it('shortens what is too large for the viewers (runner-255-01)', async () => {
+      const block = { type: 'tool-result', toolCallId: 'c1', output: 'x'.repeat(5_000_000) };
+      const event = JSON.stringify({ type: 'vertex-content-block', category: 'content', runId: 'run-abc', vertexId: 'v1', ts: 't', block });
+      streamRedis.xreadgroup.mockResolvedValueOnce([['kf:run-events', [['1-0', ['event', event]]]]]);
+      await bridge.poll();
+      const [channel, payload] = publishRedis.publish.mock.calls[0] as [string, string];
+      expect(channel).toBe('kf:run:run-abc');
+      expect(JSON.parse(payload)).toMatchObject({ runId: 'run-abc', block: { toolCallId: 'c1', shortened: { originalBytes: event.length } } });
+      expect(payload.length).toBeLessThan(1_000);
+    });
+
     it('publishes to different channels for different runIds', async () => {
       const payload1 = JSON.stringify({ runId: 'run-111', type: 'vertex-built' });
       const payload2 = JSON.stringify({ runId: 'run-222', type: 'vertex-failed' });
