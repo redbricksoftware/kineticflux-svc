@@ -328,10 +328,12 @@ export class AgentsService {
     );
     if (affected === 0) throw OPAQUE_401;
 
+    const enrolled = publicKey === undefined ? {} : { keyFingerprint: keyFingerprint(publicKey) };
     this.events.emit('agent.registered', {
       agentId: agent.agentId,
       organizationId: agent.organizationId,
       sourceIp,
+      ...enrolled,
     });
 
     return {
@@ -342,7 +344,7 @@ export class AgentsService {
       // session token, not a path segment; the old /agents/:agentId/stream URL
       // did not exist and every agent that trusted it got a 404 on connect.
       sseUrl: `${SSE_BASE_URL}/agent/stream`,
-      ...(publicKey === undefined ? {} : { keyFingerprint: keyFingerprint(publicKey) }),
+      ...enrolled,
     };
   }
 

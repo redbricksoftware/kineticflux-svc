@@ -5,6 +5,7 @@ import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
 import { Agent, AgentStatusENUM, Flow, SecretAccessLog } from '@kineticflux/shared-dto';
 import { jest as jestEsm } from '@jest/globals';
+import { keyFingerprint } from '../agentKeys.js';
 import { AgentReplySealer, HpkeAgentReplySealer } from './agentReplySealer.service.js';
 import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -70,6 +71,8 @@ const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
     },
     ...overrides,
   }) as Agent;
+
+const KEY_SENT = Buffer.alloc(32, 7).toString('base64url');
 
 describe('AgentsService', () => {
   let svc: AgentsServiceType;
@@ -445,6 +448,17 @@ describe('AgentsService', () => {
           sourceIp: '10.0.0.1',
         }),
       );
+      expect(events.emit).not.toHaveBeenCalledWith('agent.registered', expect.objectContaining({ keyFingerprint: expect.anything() as unknown }));
+    });
+
+    it.each([
+      [true, { keyFingerprint: keyFingerprint(KEY_SENT) }],
+      [false, {}],
+    ])('agent.registered names the key that came with it, if it was taken: %s (svc-1016-04)', async (registrationBringsKey, named) => {
+      dsManager.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.PENDING_REGISTRATION, registrationTokenHash: validHash, registrationTokenExpiresAt: futureExpiry, registrationBringsKey }));
+      agentsWrite.update.mockResolvedValue({});
+      await svc.register({ agentId: 'agent-1', registrationToken: validToken }, '10.0.0.1', KEY_SENT);
+      expect(events.emit).toHaveBeenLastCalledWith('agent.registered', { agentId: 'agent-1', organizationId: 'org-1', sourceIp: '10.0.0.1', ...named });
     });
   });
 
