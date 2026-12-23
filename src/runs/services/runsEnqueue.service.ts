@@ -32,7 +32,7 @@ import { ArtifactValidationService } from '../../artifacts/services/artifact-val
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
-import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { inputsKeyOf, PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
 import { assertNotRerun, lockForRerun } from './rerunOnce.js';
 import { RunAlreadyExistsError } from '../exceptions/runAlreadyExists.exception.js';
@@ -333,6 +333,8 @@ export interface KickoffTransactionInput {
 interface PreparedRunPayload {
   enqueueNonce: string;
   inputsToStore: object;
+  /** Where the inputs are, if `inputsToStore` is only the note about them. */
+  offloadedInputsKey: string | null;
 }
 
 @Injectable()
@@ -559,7 +561,7 @@ export class RunsEnqueueService {
     // a pooled DB connection across a network round-trip. Guards + budget above
     // have already passed, so an offloaded payload here always corresponds to a run
     // we intend to persist.
-    const prepared = await this.prepareRunPayload(input.organizationId, inputsForRun);
+    const prepared = await this.prepareRunPayload(input.organizationId, inputsForRun, flow.executionTargetAgentId);
 
     // Persist inside a transaction, then enqueue + emit post-commit so a
     // rollback never leaks a queued job pointing at a non-existent run row.
@@ -695,7 +697,7 @@ export class RunsEnqueueService {
     // payloads (a schedule tick carries only a timestamp + timezone). maybeOffload
     // (M18) returns the payload unchanged when below threshold / disabled, so the
     // normal path is behavior-identical; only the PUT's timing moves.
-    const { enqueueNonce, inputsToStore } = prepared ?? (await this.prepareRunPayload(input.organizationId, input.inputs));
+    const { enqueueNonce, inputsToStore, offloadedInputsKey } = prepared ?? (await this.prepareRunPayload(input.organizationId, input.inputs, input.executionTargetAgentId));
 
     // `flow_runs` is partitioned, so its primary key is (flowRunId, enqueuedAt)
     // and does not make flowRunId unique. The lock serialises two deliveries of
@@ -725,6 +727,7 @@ export class RunsEnqueueService {
         triggeredBy: input.triggeredBy,
         priorityTier: input.priorityTier,
         inputs: inputsToStore,
+        offloadedInputsKey,
         flowSnapshot: input.flowSnapshot,
         flowVersionId: input.flowVersionId ?? null,
         attempt: 1,
@@ -762,11 +765,15 @@ export class RunsEnqueueService {
    * is disabled — so the common (small-payload) path is a cheap no-op and only the
    * timing of any actual S3 PUT changes. The returned nonce keys both the S3 object
    * and the FlowRun row's enqueueNonce, so it is generated here alongside the offload.
+   *
+   * Only for a run on an agent, which gets its inputs from svc. The worker in the cloud reads
+   * the row itself and cannot read the bucket: it would run with the marker (svc-079-01).
    */
-  private async prepareRunPayload(organizationId: string, inputs: object | undefined): Promise<PreparedRunPayload> {
+  private async prepareRunPayload(organizationId: string, inputs: object | undefined, executionTargetAgentId: string | null | undefined): Promise<PreparedRunPayload> {
     const enqueueNonce = randomUUID();
-    const inputsToStore: object = await this.payloadOffload.maybeOffload(organizationId, enqueueNonce, 'inputs', inputs ?? {});
-    return { enqueueNonce, inputsToStore };
+    const all = inputs ?? {};
+    const inputsToStore: object = executionTargetAgentId ? await this.payloadOffload.maybeOffload(organizationId, enqueueNonce, 'inputs', all) : all;
+    return { enqueueNonce, inputsToStore, offloadedInputsKey: inputsToStore === all ? null : inputsKeyOf(organizationId, enqueueNonce) };
   }
 
   /**
@@ -888,7 +895,7 @@ export class RunsEnqueueService {
     // A partial run seeds from prior outputs, not caller inputs, so this payload is
     // empty and the offload is a no-op — but keeping the same pre-transaction shape
     // avoids ever growing an in-transaction S3 PUT here later.
-    const prepared = await this.prepareRunPayload(input.organizationId, {});
+    const prepared = await this.prepareRunPayload(input.organizationId, {}, flow.executionTargetAgentId);
 
     // Route through the shared transaction helper so the FlowRun commit and the
     // queue.add happen in the same atomic pattern as enqueue(): the row is never
@@ -1050,7 +1057,7 @@ export class RunsEnqueueService {
     // Offload BEFORE the transaction opens (runsenq-3), consistent with enqueue().
     // A single-vertex test seeds from caller-supplied inputs, which can be large.
     const singleVertexInputs = { [input.vertexId]: input.inputs ?? {} };
-    const prepared = await this.prepareRunPayload(input.organizationId, singleVertexInputs);
+    const prepared = await this.prepareRunPayload(input.organizationId, singleVertexInputs, flow.executionTargetAgentId);
 
     const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
       this.kickoffWithinTransaction(

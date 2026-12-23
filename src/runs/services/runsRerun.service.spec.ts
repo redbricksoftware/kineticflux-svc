@@ -14,8 +14,8 @@ describe('RunsRerunService', () => {
   let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
   let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
   const enqueue = { enqueue: jest.fn() };
-  // Default: rehydrate is a pass-through (inputs were not offloaded).
-  const payloadOffload = { rehydrate: jest.fn((_org: string, v: unknown) => Promise.resolve(v)) };
+  // Default: inputsOf is a pass-through (inputs were not offloaded).
+  const payloadOffload = { inputsOf: jest.fn((run: { inputs: unknown }) => Promise.resolve(run.inputs)) };
 
   // rerun() loads the original run via createQueryBuilder (addSelect back the
   // select:false flowSnapshot) rather than findOne — mirror RunsQueryService.get's
@@ -35,8 +35,8 @@ describe('RunsRerunService', () => {
 
   beforeEach(async () => {
     enqueue.enqueue.mockReset();
-    payloadOffload.rehydrate.mockReset();
-    payloadOffload.rehydrate.mockImplementation((_org: string, v: unknown) => Promise.resolve(v));
+    payloadOffload.inputsOf.mockReset();
+    payloadOffload.inputsOf.mockImplementation((run: { inputs: unknown }) => Promise.resolve(run.inputs));
     runsReadRepo = { createQueryBuilder: jest.fn() };
     flowVersionReadRepo = { findOne: jest.fn() };
     flowReadRepo = { findOne: jest.fn() };
@@ -206,13 +206,14 @@ describe('RunsRerunService', () => {
 
   // ── Default inputMode resolution ──────────────────────────────────────
   it('defaults to inputMode ORIGINAL and replays rehydrated stored inputs when present', async () => {
-    mockOriginal(buildOriginal({ inputs: { $ref: 's3://x', sizeBytes: 999 } }));
-    payloadOffload.rehydrate.mockResolvedValueOnce({ big: 'payload' });
+    const qb = mockOriginal(buildOriginal({ inputs: { $ref: 's3://x', sizeBytes: 999 } }));
+    payloadOffload.inputsOf.mockResolvedValueOnce({ big: 'payload' });
     enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new' });
 
     await service.rerun('org-1', 'fr-orig', {});
 
-    expect(payloadOffload.rehydrate).toHaveBeenCalledWith('org-1', { $ref: 's3://x', sizeBytes: 999 });
+    expect(qb.addSelect).toHaveBeenCalledWith(expect.arrayContaining(['run.offloadedInputsKey']));
+    expect(payloadOffload.inputsOf).toHaveBeenCalledWith(expect.objectContaining({ inputs: { $ref: 's3://x', sizeBytes: 999 } }));
     expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: { big: 'payload' } }));
   });
 
@@ -262,7 +263,7 @@ describe('RunsRerunService', () => {
 
     expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: { a: 1 } }));
     // The gate machinery (rehydrate, interface lookups) must not even run.
-    expect(payloadOffload.rehydrate).not.toHaveBeenCalled();
+    expect(payloadOffload.inputsOf).not.toHaveBeenCalled();
     expect(flowVersionReadRepo.findOne).not.toHaveBeenCalled();
     expect(flowReadRepo.findOne).not.toHaveBeenCalled();
   });

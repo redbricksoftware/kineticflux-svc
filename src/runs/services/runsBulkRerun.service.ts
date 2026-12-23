@@ -58,8 +58,11 @@ export class RunsBulkRerunService {
       where: { flowRunId: In(uniqueFlowRunIds), organizationId },
       select: {
         flowRunId: true,
+        organizationId: true,
+        enqueueNonce: true,
         flowId: true,
         inputs: true,
+        offloadedInputsKey: true,
         status: true,
         kind: true,
         rootFlowRunId: true,
@@ -100,7 +103,7 @@ export class RunsBulkRerunService {
       try {
         // SVC-BUG-015: rehydrate offloaded inputs (a `{ $ref, sizeBytes }` marker) before
         // re-enqueue so a callable flow's interface validation doesn't reject the marker.
-        const inputs = await this.payloadOffload.rehydrate(organizationId, run.inputs);
+        const inputs = (await this.payloadOffload.inputsOf(run)) ?? undefined;
         const newRun = await this.enqueue.enqueue({
           organizationId,
           flowId: run.flowId,

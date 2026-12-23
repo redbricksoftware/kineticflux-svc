@@ -20,7 +20,7 @@ const LIMIT = String(ORG_RUN_RATE_LIMIT_PER_MIN);
 describe('RunsBulkRerunService', () => {
   let service: RunsBulkRerunService;
   const mockEnqueue = { enqueue: jest.fn() };
-  const mockPayloadOffload = { rehydrate: jest.fn() };
+  const mockPayloadOffload = { inputsOf: jest.fn() };
   const mockRepo = {
     find: jest.fn(),
     query: jest.fn(),
@@ -32,8 +32,8 @@ describe('RunsBulkRerunService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
-    // Default: rehydrate is a pass-through (inputs were not offloaded).
-    mockPayloadOffload.rehydrate.mockImplementation((_org: string, v: unknown) => Promise.resolve(v));
+    // Default: inputsOf is a pass-through (inputs were not offloaded).
+    mockPayloadOffload.inputsOf.mockImplementation((run: { inputs: unknown }) => Promise.resolve(run.inputs));
     buckets = new Map();
     // As the two scripts do it: all or nothing, or as many as fit.
     mockRedis.eval.mockImplementation((lua: string, _numKeys: number, key: string, _win: string, weightArg: string, limitArg: string) => {
@@ -269,12 +269,13 @@ describe('RunsBulkRerunService', () => {
     const offloaded = { $ref: 's3://bucket/payloads/org-1/nonce-9/inputs.json.gz', sizeBytes: 999_999 };
     const fakeRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: offloaded, organizationId: 'org-1', kind: FlowRunKindENUM.FULL, status: RunStatusENUM.FAILED };
     mockRepo.find.mockResolvedValue([fakeRun]);
-    mockPayloadOffload.rehydrate.mockResolvedValueOnce({ big: 'payload' });
+    mockPayloadOffload.inputsOf.mockResolvedValueOnce({ big: 'payload' });
     mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run-1' });
 
     const result = await service.rerunBulk('org-1', ['run-1'], 'user-1');
 
-    expect(mockPayloadOffload.rehydrate).toHaveBeenCalledWith('org-1', offloaded);
+    expect(mockPayloadOffload.inputsOf).toHaveBeenCalledWith(fakeRun);
+    expect(mockRepo.find).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ organizationId: true, enqueueNonce: true, inputs: true, offloadedInputsKey: true }) as unknown }));
     expect(mockEnqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: { big: 'payload' } }));
     expect(result.accepted).toEqual(['new-run-1']);
   });
@@ -286,8 +287,11 @@ describe('RunsBulkRerunService', () => {
       expect.objectContaining({
         select: {
           flowRunId: true,
+          organizationId: true,
+          enqueueNonce: true,
           flowId: true,
           inputs: true,
+          offloadedInputsKey: true,
           status: true,
           kind: true,
           rootFlowRunId: true,

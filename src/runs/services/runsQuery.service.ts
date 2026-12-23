@@ -157,7 +157,6 @@ export class RunsQueryService {
     'finishedAt',
     'heartbeatAt',
     'enqueuedAt',
-    'enqueueNonce',
     'rescueAttempt',
     'executionTargetAgentId',
     'retryAvailableAt',

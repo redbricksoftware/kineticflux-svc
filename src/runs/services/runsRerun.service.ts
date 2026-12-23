@@ -42,7 +42,7 @@ export class RunsRerunService {
     // the 404 for a deleted flow comes later, from enqueue()'s own
     // Flow read-repo lookup, which TypeORM's @DeleteDateColumn already
     // excludes soft-deleted rows from.
-    const original = await this.runsReadRepo.createQueryBuilder('run').where('run.flowRunId = :flowRunId AND run.organizationId = :organizationId', { flowRunId, organizationId }).addSelect(['run.flowSnapshot']).getOne();
+    const original = await this.runsReadRepo.createQueryBuilder('run').where('run.flowRunId = :flowRunId AND run.organizationId = :organizationId', { flowRunId, organizationId }).addSelect(['run.flowSnapshot', 'run.offloadedInputsKey']).getOne();
     if (!original) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
     if (!TERMINAL_STATUSES_ALL.includes(original.status)) {
       throw new ConflictException({ code: 'RUN_NOT_TERMINAL', message: `Cannot rerun a run in status ${original.status}.` });
@@ -79,7 +79,7 @@ export class RunsRerunService {
       // is a `{ $ref, sizeBytes }` marker. Rehydrate it before re-enqueue so a callable
       // flow's interface validation sees the real inputs instead of the marker (which would
       // otherwise fail with a spurious 422 FLOW_INPUT_VALIDATION_FAILED).
-      const rehydrated = await this.payloadOffload.rehydrate(organizationId, original.inputs);
+      const rehydrated = (await this.payloadOffload.inputsOf(original)) ?? {};
 
       // Same vertex-keyed-wrapper id enqueue() uses (findFlowInputTriggerVertexId) so
       // hasStoredInputs can tell the callable wrapper apart from a graph-shaped payload

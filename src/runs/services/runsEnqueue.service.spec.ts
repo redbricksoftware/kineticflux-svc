@@ -943,6 +943,32 @@ describe('RunsEnqueueService', () => {
   // `prepared` arg from a call site pushes the offload back inside the transaction
   // callback, flipping the order and turning that path's test RED.)
   describe('input offload runs before the DB transaction (runsenq-3)', () => {
+    // Only the runs of an agent are offloaded (svc-079-01).
+    beforeEach(() => flowReadRepo.findOne.mockResolvedValue(buildFlow({ executionTargetAgentId: 'agent-1' })));
+
+    it('leaves the inputs of a run in the cloud in the row: the worker reads them there (svc-079-01)', async () => {
+      flowReadRepo.findOne.mockResolvedValue(buildFlow());
+      payloadOffloadMock.maybeOffload.mockResolvedValue({ $ref: 's3://b/k', sizeBytes: 1 });
+
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API, inputs: { big: 'x' } });
+
+      expect(payloadOffloadMock.maybeOffload).not.toHaveBeenCalled();
+      expect(savedFlowRun()).toMatchObject({ inputs: { big: 'x' }, offloadedInputsKey: null });
+    });
+
+    it('keeps where the inputs are apart from them: a $ref of the caller is only data (svc-1021-04)', async () => {
+      const send = (inputs: object) => service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API, inputs });
+      await send({ $ref: 's3://b/payloads/org-1/other/inputs.json.gz' });
+      expect(savedFlowRun().offloadedInputsKey).toBeNull();
+    });
+
+    it('writes the key of the inputs that were put in the bucket (svc-1021-02)', async () => {
+      payloadOffloadMock.maybeOffload.mockResolvedValue({ $ref: 's3://b/k', sizeBytes: 1 });
+      await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API, inputs: { big: 'x' } });
+      const { enqueueNonce, offloadedInputsKey } = savedFlowRun();
+      expect(offloadedInputsKey).toBe(`payloads/org-1/${enqueueNonce}/inputs.json.gz`);
+    });
+
     it('enqueue offloads inputs BEFORE opening the transaction', async () => {
       await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
 

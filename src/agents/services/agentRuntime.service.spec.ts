@@ -303,15 +303,15 @@ describe('AgentRuntimeService', () => {
     });
 
     it('gives the agent the inputs themselves when they were put in the bucket (svc-079-01)', async () => {
-      const run = makeFlowRun({ enqueueNonce: 'nonce-1', inputs: { $ref: 's3://b/payloads/org-1/nonce-1/inputs.json.gz', sizeBytes: 300_000 } });
+      const run = makeFlowRun({ enqueueNonce: 'nonce-2', offloadedInputsKey: 'payloads/org-1/nonce-1/inputs.json.gz', inputs: { $ref: 's3://b/payloads/org-1/nonce-1/inputs.json.gz', sizeBytes: 300_000 } });
       flowRunsWrite.findOne.mockResolvedValue(run);
       flowsRead.findOne.mockResolvedValue(makeFlow());
       dsManager.findOne.mockResolvedValue(makeFlowVersion());
       const resolve = jest.spyOn(PayloadOffloadService.prototype, 'resolve').mockResolvedValue({ large: 'inputs' });
 
       expect((await svc.getSnapshot('run-1', agentCtx)).flowRun.inputs).toEqual({ large: 'inputs' });
-      expect(resolve).toHaveBeenCalledWith('org-1', run.inputs, 'nonce-1');
-      expect(flowRunsWrite.findOne).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ enqueueNonce: true }) as unknown }));
+      expect(resolve).toHaveBeenCalledWith('org-1', { $ref: expect.stringMatching(/\/payloads\/org-1\/nonce-1\/inputs\.json\.gz$/) as unknown, sizeBytes: 0 });
+      expect(flowRunsWrite.findOne).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ enqueueNonce: true, offloadedInputsKey: true }) as unknown }));
       resolve.mockRestore();
     });
 

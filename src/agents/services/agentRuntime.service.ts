@@ -346,6 +346,7 @@ export class AgentRuntimeService {
         organizationId: true,
         inputs: true,
         enqueueNonce: true,
+        offloadedInputsKey: true,
         timeoutSeconds: true,
         attempt: true,
         maxRetries: true,
