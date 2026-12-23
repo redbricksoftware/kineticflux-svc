@@ -122,7 +122,7 @@ describe('Flows CRUD (e2e)', () => {
         .post(`${url(flowId)}/publish`)
         .set('Authorization', `Bearer ${publisher.accessToken}`)
         .expect(200);
-      const [{ triggerId }] = await ds.query<Array<{ triggerId: string }>>('SELECT "triggerId" FROM triggers WHERE "flowId" = $1', [flowId]);
+      const [{ triggerId }] = await ds.query<Array<{ triggerId: string }>>('SELECT "triggerId" FROM triggers WHERE "flowId" = $1 AND "vertexId" = $2', [flowId, data.nodes[0].id]);
       const statusWith = async (headers: Record<string, string>) => (await request(httpServer(app)).post(`/webhooks/${flowId}/${triggerId}`).set(headers).send({ a: 1 })).status;
       expect([await statusWith({}), await statusWith({ 'X-Api-Key': 'hunter2' }), await statusWith({ 'X-Api-Key': secret })]).toEqual([401, 401, 202]);
       await deleteBootstrappedUser(ds, publisher);
