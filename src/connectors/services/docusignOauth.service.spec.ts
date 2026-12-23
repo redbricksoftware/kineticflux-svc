@@ -75,6 +75,8 @@ describe('DocusignOauthService (runner-060-03)', () => {
     await expect(svc.completeCallback('code-1', state)).resolves.toEqual({ connectorInstanceId: 'new-instance' });
 
     const [[tokenUrl, token], [infoUrl, info]] = fetchSpy.mock.calls;
+    // Neither the secret of our app nor the token goes on to another address.
+    expect([token!.redirect, info!.redirect]).toEqual(['error', 'error']);
     expect(tokenUrl).toBe(`https://${host}/oauth/token`);
     expect(new Headers(token!.headers).get('authorization')).toBe(`Basic ${Buffer.from('key-1:secret-1').toString('base64')}`);
     expect(Object.fromEntries(new URLSearchParams(token!.body as string))).toEqual({ grant_type: 'authorization_code', code: 'code-1' });
@@ -90,6 +92,21 @@ describe('DocusignOauthService (runner-060-03)', () => {
       authType: ConnectorAuthTypeENUM.DOCUSIGN_OAUTH2,
       metadata: { environment, accountId: 'account-1', baseUrl: 'https://na3.docusign.net/restapi', userId: 'user-1', accountName: 'Acme' },
     });
+  });
+
+  it('the lifetime of the token counts from before the request', async () => {
+    const { svc, reissue } = build();
+    const state = stateOf(svc);
+    let now = Date.now();
+    const asked = now;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    fetchSpy.mockImplementationOnce(() => {
+      now += 25_000;
+      return Promise.resolve(Response.json(TOKENS));
+    });
+    fetchSpy.mockResolvedValueOnce(Response.json(INFO));
+    await svc.completeCallback('code-1', state);
+    expect(JSON.parse((reissue.mock.calls as unknown as [string, { value: string }][])[0][1].value)).toMatchObject({ accessTokenExpiresAt: asked + 28_800_000 });
   });
 
   it('a state works once, and not without its signature', async () => {

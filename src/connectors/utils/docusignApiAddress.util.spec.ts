@@ -9,6 +9,8 @@ describe('docusignApiAddress (runner-060-03)', () => {
     'http://na3.docusign.net',
     'https://na3.docusign.net:8443',
     'https://docusign.net.evil.example',
+    'https://na3.docusign.net.evil.example',
+    'https://na3.docusign.network',
     'https://evildocusign.net',
     'https://evil.example/docusign.net',
     'https://na3.docusign.net@evil.example',

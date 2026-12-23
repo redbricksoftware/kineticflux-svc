@@ -8,6 +8,7 @@ import { Connector, ConnectorInstance, PermissionENUM, RoleENUM } from '@kinetic
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorEnvironmentENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { AddDocusignOauth2AuthType1781430000000 } from '../../src/migrations/1781430000000-AddDocusignOauth2AuthType.js';
+import { MIGRATIONS } from '../../src/migrations/index.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 import { jsonBody, httpServer } from '../helpers/http.js';
@@ -161,6 +162,24 @@ describe('ConnectorInstance CRUD (e2e)', () => {
         .expect(403);
     });
 
+    it('only who manages connectors starts the sign-in with DocuSign (runner-060-03)', async () => {
+      const before = { ...process.env };
+      Object.assign(process.env, { DOCUSIGN_OAUTH_CLIENT_ID: 'key-1', DOCUSIGN_OAUTH_CLIENT_SECRET: 'secret-1', DOCUSIGN_OAUTH_STATE_SECRET: 's'.repeat(64), DOCUSIGN_OAUTH_REDIRECT_URI: 'https://kineticflux.test/connectors/docusign/oauth/callback' });
+      try {
+        const start = (orgId: string, token?: string) => {
+          const call = request(httpServer(app)).post(`/organizations/${orgId}/connectors/docusign/oauth/start`);
+          return token ? call.set('Authorization', `Bearer ${token}`) : call;
+        };
+        await start(orgAId).expect(401);
+        await start(orgAId, memberA.accessToken).expect(403);
+        await start(orgBId, adminA.accessToken).expect(403);
+        const { authorizeUrl } = jsonBody<{ authorizeUrl: string }>(await start(orgAId, adminA.accessToken).expect(200));
+        expect(new URL(authorizeUrl).pathname).toBe('/oauth/auth');
+      } finally {
+        process.env = before;
+      }
+    });
+
     it('PATCH returns 403 for a user without CONNECTOR_MANAGE', async () => {
       // We need an existing instance — create one as admin first
       const createRes = await request(httpServer(app))
@@ -226,6 +245,12 @@ describe('ConnectorInstance CRUD (e2e)', () => {
           expect([403, 404]).toContain(res.status);
         });
     });
+  });
+
+  it('the migrations give the database every auth type that a connector can have', async () => {
+    const [{ names }] = await ds.query<[{ names: string[] }]>(`SELECT enum_range(NULL::public.connectors_authtype_enum)::text[] AS names`);
+    expect(Object.values(ConnectorAuthTypeENUM).filter((type) => !names.includes(type))).toEqual([]);
+    expect(MIGRATIONS).toContain(AddDocusignOauth2AuthType1781430000000);
   });
 
   it('gives the connections of a connector that got a second auth type the one they had (runner-060-03)', async () => {

@@ -76,6 +76,22 @@ describe('ClientCredentialsTokenService (runner-080-02, runner-149-03)', () => {
     },
   );
 
+  it('the lifetime counts from before the request', async () => {
+    let now = Date.now();
+    const asked = now;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    store.prependListener('request', () => void (now += 25_000));
+    expect((await mint()).expiresAt.getTime()).toBe(asked + 900_000);
+  });
+
+  it('reads no more than 64 KB of an answer', async () => {
+    const big = (bytes: number) => JSON.stringify({ access_token: 'token-1', filler: 'x'.repeat(bytes) });
+    answer.body = big(60 * 1024);
+    await expect(mint()).resolves.toMatchObject({ accessToken: 'token-1' });
+    answer.body = big(65 * 1024);
+    expect((await failure()).message).toMatch(/no access token|Unable to reach/);
+  });
+
   it('asks for the token of a user of the vendor', async () => {
     await service.mintToken('greenhouse', baseUrl, ...KEYS, '4711');
     expect(asked[0].body).toEqual({ grant_type: 'client_credentials', sub: '4711' });
