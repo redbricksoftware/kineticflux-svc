@@ -329,6 +329,8 @@ describe('OAuthAuthorizationService', () => {
 
       expect(result).toEqual({
         clientName: CLIENT_NAME,
+        redirectHost: 'inspector.example.com',
+        clientVerified: false,
         organizationName: ORG_NAME,
         serverName: SERVER_NAME,
         serverSlug: SLUG,
@@ -391,6 +393,22 @@ describe('OAuthAuthorizationService', () => {
       const raw = await createTicket();
       pendingStore.get(sha256Hex(raw))!.consumedAt = new Date();
       await expect(service.getConsentRequest(raw, makeUser())).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // Anybody can register a client, under any name: the address the code goes to is what the user can check.
+  describe('getConsentRequest says who asks (svc-071-03)', () => {
+    it.each([
+      ['https://evil.example/cb?x=1', 'evil.example'],
+      ['https://claude.ai@evil.example:8443/cb', 'evil.example:8443'],
+      ['http://127.0.0.1:53999/cb', '127.0.0.1:53999'],
+      ['myapp://claude.ai/cb', 'myapp://claude.ai'],
+      ['com.example.app:/cb', 'com.example.app:'],
+    ])('%s goes to %s', async (redirectUri, redirectHost) => {
+      const raw = await createTicket();
+      hydrateTicketRelations({ clientName: 'Claude' });
+      Object.assign([...pendingStore.values()][0], { redirectUri });
+      expect(await service.getConsentRequest(raw, makeUser())).toMatchObject({ clientName: 'Claude', redirectHost, clientVerified: false });
     });
   });
 

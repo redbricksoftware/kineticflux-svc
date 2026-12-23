@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
+import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
 import { OAuthPendingAuthorization } from '@kineticflux/shared-dto/oauth/oauthPendingAuthorization.entity';
 import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAuthorizationCode.entity';
 import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGrant.entity';
@@ -44,6 +45,13 @@ function buildRedirect(redirectUri: string, params: Record<string, string>, stat
   return url.toString();
 }
 
+/** `new URL().host` leaves out a user name, so `https://known.example@evil.example` shows as evil.example. */
+function redirectHost(uri: string): string {
+  const { protocol, host } = new URL(uri);
+  if (protocol === 'https:' || protocol === 'http:') return host;
+  return host ? `${protocol}//${host}` : protocol;
+}
+
 /** True when every requested scope is present in the granted set (grant ⊇ requested). */
 function scopesCover(granted: string[], requested: string[]): boolean {
   const grantedSet = new Set(granted);
@@ -52,7 +60,12 @@ function scopesCover(granted: string[], requested: string[]): boolean {
 
 /** The consent-page projection consumed by the web consent UI (Task 14) — field names are load-bearing. */
 export interface ConsentRequestView {
+  /** What the client calls itself. */
   clientName: string;
+  /** Where the code goes after Approve: the host, with the scheme in front when it is an app and not a web page. */
+  redirectHost: string;
+  /** False for a client that registered itself, so nobody has checked its name. */
+  clientVerified: boolean;
   organizationName: string;
   serverName: string;
   serverSlug: string;
@@ -163,6 +176,8 @@ export class OAuthAuthorizationService {
 
     return {
       clientName: ticket.client.clientName,
+      redirectHost: redirectHost(ticket.redirectUri),
+      clientVerified: ticket.client.kind === OAuthClientKindENUM.CONFIDENTIAL,
       organizationName: ticket.mcpServer.organization.name,
       serverName: ticket.mcpServer.name,
       serverSlug: ticket.mcpServer.slug,
