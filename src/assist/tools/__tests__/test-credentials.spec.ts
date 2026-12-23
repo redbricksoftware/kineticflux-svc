@@ -13,6 +13,7 @@ function buildCtx(validateAndRunMock: jest.Mock, orgId = 'org-abc', actorUserId 
     messageId: 'msg-1',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
+    maySendSecret: () => Promise.resolve(true),
     services: {
       components: {},
       flows: {},
@@ -191,6 +192,13 @@ describe('test_credentials', () => {
     const result = (await testCredentialsTool.handler({ vendor: 'adp', fields: { clientId: { variableName: 'KF_VAR_x' } } }, ctx)) as { error: boolean; code: string };
     expect(result.error).toBe(true);
     expect(result.code).toBe('CREDENTIAL_REF_NOT_FOUND');
+    expect(validateAndRun).not.toHaveBeenCalled();
+  });
+
+  it("refuses a colleague's secret without SECRET_MANAGE (svc-994-01)", async () => {
+    const validateAndRun = jest.fn();
+    const ctx = { ...buildCtx(validateAndRun), maySendSecret: () => Promise.resolve(false) };
+    await expect(testCredentialsTool.handler({ vendor: 'adp', fields: { clientId: { variableName: 'theirs' } } }, ctx)).resolves.toMatchObject({ error: true, code: 'SECRET_MANAGE_REQUIRED' });
     expect(validateAndRun).not.toHaveBeenCalled();
   });
 });

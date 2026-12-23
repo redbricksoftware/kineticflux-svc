@@ -97,6 +97,9 @@ export class SecretFromFormService {
     //    (step 4) instead of re-minting. We append inside an atomic update
     //    expression to minimise race risk.
     //
+    //    `enteredByUserId` lets this person use the secret for a connection
+    //    without SECRET_MANAGE: see hasEntered.
+    //
     //    SB-6: callId, fieldName, and variableName are bound as query
     //    parameters, never interpolated, to prevent SQL injection via a
     //    prompt-injected field name.
@@ -112,11 +115,11 @@ export class SecretFromFormService {
       .createQueryBuilder()
       .update(AssistMessage)
       .set({
-        blocks: () => `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'values', jsonb_build_object(:fieldName::text, :variableName::text)))`,
+        blocks: () => `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'enteredByUserId', :actorUserId::text, 'values', jsonb_build_object(:fieldName::text, :variableName::text)))`,
       })
       .where('id = :id', { id: message.id })
       .andWhere('"organizationId" = :orgId', { orgId })
-      .setParameters({ callId: body.callId, fieldName: body.fieldName, variableName })
+      .setParameters({ callId: body.callId, fieldName: body.fieldName, variableName, actorUserId })
       .execute();
 
     this.events.emit(ASSIST_EVENTS.SECRET_CREATED_FROM_FORM, {

@@ -5,7 +5,7 @@ import { SECRET_REENTRY_REQUIRED } from '../../../connectors/utils/newAddress.ut
 import type { ConnectorInstanceService } from '../../../connectors/services/connectorInstance.service.js';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
-import { resolveCredsRefs, type VariableRefResolverLike } from './resolve-creds-refs.js';
+import { resolveCredsRefs, secretRefused, type VariableRefResolverLike } from './resolve-creds-refs.js';
 
 const Input = z
   .object({
@@ -81,8 +81,10 @@ export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
     if (credsJson) {
       try {
         const resolver = ctx.services.secretRefs as VariableRefResolverLike;
-        credsJson = await resolveCredsRefs(ctx.organizationId, credsJson, resolver);
+        credsJson = await resolveCredsRefs(ctx, credsJson, resolver);
       } catch (err) {
+        const refused = secretRefused(err);
+        if (refused) return refused;
         // Scoped to the resolve step only (kept separate from the svc.update
         // try/catch below, which already maps NotFoundException to NOT_FOUND for a
         // different meaning — the connectorInstanceId itself missing). An

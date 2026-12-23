@@ -4,7 +4,7 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { ConnectorInstanceService } from '../../../connectors/services/connectorInstance.service.js';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
-import { resolveCredsRefs, type VariableRefResolverLike } from './resolve-creds-refs.js';
+import { resolveCredsRefs, secretRefused, type VariableRefResolverLike } from './resolve-creds-refs.js';
 
 const Input = z
   .object({
@@ -130,7 +130,13 @@ export const createConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
     let credsJson = args.credsJson;
     if (credsJson) {
       const resolver = ctx.services.secretRefs as VariableRefResolverLike;
-      credsJson = await resolveCredsRefs(ctx.organizationId, credsJson, resolver);
+      try {
+        credsJson = await resolveCredsRefs(ctx, credsJson, resolver);
+      } catch (err) {
+        const refused = secretRefused(err);
+        if (refused) return refused;
+        throw err;
+      }
     }
 
     // Strip the assist-only `vendor` discriminator before handing the DTO to the

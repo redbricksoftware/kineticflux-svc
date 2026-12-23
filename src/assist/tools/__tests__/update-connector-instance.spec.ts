@@ -12,6 +12,7 @@ function buildCtx(updateMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
     messageId: 'msg-1',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
+    maySendSecret: () => Promise.resolve(true),
     services: {
       components: {},
       flows: {},
@@ -183,5 +184,12 @@ describe('update_connector_instance', () => {
     const update = jest.fn().mockRejectedValue(new Error('boom'));
     const ctx = buildCtx(update);
     await expect(updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID }, ctx)).rejects.toThrow('boom');
+  });
+
+  it("refuses a colleague's secret without SECRET_MANAGE (svc-994-01)", async () => {
+    const update = jest.fn();
+    const ctx = { ...buildCtx(update), maySendSecret: () => Promise.resolve(false) };
+    await expect(updateConnectorInstanceTool.handler({ connectorInstanceId: INSTANCE_ID, credsJson: { apiKey: { variableName: 'theirs' } } }, ctx)).resolves.toMatchObject({ error: true, code: 'SECRET_MANAGE_REQUIRED' });
+    expect(update).not.toHaveBeenCalled();
   });
 });

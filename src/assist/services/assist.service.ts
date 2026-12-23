@@ -55,6 +55,7 @@ import { RunInspectorService } from '../../runs/services/runInspector.service.js
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
+import { hasEntered } from './entered-here.js';
 import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
@@ -2079,7 +2080,7 @@ export class AssistService {
       // quotes the org-resolved cap, not the platform default. Reused by the
       // self-driven-run backstop below.
       const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps, stopped, saveWorkingFlow, turnPerms);
 
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
@@ -2759,6 +2760,7 @@ export class AssistService {
     autonomyCaps: AssistAutonomyCaps,
     signal: AbortSignal,
     saveWorkingFlow: AssistToolContext['saveWorkingFlow'],
+    actorPerms: UserPermissionEntryDTO[],
   ): AssistToolContext {
     return {
       organizationId: orgId,
@@ -2770,6 +2772,7 @@ export class AssistService {
       autonomyCaps,
       signal,
       saveWorkingFlow,
+      maySendSecret: async (variableName) => this.actorHolds(actorPerms, orgId, [PermissionENUM.SECRET_MANAGE]) || (await hasEntered(this.msgRepo.manager, { organizationId: orgId, conversationId, userId: actorUserId }, variableName)),
       emit: (e: AssistStreamEvent) => sink.emit(e),
       services: {
         components: this.componentsService,
