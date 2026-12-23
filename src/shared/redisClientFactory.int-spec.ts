@@ -103,6 +103,72 @@ describe('Redis clients after their connection froze — integration', () => {
     expect(messages).toEqual(['before', 'after']);
   });
 
+  // Sent before ioredis's INFO, it was confirmed, and gone with the connection after that.
+  // The runner has the same tests: tests/integration/subscriptions.integration.test.ts.
+  describe('subscriptions of a connection that is coming up (svc-932-01)', () => {
+    const ROUNDS = 10;
+    const once = (c: Redis, event: 'connect' | 'ready'): Promise<void> => new Promise((resolve) => void c.once(event as 'ready', () => resolve()));
+    const subscriber = (): Redis => client({ retryStrategy: () => 20 });
+
+    it.each([
+      ['its first connection', false],
+      ['a new connection after a loss', true],
+    ])('a channel subscribed between "connect" and "ready" of %s has its receiver', async (_name, again) => {
+      const received: number[] = [];
+      for (let i = 0; i < ROUNDS; i++) {
+        const c = subscriber();
+        if (again) {
+          await c.subscribe('before');
+          c.stream.destroy();
+        }
+        await once(c, 'connect');
+        const confirmed = c.subscribe(`${key}:${i}`);
+        await once(c, 'ready');
+        await confirmed;
+        await sleep(50);
+        received.push(await direct.publish(`${key}:${i}`, '1'));
+      }
+      expect(received).toEqual(Array.from({ length: ROUNDS }, () => 1));
+    });
+
+    it('holds for patterns and shard channels, too', async () => {
+      const c = subscriber();
+      await once(c, 'connect');
+      const confirmed = Promise.all([c.psubscribe(`${key}:*`), c.ssubscribe(key)]);
+      await once(c, 'ready');
+      await confirmed;
+      await sleep(50);
+      expect([await direct.publish(`${key}:a`, '1'), await direct.spublish(key, '1')]).toEqual([1, 1]);
+    });
+
+    // ioredis subscribes the channels of the lost connection again when it is ready.
+    it('a channel given up between "connect" and "ready" does not come back', async () => {
+      const c = subscriber();
+      const [kept, gone] = [`${key}:kept`, `${key}:gone`];
+      await c.subscribe(kept, gone);
+      c.stream.destroy();
+      await once(c, 'connect');
+      const given = c.unsubscribe(gone);
+      await once(c, 'ready');
+      await given;
+      await sleep(50);
+      expect([await direct.publish(kept, '1'), await direct.publish(gone, '1')]).toEqual([1, 0]);
+    });
+
+    it('a subscription waits through further losses, and its order is kept', async () => {
+      const c = subscriber();
+      let losses = 0;
+      c.on('connect', () => {
+        if (losses++ < 3) c.stream.destroy();
+      });
+      await once(c, 'connect');
+      await Promise.all([c.subscribe(`${key}:a`), c.subscribe(`${key}:b`), c.unsubscribe(`${key}:a`)]);
+      await sleep(50);
+      expect(losses).toBe(4);
+      expect([await direct.publish(`${key}:a`, '1'), await direct.publish(`${key}:b`, '1')]).toEqual([0, 1]);
+    });
+  });
+
   it('BullMQ takes and adds jobs again, with the options svc uses', async () => {
     const connection = { ...bullRedisConnection(), url };
     const name = `freeze-${randomUUID()}`;
