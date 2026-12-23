@@ -396,6 +396,19 @@ describe('OAuthAuthorizationService', () => {
     });
   });
 
+  // RFC 8252 section 7.3: a desktop client gets another port each time.
+  it.each([
+    ['http://127.0.0.1:1234/callback', 'http://127.0.0.1:53999/callback', true],
+    ['http://localhost/callback', 'http://localhost:53999/callback', true],
+    ['http://127.0.0.1:1234/callback', 'http://127.0.0.1:53999/other', false],
+    ['https://app.example/callback', 'https://app.example:8443/callback', false],
+    ['http://127.0.0.1:1234/callback', 'http://127.0.0.1.evil.example:1234/callback', false],
+  ])('registered %s, asked %s: accepted %s (svc-071-02)', async (registered, redirectUri, accepted) => {
+    const asked = service.createPendingAuthorization(makeClient({ redirectUris: [registered] }), { codeChallenge: CHALLENGE, redirectUri, scopes: SCOPES, resource: RESOURCE });
+    if (accepted) expect(pendingStore.get(sha256Hex(await asked))!.redirectUri).toBe(redirectUri);
+    else await expect(asked).rejects.toBeInstanceOf(InvalidRequestError);
+  });
+
   // Anybody can register a client, under any name: the address the code goes to is what the user can check.
   describe('getConsentRequest says who asks (svc-071-03)', () => {
     it.each([

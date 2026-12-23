@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, IsNull, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
@@ -121,7 +122,8 @@ export class OAuthAuthorizationService {
    * RFC 8707 `resource` to its virtual MCP server (unknown/disabled → 400
    * `invalid_target`), then enforces that `redirectUri` is an EXACT match of
    * one of the client's registered redirect URIs (a substring/prefix match
-   * would be an open-redirect) before persisting the 10-min ticket. Returns
+   * would be an open-redirect; only the port of a loopback address may differ,
+   * RFC 8252 section 7.3) before persisting the 10-min ticket. Returns
    * the raw ticket; only its sha256 is stored.
    */
   async createPendingAuthorization(client: OAuthClient, p: { codeChallenge: string; redirectUri: string; scopes: string[]; resource: string; state?: string }): Promise<string> {
@@ -130,7 +132,7 @@ export class OAuthAuthorizationService {
       throw new InvalidTargetError(`Unknown or disabled resource: ${p.resource}`);
     }
 
-    if (!client.redirectUris.includes(p.redirectUri)) {
+    if (!client.redirectUris.some((registered) => redirectUriMatches(p.redirectUri, registered))) {
       throw new InvalidRequestError('redirect_uri is not registered for this client');
     }
 
