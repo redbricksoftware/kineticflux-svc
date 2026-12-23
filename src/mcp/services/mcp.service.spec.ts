@@ -1,10 +1,10 @@
 import { Test } from '@nestjs/testing';
 import type { Request } from 'express';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { ASSIST_TOOLS } from '../../assist/tools/registry.js';
 import type { AssistToolContext } from '../../assist/tools/types.js';
 import { McpService } from './mcp.service.js';
-import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service.js';
+import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN, type McpToolServices } from './mcp-tool-dispatcher.service.js';
 import { McpAuditService } from './mcp-audit.service.js';
 
 describe('McpService', () => {
@@ -35,48 +35,50 @@ describe('McpService', () => {
     expect(server).toBeDefined();
   });
 
-  it('every mcpReadOnly tool handler tolerates sentinel-context (empty flowId/conversationId/messageId, empty workingFlowData)', async () => {
-    // This contract test ensures a future tool author who flips mcpReadOnly:true
-    // on a handler that reads canvas-only fields will trip this assertion.
-    const fakeServices = {
-      components: { listManifests: () => [] },
-      flows: { getById: () => Promise.resolve({ id: '', data: {} }), updateData: () => Promise.resolve(undefined) },
-      templates: { listForOrg: () => Promise.resolve([]), getById: () => Promise.resolve(null), applyTo: () => Promise.resolve({ vertices: [], edges: [] }) },
-      secretRefs: { listVariableNamesForFlow: () => Promise.resolve([]), createFromForm: () => Promise.resolve({ variableName: '', secretRefId: '' }) },
-      componentAiMetadata: { resolveForComponent: () => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null }) },
+  /** Arguments with which each tool finds what it looks for in the services below. */
+  const RUN = { flowRunId: '00000000-0000-4000-8000-000000000003' };
+  const ARGS: Partial<Record<AssistToolNameENUM, object>> = {
+    [AssistToolNameENUM.LIST_CATEGORIES]: {},
+    [AssistToolNameENUM.SEARCH_COMPONENTS]: { query: 'slack' },
+    [AssistToolNameENUM.GET_COMPONENT_SCHEMA]: { componentId: 'slack' },
+    [AssistToolNameENUM.LIST_COMPATIBLE_OUTPUTS]: { componentId: 'slack', inputName: 'text' },
+    [AssistToolNameENUM.LIST_TRIGGERS]: {},
+    [AssistToolNameENUM.GET_TEMPLATE_INSTRUCTIONS]: { templateId: 't1' },
+    [AssistToolNameENUM.LIST_USER_VARIABLES]: {},
+    [AssistToolNameENUM.LIST_CONNECTOR_INSTANCES]: {},
+    [AssistToolNameENUM.GET_CREDENTIAL_SCHEMA]: { vendor: 'slack' },
+    [AssistToolNameENUM.LIST_FLOWS]: { limit: 25 },
+    [AssistToolNameENUM.LIST_RUNS]: { limit: 20 },
+    [AssistToolNameENUM.LIST_RUNS_ACROSS_FLOWS]: { limit: 20 },
+    [AssistToolNameENUM.GET_RUN_STATUS]: RUN,
+    [AssistToolNameENUM.GET_RUN_ERROR]: RUN,
+    [AssistToolNameENUM.GET_VERTEX_OUTPUT]: { ...RUN, vertexId: 'v1' },
+    [AssistToolNameENUM.WAIT_FOR_RUN]: RUN,
+  };
+
+  it.each(ASSIST_TOOLS.filter((t) => t.mcpReadOnly === true).map((t) => [t.name, t] as const))('%s runs without the conversation and the canvas, which MCP does not have', async (name, tool) => {
+    const run = { ...RUN, status: RunStatusENUM.SUCCEEDED, enqueuedAt: null, startedAt: null, finishedAt: null, error: null };
+    const services: McpToolServices = {
+      components: { listManifests: () => [{ componentId: 'slack', displayName: 'Slack', description: '', category: 'chat', inputs: [{ name: 'text', type: 'STRING' }], outputs: [] }] },
+      flows: { listForOrg: () => Promise.resolve({ items: [], nextCursor: null }) },
+      templates: { listForOrg: () => Promise.resolve([{ id: 't1', name: 'T' }]) },
+      secretRefs: { listVariableNamesForFlow: () => Promise.resolve([]) },
+      componentAiMetadata: { resolveForComponent: () => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null }), resolveForComponents: () => Promise.resolve(new Map()) },
+      connectorInstances: { listForOrg: () => Promise.resolve([]), authTypeChoicesByVendor: () => Promise.resolve([]) },
+      connectorRegistry: { getSchema: () => ({ vendor: 'slack', testable: true, fields: [] }) },
+      runsQuery: { list: () => Promise.resolve([run]), get: () => Promise.resolve(run) } as never,
+      runInspector: { getError: () => Promise.resolve({ message: 'boom' }), getVertexOutput: () => Promise.resolve({}) } as never,
     };
-    const ctx = {
-      organizationId: '00000000-0000-4000-8000-000000000001',
-      actorUserId: 'u1',
-      flowId: '',
-      conversationId: '',
-      messageId: '',
-      workingFlowData: { nodes: [], edges: [] },
-      emit: () => undefined,
-      services: fakeServices,
-    } as const;
-    const readonly = ASSIST_TOOLS.filter((t) => t.mcpReadOnly === true);
-    for (const t of readonly) {
-      const inputForTool = (() => {
-        switch (t.name) {
-          case AssistToolNameENUM.GET_COMPONENT_SCHEMA:
-            return { componentId: 'noop' };
-          case AssistToolNameENUM.SEARCH_COMPONENTS:
-            return { query: '' };
-          case AssistToolNameENUM.LIST_COMPATIBLE_OUTPUTS:
-            return { componentId: 'noop' };
-          case AssistToolNameENUM.GET_TEMPLATE_INSTRUCTIONS:
-            return { templateId: 'noop' };
-          default:
-            return {};
-        }
-      })();
-      try {
-        await t.handler(inputForTool, { ...ctx, flowId: t.name === AssistToolNameENUM.LIST_USER_VARIABLES ? '00000000-0000-4000-8000-000000000002' : '' } as unknown as AssistToolContext);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        expect(msg).not.toMatch(/conversationId|messageId|workingFlowData/);
-      }
-    }
+    const notInMcp = (what: string) => () => {
+      throw new Error(`${name} reads ${what}`);
+    };
+    const ctx = Object.defineProperties({ organizationId: '00000000-0000-4000-8000-000000000001', actorUserId: 'u1', flowId: '00000000-0000-4000-8000-000000000002', emit: () => undefined, services } as unknown as AssistToolContext, {
+      conversationId: { get: notInMcp('conversationId') },
+      messageId: { get: notInMcp('messageId') },
+      workingFlowData: { get: notInMcp('workingFlowData') },
+    });
+    expect(ARGS).toHaveProperty(name);
+    const result = await tool.handler(ARGS[name], ctx);
+    expect(result).not.toMatchObject({ error: true });
   });
 });
