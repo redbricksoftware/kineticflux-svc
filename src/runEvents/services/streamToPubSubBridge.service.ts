@@ -17,7 +17,11 @@ const MAX_BLOCK_BYTES = 256 * 1024;
 /** Where a block has what a step received, gave or said. */
 const BLOCK_CONTENT = ['text', 'toolInput', 'output', 'payload', 'message'];
 
-/** The beginning of a text, up to a whole character. */
+/**
+ * The beginning of a text, up to a whole character.
+ *
+ * The runner has the same code in engine/content-blocks/shorten.ts, for log lines: change both.
+ */
 function shortenText(text: string, maxBytes: number): string {
   const bytes = Buffer.from(text);
   if (bytes.length <= maxBytes) return text;
