@@ -260,6 +260,7 @@ describe('GlobalExceptionFilter — message UUID redaction', () => {
       ['PARTIAL_RUN_NEEDS_MASKED_OUTPUT', { vertexIds: [UUID] }],
       ['TEMPLATE_STEP_WITHOUT_POSITION', { nodeIds: [UUID] }],
       ['VERTEX_RUN_TIMEOUT', { flowRunId: UUID }],
+      ['TIER_DRAFT_CHANGED', { current: { id: UUID, tierKey: 'SWIFT', revision: 4 } }],
       ['no code: a cost estimate', { missingSampleVertexIds: [UUID] }],
       ['no code: a secret that is not for flows', { invalidSecretRefIds: [UUID] }],
       ['no code: a template that is used', { referencingFlowIds: [UUID] }],

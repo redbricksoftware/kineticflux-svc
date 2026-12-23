@@ -382,6 +382,7 @@ describe('Token-svc proxy (e2e)', () => {
       const get = (query: string) => request(httpServer(app)).get(`/admin/token-svc/billing-exports?${query}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`);
       await get(`orgId=${orgId}&cursor=c`).expect(200);
       await get('orgId=acme').expect(400);
+      for (const list of ['orgId[]', 'orgId%5B%5D', 'orgId[0]', 'orgId.x']) await get(`${list}=${orgId}`).expect(400);
     });
   });
 
