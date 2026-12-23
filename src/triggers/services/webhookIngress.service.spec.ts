@@ -284,6 +284,7 @@ describe('WebhookIngressService — an event that the trigger does not accept st
   it.each<[string, Record<string, unknown>, unknown, Record<string, string>]>([
     ['stripe', stripe(['invoice.paid']), { type: 'charge.succeeded' }, {}],
     ['shopify, which names it in a header', { componentId: 'shopify.shopify_events_trigger', eventTypes: ['orders/create'] }, { id: 1 }, { 'x-shopify-topic': 'orders/paid' }],
+    ['adp without the setting, whose default is no type', { componentId: 'adp.adp_trigger' }, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] }, {}],
     ['adp without a selected type', { componentId: 'adp.adp_trigger', event_types: [] }, { events: [{ eventNameCode: { codeValue: 'worker.hire' } }] }, {}],
   ])('%s', async (_name, step, body, headers) => {
     const { result, enqueue, made } = await deliver(step, body, headers);
@@ -300,6 +301,19 @@ describe('WebhookIngressService — an event that the trigger does not accept st
     ['any, when none is selected', stripe([]), { type: 'charge.succeeded' }, {}],
     ['any, when the setting is missing', stripe(), { type: 'charge.succeeded' }, {}],
     ['a batch with one that is selected', { componentId: 'hubspot.hubspot_events_trigger', eventTypes: ['contact.creation'] }, [{ subscriptionType: 'deal.creation' }, { subscriptionType: 'contact.creation' }], {}],
+    ['a topic of Shopify that is selected, which only the headers name', { componentId: 'shopify.shopify_events_trigger', eventTypes: ['orders/create'] }, { id: 1 }, { 'x-shopify-topic': 'orders/create' }],
+    [
+      'one that makes the filter throw (svc-1001-01)',
+      stripe(
+        Object.assign(['invoice.paid'], {
+          includes: (): never => {
+            throw new Error('a defect');
+          },
+        }),
+      ),
+      { type: 'charge.succeeded' },
+      {},
+    ],
     ['any of a trigger without a filter', { componentId: 'generic.webhook_trigger', eventTypes: ['a'] }, { type: 'b' }, {}],
   ])('starts a run for %s', async (_name, step, body, headers) => {
     const { result, enqueue } = await deliver(step, body, headers);
