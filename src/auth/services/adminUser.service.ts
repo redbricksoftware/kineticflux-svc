@@ -10,6 +10,7 @@ import type { AccountDetailDTO, CreateAccountDTO, CreatedAccountDTO, SetPassword
 import { WEB_BASE_URL_INJECT } from './auth.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { assertAnotherSuperAdmin, assertMayClosePlatformAccount, assertMayReopenPlatformAccount } from '../helpers/closePlatformAccount.js';
+import { endPendingLinks } from '../helpers/pendingPasswordLinks.js';
 import { keepAnAdministrator } from '../helpers/keepAnAdministrator.js';
 import { auditActorFields, type AuditActor } from '../helpers/auditActor.js';
 
@@ -244,6 +245,7 @@ export class AdminUserService {
       }
       if (row.hashedPassword) await assertMayClosePlatformAccount(em, userId, actor);
       await em.update(User, { userId }, { ...code.stored, hashedPassword: () => 'NULL', mustChangePassword: false, tokenVersion: () => '"tokenVersion" + 1' });
+      await endPendingLinks(em, userId);
       await em.delete(RefreshTokenSession, { user: { userId } });
       return row;
     });

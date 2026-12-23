@@ -122,6 +122,9 @@ function repoStub<T extends object>(rows: T[]): RepoStub<T> {
       }
       return row[k] === v;
     });
+  // For the links whose mail is on its way, which are not in a repository (pendingPasswordLinks.ts).
+  let id = 0;
+  const query = jest.fn((sql: string, _params: unknown[]) => Promise.resolve(sql.startsWith('INSERT INTO "password_link_codes_pending"') ? [{ id: String(++id) }] : []));
   const dqb = {
     execute: jest.fn(() => Promise.resolve({ affected: 0, raw: [] })),
     where: jest.fn(),
@@ -163,7 +166,7 @@ function repoStub<T extends object>(rows: T[]): RepoStub<T> {
     // Chained query builder for `repo.createQueryBuilder().delete().where(...).execute()`
     createQueryBuilder: jest.fn(() => ({ delete: jest.fn(() => dqb) })),
     // Inside a transaction the stubs are used as they are.
-    manager: { transaction: (work: (em: unknown) => unknown) => Promise.resolve(work({ withRepository: (repo: unknown) => repo })) },
+    manager: { query, transaction: (work: (em: unknown) => unknown) => Promise.resolve(work({ query, withRepository: (repo: unknown) => repo })) },
   };
   return out as unknown as RepoStub<T>;
 }
@@ -730,31 +733,40 @@ describe('AuthService.requestPasswordReset', () => {
     } as unknown as JwtService;
     const mailer = fakeMailer();
     const sut = new AuthService(userSvc as unknown as UserService, userRepo, sessionRepo, jwt, 'access', 'refresh', '15m', '30d', repoStub<RoleMembership>([]), mailer, 'http://test.local', fakeCounts());
-    return { sut, userSvc, userRepo, mailer };
+    const calls = (start: string): unknown[][] => (sessionRepo.manager.query as unknown as jest.Mock<unknown, [string, unknown[]]>).mock.calls.filter(([sql]) => sql.includes(start)).map(([, params]) => params);
+    return {
+      sut,
+      userSvc,
+      mailer,
+      /** The links that are good beside the last one, each with its user, hash and expiry. */
+      pending: () => calls('INSERT INTO "password_link_codes_pending"'),
+      /** Those that took the place of the last one. */
+      settled: () => calls('UPDATE "users"'),
+    };
   }
 
   it('is silent when no user matches the identifier', async () => {
-    const { sut, userSvc, userRepo, mailer } = build();
+    const { sut, userSvc, mailer, settled } = build();
     userSvc.user = null;
 
     await sut.requestPasswordReset({ emailOrUserName: 'nobody@example.com' });
 
     expect(mailer.send).not.toHaveBeenCalled();
-    expect(userRepo.update).not.toHaveBeenCalled();
+    expect(settled()).toEqual([]);
   });
 
   it('is silent when the user exists but is inactive (findActiveByEmail returns null)', async () => {
-    const { sut, userSvc, userRepo, mailer } = build();
+    const { sut, userSvc, mailer, settled } = build();
     userSvc.user = null; // findActiveByEmail filters inactive → returns null
 
     await sut.requestPasswordReset({ emailOrUserName: 'inactive@example.com' });
 
     expect(mailer.send).not.toHaveBeenCalled();
-    expect(userRepo.update).not.toHaveBeenCalled();
+    expect(settled()).toEqual([]);
   });
 
   it('happy path: hashes a UUID token, sets a 1h expiry, persists, and sends one email', async () => {
-    const { sut, userSvc, userRepo, mailer } = build();
+    const { sut, userSvc, mailer, pending, settled } = build();
     userSvc.user = {
       userId: 'u1',
       emailOrUserName: 'a@b',
@@ -775,14 +787,10 @@ describe('AuthService.requestPasswordReset', () => {
     expect(hashedPlaintext).toMatch(/^[0-9a-f-]{36}$/);
     expect(hashedRounds).toBe(12);
 
-    // userRepo.update called once with the right where + payload shape
-    expect(userRepo.update).toHaveBeenCalledTimes(1);
-    const where = callArg<Record<string, unknown>>(userRepo.update, 0);
-    const payload = callArg<{ passwordResetCodeHash: string; passwordResetCodeExpiresAt: Date }>(userRepo.update, 1);
-    expect(where).toEqual({ userId: 'u1' });
-    expect(payload.passwordResetCodeHash).toBe(`bc(${hashedPlaintext})`);
-    expect(payload.passwordResetCodeExpiresAt).toBeInstanceOf(Date);
-    const expiryMs = payload.passwordResetCodeExpiresAt.getTime();
+    // stored once, for the right user, and then as the only one
+    expect(settled()).toHaveLength(1);
+    expect(pending()).toEqual([['u1', `bc(${hashedPlaintext})`, expect.any(Date)]]);
+    const expiryMs = (pending()[0][2] as Date).getTime();
     expect(expiryMs).toBeGreaterThanOrEqual(before + 60 * 60 * 1000);
     expect(expiryMs).toBeLessThanOrEqual(after + 60 * 60 * 1000);
 
@@ -791,7 +799,7 @@ describe('AuthService.requestPasswordReset', () => {
   });
 
   it('stops after a few in an hour, per account, and leaves the last code as it was (svc-018-06)', async () => {
-    const { sut, userSvc, userRepo, mailer } = build();
+    const { sut, userSvc, mailer, settled } = build();
     const ask = async (userId: string): Promise<void> => {
       userSvc.user = { userId, emailOrUserName: `${userId}@b.invalid`, isAccountActive: true } as User;
       await sut.requestPasswordReset({ emailOrUserName: 'whatever the case or the spelling' });
@@ -799,7 +807,7 @@ describe('AuthService.requestPasswordReset', () => {
     };
     for (let i = 0; i < 8; i++) await ask('flooded');
     expect(mailer.send).toHaveBeenCalledTimes(5);
-    expect(userRepo.update).toHaveBeenCalledTimes(5);
+    expect(settled()).toHaveLength(5);
     // The same work and the same answer as before, or the caller could tell that the account exists.
     expect(fakeBcrypt.hash).toHaveBeenCalledTimes(8);
 
@@ -808,7 +816,7 @@ describe('AuthService.requestPasswordReset', () => {
   });
 
   it('a mail that cannot be sent is not one of them, and leaves the last link as it was (svc-962-07)', async () => {
-    const { sut, userSvc, userRepo, mailer } = build();
+    const { sut, userSvc, mailer, settled } = build();
     userSvc.user = { userId: 'u1', emailOrUserName: 'a@b.invalid', isAccountActive: true } as User;
     const ask = async (): Promise<void> => {
       await sut.requestPasswordReset({ emailOrUserName: 'a@b.invalid' });
@@ -816,10 +824,10 @@ describe('AuthService.requestPasswordReset', () => {
     };
     mailer.send.mockRejectedValue(new Error('no mail server'));
     for (let i = 0; i < 7; i++) await ask();
-    expect(userRepo.update).not.toHaveBeenCalled();
+    expect(settled()).toEqual([]);
     mailer.send.mockResolvedValue(undefined);
     for (let i = 0; i < 7; i++) await ask();
-    expect(userRepo.update).toHaveBeenCalledTimes(5);
+    expect(settled()).toHaveLength(5);
   });
 
   it('they start again once the password was set (svc-962-07)', async () => {
@@ -832,28 +840,6 @@ describe('AuthService.requestPasswordReset', () => {
     for (let i = 0; i < 7; i++) await ask('old');
     await ask('new');
     expect(mailer.send).toHaveBeenCalledTimes(6);
-  });
-
-  it('supersedes any previous outstanding token via a single userRepo.update (no insert)', async () => {
-    const { sut, userSvc, userRepo } = build();
-    userSvc.user = {
-      userId: 'u1',
-      emailOrUserName: 'a@b',
-      name: 'A',
-      tokenVersion: 0,
-      isAccountActive: true,
-      passwordResetCodeHash: 'bc(old-uuid)',
-      passwordResetCodeExpiresAt: new Date(Date.now() + 1000),
-    } as User;
-
-    await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
-    await flushAsyncDispatch();
-
-    expect(userRepo.update).toHaveBeenCalledTimes(1);
-    const payload = callArg<{ passwordResetCodeHash: string }>(userRepo.update, 1);
-    expect(payload.passwordResetCodeHash).not.toBe('bc(old-uuid)');
-    expect(payload.passwordResetCodeHash).toMatch(/^bc\([0-9a-f-]{36}\)$/);
-    expect(userRepo.save).not.toHaveBeenCalled(); // no insert into a separate table
   });
 
   it('email body contains WEB_BASE_URL + ${userId}.${plaintext} link with a UUID-shaped token', async () => {
@@ -877,10 +863,10 @@ describe('AuthService.requestPasswordReset', () => {
   });
 
   it('dispatches the email FIRE-AND-FORGET — request does not await the persist/send chain (timing parity vs unknown user)', async () => {
-    const { sut, userSvc, userRepo, mailer } = build();
+    const { sut, userSvc, mailer, settled } = build();
     userSvc.user = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', tokenVersion: 0, isAccountActive: true } as User;
 
-    // Gate the email send on a deferred we control. The DB persist sits BEHIND
+    // Gate the email send on a deferred we control. The code becomes the only one BEHIND
     // this awaited send inside the fire-and-forget dispatch. If the request
     // path awaited the chain, requestPasswordReset would hang until we release
     // the deferred; instead it resolves immediately and the persist has not run
@@ -890,12 +876,12 @@ describe('AuthService.requestPasswordReset', () => {
     mailer.send.mockReturnValueOnce(new Promise<void>((resolve) => (releaseSend = resolve)));
 
     await sut.requestPasswordReset({ emailOrUserName: 'a@b' }); // resolves WITHOUT awaiting the gated chain
-    expect(userRepo.update).not.toHaveBeenCalled();
+    expect(settled()).toEqual([]);
 
     // Release the send; the chain now completes out of the request path.
     releaseSend();
     await flushAsyncDispatch();
-    expect(userRepo.update).toHaveBeenCalledTimes(1);
+    expect(settled()).toHaveLength(1);
     expect(mailer.send).toHaveBeenCalledTimes(1);
   });
 

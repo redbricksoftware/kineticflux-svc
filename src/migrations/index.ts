@@ -98,6 +98,7 @@ import { AddTriggersDisabledReason1781300000000 } from './1781300000000-AddTrigg
 import { TrackEveryConnectorInput1781310000000 } from './1781310000000-TrackEveryConnectorInput.js';
 import { CreatePendingRunCancelEvents1781320000000 } from './1781320000000-CreatePendingRunCancelEvents.js';
 import { AddRunArtifactsSweepRetry1781340000000 } from './1781340000000-AddRunArtifactsSweepRetry.js';
+import { CreatePasswordLinkCodesPending1781380000000 } from './1781380000000-CreatePasswordLinkCodesPending.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -206,4 +207,5 @@ export const MIGRATIONS = [
   TrackEveryConnectorInput1781310000000,
   CreatePendingRunCancelEvents1781320000000,
   AddRunArtifactsSweepRetry1781340000000,
+  CreatePasswordLinkCodesPending1781380000000,
 ];

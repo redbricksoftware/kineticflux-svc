@@ -18,13 +18,14 @@ import {
 import * as bcrypt from 'bcrypt';
 import { isUUID } from 'class-validator';
 import { createHash, randomUUID } from 'node:crypto';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../strategies/accessToken.strategy.js';
 import { REFRESH_TOKEN_SECRET_INJECT, type RefreshTokenPayload } from '../strategies/refreshToken.strategy.js';
 import { keyCountedLocallyWithoutRedis, ThrottlerRedisStorage } from '../../shared/throttlerRedisStorage.js';
 import { MailService } from '../../mail/mail.service.js';
 import { UserService } from './user.service.js';
+import { addPendingLink, dropPendingLink, endPendingLinks, pendingLinks, settlePendingLink } from '../helpers/pendingPasswordLinks.js';
 import { newPasswordLinkCode, type PasswordLinkCode, passwordLinkUrl } from '../utils/passwordLink.util.js';
 import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
 
@@ -188,12 +189,17 @@ export class AuthService {
    * would get an access token that carries the new tokenVersion (svc-914-02). `false`
    * when `mayReplace` no longer holds for the locked row.
    */
-  private replacePassword(userId: string, fields: Partial<Pick<User, 'hashedPassword' | 'userVerified' | 'passwordResetCodeHash' | 'passwordResetCodeExpiresAt'>>, mayReplace: (row: User) => boolean | Promise<boolean>): Promise<boolean> {
+  private replacePassword(
+    userId: string,
+    fields: Partial<Pick<User, 'hashedPassword' | 'userVerified' | 'passwordResetCodeHash' | 'passwordResetCodeExpiresAt'>>,
+    mayReplace: (row: User, em: EntityManager) => boolean | Promise<boolean>,
+  ): Promise<boolean> {
     return this.sessionRepo.manager.transaction(async (em) => {
       const users = em.withRepository(this.userRepo);
       const row = await users.findOne({ where: { userId, isAccountActive: true }, lock: { mode: 'pessimistic_write' } });
-      if (!row || !(await mayReplace(row))) return false;
+      if (!row || !(await mayReplace(row, em))) return false;
       await users.update({ userId }, { ...fields, tokenVersion: row.tokenVersion + 1, mustChangePassword: false });
+      await endPendingLinks(em, userId);
       await em.withRepository(this.sessionRepo).createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
       return true;
     });
@@ -250,12 +256,19 @@ export class AuthService {
         subject: 'Reset your Kinetic Flux password',
         body: `Click to reset your password: ${passwordLinkUrl(this.webBaseUrl, userId, code)}\n\n` + `This link expires in 1 hour. If you didn't request this, ignore this email.`,
       };
-      // Only mails that went out count, and only their link takes the place of the last one.
-      await this.mailer.send(mail).catch(async (err: unknown) => {
+      const db = this.sessionRepo.manager;
+      let pending: string | undefined;
+      try {
+        pending = await addPendingLink(db, userId, code);
+        await this.mailer.send(mail);
+      } catch (err) {
+        // Only mails that went out count, and only their link takes the place of the last one.
         await this.counts.takeBack(key, 'password-reset');
+        if (pending) await dropPendingLink(db, pending);
         throw err;
-      });
-      await this.userRepo.update({ userId }, code.stored);
+      }
+      const sent = pending;
+      await db.transaction((em) => settlePendingLink(em, userId, sent));
     } catch (err) {
       // Identifiers only — never the reset token or hash.
       this.logger.warn(`password-reset dispatch failed for userId=${userId}: ${err instanceof Error ? err.message : 'unknown error'}`);
@@ -266,24 +279,21 @@ export class AuthService {
     const { userId, plaintext } = this.parseResetToken(dto.token);
     const user = await this.userService.findActiveById(userId);
     if (!user) throw new BadRequestException();
-    if (!user.passwordResetCodeHash || !user.passwordResetCodeExpiresAt) {
-      throw new BadRequestException();
-    }
-    if (user.passwordResetCodeExpiresAt.getTime() < Date.now()) {
-      throw new BadRequestException();
-    }
-    const ok = await bcrypt.compare(plaintext, user.passwordResetCodeHash);
-    if (!ok) throw new BadRequestException();
+    const { passwordResetCodeHash, passwordResetCodeExpiresAt } = user;
+    const good = await pendingLinks(this.sessionRepo.manager, userId);
+    if (passwordResetCodeHash && passwordResetCodeExpiresAt && passwordResetCodeExpiresAt.getTime() >= Date.now()) good.push(passwordResetCodeHash);
+    let used: string | undefined;
+    for (const hash of good) if (await bcrypt.compare(plaintext, hash)) used = hash;
+    if (!used) throw new BadRequestException();
 
     assertPasswordStrength(dto.newPassword, [user.emailOrUserName, user.name]);
     const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
     // The code is part of the condition, so of two requests that use it at once
     // only one sets the password.
-    const { passwordResetCodeHash } = user;
     const replaced = await this.replacePassword(
       userId,
       { hashedPassword, userVerified: true /* the link went to this address */, passwordResetCodeHash: null, passwordResetCodeExpiresAt: null },
-      (row) => row.passwordResetCodeHash === passwordResetCodeHash,
+      async (row, em) => row.passwordResetCodeHash === used || (await pendingLinks(em, userId)).includes(used),
     );
     if (!replaced) throw new BadRequestException();
   }
