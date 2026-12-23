@@ -109,6 +109,8 @@ import { AddWebhookDeliveryListColumns1781420000000 } from './1781420000000-AddW
 import { AddDocusignOauth2AuthType1781430000000 } from './1781430000000-AddDocusignOauth2AuthType.js';
 import { CreateUnsentUsage1781440000000 } from './1781440000000-CreateUnsentUsage.js';
 import { AddWebhookDeliveryVendorEventId1781450000000 } from './1781450000000-AddWebhookDeliveryVendorEventId.js';
+import { AddConversationsOwnerForeignKeys1781490000000 } from './1781490000000-AddConversationsOwnerForeignKeys.js';
+import { DeleteOrphanedConversations1781510000000 } from './1781510000000-DeleteOrphanedConversations.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -228,4 +230,6 @@ export const MIGRATIONS = [
   AddDocusignOauth2AuthType1781430000000,
   CreateUnsentUsage1781440000000,
   AddWebhookDeliveryVendorEventId1781450000000,
+  AddConversationsOwnerForeignKeys1781490000000,
+  DeleteOrphanedConversations1781510000000,
 ];
