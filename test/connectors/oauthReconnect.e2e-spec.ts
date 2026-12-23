@@ -214,7 +214,7 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     }
     async function link(vendor: string, name: string, secretRefId: string, metadata: Record<string, unknown>, authType?: ConnectorAuthTypeENUM): Promise<ConnectorInstance> {
       const { connectorId } = await ds.getRepository(Connector).findOneByOrFail({ vendor });
-      return app.get(ConnectorInstanceService).create(fixture.org.organizationId, { connectorId, name, secretRefId, metadata, authType, environment: ConnectorEnvironmentENUM.SANDBOX }, randomUUID());
+      return app.get(ConnectorInstanceService).create(fixture.org.organizationId, { connectorId, name, secretRefId, metadata, authType, environment: ConnectorEnvironmentENUM.SANDBOX }, randomUUID(), { managesSecrets: true });
     }
     const secretOfPerson = (name: string) => app.get(SecretRefService).create(fixture.org.organizationId, { name, kind: SecretKindENUM.GENERIC, value: '{"accessToken":"MINE"}' }, randomUUID());
 

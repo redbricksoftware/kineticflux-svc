@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   Connector,
@@ -45,6 +45,12 @@ const AUTH_TYPE_BY_AUTH_MODE: Readonly<Record<string, Readonly<Record<string, Co
   snowflake: { keypair: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, password: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD },
   github: { pat: ConnectorAuthTypeENUM.GITHUB_PAT, app: ConnectorAuthTypeENUM.GITHUB_APP },
 };
+
+/** What the person who changes a connection may do besides. */
+export interface ConnectionCaller {
+  /** Holds SECRET_MANAGE in the organization. */
+  managesSecrets?: boolean;
+}
 
 // Wall-clock bound for the best-effort provider-side OAuth token revocation on
 // instance delete. Revocation is fire-and-forget — a hung provider must NOT
@@ -237,7 +243,7 @@ export class ConnectorInstanceService {
     return connectors.length === 1 && connectors[0].allowedAuthTypes.length > 1 ? connectors[0].allowedAuthTypes : [];
   }
 
-  async create(organizationId: string, dto: CreateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
+  async create(organizationId: string, dto: CreateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller = {}): Promise<ConnectorInstance> {
     if (StringUtil.isUndefinedOrBlank(dto.name)) {
       throw new BadRequestException('name is required');
     }
@@ -303,7 +309,7 @@ export class ConnectorInstanceService {
     // persists silently and only surfaces much later as an opaque 404 when the
     // runner resolves credentials mid-run.
     if (dto.secretRefId !== undefined) {
-      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId, null);
+      await this.assertMayLinkSecret(organizationId, dto.secretRefId, null, caller);
     }
 
     // Persist credsJson to Vault and derive metadata split.
@@ -395,8 +401,12 @@ export class ConnectorInstanceService {
    * indistinguishable from one that does not exist — both 404, and neither
    * discloses that the id is real elsewhere. One that svc made for something else
    * is refused, unless it is what the connection has already (`current`).
+   *
+   * Whoever links one decides which address its value is sent to, so they need the
+   * right to manage secrets, and not only connections (svc-994-04).
    */
-  private async assertSecretRefBelongsToOrg(organizationId: string, secretRefId: string, current: string | null): Promise<void> {
+  private async assertMayLinkSecret(organizationId: string, secretRefId: string, current: string | null, caller: ConnectionCaller): Promise<void> {
+    if (secretRefId !== current && !caller.managesSecrets) throw new ForbiddenException({ code: 'SECRET_MANAGE_REQUIRED', message: 'Linking a secret to a connection also requires SECRET_MANAGE' });
     const ref = await this.secretRefService.findActiveInOrg(organizationId, secretRefId);
     if (!ref) {
       throw new NotFoundException(`SecretRef ${secretRefId} not found in this organization`);
@@ -435,14 +445,14 @@ export class ConnectorInstanceService {
     return this.instanceWrite.existsBy({ organizationId, secretRefId, connectorInstanceId: Not(connectorInstanceId) });
   }
 
-  async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
+  async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller = {}): Promise<ConnectorInstance> {
     const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId }, relations: { connector: true } });
     if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
 
     // Same org-ownership gate as create(): never bind an instance to a ref we
     // cannot see in this org.
     if (dto.secretRefId !== undefined) {
-      await this.assertSecretRefBelongsToOrg(organizationId, dto.secretRefId, instance.secretRefId ?? null);
+      await this.assertMayLinkSecret(organizationId, dto.secretRefId, instance.secretRefId ?? null, caller);
     }
 
     // Name the instance carries into this call, before any rename is applied —

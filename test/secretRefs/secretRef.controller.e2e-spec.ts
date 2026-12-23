@@ -420,7 +420,7 @@ describe('SecretRef CRUD (e2e)', () => {
         const id = await create(name);
         const [{ connectorId }] = await ds.query<Array<{ connectorId: string }>>(`SELECT "connectorId" FROM "connectors" LIMIT 1`);
         const instances = app.get(ConnectorInstanceService);
-        await expect(instances.create(orgId, { connectorId, name: 'thief', secretRefId: id } as never, userEdit.user.userId)).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_RESERVED' } });
+        await expect(instances.create(orgId, { connectorId, name: 'thief', secretRefId: id } as never, userEdit.user.userId, { managesSecrets: true })).rejects.toMatchObject({ status: 422, response: { code: 'SECRET_RESERVED' } });
         await expect(app.get(SecretRefService).resolve(orgId, id, 'runner-credential-resolver')).rejects.toMatchObject({ status: 403 });
       });
     });
@@ -462,9 +462,9 @@ describe('SecretRef CRUD (e2e)', () => {
       it.each(['typed in', 'signed in'])('no other connection gets them: %s (svc-951-01)', async (how) => {
         const { secretRefId, connectorInstanceId } = how === 'typed in' ? await connect('owner 1') : await signIn('N1');
         const own = await secrets().create(orgId(), { name: `own ${how}`, kind: SecretKindENUM.GENERIC, value: 'v' }, by());
-        await expect(connections().create(orgId(), { connectorId, name: 'thief', secretRefId, authType: 'BEARER' } as never, by())).rejects.toMatchObject(reserved);
-        const mine = await connections().create(orgId(), { connectorId, name: 'mine', secretRefId: own.secretRefId, authType: 'BEARER' } as never, by());
-        await expect(connections().update(orgId(), mine.connectorInstanceId, { secretRefId } as never, by())).rejects.toMatchObject(reserved);
+        await expect(connections().create(orgId(), { connectorId, name: 'thief', secretRefId, authType: 'BEARER' } as never, by(), { managesSecrets: true })).rejects.toMatchObject(reserved);
+        const mine = await connections().create(orgId(), { connectorId, name: 'mine', secretRefId: own.secretRefId, authType: 'BEARER' } as never, by(), { managesSecrets: true });
+        await expect(connections().update(orgId(), mine.connectorInstanceId, { secretRefId } as never, by(), { managesSecrets: true })).rejects.toMatchObject(reserved);
         await expect(secrets().resolve(orgId(), secretRefId!, 'runner-credential-resolver')).resolves.toBe('value');
         await expect(secrets().resolve(orgId(), secretRefId!, 'webhook-ingress')).rejects.toMatchObject({ status: 403 });
         // The connection itself may send back what it has.

@@ -821,7 +821,7 @@ describe('ConnectorInstanceService', () => {
       instanceWrite.findOne.mockResolvedValue(null); // no existing
       (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
       const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION };
-      const result = await svc.create(ORG_A, dto, ACTOR);
+      const result = await svc.create(ORG_A, dto, ACTOR, { managesSecrets: true });
       expect(instanceWrite.save).toHaveBeenCalled();
       expect(result.connectorInstanceId).toBeDefined();
     });
@@ -1174,7 +1174,7 @@ describe('ConnectorInstanceService', () => {
           secretRefId: SECRET_REF_ID,
           environment: ConnectorEnvironmentENUM.SANDBOX,
         };
-        await svc.create(ORG_A, dto, ACTOR);
+        await svc.create(ORG_A, dto, ACTOR, { managesSecrets: true });
         const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
         // lastTestStatus and lastTestedAt are server-managed — always null on create
@@ -1192,7 +1192,7 @@ describe('ConnectorInstanceService', () => {
           secretRefId: SECRET_REF_ID,
           // environment intentionally omitted — service must default
         } as CreateConnectorInstanceDTO;
-        await svc.create(ORG_A, dto, ACTOR);
+        await svc.create(ORG_A, dto, ACTOR, { managesSecrets: true });
         const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
         expect(saved.lastTestStatus).toBeNull();
@@ -1421,7 +1421,7 @@ describe('ConnectorInstanceService', () => {
       secretRefService.findActiveInOrg.mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'mine' }));
       const base = { connectorId: CONNECTOR_ID, name: 'CRM', environment: ConnectorEnvironmentENUM.PRODUCTION };
       await expect(svc.create(ORG_A, { ...base, credsJson: { ...ids, dataverseUrl, ...secrets } }, ACTOR)).rejects.toMatchObject(REFUSED);
-      await expect(svc.create(ORG_A, { ...base, secretRefId: SECRET_REF_ID, metadata: { ...ids, dataverseUrl } }, ACTOR)).rejects.toMatchObject(REFUSED);
+      await expect(svc.create(ORG_A, { ...base, secretRefId: SECRET_REF_ID, metadata: { ...ids, dataverseUrl } }, ACTOR, { managesSecrets: true })).rejects.toMatchObject(REFUSED);
     });
 
     it('an old row with another address can still be renamed', async () => {
@@ -4755,7 +4755,7 @@ describe('ConnectorInstanceService', () => {
       // Org-scoped lookup misses → the ref belongs to another org (or is gone).
       (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValueOnce(null);
 
-      await expect(svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Borrowed', secretRefId: FOREIGN_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Borrowed', secretRefId: FOREIGN_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR, { managesSecrets: true })).rejects.toBeInstanceOf(NotFoundException);
 
       expect(instanceWrite.save).not.toHaveBeenCalled();
     });
@@ -4765,7 +4765,7 @@ describe('ConnectorInstanceService', () => {
       instanceWrite.findOne.mockResolvedValue(null);
       (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'my-shared-api-key' }));
 
-      await svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Own ref', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR);
+      await svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Own ref', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR, { managesSecrets: true });
 
       expect(secretRefService.findActiveInOrg).toHaveBeenCalledWith(ORG_A, SECRET_REF_ID);
     });
@@ -4774,9 +4774,30 @@ describe('ConnectorInstanceService', () => {
       const { svc, instanceWrite, secretRefService } = build();
       (secretRefService.findActiveInOrg as jest.Mock).mockResolvedValueOnce(null);
 
-      await expect(svc.update(ORG_A, INSTANCE_ID, { secretRefId: FOREIGN_REF_ID }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.update(ORG_A, INSTANCE_ID, { secretRefId: FOREIGN_REF_ID }, ACTOR, { managesSecrets: true })).rejects.toBeInstanceOf(NotFoundException);
 
       expect(instanceWrite.save).not.toHaveBeenCalled();
+    });
+
+    describe('svc-994-04: who may not manage secrets cannot link one', () => {
+      const REFUSED = { status: 403, response: { code: 'SECRET_MANAGE_REQUIRED' } };
+
+      it('to a new connection, and learns nothing about it', async () => {
+        const { svc, instanceWrite, secretRefService } = build([], [buildS3Connector()]);
+        instanceWrite.findOne.mockResolvedValue(null);
+        await expect(svc.create(ORG_A, { connectorId: S3_CONNECTOR_ID, name: 'Own ref', secretRefId: SECRET_REF_ID, environment: ConnectorEnvironmentENUM.PRODUCTION }, ACTOR)).rejects.toMatchObject(REFUSED);
+        expect(secretRefService.findActiveInOrg).not.toHaveBeenCalled();
+        expect(instanceWrite.save).not.toHaveBeenCalled();
+      });
+
+      it('to a connection that is there, but may send the one that it has', async () => {
+        const { svc, instanceWrite, secretRefService } = build([buildInstance({ secretRefId: SECRET_REF_ID })]);
+        secretRefService.findActiveInOrg.mockResolvedValue(buildSecretRefRow({ secretRefId: SECRET_REF_ID, name: 'mine' }));
+        await expect(svc.update(ORG_A, INSTANCE_ID, { secretRefId: FOREIGN_REF_ID }, ACTOR)).rejects.toMatchObject(REFUSED);
+        expect(instanceWrite.save).not.toHaveBeenCalled();
+        await svc.update(ORG_A, INSTANCE_ID, { secretRefId: SECRET_REF_ID, enabled: false }, ACTOR);
+        expect(instanceWrite.save).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('create without a caller-supplied secretRefId performs no ref lookup', async () => {

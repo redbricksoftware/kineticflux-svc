@@ -280,7 +280,9 @@ describe('connector instance lifecycle (e2e)', () => {
     it('is kept when a client claims an account id of its own', async () => {
       const refs = ds.getRepository(SecretRef);
       const { secretRefId } = await refs.save(refs.create({ organizationId: orgId, name: 'my own secret', kind: SecretKindENUM.GENERIC, vaultPath: `user/${randomUUID()}`, isActive: true }));
-      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('generic_http'), name: 'Forged', authType: ConnectorAuthTypeENUM.BEARER, secretRefId, metadata: { oauthAccountId: 'T1' } } as never, actor);
+      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('generic_http'), name: 'Forged', authType: ConnectorAuthTypeENUM.BEARER, secretRefId, metadata: { oauthAccountId: 'T1' } } as never, actor, {
+        managesSecrets: true,
+      });
       const updated = await service.update(orgId, connectorInstanceId, { metadata: { oauthAccountId: 'T1' } }, actor);
       expect(updated.metadata).not.toHaveProperty('oauthAccountId');
       await service.delete(orgId, connectorInstanceId, actor);
