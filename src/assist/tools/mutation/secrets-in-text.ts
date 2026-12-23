@@ -7,7 +7,7 @@
 
 /** A value in a JSON text, with its place. Text without quotes is one too, `{{ }}` and `true` are `other`. */
 export type JsonPart = { start: number; end: number } & (
-  { kind: 'text'; value: string } | { kind: 'number'; value: number } | { kind: 'other' } | { kind: 'list'; items: JsonPart[] } | { kind: 'row'; entries: ReadonlyArray<readonly [name: string, part: JsonPart]> }
+  { kind: 'text'; value: string; write: (value: string) => string } | { kind: 'number'; value: number } | { kind: 'other' } | { kind: 'list'; items: JsonPart[] } | { kind: 'row'; entries: ReadonlyArray<readonly [name: string, part: JsonPart]> }
 );
 
 const DEEPEST = 64;
@@ -25,7 +25,8 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
     at = end + 2;
     return true;
   };
-  const quoted = (): string => {
+  /** The text, and how another one is written in its place. */
+  const quoted = (): { value: string; write: (value: string) => string } => {
     const start = at++;
     while (text[at] !== '"') {
       if (at >= text.length) throw new NoJson();
@@ -34,10 +35,10 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
     }
     at++;
     try {
-      return JSON.parse(text.slice(start, at)) as string;
+      return { value: JSON.parse(text.slice(start, at)) as string, write: JSON.stringify };
     } catch {
       // A line break inside, or quotes inside an expression.
-      return text.slice(start + 1, at - 1);
+      return { value: text.slice(start + 1, at - 1), write: (value) => `"${value}"` };
     }
   };
   const bare = (start: number): JsonPart => {
@@ -50,7 +51,7 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
     const value = text.slice(start, at);
     if (value === '') throw new NoJson();
     if (/^(?:true|false|null)$/.test(value) || (holdsTemplate && !value.replace(/\{\{[^{}]*\}\}/g, ''))) return { start, end: at, kind: 'other' };
-    return Number.isNaN(Number(value)) ? { start, end: at, kind: 'text', value } : { start, end: at, kind: 'number', value: Number(value) };
+    return Number.isNaN(Number(value)) ? { start, end: at, kind: 'text', value, write: JSON.stringify } : { start, end: at, kind: 'number', value: Number(value) };
   };
   /** The members of an object or a list, up to its end. */
   const members = (end: string, depth: number, read: () => void): void => {
@@ -67,7 +68,7 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
   const part = (depth: number): JsonPart => {
     space();
     const start = at;
-    if (text[at] === '"') return { start, kind: 'text', value: quoted(), end: at };
+    if (text[at] === '"') return { start, kind: 'text', ...quoted(), end: at };
     if (text[at] === '[') {
       const items: JsonPart[] = [];
       members(']', depth, () => items.push(part(depth + 1)));
@@ -77,7 +78,7 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
       const entries: Array<readonly [string, JsonPart]> = [];
       members('}', depth, () => {
         if (text[at] !== '"') throw new NoJson();
-        const name = quoted();
+        const name = quoted().value;
         space();
         if (text[at++] !== ':') throw new NoJson();
         entries.push([name, part(depth + 1)]);
@@ -88,7 +89,8 @@ function readJson(text: string, wholeTemplates: boolean): JsonPart[] {
   };
   const roots: JsonPart[] = [];
   for (space(); at < text.length; space()) {
-    if (!/[{[]/.test(text.charAt(at))) throw new NoJson();
+    // Only an object or a list: a part is always shorter than the text that it is in.
+    if (!/^(?:\[|\{(?!\{))/.test(text.slice(at, at + 2))) throw new NoJson();
     roots.push(part(0));
   }
   return roots;
@@ -115,7 +117,7 @@ const NAME = /(?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{0,99})(\\{0,16}["'`])?(
 const OPENING = /\\{0,16}["'`]/y;
 const SCHEME = /(?:bearer|basic|token|digest|api-?key)[ \t]{1,3}/iy;
 const WORD = /(?:\[REDACTED\]|[^\s"'`<>&;,}\]])+/y;
-const START_OF_WORD = /[^\s"'`<>&;,}\]]{1,256}/y;
+const START_OF_WORD = /[^\s"'`<>&;,}\]]{1,128}/y;
 const IN_FORM = /[^\s"'`<>&#]+/y;
 const REST_OF_LINE = /[^\r\n]+/y;
 const HEADER_LINE = /^[ \t]*[A-Za-z][A-Za-z0-9_-]*:/;
@@ -159,17 +161,21 @@ export function credentialPlacesIn(raw: string, isCredential: (name: string) => 
   const valueAt = (at: number, { name, nameEnd, sign, before, isLine }: { name: string; nameEnd: string | undefined; sign: string; before: string; isLine: boolean }): string => {
     if (sign === '=') {
       if (/\s/.test(text.charAt(at - 1))) return '';
-      if (isForm || before === '?' || before === '&') return read(IN_FORM, at);
+      if (isForm || before === '?' || before === '&') {
+        const value = read(IN_FORM, at);
+        // The place in a list: ?token=next.
+        return !isForm && /^token$/i.test(name) && /^[a-z]+$/.test(value) ? '' : value;
+      }
       return /^[A-Z][A-Z0-9_]+$/.test(name) ? read(WORD, at) : wordAt(at);
     }
     if (sign !== ':') return '';
     if (nameEnd) return /^\d+$/.test(read(START_OF_WORD, at)) ? read(WORD, at) : wordAt(at);
     // One argument of a command: -H 'X-Api-Key: …'.
     const isArgument = /["'`]/.test(before);
-    const isHeader = name.includes('-') || /^authorization$/i.test(name);
-    if (isArgument ? isHeader : isLine && (isHeaders || name.includes('-'))) {
+    const isHeader = name.includes('-') || (/^authorization$/i.test(name) && (isArgument || isHeaders));
+    if (isArgument ? isHeader : isLine && (isHeader || isHeaders)) {
       const value = isArgument ? text.slice(at, endOfQuoted(text, at, before)) : read(REST_OF_LINE, at);
-      return isProse(value) ? '' : value;
+      return (isHeader ? isProse(value) : /\s/.test(value.trim())) ? '' : value;
     }
     const scheme = read(SCHEME, at);
     const word = wordAt(at + scheme.length);
@@ -179,7 +185,8 @@ export function credentialPlacesIn(raw: string, isCredential: (name: string) => 
   const places: Array<readonly [number, number]> = [];
   let done = 0;
   const add = (start: number, value: string): void => {
-    if (value === '' || !isLiteral(value.replaceAll('\0', ''))) return;
+    // `$API_KEY` in a command is a reference too.
+    if (value === '' || !isLiteral(value.replaceAll('\0', '').replace(/(?:^|\s)\$[A-Z_][A-Z0-9_]*$/, ''))) return;
     done = start + value.length;
     places.push([start, done]);
   };

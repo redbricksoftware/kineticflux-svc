@@ -470,7 +470,9 @@ describe('Community Templates (e2e)', () => {
     // patterns), so the blanker leaves it in place — but SVC-SEC-166 strips the
     // expression and scans the residual, so the deterministic scan still catches
     // it. This is exactly the kill-chain shape SEC-166 closes.
-    const plainFieldSecret = 'sk-ant-api03-' + 'Q1w2E3r4'.repeat(6);
+    // It has no form of its own: one that has is blanked wherever it stands in a text (svc-955-01).
+    const plainFieldSecret = 'Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8';
+    const gluedSecretWithForm = 'sk-ant-api03-' + 'Z9x8C7v6'.repeat(6);
     let leakyFlow: Flow;
     let leakyTemplateId: string;
 
@@ -479,6 +481,7 @@ describe('Community Templates (e2e)', () => {
         makeFlatNode('n1', {
           apiKey: secretInputValue,
           plainNote: `{{trigger.id}} ${plainFieldSecret}`,
+          otherNote: `{{trigger.id}} ${gluedSecretWithForm}`,
         }),
       ]);
       extraFlowIds.push(leakyFlow.flowId);
@@ -504,6 +507,7 @@ describe('Community Templates (e2e)', () => {
       // (b) stored nodes jsonb contains NO trace of the FIRST (auto-blanked) secret.
       const stored = JSON.stringify(settled.nodes);
       expect(stored).not.toContain(secretInputValue);
+      expect(stored).not.toContain(gluedSecretWithForm);
       // The plain-field secret DOES remain in storage (that's the whole point
       // of "braces" catching it via the scan rather than blanking) — the scan
       // findings should reference it via the deterministic secret_shaped_value code.

@@ -37,6 +37,7 @@ describe('a credential in a text that holds names with values', () => {
       `curl -X POST -H 'X-Api-Key: zq7secret' -H "Authorization: Token abc" -u me:pw https://x.example -d '{"password":"zq7secret","n":1}'`,
       `curl -X POST -H 'X-Api-Key: ${MARK}' -H "Authorization: ${MARK}" -u me:${MARK} https://x.example -d '{"password":"${MARK}","n":1}'`,
     ],
+    ['an expression before the text', '{{base}}/a?access_token=c', `{{base}}/a?access_token=${MARK}`],
     ['a file of variables', 'HOST=x\nAPI_TOKEN=abcdef\nn=1', `HOST=x\nAPI_TOKEN=${MARK}\nn=1`],
     ['a program', 'const apiKey = "zq7secret"; go(apiKey);', `const apiKey = "${MARK}"; go(apiKey);`],
     ['a sentence with one', 'refused: Authorization: Token zq7secret is unknown, token=zq7secret too', `refused: Authorization: ${MARK} is unknown, token=${MARK} too`],
@@ -62,6 +63,11 @@ describe('a credential in a text that holds names with values', () => {
     '- Authorization: explain how it works\n- Key: value',
     '[link](https://x.example/a) and [1] {not json}',
     '{"a":',
+    `curl -H 'X-Api-Key: $API_KEY' -H "Authorization: Bearer $TOKEN"`,
+    '{{steps.a.url}}/list?n=1',
+    '{{a}}{{b}}x',
+    'Password: required, Passwort: siehe Anlage',
+    'https://x.example/list?token=next&page=2',
     '',
   ])('leaves %s', (text) => {
     expect(hideSecretsInField(input, text)).toEqual({ hidden: text, found: false });
@@ -87,9 +93,11 @@ describe('2 MB of the worst text take less than two seconds', () => {
     ]),
   )('%j', (unit) => {
     for (const text of [fill(unit), `{"a":"${fill(unit)}`]) {
-      const start = performance.now();
-      hideSecretsInValue(text);
-      expect(performance.now() - start).toBeLessThan(2_000);
+      for (const check of [() => hideSecretsInValue(text), () => holdsSentinel(`${text}${MARK}`)]) {
+        const start = process.cpuUsage();
+        check();
+        expect(process.cpuUsage(start).user / 1e6).toBeLessThan(2);
+      }
     }
   });
 });

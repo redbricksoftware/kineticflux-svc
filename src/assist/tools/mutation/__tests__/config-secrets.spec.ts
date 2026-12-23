@@ -9,7 +9,7 @@ import { runFlowByIdTool } from '../../org/run-flow-by-id.tool.js';
 import { runFlowTool } from '../../run/run-flow.tool.js';
 import { isSensitiveKey } from '../secret-pattern-detector.js';
 import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
-import { componentInputs, describeRunInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInToolArgs, hideSecretsInValue } from '../config-secrets.js';
+import { componentInputs, describeRunInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInToolArgs, hideSecretsInValue, holdsSentinel } from '../config-secrets.js';
 
 /** svc-016-02, svc-023-02. Every value is made up: it has the form of a real one and was never issued. */
 
@@ -385,7 +385,12 @@ describe('values without a manifest', () => {
     const inputs = { order: opaque, sheet: ORDINARY.spreadsheetId[0], key: 'PROJ-1', rows: [{ id: 7 }] };
     for (const tool of [AssistToolNameENUM.RUN_FLOW, AssistToolNameENUM.RUN_FLOW_BY_ID]) {
       expect(run(tool, inputs)).toEqual(inputs);
-      for (const secret of Object.values(SECRETS)) expect(run(tool, { order: secret })).toEqual({ order: '[REDACTED]' });
+      for (const secret of Object.values(SECRETS)) {
+        // What stands around it, as the ordinary part of a connection string, stays (svc-955-01). A run does not start with the mark in it.
+        const { order } = run(tool, { order: secret }) as { order: string };
+        const [before, after, ...more] = order.split('[REDACTED]');
+        expect([order, more, secret.startsWith(before) && secret.endsWith(after), /^$|=$|: "?$/.test(before), /^(?:"\})?$/.test(after), holdsSentinel({ order })]).toEqual([order, [], true, true, true, true]);
+      }
     }
     expect(describeRunInputs(inputs)).toBe(` Inputs: ${JSON.stringify(inputs)}`);
     expect(describeRunInputs({ a: 'x'.repeat(5000) })).toMatch(/x… \(\d+ more characters\)$/);

@@ -196,10 +196,11 @@ function labelsIn(row: Record<string, unknown>): (key: string) => Label | undefi
 
 /** The secrets in a JSON text, by their place. Null if one stands where a name does. */
 function placesInJson(part: JsonPart, label: Label | undefined, formsOnly: boolean, parents: readonly object[]): Array<readonly [number, number, string]> | null {
-  if (part.kind === 'text' || part.kind === 'number') {
-    const { hidden, found } = hideKnownSecrets(part.value, label, formsOnly, parents);
-    return found ? [[part.start, part.end, JSON.stringify(hidden)]] : [];
+  if (part.kind === 'text') {
+    const { hidden, found } = hideInText(part.value, label, formsOnly, parents);
+    return found ? [[part.start, part.end, part.write(hidden)]] : [];
   }
+  if (part.kind === 'number') return label && holdsCredential(label) ? [[part.start, part.end, JSON.stringify(SECRET_REDACTION_SENTINEL)]] : [];
   if (part.kind === 'other') return [];
   if (part.kind === 'row' && part.entries.some(([name]) => isSecretText(name, undefined, true))) return null;
   const labelOf = part.kind === 'row' ? labelsIn(Object.fromEntries(part.entries.map(([name, p]) => [name, p.kind === 'text' ? p.value : undefined]))) : undefined;
@@ -309,7 +310,7 @@ const withOrdinary = (value: unknown): unknown => JSON.parse(JSON.stringify(valu
 const countOf = (value: unknown, text: string): number => (JSON.stringify(value) ?? '').split(text).length - 1;
 const marksIn = (value: unknown): number => countOf(value, SECRET_REDACTION_SENTINEL);
 /** Those that are a whole value, also in a JSON text. */
-const wholeMarksIn = (value: unknown): number => [...(JSON.stringify(value) ?? '').matchAll(/(?:^|[:,[](?:\s|\\{1,99}[nrt]){0,99})\\{0,99}"\[REDACTED\]\\{0,99}"/g)].length;
+const wholeMarksIn = (value: unknown): number => [...(JSON.stringify(value) ?? '').matchAll(/(?:^|[:,[](?:\s|\\+[nrt])*)\\*"\[REDACTED\]\\*"/g)].length;
 
 /** Whether a value, or a part of a text in it, stands for one that was hidden. Written into a flow it would replace the real one. A text that only mentions the mark does not. */
 export function holdsSentinel(value: unknown): boolean {
