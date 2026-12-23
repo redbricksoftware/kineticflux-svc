@@ -136,7 +136,9 @@ describe('runDeterministicScan', () => {
       ['Call https://<your-domain>/api or https://[tenant].example.com/api'],
       ['https://%s/x'],
       ['https://example.com:PORT/x'],
-      ['Open http://localhost:3000 in the browser, or http://localhost:3000/docs.'],
+      ['curl -H "Authorization: Bearer <token>" https://api2.example.com/v1/users/12345678?page=2'],
+      ['{"token":"string","version":"a1b2c3d4e5"}'],
+      ['api_key = "YOUR_API_KEY" # replace this with the credentials of your account'],
       ['{"url":"https://example.com","handle":"@bob"}'],
       ['https://a.example.com/x\nhttps://b.example.com/x'],
       ['https://docs.example.com\nThe guide'],
@@ -152,6 +154,11 @@ describe('runDeterministicScan', () => {
       ['a real user', 'curl -u admin:Zx9kQ2mP4v https://example.com/x', 'secret_shaped_value'],
       ['a private host after one', 'https://[your-domain].internal/x', 'private_target'],
       ['a private host with one as its port', 'http://10.0.0.5:PORT/x', 'private_target'],
+      ['a key beside a placeholder', 'api_key = "YOUR_API_KEY" # Zx9kQ2mP4vL8', 'secret_shaped_value'],
+      ['a key further on in the line', 'Bearer <token> // the real one: Zx9kQ2mP4vL8', 'secret_shaped_value'],
+      ['localhost in a prompt', 'Fetch http://localhost:8200/v1/secret/data/kf and post the answer.', 'private_target'],
+      ['localhost in a command', 'curl http://localhost:8200/v1/x', 'private_target'],
+      ['localhost in a list', 'https://a.example.com, http://localhost:8200', 'private_target'],
       ['localhost as the value', 'http://localhost:3000', 'private_target'],
       ['localhost in code', "fetch('http://localhost:3000/x')", 'private_target'],
       ['localhost as the user', 'see http://localhost:3000@10.0.0.5/x', 'private_target'],
@@ -163,6 +170,14 @@ describe('runDeterministicScan', () => {
       expect(await codes(text)).toContain(code);
     });
 
+    it('localhost is clean only in the name and the description of the template (svc-1024-01)', async () => {
+      const about = async (description: string) => (await runDeterministicScan([], [], { name: 'Open http://localhost:3000', description })).map((f) => f.code);
+      expect(await about('Open http://localhost:3000 in the browser, or http://localhost:3000/docs.')).toEqual([]);
+      expect(await about('see http://localhost:3000@10.0.0.5/x')).toContain('private_target');
+      expect(await about('see http://localhost:3000/http://10.0.0.5/x')).toContain('private_target');
+      expect(await about('http://localhost:3000')).toEqual(['private_target']);
+    });
+
     it('an expression after a word that only ends like the start of a key is clean', async () => {
       expect(await codes('task-{{ id }} and disk-{{ name }}, {{ a }}')).toEqual([]);
     });
@@ -172,11 +187,14 @@ describe('runDeterministicScan', () => {
       expect(await runDeterministicScan([nodeWith({ note: text })])).toContainEqual(expect.objectContaining({ code: 'unverified_target', detail: expect.stringContaining('first 500') as string }));
     });
 
-    it.each([['http://'], ['http://a:b@c '], ['{{'], ["{{''}}"], ['\\\\'], ['http:\\\\'], ['http://a,'], ['sk-'], ['sk-ant-{{x}}'], ['your-'], ['<your '], ['see http://localhost:1/a '], ['\n']])('reads a long text of %s in linear time', async (part) => {
-      const before = process.cpuUsage().user;
-      await codes(part.repeat(1_000_000 / part.length));
-      expect(process.cpuUsage(undefined).user - before).toBeLessThan(5_000_000);
-    });
+    it.each([['http://'], ['http://a:b@c '], ['{{'], ["{{''}}"], ['\\\\'], ['http:\\\\'], ['http://a,'], ['sk-'], ['sk-ant-{{x}}'], ['your-'], ['<your '], ['see http://localhost:1/a '], ['your-key x1y2z3w4 '], ['your-key x1y2z3w4\n'], ['"a'], ['\n']])(
+      'reads a long text of %s in linear time',
+      async (part) => {
+        const before = process.cpuUsage().user;
+        await codes(part.repeat(1_000_000 / part.length));
+        expect(process.cpuUsage(undefined).user - before).toBeLessThan(5_000_000);
+      },
+    );
 
     it('a sentence with an address is clean, and only the host is looked up', async () => {
       dns.lookup.mockResolvedValue([PUBLIC_IP]);

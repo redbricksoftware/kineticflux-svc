@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import { bandFor } from './dashboardConnectorHealth.service.js';
 import { BUILT_IN_VENDORS } from './dashboardSql.js';
 import { resolveDashboardWindow } from './dashboardWindow.util.js';
+import { IS_STEP_OF_WORK } from './stepsOfWork.const.js';
 
 interface VendorStatusRow {
   vendor: string;
@@ -49,6 +50,7 @@ export class DashboardConnectorStatusService {
          AND v."vendor" NOT IN ${BUILT_IN_VENDORS}
          AND v."createdAt" >= $2
          AND v."createdAt" < $3
+         AND ${IS_STEP_OF_WORK}
        GROUP BY v."vendor"
        HAVING COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT','FAILED_HANDLED')) > 0
        ORDER BY (COUNT(*) FILTER (WHERE v."status" IN ('FAILED','TIMED_OUT','FAILED_HANDLED')))::float

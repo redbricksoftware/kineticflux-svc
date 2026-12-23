@@ -48,7 +48,8 @@ export class RecentVendorFailuresProbe {
                   r."createdAt"
            FROM flow_run_vertex_results r
            LEFT JOIN organizations o ON o."organizationId" = r."organizationId"
-           LEFT JOIN flow_runs fr    ON fr."flowRunId"     = r."flowRunId"
+           -- Not the steps of template tests; they stay when the run of the test is deleted (svc-1024-03)
+           JOIN flow_runs fr         ON fr."flowRunId"     = r."flowRunId" AND fr."triggeredBy" <> 'TEMPLATE_TEST'
            LEFT JOIN flows f         ON f."flowId"         = fr."flowId"
            WHERE r."vendor" <> ALL($1) -- which leaves a NULL out as well
              AND r."status" IN ('FAILED', 'FAILED_HANDLED', 'TIMED_OUT')

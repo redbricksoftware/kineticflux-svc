@@ -95,7 +95,7 @@ describe('RecentVendorFailuresProbe', () => {
     expect(sql).toMatch(/interval\s*'7 days'/);
     expect(sql).toMatch(/ORDER BY r\."createdAt" DESC/);
     expect(sql).toMatch(/LIMIT 50/);
-    expect(sql).toMatch(/LEFT JOIN flow_runs fr/);
+    expect(sql).toMatch(/ JOIN flow_runs fr .* AND fr\."triggeredBy" <> 'TEMPLATE_TEST'/);
     expect(sql).toMatch(/LEFT JOIN flows f/);
     expect(sql).toMatch(/LEFT JOIN organizations o/);
   });

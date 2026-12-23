@@ -1,4 +1,5 @@
-import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
+import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM, type FlowRun } from '@kineticflux/shared-dto';
+import type { Repository } from 'typeorm';
 import { AlertService } from '../services/alerts.service.js';
 import { RunStatusAlertConsumer, RunTerminalEventPayload } from './runStatus.consumer.js';
 
@@ -29,16 +30,24 @@ interface CreateAlertArg {
   [k: string]: unknown;
 }
 
-function build() {
+function build(isTemplateTest = false) {
   const create = jest.fn() as jest.Mock<Promise<null>, [CreateAlertArg]>;
   create.mockResolvedValue(null);
   const alerts = { create };
-  const consumer = new RunStatusAlertConsumer(alerts as unknown as AlertService);
+  const runs = { existsBy: jest.fn().mockResolvedValue(isTemplateTest) };
+  const consumer = new RunStatusAlertConsumer(alerts as unknown as AlertService, runs as unknown as Repository<FlowRun>);
   return { consumer, alerts };
 }
 
 describe('RunStatusAlertConsumer', () => {
   describe('onRunFailed', () => {
+    it('says nothing of a template test, failed or timed out (svc-1024-03)', async () => {
+      const { consumer, alerts } = build(true);
+      await consumer.onRunFailed(makePayload());
+      await consumer.onRunTimedOut(makePayload());
+      expect(alerts.create).not.toHaveBeenCalled();
+    });
+
     it('creates a RUN_FAILED alert with FLOW source + flowId sourceId + ERROR severity', async () => {
       const { consumer, alerts } = build();
       await consumer.onRunFailed(makePayload());
