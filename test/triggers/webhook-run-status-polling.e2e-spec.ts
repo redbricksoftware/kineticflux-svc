@@ -333,7 +333,7 @@ describe('Webhook run-status polling (e2e)', () => {
 
     // Pre-set the Redis rate limit key to the cap so that the next INCR
     // pushes it over.
-    const key = `kf:whpoll:${trigger.triggerId}:rl`;
+    const key = `kf:whpoll:trigger:${trigger.triggerId}:rl`;
     await redis.set(key, WEBHOOK_POLL_RATE_LIMIT_PER_MIN, 'EX', 60);
 
     const res = await request(httpServer(app)).get(`/webhooks/${org.flow.flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', trigger.pollingSecret).expect(429);
