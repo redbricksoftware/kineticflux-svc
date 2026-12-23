@@ -25,6 +25,7 @@ import {
 import type { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { MAX_RUN_ATTEMPTS } from '../../runs/dto/enqueueRun.dto.js';
@@ -162,6 +163,7 @@ export class AgentRuntimeService {
     @Inject(AGENT_STREAM_REDIS_CLIENT) private readonly streamRedis: Redis,
     private readonly platformSettings: PlatformSettingsService,
     @Inject(SHARED_REDIS_CLIENT) private readonly sharedRedis: Redis,
+    private readonly payloadOffload: PayloadOffloadService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -342,6 +344,7 @@ export class AgentRuntimeService {
         flowId: true,
         organizationId: true,
         inputs: true,
+        enqueueNonce: true,
         timeoutSeconds: true,
         attempt: true,
         maxRetries: true,
@@ -381,7 +384,7 @@ export class AgentRuntimeService {
     flowRunDto.flowRunId = flowRun.flowRunId;
     flowRunDto.flowId = flowRun.flowId;
     flowRunDto.organizationId = flowRun.organizationId;
-    flowRunDto.inputs = flowRun.inputs;
+    flowRunDto.inputs = await this.payloadOffload.inputsOf(flowRun);
     flowRunDto.timeoutSeconds = flowRun.timeoutSeconds ?? 0;
     flowRunDto.attempt = flowRun.attempt;
     flowRunDto.maxRetries = Math.min(flowRun.maxRetries, MAX_RUN_ATTEMPTS);

@@ -191,4 +191,21 @@ describe('PayloadOffloadService', () => {
       await service.delete('org1', 'run1');
     });
   });
+
+  describe('inputsOf (svc-079-01)', () => {
+    const own = 's3://b/payloads/org-1/nonce-1/inputs.json.gz';
+    const inputsOf = (inputs: object | null) => service.inputsOf({ organizationId: 'org-1', enqueueNonce: 'nonce-1', inputs } as never);
+
+    it('fetches what svc put away for this run', async () => {
+      const resolve = jest.spyOn(service, 'resolve').mockResolvedValue({ big: 1 });
+      expect(await inputsOf({ $ref: own, sizeBytes: 9 })).toEqual({ big: 1 });
+      expect(resolve).toHaveBeenCalledWith('org-1', { $ref: own, sizeBytes: 9 }, 'nonce-1');
+    });
+
+    it.each([[null], [{ a: 1 }], [{ $ref: '#/definitions/customer' }], [{ $ref: 7 }], [{ $ref: own.replace('nonce-1', 'nonce-2') }], [{ $ref: own.replace('org-1', 'org-2') }]])('leaves alone what the caller sent: %j', async (inputs) => {
+      const resolve = jest.spyOn(service, 'resolve');
+      expect(await inputsOf(inputs)).toBe(inputs);
+      expect(resolve).not.toHaveBeenCalled();
+    });
+  });
 });
