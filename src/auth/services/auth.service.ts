@@ -381,8 +381,9 @@ export class AuthService {
     // flowRunVertexResult.service.ts; the safety property (explicit allow-listed
     // fields, no spread/mass-assignment) is enforced by `patch` above, not the cast.
     await this.userRepo.update({ userId }, patch as QueryDeepPartialEntity<User>);
-    const refreshed = await this.userService.findActiveById(userId);
-    if (!refreshed) throw new UnauthorizedException();
+    // From the primary: a replica may not have the change yet. (svc-019-05)
+    const refreshed = await this.userRepo.findOne({ where: { userId } });
+    if (!refreshed?.isAccountActive) throw new UnauthorizedException();
     return this.toSummary(refreshed);
   }
 

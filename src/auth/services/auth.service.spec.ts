@@ -1108,9 +1108,9 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
   }
 
   it('updateProfile patches the row and returns updated summary', async () => {
-    const { sut, userSvc, userRepo } = build();
-    // After update, the user-service lookup should see the patch.
-    userSvc.user = { ...u, name: 'A2', preferredTheme: 'dark' };
+    // The user service reads from the replica, which can still have the old row (svc-019-05).
+    const { sut, userRepo } = build();
+    userRepo.findOne.mockResolvedValue({ ...u, name: 'A2', preferredTheme: 'dark' });
 
     const out = await sut.updateProfile('u1', {
       name: 'A2',
@@ -1120,6 +1120,12 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
     expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { name: 'A2', preferredTheme: 'dark' });
     expect(out.name).toBe('A2');
     expect(out.preferredTheme).toBe('dark');
+  });
+
+  it('updateProfile refuses an account that is closed', async () => {
+    const { sut, userRepo } = build();
+    userRepo.findOne.mockResolvedValue({ ...u, isAccountActive: false });
+    await expect(sut.updateProfile('u1', { name: 'A2' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('updateProfile maps only the allowed fields — an unexpected key is NOT written (no mass-assignment)', async () => {
