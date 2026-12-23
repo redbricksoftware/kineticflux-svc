@@ -8,7 +8,7 @@ import { ModelSourceENUM } from '@kineticflux/shared-dto/enums/modelSource.enum'
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 import { withDefaultInputs } from './default-inputs.js';
-import { propagateSizes, type SizePropagationResult } from './size-propagation.js';
+import { asInt, maxOutputTokens, propagateSizes, type SizePropagationResult } from './size-propagation.js';
 import { estimateAgentCost, estimateLlmHandleCost, estimateToolCost, estimatePassthroughCost, estimateApiCallCost } from './handlers/index.js';
 import type { CostRangeStringified } from './handlers/types.js';
 import { estimateTokensFromSchema } from './estimate-tokens-from-schema.js';
@@ -16,8 +16,6 @@ import { estimateLlmCallCost } from './estimate-llm-call-cost.js';
 import { PricingCacheService } from './pricing-cache.service.js';
 import { charsToTokens, TokenBudget } from './tokenizer.js';
 import { describeUsd, MAX_USD_AMOUNT_STRING, toUsdAmount } from './usd-amount.js';
-
-const DEFAULT_MAX_OUT_TOKENS = 4096;
 
 /** Hard ceiling on Loop iterations the estimator will multiply by. */
 const MAX_LOOP_ITERATIONS = 100_000;
@@ -70,15 +68,6 @@ function findUpstreamLlm(vertexId: string, flowData: FlowGraph, manifestById: Re
 function managedTierOf(llmData: Record<string, unknown>): string | null {
   if (llmData['modelSource'] !== ModelSourceENUM.KF_TIER) return null;
   return typeof llmData['tier'] === 'string' ? llmData['tier'] : 'KF';
-}
-
-function asInt(v: unknown, fallback: number): number {
-  if (typeof v === 'number' && Number.isFinite(v)) return Math.floor(v);
-  if (typeof v === 'string' && v.length > 0) {
-    const n = Number(v);
-    if (Number.isFinite(n)) return Math.floor(n);
-  }
-  return fallback;
 }
 
 /** Source vertex ids feeding `vertexId`, indexed by the input handle they land on. */
@@ -304,7 +293,7 @@ export class CostEstimatorService {
           resolvedModelId = typeof modelIdRaw === 'string' ? modelIdRaw : null;
 
           const maxIterations = asInt(nodeData(node)[contract.iterationsFrom], 1);
-          const maxOutTokens = asInt(upstreamData['maxTokens'], DEFAULT_MAX_OUT_TOKENS);
+          const maxOutTokens = maxOutputTokens(upstreamData);
 
           const { cacheableTokens, freshTokens } = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract, budget) : { cacheableTokens: 0, freshTokens: 0 };
 
