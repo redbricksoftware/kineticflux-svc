@@ -4,6 +4,7 @@
  * does not answer the handshake from one that takes its time over the answer.
  */
 import * as http from 'node:http';
+import dns from 'node:dns';
 import * as https from 'node:https';
 import * as net from 'node:net';
 import type { FlowRun, SecretRef } from '@kineticflux/shared-dto';
@@ -24,6 +25,13 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
   const servers: net.Server[] = [];
 
   beforeAll(() => {
+    // Some tests call the service, whose host is api.adp.com. `call` below sends them to a
+    // local server through the global agent, but whatever replaces that agent (nock does)
+    // would send them to ADP itself. So no name leads out of here. (svc-936-08)
+    jest
+      .spyOn(dns, 'lookup')
+      .mockImplementation(((_host: string, options: { all?: boolean }, done: (err: null, address: unknown, family?: number) => void) =>
+        options.all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4)) as unknown as typeof dns.lookup);
     trusted = https.globalAgent.options.ca;
     https.globalAgent.options.ca = cert;
   });
@@ -34,6 +42,7 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
   });
 
   afterAll(() => {
+    jest.restoreAllMocks();
     https.globalAgent.options.ca = trusted;
   });
 
