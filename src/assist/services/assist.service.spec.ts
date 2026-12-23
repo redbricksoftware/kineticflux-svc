@@ -2137,7 +2137,10 @@ describe('AssistService — sendUserMessage', () => {
     });
   });
 
-  it('pushes the signing secret out-of-band (SSE) and records a plaintext-free block', async () => {
+  it.each([
+    ['pushes the signing secret out-of-band (SSE) and records a plaintext-free block', false],
+    ['says that the signing secret was not delivered when the person left before (svc-933-07)', true],
+  ])('%s', async (_name, left) => {
     // Arrange: a flow that already has a connector webhook trigger node (wh1).
     // The LLM requests user input — this triggers onSuspendPersist (unconditional
     // write) which calls updateData, returning a freshly-minted signing secret.
@@ -2168,7 +2171,10 @@ describe('AssistService — sendUserMessage', () => {
           },
           basedOnTemplateId: null,
         }),
-      updateData: jest.fn().mockResolvedValue([{ vertexId: 'wh1', signingSecret: 'plain-sig' }]),
+      updateData: jest.fn(() => {
+        if (left) sink.close();
+        return Promise.resolve([{ vertexId: 'wh1', signingSecret: 'plain-sig' }]);
+      }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     const svc2 = new AssistService(
@@ -2219,6 +2225,14 @@ describe('AssistService — sendUserMessage', () => {
 
     const sink = fakeSink();
     await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'configure webhook' }, sink);
+
+    if (left) {
+      const saved = JSON.stringify(repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)?.blocks);
+      expect(saved).toContain('trigger_secret_not_delivered');
+      expect(saved).not.toMatch(/trigger-secret-delivered|plain-sig/);
+      expect(sink.events.filter((e) => e.type === 'trigger-secret')).toEqual([]);
+      return;
+    }
 
     // (1) The trigger-secret SSE event must carry the plaintext signing secret.
     const reveal = sink.events.find((e) => e.type === 'trigger-secret') as { type: 'trigger-secret'; vertexId: string; componentId: string; signingSecret: string } | undefined;

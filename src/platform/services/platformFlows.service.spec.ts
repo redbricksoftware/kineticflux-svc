@@ -1,3 +1,4 @@
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Repository } from 'typeorm';
 import { Flow, FlowVersion } from '@kineticflux/shared-dto';
 import { PlatformFlowsService, deriveConnectorVendors } from './platformFlows.service.js';
@@ -212,6 +213,14 @@ describe('PlatformFlowsService', () => {
       expect(result.data).toEqual({ nodes: [], edges: [] });
       expect(result.externalOrgId).toBe('ACME-001');
       expect(result.organizationName).toBe('Acme');
+    });
+
+    it('shows staff no plain credential of a trigger (svc-933-05)', async () => {
+      const svc = new PlatformFlowsService(flows as never, versions as never, ALL_MANIFESTS);
+      flows.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1', name: 'F', publishedVersionId: 'v1', draftVersionId: null } as unknown as Flow);
+      const node = (data: object) => ({ id: 'n1', position: { x: 0, y: 0 }, data });
+      versions.findOne.mockResolvedValue({ flowVersionId: 'v1', data: { nodes: [node({ componentId: 'generic.webhook_trigger', apiKey: 'hunter2', samplePayload: '{}' })], edges: [] } } as unknown as FlowVersion);
+      expect((await svc.getFlowDetail('o1', 'f1')).data).toEqual({ nodes: [node({ componentId: 'generic.webhook_trigger', apiKey: '[REDACTED]', samplePayload: '{}' })], edges: [] });
     });
 
     it('falls back to draft version when no published exists', async () => {

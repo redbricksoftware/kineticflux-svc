@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowGraph, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
+import { hideSecretsInGraph } from '../../assist/tools/mutation/config-secrets.js';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { PlatformFlowDetailDTO, PlatformFlowListDTO, PlatformFlowRowDTO } from '../dto/platformFlows.dto.js';
 
@@ -91,7 +92,7 @@ export class PlatformFlowsService {
   constructor(
     @InjectRepository(Flow, 'read') private readonly flows: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly versions: Repository<FlowVersion>,
-    @Inject(COMPONENT_MANIFESTS_TOKEN) manifests: ReadonlyArray<ComponentManifestDTO>,
+    @Inject(COMPONENT_MANIFESTS_TOKEN) private readonly manifests: ReadonlyArray<ComponentManifestDTO>,
   ) {
     this.vendorByComponentId = new Map(manifests.map((m) => [m.componentId, m.vendor]));
   }
@@ -235,7 +236,7 @@ export class PlatformFlowsService {
       // @xyflow/react) without an index signature, so it is not directly
       // assignable to the DTO's Record<string, unknown>. The persisted graph
       // is a plain JSON object at runtime; widen via unknown.
-      data: (version?.data as unknown as Record<string, unknown> | null) ?? null,
+      data: version?.data ? (hideSecretsInGraph(version.data, this.manifests) as unknown as Record<string, unknown>) : null,
       updatedAt: updatedDate instanceof Date ? updatedDate.toISOString() : new Date(0).toISOString(),
     };
   }

@@ -46,6 +46,7 @@ function optsOutOfTemplateExpressions(input: InputDefinitionDTO): boolean {
 
 @Injectable()
 export class FlowGraphValidator {
+  readonly manifests: ReadonlyArray<ComponentManifestDTO>;
   private readonly manifestById: ReadonlyMap<string, ComponentManifestDTO>;
 
   constructor(
@@ -56,7 +57,8 @@ export class FlowGraphValidator {
     // The DI-injected value (ComponentsModule's ManifestsProvider) is already
     // error-port-augmented; augment the no-DI fallback too so tests that
     // construct the validator directly validate the same manifests prod does.
-    this.manifestById = new Map((manifests ?? augmentAllManifestsWithErrorPort(ALL_MANIFESTS)).map((m) => [m.componentId, m]));
+    this.manifests = manifests ?? augmentAllManifestsWithErrorPort(ALL_MANIFESTS);
+    this.manifestById = new Map(this.manifests.map((m) => [m.componentId, m]));
   }
 
   /**

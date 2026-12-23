@@ -72,9 +72,13 @@ interface ResStub {
   write: jest.Mock;
   end: jest.Mock;
   writableEnded: boolean;
+  on: jest.Mock;
+  /** What Node does when the client leaves. */
+  _close: () => void;
 }
 
 function makeRes(): Response & ResStub {
+  const onClose: Array<() => void> = [];
   const res: ResStub = {
     _headers: {},
     _status: 0,
@@ -87,6 +91,10 @@ function makeRes(): Response & ResStub {
     write: jest.fn(),
     end: jest.fn(),
     writableEnded: false,
+    on: jest.fn((event: string, cb: () => void) => {
+      if (event === 'close') onClose.push(cb);
+    }),
+    _close: () => onClose.forEach((cb) => cb()),
   };
   res.setHeader.mockImplementation((key: string, val: string) => {
     res._headers[key] = val;
@@ -387,13 +395,9 @@ describe('EvalSvcProxyController', () => {
     const fakeStream = makeFakeStream();
     proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
 
-    const listeners: Record<string, () => void> = {};
     const req = makeReq({
       method: 'GET',
       path: '/admin/eval-svc/runs/abc-123/events',
-      on: jest.fn((event: string, cb: () => void) => {
-        listeners[event] = cb;
-      }),
     });
     const res = makeRes();
 
@@ -405,7 +409,7 @@ describe('EvalSvcProxyController', () => {
 
     // Client disconnects — the interval must be cleared, not left ticking.
     const before = res.write.mock.calls.length;
-    listeners['close']?.();
+    res._close();
     jest.advanceTimersByTime(120_000);
     expect(res.write.mock.calls.length).toBe(before);
   });
@@ -520,7 +524,7 @@ describe('EvalSvcProxyController', () => {
 
   it('counter returns to 0 after a successful stream.end — no underflow from multiple event paths', async () => {
     // A successful SSE: forwardStream resolves, stream ends naturally.
-    // stream.on('end') fires, then req.on('close') also fires (normal Node behaviour).
+    // stream.on('end') fires, then res.on('close') also fires (normal Node behaviour).
     // Counter must NOT go negative — exactly one decrement must occur.
     const fakeStream = new Readable({ read() {} }) as Readable & {
       pipe: jest.Mock;
@@ -531,14 +535,10 @@ describe('EvalSvcProxyController', () => {
     proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
 
     // Capture all registered listeners so we can fire them manually.
-    const reqHandlers: Record<string, () => void> = {};
     const streamHandlers: Record<string, (err?: Error) => void> = {};
     const req = makeReq({
       method: 'GET',
       path: '/admin/eval-svc/runs/abc-123/events',
-      on: jest.fn((event: string, cb: () => void) => {
-        reqHandlers[event] = cb;
-      }),
     });
     // Override fakeStream.on so we can fire listeners.
     jest.spyOn(fakeStream, 'on').mockImplementation((event: string | symbol, cb: (...args: unknown[]) => void) => {
@@ -561,14 +561,14 @@ describe('EvalSvcProxyController', () => {
     // Counter must drop to 0, not below.
     expect(fakeRedis.state.value).toBe(0);
 
-    // Fire req.on('close') — client disconnect arriving shortly after.
+    // Fire res.on('close') — client disconnect arriving shortly after.
     // With the idempotency guard, this must NOT decrement again.
-    reqHandlers['close']?.();
+    res._close();
     await Promise.resolve();
     expect(fakeRedis.state.value).toBe(0);
   });
 
-  it('counter returns to 0 after stream.error fires followed by req.close — no underflow', async () => {
+  it('counter returns to 0 after stream.error fires followed by res.close — no underflow', async () => {
     const fakeStream = new Readable({ read() {} }) as Readable & {
       pipe: jest.Mock;
       destroy: jest.Mock;
@@ -577,14 +577,10 @@ describe('EvalSvcProxyController', () => {
     fakeStream.destroy = jest.fn();
     proxyService.forwardStream.mockResolvedValue({ status: 200, data: fakeStream, headers: {} });
 
-    const reqHandlers: Record<string, () => void> = {};
     const streamHandlers: Record<string, (err?: Error) => void> = {};
     const req = makeReq({
       method: 'GET',
       path: '/admin/eval-svc/runs/abc-123/events',
-      on: jest.fn((event: string, cb: () => void) => {
-        reqHandlers[event] = cb;
-      }),
     });
     jest.spyOn(fakeStream, 'on').mockImplementation((event: string | symbol, cb: (...args: unknown[]) => void) => {
       // Record the handler so the test can fire it manually; return the stream
@@ -603,8 +599,8 @@ describe('EvalSvcProxyController', () => {
     await Promise.resolve();
     expect(fakeRedis.state.value).toBe(0);
 
-    // req.close fires shortly after stream.error — must be idempotent.
-    reqHandlers['close']?.();
+    // res.close fires shortly after stream.error — must be idempotent.
+    res._close();
     await Promise.resolve();
     expect(fakeRedis.state.value).toBe(0);
   });

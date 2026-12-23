@@ -2,6 +2,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
+import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
@@ -58,6 +59,84 @@ interface FlowListBody {
  *  - `deleteBootstrappedUser(ds, bootstrapped)` — teardown
  */
 describe('Flows CRUD (e2e)', () => {
+  describe('the plain credentials of a trigger (svc-933-05)', () => {
+    const graph = () => ({
+      nodes: [
+        { id: randomUUID(), type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger', apiKey: 'hunter2', samplePayload: '{"a":1}' } },
+        { id: randomUUID(), type: 'component', position: { x: 0, y: 90 }, data: { componentId: 'whatsapp.whatsapp_messages_trigger', verifyToken: 'blue-42x', eventTypes: ['messages'] } },
+        { id: randomUUID(), type: 'component', position: { x: 90, y: 0 }, data: { componentId: 'kineticflux.http_request', url: '[REDACTED]' } },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    type Graph = ReturnType<typeof graph>;
+    const url = (flowId: string) => `/organizations/${flowOrg}/flows/${flowId}`;
+    let flowOrg: string;
+    let editor: BootstrappedUser;
+    let reader: BootstrappedUser;
+    let flowId: string;
+    beforeEach(async () => {
+      const seeded = await seedOrgAndFlow(ds, { flowGraph: graph() });
+      flowOrg = seeded.org.organizationId;
+      flowId = seeded.flow.flowId;
+      editor = await bootstrapTestUser(ds, flowOrg, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
+      reader = await bootstrapTestUser(ds, flowOrg, jwt, [PermissionENUM.FLOW_READ], RoleENUM.VIEWER);
+    });
+    afterEach(async () => {
+      await ds.query('DELETE FROM webhook_deliveries WHERE "organizationId" = $1', [flowOrg]);
+      await deleteSeededOrg(ds, flowOrg);
+      await deleteBootstrappedUser(ds, editor);
+      await deleteBootstrappedUser(ds, reader);
+    });
+    const read = async (who: BootstrappedUser) => {
+      const flow = jsonBody<{ draftVersion: { flowVersionId: string; data: Graph } | null; publishedVersion: { flowVersionId: string; data: Graph } | null }>(
+        await request(httpServer(app)).get(url(flowId)).set('Authorization', `Bearer ${who.accessToken}`).expect(200),
+      );
+      const current = (flow.draftVersion ?? flow.publishedVersion)!;
+      const version = jsonBody<{ data: Graph }>(
+        await request(httpServer(app))
+          .get(`${url(flowId)}/versions/${current.flowVersionId}`)
+          .set('Authorization', `Bearer ${who.accessToken}`)
+          .expect(200),
+      );
+      return { flow, data: current.data, version: version.data };
+    };
+    const save = (data: Graph) => request(httpServer(app)).patch(url(flowId)).set('Authorization', `Bearer ${editor.accessToken}`).send({ data });
+
+    it('are not shown to a member who may only read, and are to an editor', async () => {
+      const seen = await read(reader);
+      expect(JSON.stringify(seen.flow)).not.toMatch(/hunter2|blue-42x/);
+      expect(JSON.stringify(seen.version)).not.toMatch(/hunter2|blue-42x/);
+      expect(seen.data.nodes[0].data).toMatchObject({ apiKey: '[REDACTED]', samplePayload: '{"a":1}' });
+      const own = await read(editor);
+      for (const data of [own.data, own.version]) expect([data.nodes[0].data, data.nodes[1].data]).toEqual([expect.objectContaining({ apiKey: 'hunter2' }), expect.objectContaining({ verifyToken: 'blue-42x' })]);
+    });
+
+    it('the apiKey typed into the step of a webhook is not what its calls are checked against (svc-933-08)', async () => {
+      const publisher = await bootstrapTestUser(ds, flowOrg, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH], RoleENUM.ADMIN);
+      const data = graph();
+      data.nodes = [data.nodes[0]];
+      const saved = jsonBody<{ triggerSecrets?: Record<string, { signingSecret: string }> }>(await save(data).expect(200));
+      const secret = saved.triggerSecrets![data.nodes[0].id].signingSecret;
+      await request(httpServer(app))
+        .post(`${url(flowId)}/publish`)
+        .set('Authorization', `Bearer ${publisher.accessToken}`)
+        .expect(200);
+      const [{ triggerId }] = await ds.query<Array<{ triggerId: string }>>('SELECT "triggerId" FROM triggers WHERE "flowId" = $1', [flowId]);
+      const statusWith = async (headers: Record<string, string>) => (await request(httpServer(app)).post(`/webhooks/${flowId}/${triggerId}`).set(headers).send({ a: 1 })).status;
+      expect([await statusWith({}), await statusWith({ 'X-Api-Key': 'hunter2' }), await statusWith({ 'X-Api-Key': secret })]).toEqual([401, 401, 202]);
+      await deleteBootstrappedUser(ds, publisher);
+    });
+
+    it('are kept when the mark for a hidden value is saved, and an ordinary text that looks like it is not touched', async () => {
+      const { data } = await read(reader);
+      data.nodes[1].data.verifyToken = 'green-77y';
+      await save(data).expect(200);
+      const after = await read(editor);
+      expect(after.data.nodes.map((n) => n.data)).toEqual([expect.objectContaining({ apiKey: 'hunter2' }), expect.objectContaining({ verifyToken: 'green-77y' }), expect.objectContaining({ url: '[REDACTED]' })]);
+    });
+  });
+
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
@@ -77,7 +156,7 @@ describe('Flows CRUD (e2e)', () => {
       imports: [AppModule],
     }).compile();
 
-    app = module.createNestApplication();
+    app = module.createNestApplication({ rawBody: true });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
 

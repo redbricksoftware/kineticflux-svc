@@ -23,6 +23,8 @@ import {
   type ValidationError,
   uuidv7,
 } from '@kineticflux/shared-dto';
+import { keepHiddenSecrets } from '../../assist/tools/mutation/config-secrets.js';
+import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
@@ -631,7 +633,10 @@ export class FlowService {
           });
         }
 
-        await this.validateGraphStructure(patch.data, organizationId, em);
+        // Whoever loaded the flow without the right to edit has marks in place of its secrets.
+        const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
+        const graph = current?.data ? keepHiddenSecrets(patch.data, current.data, this.validator.manifests) : patch.data;
+        await this.validateGraphStructure(graph, organizationId, em);
 
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
@@ -646,7 +651,7 @@ export class FlowService {
           organizationId,
           flowId: flow.flowId,
           createdByUserId: resolvedCreatedBy,
-          data: patch.data,
+          data: graph,
         });
 
         flow.draftVersionId = newVersion.flowVersionId;
@@ -658,12 +663,12 @@ export class FlowService {
         // version depends on — that row is the secret's delete-protection.
         // Strict binding: this is a user-authored graph, so a dangling/inactive
         // secretRef is a real error to 422 (F1 leniency is for trusted callers).
-        const bindingEvents = await this.rebuildBindings(em, organizationId, flow.flowId, patch.data, newVersion.flowVersionId, [flow.publishedVersionId]);
+        const bindingEvents = await this.rebuildBindings(em, organizationId, flow.flowId, graph, newVersion.flowVersionId, [flow.publishedVersionId]);
         // rebuildForFlow emits nothing itself — its trigger.created/disabled
         // events join `pending` and flush with ours after this transaction
         // commits.
         const published = flow.publishedVersionId ? await em.findOne(FlowVersion, { where: { flowVersionId: flow.publishedVersionId, organizationId } }) : null;
-        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flow.flowId, graphForTriggers(published?.data, patch.data), resolvedCreatedBy);
+        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flow.flowId, graphForTriggers(published?.data, graph), resolvedCreatedBy);
         triggerSecrets = triggerReconcile.secrets;
 
         pending.push(...bindingEvents, ...triggerReconcile.events);

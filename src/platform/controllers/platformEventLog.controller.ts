@@ -84,6 +84,12 @@ export class PlatformEventLogController {
       throw err;
     }
 
+    // The client left meanwhile, and no 'close' will come any more (svc-933-06).
+    if (res.destroyed) {
+      conn.unsubscribe();
+      return;
+    }
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -104,7 +110,7 @@ export class PlatformEventLogController {
       this.eventLogStream.touch(connId);
     }, 25_000);
 
-    req.on('close', () => {
+    res.on('close', () => {
       clearInterval(heartbeat);
       conn.unsubscribe();
     });

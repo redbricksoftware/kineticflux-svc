@@ -842,7 +842,7 @@ export class AssistService {
     let lastSaved = preTurnGraph;
     const save = async (into: AssistMessageBlock[], baselineHash?: string): Promise<void> => {
       const graph = structuredClone(workingFlowData);
-      lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, into, lease.guard, baselineHash);
+      lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, baselineHash);
       lastSaved = graph;
     };
 
@@ -901,7 +901,7 @@ export class AssistService {
       workingFlowData,
       buildSystemPromptFor: (priorSummary) =>
         buildSystemPrompt({
-          canvasSummary: this.canvasSummary.summarize(hideSecretsInGraph(workingFlowData, this.componentsService)),
+          canvasSummary: this.canvasSummary.summarize(hideSecretsInGraph(workingFlowData, this.componentsService.listManifests())),
           flowTemplateContext: tplCtx,
           availableTemplates,
           priorConversationSummary: priorSummary,
@@ -1870,6 +1870,7 @@ export class AssistService {
     actorUserId: string,
     conversationId: string,
     sink: SseSink,
+    left: AbortSignal,
     messageId: string,
     blocks: AssistMessageBlock[],
     guard: TurnLease['guard'],
@@ -1929,6 +1930,15 @@ export class AssistService {
       const node = workingFlowData.nodes.find((n) => n.id === s.vertexId);
       const cidRaw = (node?.data as { componentId?: unknown } | undefined)?.componentId;
       const componentId = typeof cidRaw === 'string' ? cidRaw : '';
+      if (left.aborted) {
+        // Nobody saw it, and it is shown only once (svc-933-07).
+        blocks.push({
+          kind: 'error',
+          code: 'trigger_secret_not_delivered',
+          message: 'A new trigger got a signing secret, but it could not be shown, because the connection was closed before. Rotate the secret of the trigger on the canvas to get a new one.',
+        });
+        continue;
+      }
       sink.emit({ type: 'trigger-secret', messageId, vertexId: s.vertexId, componentId, signingSecret: s.signingSecret });
       blocks.push({ kind: 'trigger-secret-delivered', vertexId: s.vertexId, componentId });
     }

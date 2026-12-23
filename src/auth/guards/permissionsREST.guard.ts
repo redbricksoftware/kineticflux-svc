@@ -4,7 +4,7 @@ import { PermissionENUM } from '@kineticflux/shared-dto';
 import { StringUtil } from '../../utils/string.util.js';
 import { NO_PERMISSION_CHECK_KEY, PERMISSIONS_ALL_KEY, PERMISSIONS_KEY } from '../decorators/permissions.decorator.js';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator.js';
-import { evaluateUserPermissions } from '../services/permission-evaluator.js';
+import { actingUserOf, evaluateUserPermissions } from '../services/permission-evaluator.js';
 
 interface RequestUser {
   sub: string;
@@ -63,7 +63,7 @@ export class PermissionsRESTGuard implements CanActivate {
 
     // When impersonation is active, evaluate against the effective user's permissions,
     // not the admin's JWT claims. Wiring lives in ImpersonationContextMiddleware (Task 20).
-    const evalUser: RequestUser = request.impersonation ? { sub: request.impersonation.effectiveUserId, userPermissions: request.impersonation.effectiveUserPermissions } : user;
+    const evalUser = actingUserOf(request) ?? user;
 
     const allowed = evaluateUserPermissions(evalUser, orgIdFromPath, { requireAny, requireAll });
 

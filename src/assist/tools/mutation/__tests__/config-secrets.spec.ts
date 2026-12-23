@@ -8,7 +8,7 @@ import { applySetField } from '../apply-set-field.js';
 import { runFlowByIdTool } from '../../org/run-flow-by-id.tool.js';
 import { runFlowTool } from '../../run/run-flow.tool.js';
 import { isSensitiveKey } from '../secret-pattern-detector.js';
-import { describeRunInputs, hideSecretsInField, hideSecretsInToolArgs, hideSecretsInValue, isCredentialName } from '../config-secrets.js';
+import { describeRunInputs, hideSecretsInField, hideSecretsInToolArgs, hideSecretsInValue, holdsWrittenCredential, isCredentialName } from '../config-secrets.js';
 
 /** svc-016-02, svc-023-02. Every value is made up: it has the form of a real one and was never issued. */
 
@@ -167,10 +167,20 @@ describe('an ordinary value', () => {
 });
 
 it('tells the names of credentials from other keys and tokens', () => {
-  const names = ['apiKey', 'x-api-key', 'accessKeyId', 'secretAccessKey', 'accountKey', 'authToken', 'access_token', 'verifyToken', 'token', 'password', 'clientSecret', 'Authorization', 'apikey', 'botToken', 'idToken', 'refreshToken'];
-  expect(names.filter((n) => !isCredentialName(n))).toEqual([]);
+  // The same names stand in the tests of shared-dto and web (writtenCredential.test.ts).
+  const credentials =
+    'apiKey x-api-key accessKeyId secretAccessKey accountKey authToken access_token verifyToken token token2 password clientSecret Authorization apikey userApikey botToken idToken refreshToken APIKey privateKey oauth2Token bearer credentials signingKey';
+  const rest = 'key issueKey projectKey objectKey partitionKey sortKey keywords monkey pageToken nextToken next_page_token continuationToken syncToken tokenCount maxTokens tokenLimit idempotencyKey tokenType cursor text subject apikeyboard';
+  expect(credentials.split(' ').filter((n) => !holdsWrittenCredential(n, 'hunter2'))).toEqual([]);
+  expect(rest.split(' ').filter((n) => holdsWrittenCredential(n, 'hunter2'))).toEqual([]);
   const others = ALL_MANIFESTS.flatMap((m) => m.inputs.filter((i) => ![InputTypeENUM.SECRET, InputTypeENUM.SECRET_FILE, InputTypeENUM.CONNECTOR_INSTANCE, InputTypeENUM.HANDLE].includes(i.type)).map((i) => i.name));
   expect([...new Set(others.filter(isCredentialName))].sort()).toEqual(['apiKey', 'verifyToken']);
+});
+
+it('tells a written value from a variable or an expression', () => {
+  const holds = (value: unknown) => holdsWrittenCredential('verifyToken', value);
+  expect(['hunter2', 'Bearer abc', 12345, 'x{{node.a}}', 'KF_VAR_a and more'].filter((v) => !holds(v))).toEqual([]);
+  expect(['', '  ', '{{node.a}}', 'Bearer {{node.a}}', 'Bearer', 'KF_VAR_pat_1a2b', null, undefined, true, { variableName: 'KF_VAR_a' }].filter(holds)).toEqual([]);
 });
 
 describe('the names inside a value', () => {

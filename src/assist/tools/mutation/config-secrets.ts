@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { AssistToolNameENUM, InputTypeENUM } from '@kineticflux/shared-dto';
 import type { AssistToolWorkingFlowData } from '../types.js';
 import { hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
@@ -246,17 +247,38 @@ export function holdsSentinel(value: unknown): boolean {
   return JSON.stringify(value ?? null).includes(JSON.stringify(SECRET_REDACTION_SENTINEL));
 }
 
-/** A copy of the graph for the model, with each value judged by the input that it is in. */
-export function hideSecretsInGraph(flow: AssistToolWorkingFlowData, components: unknown): AssistToolWorkingFlowData {
-  if (flow.nodes.length === 0) return flow;
-  const manifests = new Map((components as { listManifests: () => ReadonlyArray<{ componentId: string; inputs?: ConfigInput[] }> }).listManifests().map((m) => [m.componentId, m]));
+type Manifests = ReadonlyArray<{ componentId: string; inputs?: readonly unknown[] }>;
+type Graph = Pick<AssistToolWorkingFlowData, 'nodes'>;
+
+const configOf = (node: Graph['nodes'][number]): Record<string, unknown> => node.data ?? {};
+
+/** A copy of the graph for whoever may not see its secrets, with each value judged by the input that it is in. */
+export function hideSecretsInGraph<G extends Graph>(flow: G, manifests: Manifests): G {
+  if (!flow.nodes?.length) return flow;
+  const inputsOf = new Map(manifests.map((m) => [m.componentId, m.inputs as readonly ConfigInput[] | undefined]));
   const nodes = flow.nodes.map((node) => {
-    const data = (node.data ?? {}) as Record<string, unknown>;
-    const inputs = manifests.get(data.componentId as string)?.inputs ?? [];
-    const hidden = inputs.filter((i) => i.name in data).map((i) => [i.name, hideSecretsInField(i, data[i.name]).hidden]);
+    const data = configOf(node);
+    const hidden = (inputsOf.get(data.componentId as string) ?? []).filter((i) => i.name in data).map((i) => [i.name, hideSecretsInField(i, data[i.name]).hidden]);
     return { ...node, data: { ...data, ...(Object.fromEntries(hidden) as object) } };
   });
   return { ...flow, nodes };
+}
+
+/**
+ * The graph with the stored value wherever it holds what `hideSecretsInGraph` shows for that value.
+ * A canvas that was loaded without the right to edit would else write the mark over the secret (svc-933-05).
+ */
+export function keepHiddenSecrets<G extends Graph>(next: G, stored: Graph, manifests: Manifests): G {
+  const shown = new Map(hideSecretsInGraph(stored, manifests).nodes.map((n) => [n.id, configOf(n)]));
+  const real = new Map(stored.nodes.map((n) => [n.id, configOf(n)]));
+  const nodes = next.nodes.map((node) => {
+    const data = configOf(node);
+    const mark = shown.get(node.id);
+    if (!mark || mark.componentId !== data.componentId) return node;
+    const kept = Object.entries(data).map(([name, value]) => [name, name in mark && isDeepStrictEqual(value, mark[name]) ? real.get(node.id)?.[name] : value]);
+    return { ...node, data: Object.fromEntries(kept) as typeof node.data };
+  });
+  return { ...next, nodes };
 }
 
 /**
