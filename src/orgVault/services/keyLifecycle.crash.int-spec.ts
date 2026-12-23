@@ -312,7 +312,9 @@ describeVault('an operation on the vault is stopped at every step', () => {
       await read(other, o);
       return { at, when: point };
     } catch (err) {
-      throw new Error(`${how} ${point} [${at?.kind} ${at?.what.slice(0, 160)}] (point ${k}): ${(err as Error).message}`, { cause: err });
+      // A task counts the secrets that it could not do; why is in the audit log.
+      const reasons = await ds.query<{ errorReason: string }[]>(`SELECT DISTINCT "errorReason" FROM "secret_access_logs" WHERE "organizationId" = $1 AND "succeeded" = false`, [o.orgId]);
+      throw new Error(`${how} ${point} [${at?.kind} ${at?.what.slice(0, 160)}] (point ${k}): ${(err as Error).message} (${reasons.map((r) => r.errorReason).join('; ')})`, { cause: err });
     } finally {
       victim.setHook(undefined);
       victim.forget();
