@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   COMPONENT_NODE_TYPE,
@@ -1485,21 +1486,24 @@ function encodeFlowCursor(updatedDate: string, flowId: string): string {
   return Buffer.from(JSON.stringify({ u: updatedDate, id: flowId }), 'utf8').toString('base64');
 }
 
+const CURSOR_TIME = /^(?!0000)\d{4}-\d\d-(\d\d)T\d\d:\d\d:\d\d\.\d{3}(?:\d{3})?Z$/;
+/** The day must exist too: `Date` makes March 2 of February 30, and Postgres refuses it. */
+const isCursorTime = (text: string): boolean => new Date(text).getUTCDate() === Number(CURSOR_TIME.exec(text)?.[1]);
+
 /**
- * Decode a listForOrg keyset cursor. Returns null for an absent OR malformed
- * cursor — a garbage cursor restarts from the first page rather than 500ing,
- * matching the prior offset path's lenient `NaN → 0` behavior.
+ * Decode a listForOrg keyset cursor; null when there is none. One that we have not made is a 400: it used
+ * to be a 500 from the database, or the first page, which a client would read again and again. (svc-058-05)
  */
 function decodeFlowCursor(cursor: string | undefined): FlowListCursor | null {
   if (!cursor) return null;
+  let parsed: { u?: unknown; id?: unknown } | null;
   try {
-    const parsed = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8')) as { u?: unknown; id?: unknown };
-    if (typeof parsed.u !== 'string' || typeof parsed.id !== 'string') return null;
-    if (Number.isNaN(new Date(parsed.u).getTime())) return null;
-    return { updatedDate: parsed.u, flowId: parsed.id };
+    parsed = JSON.parse(Buffer.from(cursor, 'base64').toString('utf8')) as typeof parsed;
   } catch {
-    return null;
+    parsed = null;
   }
+  if (typeof parsed?.u !== 'string' || !isCursorTime(parsed.u) || !isUUID(parsed.id)) throw new BadRequestException('Invalid cursor.');
+  return { updatedDate: parsed.u, flowId: parsed.id as string };
 }
 
 /** The component ids in the draft of flow `f`, each once, in the order of the nodes. NULL without any. */

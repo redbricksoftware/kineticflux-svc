@@ -2461,6 +2461,7 @@ describe('FlowService — F2: no event fires when the transaction rolls back', (
 // ─── FlowService.listForOrg — keyset pagination (roulette-F4) ────────────────
 
 describe('FlowService.listForOrg keyset pagination (roulette-F4)', () => {
+  const CURSOR_ID = '11111111-1111-4111-8111-111111111111';
   const U1 = new Date('2024-03-01T10:00:00.000Z');
   const U2 = new Date('2024-03-01T09:00:00.000Z');
   const U3 = new Date('2024-03-01T08:00:00.000Z');
@@ -2514,7 +2515,7 @@ describe('FlowService.listForOrg keyset pagination (roulette-F4)', () => {
   });
 
   it('decodes a supplied cursor into the (updatedDate, flowId) keyset predicate', async () => {
-    const cursor = Buffer.from(JSON.stringify({ u: U2.toISOString(), id: 'id-cursor' }), 'utf8').toString('base64');
+    const cursor = Buffer.from(JSON.stringify({ u: U2.toISOString(), id: CURSOR_ID }), 'utf8').toString('base64');
     const { sut, owningOrgQb } = makeListBuild([]);
     await sut.listForOrg(ORG, 10, cursor);
     // Seek predicate: strictly-smaller tuple under the DESC order = the rows that
@@ -2525,13 +2526,19 @@ describe('FlowService.listForOrg keyset pagination (roulette-F4)', () => {
     expect(String(keysetCall![0])).toContain('(f."updatedDate", f."flowId") <');
     const params = keysetCall![1] as { cursorUpdated: string; cursorId: string };
     expect(params.cursorUpdated).toBe(U2.toISOString());
-    expect(params.cursorId).toBe('id-cursor');
+    expect(params.cursorId).toBe(CURSOR_ID);
   });
 
-  it('a malformed cursor is treated as absent (first page), never a 500', async () => {
+  const cursorOf = (value: unknown) => Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
+  it.each<[string, string]>([
+    ['no JSON', 'not-valid-base64-json!!'],
+    ['nothing in it', cursorOf(null)],
+    ...['2026', '1', '2026-02-30T10:00:00.000000Z', '0000-01-01T10:00:00.000000Z', '2026-13-01T10:00:00.000000Z', '2026-01-01T10:00:00.000000+99:00', ''].map((u): [string, string] => [`the time ${u}`, cursorOf({ u, id: CURSOR_ID })]),
+    ['an id that is none', cursorOf({ u: U2.toISOString(), id: 'x' })],
+  ])('answers 400 to a cursor that it has not made: %s (svc-058-05)', async (_what, cursor) => {
     const { sut, owningOrgQb } = makeListBuild([]);
-    await expect(sut.listForOrg(ORG, 10, 'not-valid-base64-json!!')).resolves.toEqual({ items: [], nextCursor: null });
-    expect(owningOrgQb.andWhere).not.toHaveBeenCalled(); // no keyset filter added
+    await expect(sut.listForOrg(ORG, 10, cursor)).rejects.toMatchObject({ status: 400 });
+    expect(owningOrgQb.getMany).not.toHaveBeenCalled();
   });
 
   it('a cursor edited between pages does NOT duplicate or skip the moved row (keyset stability)', async () => {
@@ -2542,7 +2549,7 @@ describe('FlowService.listForOrg keyset pagination (roulette-F4)', () => {
     // WHERE (updatedDate, flowId) < (U2, id-2) excludes anything at/above the
     // cursor tuple regardless of edits above it, so id-1 can never reappear on
     // page 2. We assert the emitted predicate is anchored to the cursor tuple.
-    const page1Cursor = Buffer.from(JSON.stringify({ u: U2.toISOString(), id: 'id-2' }), 'utf8').toString('base64');
+    const page1Cursor = Buffer.from(JSON.stringify({ u: U2.toISOString(), id: CURSOR_ID }), 'utf8').toString('base64');
     const { sut, owningOrgQb } = makeListBuild([listFlow('id-3', U3)]);
     const result = await sut.listForOrg(ORG, 2, page1Cursor);
     const keysetCall = (owningOrgQb.andWhere.mock.calls as Array<[string, Record<string, unknown>]>).find((c) => c[0].includes('<'))!;
@@ -2550,7 +2557,7 @@ describe('FlowService.listForOrg keyset pagination (roulette-F4)', () => {
     // The seek is anchored to the page-1 boundary, independent of any row edited
     // above it — that is what makes an interleaved edit non-duplicating.
     expect(params.cursorUpdated).toBe(U2.toISOString());
-    expect(params.cursorId).toBe('id-2');
+    expect(params.cursorId).toBe(CURSOR_ID);
     expect(result.items.map((r) => r.flowId)).toEqual(['id-3']);
   });
 
