@@ -1190,12 +1190,14 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
     const rows: RoleMembership[] = [{ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A', isActive: true } as RoleMembership];
     interface RecordingQb {
       comment: jest.Mock;
+      leftJoin: jest.Mock;
       where: jest.Mock;
       andWhere: jest.Mock;
       getMany: jest.Mock;
     }
     const qb: RecordingQb = {
       comment: jest.fn(),
+      leftJoin: jest.fn().mockReturnThis(),
       where: jest.fn(),
       andWhere: jest.fn(),
       getMany: jest.fn(),

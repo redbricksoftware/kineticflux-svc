@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { Agent, AgentStatusENUM, FlowRun, McpServer, Organization, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import * as bcrypt from 'bcrypt';
+import { Agent, AgentStatusENUM, FlowRun, McpServer, Organization, PermissionENUM, RefreshTokenSession, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User } from '@kineticflux/shared-dto';
 import { AgentRuntimeService } from '../src/agents/services/agentRuntime.service.js';
 import { AppModule } from '../src/app.module.js';
 import { mountOauth } from '../src/oauth/express/mountOauth.js';
@@ -12,6 +15,8 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { httpServer, jsonBody } from './helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from './helpers/seedFixtures.js';
 import { prodValidationPipe } from './helpers/validationPipe.js';
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What still works for the machines and the people of an organization that was deleted. */
 describe('a deleted organization (e2e)', () => {
@@ -26,6 +31,7 @@ describe('a deleted organization (e2e)', () => {
 
   beforeAll(async () => {
     app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
+    app.use(cookieParser());
     app.useGlobalPipes(prodValidationPipe());
     mountOauth(app);
     await app.init();
@@ -85,5 +91,37 @@ describe('a deleted organization (e2e)', () => {
     // Its token may still be in the cache of a server for a minute.
     const ctx = { agentId: created.agentId, organizationId: orgId, status: AgentStatusENUM.ACTIVE, runsMaxConcurrent: 5 };
     for (const id of ids) await expect(app.get(AgentRuntimeService, { strict: false }).claimStart(id, ctx)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('is not in the profile of its members (svc-962-09)', async () => {
+    const orgs = async (): Promise<Array<string | null>> => jsonBody<{ memberships: Array<{ organizationId: string | null }> }>(await http('get', '/auth/profile', admin.accessToken).expect(200)).memberships.map((m) => m.organizationId);
+    expect(await orgs()).toContain(orgId);
+    await deleteOrg();
+    expect(await orgs()).not.toContain(orgId);
+  });
+
+  it('a refresh that waits for the end of a right gives a token without it (svc-962-03)', async () => {
+    const password = 'Correct-Horse-9-Battery';
+    const user = await ds.getRepository(User).save({ emailOrUserName: `${randomUUID()}@e2e.invalid`, name: 'E2E', hashedPassword: await bcrypt.hash(password, 4), isAccountActive: true, userVerified: true, tokenVersion: 0, mustChangePassword: false });
+    await ds.query(`INSERT INTO "role_memberships" ("userId", "roleId", "organizationId", "isActive") SELECT $1, "roleId", $2, true FROM "role_memberships" WHERE "userId" = $3 LIMIT 1`, [user.userId, orgId, admin.user.userId]);
+    try {
+      const signedIn = await request(httpServer(app)).post('/auth/login').send({ emailOrUserName: user.emailOrUserName, password }).expect(200);
+      let answer: Promise<request.Response> | undefined;
+      await ds.transaction(async (em) => {
+        await em.query(`UPDATE "role_memberships" SET "isActive" = false WHERE "userId" = $1`, [user.userId]);
+        await em.increment(User, { userId: user.userId }, 'tokenVersion', 1);
+        answer = request(httpServer(app))
+          .post('/auth/refresh_token')
+          .set('Cookie', String(signedIn.headers['set-cookie']).split(';')[0])
+          .then((res) => res);
+        await sleep(1000); // until the refresh waits for the row of the user
+      });
+      const { accessToken } = jsonBody<{ accessToken: string }>((await answer)!);
+      expect(app.get(JwtService, { strict: false }).decode(accessToken)).toMatchObject({ tokenVersion: 1, userPermissions: [] });
+    } finally {
+      await ds.getRepository(RefreshTokenSession).delete({ user: { userId: user.userId } });
+      await ds.query(`DELETE FROM "role_memberships" WHERE "userId" = $1`, [user.userId]);
+      await ds.getRepository(User).delete({ userId: user.userId });
+    }
   });
 });
