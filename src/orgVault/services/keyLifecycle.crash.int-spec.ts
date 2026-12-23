@@ -293,6 +293,13 @@ describeVault('an operation on the vault is stopped at every step', () => {
       await ds.query(`UPDATE "secret_value_purges" SET "destroyAfter" = now() - interval '1 hour' WHERE "organizationId" = $1`, [o.orgId]);
       await ds.query(`UPDATE "organization_vault_handovers" SET "completedAt" = now() - interval '1 hour' WHERE "organizationId" = $1 AND "completedAt" IS NOT NULL`, [o.orgId]);
       await other.sweeper.sweep();
+      // A sweep is for every organization, so the one of an operation that is tested at the same
+      // time may be destroying an entry of ours. This one leaves that out: wait until it is done.
+      for (let i = 0; i < 200; i++) {
+        const listed: unknown[] = await ds.query(`SELECT 1 FROM "secret_value_purges" WHERE "organizationId" = $1`, [o.orgId]);
+        if (listed.length === 0) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
       const refs = await ds.getRepository(SecretRef).findBy({ organizationId: o.orgId });
       expect(await storedPaths(o.orgId)).toEqual(refs.map((r) => r.vaultPath).sort());
       expect(refs.map((r) => r.secretRefId).sort()).toEqual([...o.values.keys()].sort());
