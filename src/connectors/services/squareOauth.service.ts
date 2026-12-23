@@ -15,7 +15,7 @@ import { SquareTokenService, squareApiBase, type SquareEnvironment } from './squ
  *
  * Deliberately the narrow set the four shipped components actually need, not
  * the full Square catalogue: reading payments and the customer directory,
- * writing customers, creating checkout links, and reading the merchant profile
+ * writing customers, creating checkout links (which needs PAYMENTS_WRITE and both ORDERS scopes), and reading the merchant profile
  * (which is what makes `GET /v2/locations` work). Square shows the seller this
  * list on the consent screen, so an over-broad request is both a trust cost and
  * a real one — a compromised token can do whatever was granted.
@@ -23,7 +23,7 @@ import { SquareTokenService, squareApiBase, type SquareEnvironment } from './squ
  * Square's authorize endpoint expects these SPACE-delimited (the OAuth2
  * default), unlike the comma-delimited Pinterest wrinkle.
  */
-const SQUARE_OAUTH_SCOPES = ['MERCHANT_PROFILE_READ', 'PAYMENTS_READ', 'CUSTOMERS_READ', 'CUSTOMERS_WRITE', 'ORDERS_READ', 'ORDERS_WRITE'];
+const SQUARE_OAUTH_SCOPES = ['MERCHANT_PROFILE_READ', 'PAYMENTS_READ', 'PAYMENTS_WRITE', 'CUSTOMERS_READ', 'CUSTOMERS_WRITE', 'ORDERS_READ', 'ORDERS_WRITE'];
 
 /**
  * Square OAuth2 service (confidential server-side authorization-code flow).
