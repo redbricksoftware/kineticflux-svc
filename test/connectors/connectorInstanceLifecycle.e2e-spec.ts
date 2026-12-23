@@ -13,6 +13,7 @@ import { ConnectorsModule } from '../../src/connectors/connectors.module.js';
 import { ConnectorInstanceService } from '../../src/connectors/services/connectorInstance.service.js';
 import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service.js';
 import { connectorRefreshLeaseKey } from '../../src/connectors/internal/credentials/refreshLease.constants.js';
+import { ConnectorRefreshLeaseService } from '../../src/connectors/internal/credentials/refreshLease.service.js';
 import { RotatedSecretStore } from '../../src/connectors/internal/credentials/rotatedSecret.store.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
@@ -191,6 +192,52 @@ describe('connector instance lifecycle (e2e)', () => {
     expect(redeemed).toEqual(['refresh-0']);
   });
 
+  it('svc-1015-01: an edit while the vendor renews the token keeps the new refresh token, and one typed in meanwhile too', async () => {
+    let answer!: () => void;
+    let asked!: () => void;
+    const vendorIsAsked = new Promise<void>((resolve) => (asked = resolve));
+    const redeemed: (string | null)[] = [];
+    jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      if (!urlOf(input).startsWith('https://login.microsoftonline.com/')) throw new Error('no network in this test');
+      redeemed.push(refreshTokenOf(init));
+      const reply = new Response(JSON.stringify({ access_token: `access-${redeemed.length}`, refresh_token: `refresh-${redeemed.length}`, expires_in: 3600 }));
+      if (redeemed.length === 1) {
+        asked();
+        await new Promise<void>((resolve) => (answer = resolve));
+      }
+      return reply;
+    });
+    const credsJson = { tenantId: randomUUID(), clientId: randomUUID(), clientSecret: 's-1', accessToken: 'access-0', refreshToken: 'refresh-0' };
+    const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('m365'), name: 'Office, edited', credsJson } as never, actor);
+    const run = app.get(ConnectorInstanceInternalService).resolveCredentialsEnvelope(connectorInstanceId, orgId);
+    await vendorIsAsked;
+    const edit = service.update(orgId, connectorInstanceId, { credsJsonPatch: { clientSecret: 's-2' } }, actor);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    answer();
+    await Promise.all([run, edit]);
+    expect((await reload(connectorInstanceId)).stored).toMatchObject({ clientSecret: 's-2', refreshToken: 'refresh-1' });
+
+    await service.update(orgId, connectorInstanceId, { credsJsonPatch: { refreshToken: 'typed-in' } }, actor);
+    expect((await reload(connectorInstanceId)).stored).toMatchObject({ clientSecret: 's-2', refreshToken: 'typed-in' });
+  });
+
+  it('svc-1015-01: an edit that waited begins again when the secret is another one by then', async () => {
+    const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('gitlab'), name: 'gitlab, two edits', credsJson: { baseUrl: 'https://one.invalid', accessToken: 'first-token-0000000000' } } as never, actor);
+    const lease = app.get(ConnectorRefreshLeaseService, { strict: false });
+    const taken: string[] = [];
+    const runExclusive = lease.runExclusive.bind(lease);
+    jest.spyOn(lease, 'runExclusive').mockImplementation(async (id, work, whileWaiting) => {
+      taken.push(id);
+      if (taken.length === 1) await service.update(orgId, connectorInstanceId, { credsJsonPatch: { accessToken: 'second-token-000000000' } }, actor);
+      return runExclusive(id, work, whileWaiting);
+    });
+    const { secretRefId: first } = (await reload(connectorInstanceId)).instance;
+    await service.update(orgId, connectorInstanceId, { credsJsonPatch: { baseUrl: 'https://one.invalid', accessToken: 'third-token-0000000000' } }, actor);
+    expect(taken.slice(0, 2)).toEqual([first, first]);
+    expect(taken[2]).not.toBe(first);
+    expect((await reload(connectorInstanceId)).stored).toMatchObject({ accessToken: 'third-token-0000000000' });
+  });
+
   it('svc-915-02: a server that stalls past its lease does not overwrite the newer token', async () => {
     let minted = 0;
     jest.spyOn(global, 'fetch').mockImplementation((input) => {
@@ -226,6 +273,8 @@ describe('connector instance lifecycle (e2e)', () => {
     let n = 0;
     /** Runs `meanwhile` in the first save that follows, after that has read the row and before it writes. */
     function duringNextSave(meanwhile: () => Promise<unknown>): void {
+      // As while Redis is away. Otherwise two of them that change the credentials take turns.
+      jest.spyOn(app.get(ConnectorRefreshLeaseService, { strict: false }), 'runExclusive').mockImplementation((_id, work) => work(() => Promise.resolve(true), false));
       const inside = service as unknown as { isServiceOwnedSecretRef: (...args: unknown[]) => Promise<boolean> };
       const original = inside.isServiceOwnedSecretRef.bind(service);
       jest.spyOn(inside, 'isServiceOwnedSecretRef').mockImplementationOnce(async (...args) => {

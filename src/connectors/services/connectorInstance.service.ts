@@ -32,6 +32,7 @@ import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from '../internal/connectorInstanceInternal.service.js';
+import { ConnectorRefreshLeaseService } from '../internal/credentials/refreshLease.service.js';
 import { RotatedSecretStore } from '../internal/credentials/rotatedSecret.store.js';
 import { reasonForUser } from '../internal/credentials/helpers.js';
 import { OAUTH_ACCOUNT_ID_KEY } from './reissueOAuthInstance.util.js';
@@ -238,6 +239,7 @@ export class ConnectorInstanceService {
     private readonly dataSource: DataSource,
     private readonly rotatedSecrets: RotatedSecretStore,
     private readonly internal: ConnectorInstanceInternalService,
+    private readonly refreshLease: ConnectorRefreshLeaseService,
   ) {}
 
   async listForOrg(organizationId: string): Promise<ConnectorInstance[]> {
@@ -516,11 +518,18 @@ export class ConnectorInstanceService {
    * the stored credentials, it begins again with what is there then: the row that it
    * loaded could have the secret of the old address, which must not get to the new one
    * (svc-994-03).
+   *
+   * New credentials are merged into the stored ones, which a run may be renewing. So they
+   * take turns by the lease for that: the refresh token that the run has just spent would be
+   * saved again otherwise, and the new one lost (svc-1015-01).
    */
   async update(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller = {}): Promise<ConnectorInstance> {
     for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
       try {
-        return await this.updateFromStored(organizationId, connectorInstanceId, dto, actorUserId, caller);
+        const credentials = dto.credsJson ?? dto.credsJsonPatch;
+        const stored = credentials && (await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId } }));
+        const update = () => this.updateFromStored(organizationId, connectorInstanceId, dto, actorUserId, caller, stored);
+        return await (stored?.secretRefId ? this.refreshLease.runExclusive(stored.secretRefId, update) : update());
       } catch (err) {
         if (!(err instanceof ConnectionChangedMeanwhile)) throw err;
       }
@@ -537,9 +546,11 @@ export class ConnectorInstanceService {
     if (!isDeepStrictEqual(savedByUpdate(now), savedByUpdate(before))) throw new ConnectionChangedMeanwhile();
   }
 
-  private async updateFromStored(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller): Promise<ConnectorInstance> {
+  /** `leased`: the connection whose secret the caller holds the lease of. */
+  private async updateFromStored(organizationId: string, connectorInstanceId: string, dto: UpdateConnectorInstanceDTO, actorUserId: string, caller: ConnectionCaller, leased?: Pick<ConnectorInstance, 'secretRefId'> | null): Promise<ConnectorInstance> {
     const instance = await this.instanceWrite.findOne({ where: { connectorInstanceId, organizationId }, relations: { connector: true } });
     if (!instance) throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    if (leased && leased.secretRefId !== instance.secretRefId) throw new ConnectionChangedMeanwhile();
     // Below, `metadata` is only ever replaced as a whole.
     const before = { ...instance };
 
