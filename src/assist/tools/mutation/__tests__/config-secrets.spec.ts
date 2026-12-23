@@ -325,6 +325,7 @@ describe('the names inside a value', () => {
         [{ session_id: `cs_test_a1${random('c5', 56, ALNUM)}` }, { session: `cs_live_b1${random('c6', 56, ALNUM)}` }, `https://shop.example/thanks?session_id=cs_test_a1${random('c7', 56, ALNUM)}`],
       ],
       ['the id of a thing at Twilio', { sid: 'SM0123456789abcdef0123456789abcdef', account_sid: 'AC0123456789abcdef0123456789abcdef' }],
+      ['an input of a manifest that takes the id of a session (svc-1008-07)', { name: 'session_id', displayName: 'Session', value: SESSION }],
       ['words in such a link', ['https://docs.example/verify/how-to-check-a-webhook-2026', 'https://discord.example/invite/abcDEF12', { session: 'tuesday-10-keynote-room' }]],
       ['a thing with a short random id', { fileId: SESSION, url: `https://files.example/d/${SESSION}` }],
     ])('leaves %s', (_name, value) => {

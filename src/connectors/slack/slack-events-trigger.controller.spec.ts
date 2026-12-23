@@ -746,6 +746,19 @@ describe('SlackEventsTriggerController', () => {
       expect((ds.query.mock.calls as Array<[string]>)[0][0].trim()).toMatch(/^INSERT/);
     });
 
+    it('claims an event that names no message by its event_id (svc-1008-07)', async () => {
+      ds.query.mockResolvedValue([{ eventId: 'Ev_CHAT_001' }]);
+      const ts = freshTimestamp();
+      const body = makeChatPayload({ event: { type: 'message', user: 'U_HUMAN', channel: 'C_CHAN1', text: 'no ts', channel_type: 'channel' } });
+      triggersRead.findOne.mockResolvedValue(makeChatTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-chat-3' });
+      await controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
+      const [sql, params] = ds.query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toMatch(/^INSERT INTO slack_processed_events/);
+      expect(params).toEqual(expect.arrayContaining([TRIGGER_ID, 'Ev_CHAT_001']));
+    });
+
     it('enqueues with correct sessionId, principalId, and ChatInbound seed for a valid app_mention', async () => {
       // Atomic-claim dedup (SVC-BUG-301): the claim INSERT returns a row, so this
       // delivery won and proceeds to enqueue.

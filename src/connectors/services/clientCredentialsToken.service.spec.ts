@@ -67,7 +67,7 @@ describe('ClientCredentialsTokenService (runner-080-02, runner-149-03)', () => {
     expect(asked).toEqual([{ method: 'POST', url: path, type: 'application/x-www-form-urlencoded', ...keys }]);
   });
 
-  it.each(VENDORS.flatMap(([vendor, , usual]) => [120, undefined, 'soon', -1, 1e300].map((seconds) => [vendor, seconds, seconds === 120 ? 120 : usual] as const)))(
+  it.each(VENDORS.flatMap(([vendor, , usual]) => [120, undefined, 'soon', 0, -1, 1e300].map((seconds) => [vendor, seconds, seconds === 120 ? 120 : usual] as const)))(
     '%s: with expires_in %s the token counts as valid for %i seconds',
     async (vendor, seconds, expected) => {
       answer.body = JSON.stringify({ access_token: 'token-1', expires_in: seconds });
