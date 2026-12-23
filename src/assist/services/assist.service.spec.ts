@@ -4079,8 +4079,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
     // The row carries an error block instead of being orphaned empty.
     const blocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string; code?: string }>;
     expect(blocks.some((b) => b.kind === 'error' && b.code === 'provider_stream_error')).toBe(true);
-    // MESSAGE_COMPLETED fired (the spend-recording event).
-    expect(events.some((e) => e.name === ASSIST_EVENTS.MESSAGE_COMPLETED)).toBe(true);
+    // MESSAGE_COMPLETED fired (the spend-recording event), and says for whom (svc-981-05).
+    expect(events.filter((e) => e.name === ASSIST_EVENTS.MESSAGE_COMPLETED)).toEqual([expect.objectContaining({ payload: expect.objectContaining({ actorUserId: 'user-1' }) as object })]);
   });
 
   // ASMISC-2-GAP2: on a SUCCESSFUL turn the actual spend is recorded via the
