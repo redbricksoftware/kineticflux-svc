@@ -22,11 +22,13 @@ jestEsm.unstable_mockModule('@aws-sdk/s3-request-presigner', () => ({
 jestEsm.unstable_mockModule('@aws-sdk/client-s3', () => ({
   S3Client: jest.fn().mockImplementation(() => ({ send: jest.fn().mockResolvedValue({}) })),
   GetObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
+  PutObjectCommand: jest.fn(),
   DeleteObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
 }));
 
 const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
 const { SignedUrlService } = await import('./signed-url.service.js');
+const { S3ArtifactStore } = await import('./s3-artifact-store.service.js');
 const { CredentialSsrfGuardService } = await import('../../connectors/services/credentialSsrfGuard.service.js');
 const { S3Client: S3ClientMock } = (await import('@aws-sdk/client-s3')) as unknown as { S3Client: jest.Mock };
 
@@ -84,6 +86,7 @@ describe('SignedUrlService', () => {
         { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead },
         { provide: getRepositoryToken(ConnectorInstance), useValue: connectorInstancePrimary },
         CredentialSsrfGuardService,
+        { provide: S3ArtifactStore, useValue: { platformBucket: () => null } },
         { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
         { provide: SecretRefServiceCls, useValue: secretRefService },
       ],

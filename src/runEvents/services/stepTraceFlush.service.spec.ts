@@ -1,6 +1,7 @@
 import type { Redis } from 'ioredis';
 import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
+import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_STREAM_KEY } from './runEventsConsumer.service.js';
@@ -31,6 +32,7 @@ describe('StepTraceFlushService', () => {
     existsStepTrace: jest.fn().mockResolvedValue(false),
   };
   const kfEvents = { emit: jest.fn() };
+  const getInt = jest.fn();
 
   let service: StepTraceFlushService;
 
@@ -47,10 +49,18 @@ describe('StepTraceFlushService', () => {
     runArtifactService.createInternal.mockResolvedValue({ runArtifactId: 'art-1' });
     runArtifactService.existsStepTrace.mockResolvedValue(false);
     kfEvents.emit.mockReturnValue(true);
+    getInt.mockResolvedValue(30);
     const flowRunRead = {
       findOne: jest.fn().mockResolvedValue({ flowId: 'flow1' }),
     };
-    service = new StepTraceFlushService(redis as unknown as Redis, artifactStore as unknown as S3ArtifactStore, runArtifactService as unknown as RunArtifactService, kfEvents as unknown as KFEventEmitterV2, flowRunRead as unknown as Repository<FlowRun>);
+    service = new StepTraceFlushService(
+      redis as unknown as Redis,
+      artifactStore as unknown as S3ArtifactStore,
+      runArtifactService as unknown as RunArtifactService,
+      kfEvents as unknown as KFEventEmitterV2,
+      flowRunRead as unknown as Repository<FlowRun>,
+      { getInt } as unknown as PlatformSettingsService,
+    );
   });
 
   it('no-ops on zero content events for the given runId', async () => {
@@ -109,6 +119,17 @@ describe('StepTraceFlushService', () => {
     expect(redis.xdel).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '1-0', '2-0');
 
     expect(kfEvents.emit).toHaveBeenCalledWith('step_trace.flushed', expect.objectContaining({ runId: 'run1', blockCount: 2 }));
+  });
+
+  // It holds what the vertices said, as the payloads do, so it goes when they go (svc-006-06).
+  it('gives the row the time that vertex payloads are kept', async () => {
+    getInt.mockResolvedValue(12);
+    redis.xrange.mockResolvedValue([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'hi' })]]]);
+    const before = Date.now();
+    await service.flushIfPresent('run1', 'org1', 'flow1');
+    expect(getInt).toHaveBeenCalledWith('vertex_payload_retention_days', 30);
+    const { expiresAt } = (runArtifactService.createInternal.mock.calls[0] as [{ expiresAt: Date }])[0];
+    expect(Math.round((expiresAt.getTime() - before) / 86_400_000)).toBe(12);
   });
 
   it('is idempotent — skips when a step-trace artifact already exists for the run', async () => {

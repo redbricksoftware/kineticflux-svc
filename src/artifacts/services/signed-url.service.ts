@@ -8,7 +8,8 @@ import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
+import { PLATFORM_S3_SENTINEL, RUN_SENTINEL_VERTEX_ID, stepTraceKey } from '../artifact.constants.js';
+import { S3ArtifactStore } from './s3-artifact-store.service.js';
 import { readS3KeyPair } from '../../connectors/internal/credentials/vendors/s3.credentials.js';
 import { findWithReplicaFallback } from '../../shared/db/findWithReplicaFallback.js';
 import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
@@ -93,6 +94,10 @@ export function isAnswerOfS3(err: unknown): boolean {
   return ($metadata?.httpStatusCode ?? $response?.statusCode) !== undefined;
 }
 
+function isPlatformStored(artifact: RunArtifact): boolean {
+  return (artifact.destinationRef as { connectorInstanceId?: unknown } | null)?.connectorInstanceId === PLATFORM_S3_SENTINEL;
+}
+
 @Injectable()
 export class SignedUrlService implements OnModuleDestroy {
   private readonly logger = new Logger(SignedUrlService.name);
@@ -120,6 +125,7 @@ export class SignedUrlService implements OnModuleDestroy {
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly secretRefService: SecretRefService,
     private readonly ssrfGuard: CredentialSsrfGuardService,
+    private readonly platformStore: S3ArtifactStore,
   ) {}
 
   onModuleDestroy(): void {
@@ -185,7 +191,8 @@ export class SignedUrlService implements OnModuleDestroy {
     // gap between this check and the socket; this check covers the IP literals
     // they cannot see. mint() needs neither: signing opens no connection.
     // (svc-006-02, svc-007-01)
-    await this.ssrfGuard.enforceUrlSsrfGuard((artifact.destinationRef as { endpoint?: unknown }).endpoint, 'endpoint', 'S3');
+    // The bucket of the platform has the endpoint of the operator, not that of the row.
+    if (!isPlatformStored(artifact)) await this.ssrfGuard.enforceUrlSsrfGuard((artifact.destinationRef as { endpoint?: unknown }).endpoint, 'endpoint', 'S3');
 
     const abortSignal = AbortSignal.timeout(this.deleteTimeoutMs);
     try {
@@ -226,6 +233,8 @@ export class SignedUrlService implements OnModuleDestroy {
       return 'incomplete_ref';
     }
 
+    if (isPlatformStored(artifact)) return this.platformContext(orgId, artifact, bucket, bucketKey);
+
     const creds = await this.resolveS3Creds(orgId, ref, credsCache);
     if (typeof creds === 'string') {
       return creds;
@@ -263,17 +272,30 @@ export class SignedUrlService implements OnModuleDestroy {
     return { s3, bucket, bucketKey };
   }
 
+  /**
+   * The credentials of the platform reach the traces of every organization, and a runner
+   * reports the destination of its own files. So only the one key that svc itself writes for
+   * this run is served, in a row that only svc can write (`createBatch` refuses its
+   * vertexId). (svc-006-06)
+   */
+  private platformContext(orgId: string, artifact: RunArtifact, bucket: string, bucketKey: string): S3ClientContext | S3ResolutionFailure {
+    const platform = this.platformStore.platformBucket();
+    if (!platform) {
+      this.logger.warn(`run_artifact ${artifact.runArtifactId} is stored by the platform, but KF_S3_BUCKET is not set`);
+      return 'creds_failed';
+    }
+    if (artifact.vertexId !== RUN_SENTINEL_VERTEX_ID || bucket !== platform.bucket || bucketKey !== stepTraceKey(orgId, artifact.flowRunId)) {
+      this.logger.warn(`run_artifact ${artifact.runArtifactId} names the bucket of the platform, but not its own step trace there`);
+      return 'incomplete_ref';
+    }
+    return { ...platform, bucketKey };
+  }
+
   private async resolveS3Creds(orgId: string, ref: { connectorInstanceId?: string }, credsCache?: S3CredsCache): Promise<S3Creds | S3ResolutionFailure> {
     const { connectorInstanceId } = ref;
 
     if (!connectorInstanceId) {
       this.logger.warn(`No connectorInstanceId in destinationRef — cannot resolve S3 creds`);
-      return 'creds_failed';
-    }
-
-    // Platform-S3 sentinel — deferred; reserved for managed-cloud tier
-    if (connectorInstanceId === PLATFORM_S3_SENTINEL) {
-      this.logger.warn(`Platform S3 mode not yet implemented`);
       return 'creds_failed';
     }
 

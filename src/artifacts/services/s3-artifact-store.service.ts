@@ -95,6 +95,11 @@ export class S3ArtifactStore implements OnModuleDestroy {
     return this.client !== null && this.bucket !== null;
   }
 
+  /** For SignedUrlService, to read and delete what `upload` stored. Null if not configured. */
+  platformBucket(): { s3: S3Client; bucket: string } | null {
+    return this.client && this.bucket ? { s3: this.client, bucket: this.bucket } : null;
+  }
+
   /**
    * Upload a buffer to platform S3.
    * Throws if S3 is not configured or the PutObject fails.

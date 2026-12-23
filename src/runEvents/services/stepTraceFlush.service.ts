@@ -6,6 +6,9 @@ import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { stepTraceKey } from '../../artifacts/artifact.constants.js';
+import { vertexPayloadRetentionDays } from '../../flowRunVertexResults/services/vertexPayloadPurge.schedule.js';
+import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
@@ -55,6 +58,7 @@ export class StepTraceFlushService {
     private readonly kfEvents: KFEventEmitterV2,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
+    private readonly settings: PlatformSettingsService,
   ) {}
 
   async flushIfPresent(runId: string, organizationId: string, flowId: string): Promise<void> {
@@ -126,11 +130,14 @@ export class StepTraceFlushService {
     const body = Buffer.from(jsonl, 'utf8');
     const checksum = createHash('sha256').update(body).digest('hex');
 
+    // Before the upload, so that a failure leaves no object without a row.
+    const expiresAt = new Date(Date.now() + (await vertexPayloadRetentionDays(this.settings)) * 24 * 60 * 60 * 1000);
+
     // Step 5: S3 PutObject via S3ArtifactStore.
     const destination = await this.artifactStore.upload({
       organizationId,
       flowRunId: runId,
-      key: `step-traces/${organizationId}/${runId}/steps.jsonl`,
+      key: stepTraceKey(organizationId, runId),
       body,
       mimeType: 'application/x-ndjson',
     });
@@ -148,6 +155,7 @@ export class StepTraceFlushService {
       sizeBytes: body.byteLength,
       checksum,
       metadataJson: { kind: 'step-trace', schemaVersion: 1 },
+      expiresAt,
     });
 
     // Step 7: XDEL the content event ids from the stream.

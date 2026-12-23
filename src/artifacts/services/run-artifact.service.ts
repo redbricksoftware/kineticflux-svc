@@ -554,13 +554,6 @@ export class RunArtifactService {
       throw new MethodNotAllowedException(`Cannot delete ${row.destinationKind} artifacts via the platform — ` + `this destination is customer-owned. Delete the file at source and ` + `this metadata row will be cleaned up by the retention sweep.`);
     }
 
-    // Step traces live in the platform's own bucket, which no connector credential
-    // reaches and which has no delete path yet. Say so instead of dropping the
-    // only pointer to the object.
-    if ((row.destinationRef as { connectorInstanceId?: string } | null)?.connectorInstanceId === PLATFORM_S3_SENTINEL) {
-      throw new MethodNotAllowedException('This artifact is stored by the platform and cannot be deleted here.');
-    }
-
     // Remove the bytes BEFORE the row. The metadata row is the only pointer we
     // hold to the object, so deleting it after a failed DeleteObject orphans
     // the bytes with nothing left to retry against — and inverts the retention
@@ -919,6 +912,7 @@ export class RunArtifactService {
     sizeBytes: number;
     checksum: string;
     metadataJson: Record<string, unknown>;
+    expiresAt: Date;
   }): Promise<RunArtifact> {
     const row: Partial<RunArtifact> = {
       organizationId: input.organizationId,
@@ -930,9 +924,7 @@ export class RunArtifactService {
         bucketKey: input.destination.key,
         region: input.destination.region,
         ...(input.destination.endpoint ? { endpoint: input.destination.endpoint } : {}),
-        // Platform-S3 sentinel — no connectorInstanceId for platform-owned objects.
-        // The SignedUrlService handles this via 'creds_failed' fallback (no org creds needed
-        // for internal objects; a future platform-S3 IAM path will resolve this).
+        // No connector: SignedUrlService uses the credentials of the platform.
         connectorInstanceId: PLATFORM_S3_SENTINEL,
       },
       filename: input.filename,
@@ -940,7 +932,7 @@ export class RunArtifactService {
       sizeBytes: String(input.sizeBytes),
       checksum: input.checksum,
       metadataJson: input.metadataJson,
-      expiresAt: null,
+      expiresAt: input.expiresAt,
     };
 
     // svc-30-F3: the existsStepTrace check-then-act in StepTraceFlushService is not

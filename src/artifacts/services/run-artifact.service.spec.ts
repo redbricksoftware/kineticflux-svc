@@ -702,13 +702,13 @@ describe('RunArtifactService', () => {
       expect(events.emit).not.toHaveBeenCalled();
     });
 
-    it('answers 405 for a platform-stored object and keeps the row', async () => {
+    it('deletes a step trace, which the platform stores, like any other (svc-006-06)', async () => {
       readRepo.findOne.mockResolvedValue(makeArtifact({ destinationRef: { bucket: 'b', bucketKey: 'k', region: 'us-east-1', connectorInstanceId: PLATFORM_S3_SENTINEL } }));
+      signedUrlService.deleteObject.mockResolvedValue('deleted');
 
-      await expect(service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1')).rejects.toBeInstanceOf(MethodNotAllowedException);
+      await service.deleteOne(ORG_A, ARTIFACT_ID, 'user-1');
 
-      expect(signedUrlService.deleteObject).not.toHaveBeenCalled();
-      expect(writeRepo.delete).not.toHaveBeenCalled();
+      expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID, organizationId: ORG_A });
     });
   });
 
@@ -731,6 +731,7 @@ describe('RunArtifactService', () => {
       sizeBytes: 42,
       checksum: 'deadbeef',
       metadataJson: { kind: 'step-trace', schemaVersion: 1 },
+      expiresAt: new Date('2027-01-01T00:00:00Z'),
     };
 
     const queryStatements = (): string[] => txManager.query.mock.calls.map((c) => String(c[0]));
@@ -741,6 +742,7 @@ describe('RunArtifactService', () => {
 
       await service.createInternal(STEP_TRACE_INPUT);
 
+      expect(txSave).toHaveBeenCalledWith(expect.objectContaining({ expiresAt: STEP_TRACE_INPUT.expiresAt }));
       expect(writeRepo.manager.transaction).toHaveBeenCalledTimes(1);
       const stmts = queryStatements();
       // Timeouts first (they bound the lock wait), then the lock.

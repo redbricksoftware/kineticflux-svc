@@ -8,6 +8,12 @@ const PURGE_LOCK_KEY = 'kf:cron:vertex-payload-purge';
 const PURGE_LOCK_TTL_S = 3600;
 const DEFAULT_RETENTION_DAYS = 30;
 
+/** How long the content of a run is kept, in days. */
+export async function vertexPayloadRetentionDays(settings: PlatformSettingsService): Promise<number> {
+  const days = await settings.getInt('vertex_payload_retention_days', DEFAULT_RETENTION_DAYS);
+  return Math.min(730, Math.max(1, days));
+}
+
 export const VERTEX_PAYLOAD_PURGE_REDIS_TOKEN = 'VERTEX_PAYLOAD_PURGE_REDIS';
 
 /**
@@ -45,10 +51,9 @@ export class VertexPayloadPurgeSchedule {
       return { acquired: false, purged: 0 };
     }
     try {
-      const days = await this.settings.getInt('vertex_payload_retention_days', DEFAULT_RETENTION_DAYS);
-      const clamped = Math.min(730, Math.max(1, days));
-      const purged = await this.svc.purgePayloadsOlderThanDays(clamped);
-      this.logger.log(`purged payloads from ${purged} vertex-result rows older than ${clamped} days`);
+      const days = await vertexPayloadRetentionDays(this.settings);
+      const purged = await this.svc.purgePayloadsOlderThanDays(days);
+      this.logger.log(`purged payloads from ${purged} vertex-result rows older than ${days} days`);
       return { acquired: true, purged };
     } catch (err) {
       this.logger.error(`payload purge failed: ${(err as Error).message}`);

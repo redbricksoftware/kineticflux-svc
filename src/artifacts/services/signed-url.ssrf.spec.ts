@@ -6,6 +6,8 @@ import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artif
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { CredentialSsrfGuardService } from '../../connectors/services/credentialSsrfGuard.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
+import { S3ArtifactStore } from './s3-artifact-store.service.js';
 import { isAnswerOfS3, S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
 
 /**
@@ -19,6 +21,7 @@ describe('SignedUrlService — endpoint SSRF', () => {
   let port: number;
   let hits: string[];
   let service: SignedUrlService;
+  let platformStore: S3ArtifactStore;
 
   beforeEach(async () => {
     hits = [];
@@ -35,12 +38,16 @@ describe('SignedUrlService — endpoint SSRF', () => {
     const connectors = { findOne: jest.fn().mockResolvedValue(instance), manager } as unknown as Repository<ConnectorInstance>;
     const secretRefs = { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-1' }) } as unknown as Repository<SecretRef>;
     const secrets = { resolve: jest.fn().mockResolvedValue(JSON.stringify({ secretAccessKey: 's' })) } as unknown as SecretRefService;
-    service = new SignedUrlService(connectors, connectors, secretRefs, secrets, new CredentialSsrfGuardService());
+    Object.assign(process.env, { KF_S3_BUCKET: 'platform', KF_S3_ENDPOINT: `http://127.0.0.1:${port}`, KF_S3_ACCESS_KEY_ID: 'PLATFORMKEY', KF_S3_SECRET_ACCESS_KEY: 's' });
+    platformStore = new S3ArtifactStore();
+    service = new SignedUrlService(connectors, connectors, secretRefs, secrets, new CredentialSsrfGuardService(), platformStore);
   });
 
   afterEach(async () => {
     process.env.NODE_ENV = originalEnv;
     service.onModuleDestroy();
+    platformStore.onModuleDestroy();
+    for (const key of ['KF_S3_BUCKET', 'KF_S3_ENDPOINT', 'KF_S3_ACCESS_KEY_ID', 'KF_S3_SECRET_ACCESS_KEY']) delete process.env[key];
     server.closeAllConnections();
     await new Promise((r) => server.close(r));
   });
@@ -52,6 +59,43 @@ describe('SignedUrlService — endpoint SSRF', () => {
       destinationKind: DestinationKindENUM.S3,
       destinationRef: { bucket: 'my-index', bucketKey: '_doc/1', region: 'us-east-1', endpoint, connectorInstanceId: 'ci-1' },
     }) as unknown as RunArtifact;
+
+  // svc-006-06. The endpoint of the platform is the operator's, so it may be a local one.
+  describe('a step trace in the bucket of the platform', () => {
+    const KEY = 'step-traces/org-1/run-1/steps.jsonl';
+    const trace = (over: Partial<RunArtifact> = {}, ref: Record<string, unknown> = {}) =>
+      ({
+        runArtifactId: 'a-1',
+        organizationId: 'org-1',
+        flowRunId: 'run-1',
+        vertexId: 'run',
+        destinationKind: DestinationKindENUM.S3,
+        destinationRef: { bucket: 'platform', bucketKey: KEY, region: 'us-east-1', connectorInstanceId: PLATFORM_S3_SENTINEL, ...ref },
+        ...over,
+      }) as unknown as RunArtifact;
+
+    it('is signed and deleted with the credentials of the platform', async () => {
+      process.env.NODE_ENV = 'production';
+      const url = await service.mint('org-1', trace());
+      expect(url).toContain(`http://127.0.0.1:${port}/platform/${KEY}?`);
+      expect(url).toContain('X-Amz-Credential=PLATFORMKEY');
+      expect(await service.deleteObject('org-1', trace())).toBe('deleted');
+      expect(hits).toEqual([`DELETE /platform/${KEY}?x-id=DeleteObject`]);
+    });
+
+    // The runner reports the destination of its files. It must not reach the bucket of the
+    // platform by naming it.
+    it.each([
+      ['a row that svc did not write', trace({ vertexId: 'v1' })],
+      ['the key of another organization', trace({}, { bucketKey: 'step-traces/org-2/run-1/steps.jsonl' })],
+      ['the key of another run', trace({}, { bucketKey: 'step-traces/org-1/run-2/steps.jsonl' })],
+      ['another bucket', trace({}, { bucket: 'other' })],
+    ])('is refused for %s', async (_what, row) => {
+      expect(await service.mint('org-1', row)).toBeNull();
+      expect(await service.deleteObject('org-1', row)).toBe('incomplete_ref');
+      expect(hits).toEqual([]);
+    });
+  });
 
   it.each(['127.0.0.1', 'localhost'])('sends nothing to %s in a deployed environment', async (host) => {
     process.env.NODE_ENV = 'production';

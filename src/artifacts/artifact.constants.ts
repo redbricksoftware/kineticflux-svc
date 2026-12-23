@@ -22,6 +22,11 @@ export const PLATFORM_S3_SENTINEL = '__platform_s3__' as const;
  */
 export const RUN_SENTINEL_VERTEX_ID = 'run' as const;
 
+/** Where the step trace of a run lives in the bucket of the platform. */
+export function stepTraceKey(organizationId: string, flowRunId: string): string {
+  return `step-traces/${organizationId}/${flowRunId}/steps.jsonl`;
+}
+
 /**
  * `metadataJson.kind` discriminator on the step-trace sentinel row. Together
  * with {@link RUN_SENTINEL_VERTEX_ID} this is the identity of a run's step

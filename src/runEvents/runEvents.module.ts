@@ -9,6 +9,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { CostModule } from '../cost/cost.module.js';
 import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVertexResults.module.js';
+import { PlatformSettingsModule } from '../platform-settings/platform-settings.module.js';
 import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { RUN_EVENTS_CONSUMER_REDIS_CLIENT, RUN_EVENTS_TAIL_REDIS_CLIENT, SSE_BRIDGE_REDIS_CLIENT } from './runEvents.constants.js';
@@ -24,7 +25,17 @@ import { UsageRetryProcessor } from './processors/usage-retry.processor.js';
 const RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD = Symbol('RUN_EVENTS_CONSUMER_SHUTDOWN_GUARD');
 
 @Module({
-  imports: [AuthModule, ArtifactsModule, TypeOrmModule.forFeature([FlowRun], 'read'), TypeOrmModule.forFeature([FlowRunVertexResult], 'read'), FlowRunVertexResultsModule, CostModule, TokenSvcModule, BullModule.registerQueue({ name: 'usage-retry' })],
+  imports: [
+    AuthModule,
+    ArtifactsModule,
+    TypeOrmModule.forFeature([FlowRun], 'read'),
+    TypeOrmModule.forFeature([FlowRunVertexResult], 'read'),
+    FlowRunVertexResultsModule,
+    PlatformSettingsModule,
+    CostModule,
+    TokenSvcModule,
+    BullModule.registerQueue({ name: 'usage-retry' }),
+  ],
   controllers: [RunEventsController],
   providers: [
     RunEventsService,
