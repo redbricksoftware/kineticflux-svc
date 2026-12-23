@@ -720,11 +720,17 @@ describe('WebhookIngressService — VENDOR_MINTED trigger awaiting its secret fa
       ['a list', {}, [{ verification_token: token }]],
       ['the trigger of another vendor', { componentId: 'stripe.stripe_events_trigger' }, { verification_token: token }],
       ['a trigger that is switched off', {}, { verification_token: token }, false],
-      ['a trigger that has its secret', { signingSecretSupplied: true }, { verification_token: token }],
+      ['a trigger whose secret has verified a request', { signingSecretSupplied: true, signingSecretProven: true }, { verification_token: token }],
     ])('is refused as before: %s', async (...[, config, body, enabled]) => {
       const { outcome, keep } = await send(config, body, { enabled });
       expect(outcome).toBe(401);
       expect(keep).not.toHaveBeenCalled();
+    });
+
+    it('is kept also after a secret was supplied that has verified nothing: it can be a wrong one (svc-1006-04)', async () => {
+      const { outcome, keep } = await send({ signingSecretSupplied: true, signingSecretProven: false }, { verification_token: token });
+      expect(outcome).toEqual({ challenge: { status: 200, body: '{"status":"received"}' } });
+      expect(keep).toHaveBeenCalledTimes(1);
     });
 
     it('is answered with 503 when it could not be kept, so that it is sent again', async () => {

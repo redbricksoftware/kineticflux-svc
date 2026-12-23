@@ -1,11 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import { Transform } from 'class-transformer';
-import { IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
 
 export class ListWebhookDeliveriesQueryDTO {
-  @ApiPropertyOptional({ type: String, format: 'uuid', description: '`nextBefore` of the page before. Absent: the newest.' })
-  @IsUUID()
+  @ApiPropertyOptional({ type: String, description: '`nextBefore` of the page before, as it came. Absent: the newest.' })
+  @Matches(/^\d{1,17}\.[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i)
   @IsOptional()
   before?: string;
 
@@ -55,7 +55,7 @@ export class WebhookDeliveryListDTO {
   @ApiProperty({ type: [WebhookDeliveryItemDTO], description: 'Newest first.' })
   deliveries!: WebhookDeliveryItemDTO[];
 
-  @ApiProperty({ type: String, format: 'uuid', nullable: true, description: '`before` for the next page. Null on the last one.' })
+  @ApiProperty({ type: String, nullable: true, description: '`before` for the next page. Null on the last one.' })
   nextBefore!: string | null;
 
   @ApiProperty({ type: [UnverifiedDeliveriesDTO], description: 'Requests of the last 24 hours that did not prove who sent them, one entry for each result. Anybody who knows the address can cause them, so they are counted and not listed.' })

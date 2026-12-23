@@ -29,6 +29,7 @@ import {
   CONNECTOR_MANAGED_SIGNATURE_KEYS,
   CONNECTOR_WEBHOOK_TRIGGER_INDEX,
   EVENT_TYPES_KEY,
+  SIGNING_SECRET_PROVEN_KEY,
   SIGNING_SECRET_SUPPLIED_KEY,
   buildConnectorWebhookSignatureConfig,
   isVendorMintedConfig,
@@ -765,7 +766,7 @@ export class TriggerCrudService {
       // row provisioned before HIGH-1 landed already holds a platform-minted
       // ref that provably cannot verify this vendor's signature, and must keep
       // reading as "awaiting" until a real vendor secret arrives.
-      row.config = { ...(row.config ?? {}), [SIGNING_SECRET_SUPPLIED_KEY]: true };
+      row.config = { ...(row.config ?? {}), [SIGNING_SECRET_SUPPLIED_KEY]: true, [SIGNING_SECRET_PROVEN_KEY]: false };
       return em.save(Trigger, row);
     });
 

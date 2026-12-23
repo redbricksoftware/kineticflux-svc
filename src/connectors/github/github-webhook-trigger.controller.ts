@@ -276,7 +276,7 @@ export class GitHubWebhookTriggerController {
     //
     // Before the dedup claim below: once the author has selected the type, the same
     // delivery sent again must start a run (svc-1001-03).
-    if (!matchesEventTypeFilter(await this.deliveries.filterSettings(trigger), payloadEventType)) {
+    if (!matchesEventTypeFilter(await this.deliveries.filterSettings(trigger, request, payloadEventType), payloadEventType)) {
       await this.deliveries.ignore(trigger, request, payloadEventType);
       // 204 so GitHub does not retry.
       return;

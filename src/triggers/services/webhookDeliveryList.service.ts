@@ -12,15 +12,14 @@ export class WebhookDeliveryListService {
   /** The caller has checked that the trigger is in the organization. */
   async list(organizationId: string, triggerId: string, { before, limit = 50 }: ListWebhookDeliveriesQueryDTO): Promise<WebhookDeliveryListDTO> {
     const [rows, unverified] = await Promise.all([
-      this.read.query<Array<{ webhookDeliveryId: string; receivedAt: Date; result: WebhookDeliveryResultENUM; eventType: string | null; flowRunId: string | null }>>(
-        `SELECT "webhookDeliveryId", "receivedAt", result, "eventType", "flowRunId"
+      this.read.query<Array<{ webhookDeliveryId: string; at: string; receivedAt: Date; result: WebhookDeliveryResultENUM; eventType: string | null; flowRunId: string | null }>>(
+        `SELECT "webhookDeliveryId", "receivedAt", (extract(epoch FROM "receivedAt") * 1000000)::bigint::text AS at, result, "eventType", "flowRunId"
            FROM "webhook_deliveries"
           WHERE "triggerId" = $1 AND "organizationId" = $2 AND verified
-            AND ($3::uuid IS NULL OR ("receivedAt", "webhookDeliveryId") <
-                 ((SELECT "receivedAt" FROM "webhook_deliveries" WHERE "webhookDeliveryId" = $3 AND "triggerId" = $1), $3::uuid))
+            AND ($3::bigint IS NULL OR ("receivedAt", "webhookDeliveryId") < (timestamptz 'epoch' + $3::bigint * interval '1 microsecond', $4::uuid))
           ORDER BY "receivedAt" DESC, "webhookDeliveryId" DESC
-          LIMIT $4`,
-        [triggerId, organizationId, before ?? null, limit + 1],
+          LIMIT $5`,
+        [triggerId, organizationId, ...(before?.split('.') ?? [null, null]), limit + 1],
       ),
       this.read.query<Array<{ result: WebhookDeliveryResultENUM; count: number; last: Date }>>(
         `SELECT result, count(*)::int AS count, max("receivedAt") AS last
@@ -31,10 +30,12 @@ export class WebhookDeliveryListService {
         [triggerId, organizationId],
       ),
     ]);
-    const deliveries = rows.slice(0, limit).map((row) => ({ ...row, receivedAt: row.receivedAt.toISOString() }));
+    const deliveries = rows.slice(0, limit).map(({ at: _at, ...row }) => ({ ...row, receivedAt: row.receivedAt.toISOString() }));
+    // With the time: a row that is accepted again moves to the top, and the next page must not start there with it.
+    const last = rows[limit - 1];
     return {
       deliveries,
-      nextBefore: rows.length > limit ? deliveries[limit - 1].webhookDeliveryId : null,
+      nextBefore: rows.length > limit ? `${last.at}.${last.webhookDeliveryId}` : null,
       unverified: unverified.map(({ result, count, last }) => ({ result, count, lastReceivedAt: last.toISOString() })),
     };
   }

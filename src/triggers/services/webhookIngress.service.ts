@@ -10,7 +10,7 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { allowsArrayBody, awaitsVendorSecret, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
+import { allowsArrayBody, awaitsVendorSecret, SIGNING_SECRET_PROVEN_KEY, takesHandshake, eventTypeOf, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
@@ -468,7 +468,7 @@ export class WebhookIngressService {
     //
     // Placed AHEAD of the NONE branch deliberately: it is the one check that
     // must not be skippable by the strategy field.
-    if (awaitsVendorSecret(trigger.config)) {
+    if (takesHandshake(trigger)) {
       // The handshake that brings the secret is unsigned. It verifies nothing: the
       // token is only shown to a person, who may supply it (runner-101-02).
       const token = trigger.enabled ? handshakeTokenOf(cfg.componentId, parseJsonObjectQuietly(args.rawBody)) : null;
@@ -483,6 +483,8 @@ export class WebhookIngressService {
         await this.recordWithoutRun(trigger, WebhookDeliveryResultENUM.CHALLENGE, 200, { startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
         return { challenge: { status: 200, body: '{"status":"received"}' } };
       }
+    }
+    if (awaitsVendorSecret(trigger.config)) {
       await this.recordReject({
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,
@@ -608,6 +610,7 @@ export class WebhookIngressService {
         // Generic 401 body — never leak which sub-case failed.
         throw new UnauthorizedException({ error: 'unauthorized' });
       }
+      if (takesHandshake(trigger)) await this.markSecretProven(trigger);
     } // end else (non-NONE strategy)
 
     // Without a signature anybody can have sent it: what is refused then is only counted for the author.
@@ -1018,6 +1021,22 @@ export class WebhookIngressService {
       enqueuedAt: enqueuedRun.enqueuedAt.toISOString(),
       links,
     };
+  }
+
+  /** From now on no handshake is taken. Only for the secret that was used: another can have been supplied since. */
+  private async markSecretProven({ triggerId, organizationId, signingSecretRefId }: Trigger): Promise<void> {
+    try {
+      await this.triggers.query(`UPDATE "triggers" SET "config" = "config" || $4::jsonb WHERE "triggerId" = $1 AND "organizationId" = $2 AND "signingSecretRefId" = $3`, [
+        triggerId,
+        organizationId,
+        signingSecretRefId,
+        JSON.stringify({ [SIGNING_SECRET_PROVEN_KEY]: true }),
+      ]);
+      await this.handshakes.forget(triggerId);
+    } catch (err) {
+      // The next request does it.
+      this.logger.warn(`Could not note that the secret of trigger ${triggerId} is right: ${(err as Error).message}`);
+    }
   }
 
   /**

@@ -88,9 +88,11 @@ describe('GitHubWebhookTriggerController', () => {
   // Default Redis mock: every SET NX claim succeeds ('OK' = first time we see
   // this delivery id). Individual tests override .set to simulate a duplicate.
   let redis: { set: RedisSetMock; del: jest.Mock };
+  let deliveries: { accepted: jest.Mock };
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
+    deliveries = { accepted: jest.fn().mockResolvedValue(undefined) };
     triggersWrite = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
@@ -103,8 +105,8 @@ describe('GitHubWebhookTriggerController', () => {
           // Which version has the selected types, and the rows, are tested on a real database in webhookSync.e2e-spec.ts.
           provide: VendorWebhookDeliveries,
           useValue: {
+            ...deliveries,
             filterSettings: jest.fn((t: Trigger) => Promise.resolve(t.config)),
-            accepted: jest.fn().mockResolvedValue(undefined),
             ignore: jest.fn().mockResolvedValue(undefined),
             refusedUnverified: jest.fn().mockResolvedValue(undefined),
             refused: jest.fn().mockResolvedValue(undefined),
@@ -671,6 +673,8 @@ describe('GitHubWebhookTriggerController', () => {
       runs.enqueue.mockRejectedValue(new PostCommitEnqueueError('run-004', new Error('redis down')));
       await expect(deliver()).resolves.toBeUndefined();
       expect(redis.del).not.toHaveBeenCalled();
+      const [, , , run] = deliveries.accepted.mock.calls[0] as unknown[];
+      expect(run).toBe('run-004');
     });
 
     it('claims AFTER signature verification — a bad signature never touches Redis', async () => {

@@ -4,7 +4,7 @@ import { INestApplication } from '@nestjs/common';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { FlowRun, PermissionENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerWithSecretDTO, WebhookDelivery, type FlowGraph } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, PermissionENUM, SecretRef, SignatureStrategyENUM, Trigger, TriggerWithSecretDTO, WebhookDelivery, type FlowGraph } from '@kineticflux/shared-dto';
 import { ComponentRegistry, registerAllComponents, signHmacSha256 } from '@kineticflux/runner';
 import { DataSource } from 'typeorm';
 import express from 'express';
@@ -611,6 +611,15 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
           ['EVENT_NOT_SELECTED', sent, null],
           ['EVENT_NOT_SELECTED', sent, null],
         ]);
+
+        // Its step is not in the published version any more: refused, as at the general address (svc-1006-06).
+        const { publishedVersionId } = await ds.getRepository(Flow).findOneByOrFail({ flowId: org.flow.flowId, organizationId: org.org.organizationId });
+        const { data } = await ds.getRepository(FlowVersion).findOneByOrFail({ flowVersionId: publishedVersionId! });
+        await ds.getRepository(FlowVersion).update({ flowVersionId: publishedVersionId! }, { data: { ...data, nodes: data.nodes.filter((n) => n.id !== vertexId) } as never });
+        await send(triggerId, `${eventId}-2`).expect(401);
+        expect(await ds.getRepository(FlowRun).countBy({ organizationId: org.org.organizationId, triggerId })).toBe(1);
+        const [newest] = await ds.getRepository(WebhookDelivery).find({ where: { triggerId }, order: { receivedAt: 'DESC' }, take: 1 });
+        expect([newest.result, newest.status, newest.verified, newest.eventType]).toEqual(['TRIGGER_UNPUBLISHED', 404, true, sent]);
       });
 
       it('a wrong signature is counted, and a trigger that is switched off says so', async () => {

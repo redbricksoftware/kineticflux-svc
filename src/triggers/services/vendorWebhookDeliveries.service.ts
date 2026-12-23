@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Flow, FlowVersion, type Trigger, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
@@ -36,12 +36,17 @@ export class VendorWebhookDeliveries {
     private readonly ignored: WebhookIgnoredEvents,
   ) {}
 
-  /** Where the event types are that the author selected. A flow that is not published starts no run, whatever this says. */
-  async filterSettings(trigger: Trigger): Promise<Record<string, unknown>> {
+  /** Where the event types are that the author selected. Refuses a trigger that is not in the published version, as the general address does (svc-1006-06). */
+  async filterSettings(trigger: Trigger, request: VendorWebhookRequest, eventType: string | null): Promise<Record<string, unknown>> {
     const { organizationId, flowId } = trigger;
     const flow = await this.flowsRead.findOne({ where: { flowId, organizationId }, select: { flowId: true, publishedVersionId: true } });
     const version = flow?.publishedVersionId ? await this.flowVersionsRead.findOne({ where: { flowVersionId: flow.publishedVersionId, organizationId }, select: { flowVersionId: true, data: true } }) : null;
-    return eventFilterSettings(version?.data?.nodes?.find((node) => node.id === trigger.vertexId)?.data, trigger.config);
+    const step = version?.data?.nodes?.find((node) => node.id === trigger.vertexId);
+    if (!step) {
+      await this.refused(trigger, request, WebhookDeliveryResultENUM.TRIGGER_UNPUBLISHED, HttpStatus.NOT_FOUND, eventType, version ? 'Trigger vertex is not in the published flow version.' : 'Flow has no published version.');
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+    return eventFilterSettings(step.data, trigger.config);
   }
 
   accepted(trigger: Trigger, request: VendorWebhookRequest, eventType: string | null, flowRunId: string): Promise<void> {

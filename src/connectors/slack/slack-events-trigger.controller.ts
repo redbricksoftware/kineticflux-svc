@@ -493,7 +493,7 @@ export class SlackEventsTriggerController {
       // author's subscription — so an `['app_mention']` chat bot fired, and
       // paid an LLM turn, for every plain message in the channel. Applied
       // BEFORE the dedup claim so a filtered-out event does not consume one.
-      if (!matchesConfiguredEventTypes(await this.deliveries.filterSettings(trigger), payloadEventType)) {
+      if (!matchesConfiguredEventTypes(await this.deliveries.filterSettings(trigger, request, payloadEventType), payloadEventType)) {
         await this.deliveries.ignore(trigger, request, payloadEventType);
         // Valid delivery, not subscribed. 200 so Slack does not retry.
         return undefined;
@@ -594,7 +594,7 @@ export class SlackEventsTriggerController {
 
     // Apply event-type filter from trigger config. An empty array means
     // "accept all event types".
-    if (!matchesConfiguredEventTypes(await this.deliveries.filterSettings(trigger), payloadEventType)) {
+    if (!matchesConfiguredEventTypes(await this.deliveries.filterSettings(trigger, request, payloadEventType), payloadEventType)) {
       await this.deliveries.ignore(trigger, request, payloadEventType);
       // Valid delivery but this trigger is not subscribed to this event type.
       // Return 200 (empty body) so Slack does not retry.

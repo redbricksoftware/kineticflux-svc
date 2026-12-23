@@ -40,7 +40,7 @@ const arrive = async (): Promise<boolean> => {
     throw err;
   }
 };
-const ignore = () => ignoredEvents.ignore({ organizationId: 'org', flowId: 'flow', triggerId: TRIGGER, latencyMs: 1, sourceIp: null, userAgent: null, bodyHash: null, sigHeader: null });
+const ignore = (verified = true) => ignoredEvents.ignore({ verified, organizationId: 'org', flowId: 'flow', triggerId: TRIGGER, latencyMs: 1, sourceIp: null, userAgent: null, bodyHash: null, sigHeader: null });
 
 it('lets the selected events in during a flood of ignored ones, up to the limit for them', async () => {
   for (let i = 0; i < WEBHOOK_RATE_LIMIT_PER_MIN * 3; i++) {
@@ -52,6 +52,15 @@ it('lets the selected events in during a flood of ignored ones, up to the limit 
   // Not one row for each of them.
   expect(record).toHaveBeenCalledTimes(WEBHOOK_RATE_LIMIT_PER_MIN);
   expect(record).toHaveBeenCalledWith(expect.objectContaining({ result: 'EVENT_NOT_SELECTED', status: 200, flowRunId: null }));
+});
+
+it('does not take an event out of the count that nobody signed (svc-1006-03)', async () => {
+  for (let i = 0; i < WEBHOOK_RATE_LIMIT_PER_MIN; i++) {
+    expect(await arrive()).toBe(true);
+    await ignore(false);
+  }
+  expect(await arrive()).toBe(false);
+  expect(record).toHaveBeenCalledTimes(WEBHOOK_RATE_LIMIT_PER_MIN);
 });
 
 it('counts a request with a wrong signature as before', async () => {
