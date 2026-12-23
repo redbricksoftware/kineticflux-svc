@@ -4,6 +4,8 @@ import { FlowRunVertexResult, VertexResultStatusENUM } from '@kineticflux/shared
 import type { VendorFailureRowDTO } from '@kineticflux/shared-dto/health/connectorVendorHealth.dto';
 import { Repository } from 'typeorm';
 import { withPlatformContext } from '../../helpers/withPlatformContext.js';
+import { BUILT_IN_NAMESPACES } from '../builtInNamespaces.const.js';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 
 type RawRow = {
   flowRunVertexResultId: string;
@@ -48,11 +50,12 @@ export class RecentVendorFailuresProbe {
            LEFT JOIN organizations o ON o."organizationId" = r."organizationId"
            LEFT JOIN flow_runs fr    ON fr."flowRunId"     = r."flowRunId"
            LEFT JOIN flows f         ON f."flowId"         = fr."flowId"
-           WHERE r."vendor" IS NOT NULL
+           WHERE r."vendor" <> ALL($1) -- which leaves a NULL out as well
              AND r."status" IN ('FAILED', 'FAILED_HANDLED', 'TIMED_OUT')
              AND r."createdAt" > now() - interval '7 days'
            ORDER BY r."createdAt" DESC
            LIMIT 50`,
+        [BUILT_IN_NAMESPACES],
       ),
     );
 
@@ -68,10 +71,8 @@ export class RecentVendorFailuresProbe {
       status: r.status,
       errorCode: r.errorCode,
       errorType: r.errorType,
-      // Truncate error messages at 500 chars. Raw error.message can include stack
-      // traces, user-supplied data, or credential fragments from poorly-written
-      // connector catch handlers — truncating limits the blast radius.
-      errorMessage: typeof r.errorMessage === 'string' ? r.errorMessage.slice(0, 500) : r.errorMessage,
+      // A raw error.message can have stack traces, data of users and credentials in it.
+      errorMessage: typeof r.errorMessage === 'string' ? cleanAndCut(r.errorMessage, 500) : r.errorMessage,
       createdAt: new Date(r.createdAt).toISOString(),
     }));
   }

@@ -1,8 +1,11 @@
 import { Logger } from '@nestjs/common';
-import { DataMapperConfigDTO, FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { DataMapperConfigDTO, FlowNode, type InputDefinitionDTO, InputTypeENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
-import { deepScanForSecret } from './secret-pattern-detector.js';
+import { holdsWrittenCredential } from '@kineticflux/shared-dto/templates/writtenCredential';
+import { hideSecretsInField, holdsConnection, holdsSentinel } from './config-secrets.js';
+import { deepScanForSecret, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
+import { effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from '../../../flows/services/activeInputs.js';
 import type { AssistToolWorkingFlowData } from '../types.js';
 
 const logger = new Logger('ApplySetField');
@@ -48,6 +51,7 @@ interface ManifestInput {
   name: string;
   type: InputTypeENUM;
   options?: readonly string[];
+  dependsOn?: readonly string[];
 }
 interface ManifestEntry {
   componentId: string;
@@ -69,7 +73,7 @@ function isVarRef(v: unknown): v is { variableName: string } {
  * Coercion is intentionally narrow — only the common LLM type goofs
  * (number↔string, "true"/"false"↔boolean) — to keep silent rewrites visible.
  */
-function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown): unknown {
+function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown, data: Record<string, unknown>, inputs: readonly ManifestInput[], wired: WiredInputs): unknown {
   // VarRef: only valid for SECRET / SECRET_FILE; reject elsewhere so a raw
   // secret reference doesn't leak into a non-secret field.
   if (isVarRef(value)) {
@@ -146,14 +150,17 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
     }
     case InputTypeENUM.DROPDOWN:
     case InputTypeENUM.TAB: {
-      const options = input.options ?? [];
-      if (typeof value === 'string' && options.includes(value)) return value;
-      if ((typeof value === 'number' || typeof value === 'boolean') && options.includes(String(value))) {
+      // null: the vendor's list is loaded when the user opens the dropdown, so any name can be right.
+      const options = effectiveDropdownAllowed(input as InputDefinitionDTO, data, inputs as readonly InputDefinitionDTO[], wired);
+      const isOption = (v: string) => (options ? options.includes(v) : v.trim() !== '');
+      if (typeof value === 'string' && isOption(value)) return value;
+      if ((typeof value === 'number' || typeof value === 'boolean') && isOption(String(value))) {
         const coerced = String(value);
         logger.warn(`coerced ${typeof value} → string option for field "${fieldName}" (raw=${JSON.stringify(value)})`);
         return coerced;
       }
-      throw new Error(`field "${fieldName}" expects one of [${options.join(', ')}]; got ${JSON.stringify(value)}`);
+      const given = (input.dependsOn ?? []).slice(0, 1).map((dep) => ` for ${dep}=${JSON.stringify(data[dep] ?? null)} (set "${dep}" first if it is to change)`);
+      throw new Error(`field "${fieldName}" expects ${options ? `one of [${options.join(', ')}]` : 'a name'}${given.join('')}; got ${JSON.stringify(value)}`);
     }
     case InputTypeENUM.MULTISELECT: {
       const options = input.options ?? [];
@@ -198,17 +205,6 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
  * mismatch. Mutates `workingFlowData` in place.
  */
 export function applySetField(workingFlowData: AssistToolWorkingFlowData, components: unknown, args: { vertexId: string; fieldName: string; value: unknown }): { applied: true } {
-  // SVC-SEC-152: scan the WHOLE value (not just a top-level string). set_field_value's
-  // union accepts objects/arrays (DATA / TABLE / DATA_MAPPER_CONFIG payloads pass
-  // reconcileToManifest untouched), so a nested secret — e.g. a header map
-  // { Authorization: 'Bearer xoxb-…' } on a DATA field — used to land on node.data and
-  // persist to flow_versions jsonb unscanned. deepScanForSecret walks nested objects/
-  // arrays and checks both secret-shaped values and sensitive key names (mechanical
-  // parity with add_node's initialConfig scan). On a bare string it is equivalent to the
-  // prior looksLikeSecret check. Shared by set_field_value, generate_flow, propose_flow_fix.
-  if (deepScanForSecret(args.value)) {
-    throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
-  }
   const node = workingFlowData.nodes.find((n: FlowNode) => n.id === args.vertexId);
   if (!node) throw new Error(`vertex not found: ${args.vertexId}`);
   const data = node.data as Record<string, unknown>;
@@ -224,7 +220,19 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
     });
     throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputs.join(', ')}`);
   }
-  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value);
+  // SVC-SEC-152: the whole value, because the secret can stand inside an object or a list, e.g. in a
+  // header map. Before the type check, whose message repeats the value.
+  const isSecretInput = inputDef.type === InputTypeENUM.SECRET || inputDef.type === InputTypeENUM.SECRET_FILE;
+  if (!isSecretInput && !holdsConnection(inputDef, args.value) && holdsWrittenCredential(inputDef.name, args.value)) {
+    throw new Error(`"${args.fieldName}" holds a credential. Ask the user to type it into this field of the step: it must not pass through this conversation.`);
+  }
+  if (isSecretInput ? deepScanForSecret(args.value) : hideSecretsInField(inputDef, args.value).found) {
+    throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
+  }
+  if (holdsSentinel(args.value)) {
+    throw new Error(`${SECRET_REDACTION_SENTINEL} stands for a value that is hidden from you. Leave the field as it is, or ask the user for the value.`);
+  }
+  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value, data, manifest.inputs, wiredInputsOf(workingFlowData, node.id));
   // DATA_MAPPER_CONFIG: validate the full config shape now (not just at end-of-turn
   // persist) so a malformed config surfaces as a recoverable tool_error this turn.
   if (inputDef.type === InputTypeENUM.DATA_MAPPER_CONFIG) {

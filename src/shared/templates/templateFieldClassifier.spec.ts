@@ -56,6 +56,16 @@ describe('blankSecretFieldsForServe — serve/clone secret backstop (SVC-SEC-146
     expect(field(out, 'n1', 'channel')).toBe('#newhire');
   });
 
+  it('deletes a plain text field that is named like a credential, and keeps ordinary keys and tokens (runner-202-01)', () => {
+    const names = ['verifyToken', 'apiKey', 'pageToken', 'projectKey', 'issueKey', 'key'];
+    const plain = { ...manifest(), componentId: 'x.trigger', inputs: names.map((name) => ({ type: InputTypeENUM.STRING, name, displayName: name })) } as ComponentManifestDTO;
+    const nodes: FlowNode[] = [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x.trigger', ...Object.fromEntries(names.map((n) => [n, 'mytoken1'])) } }];
+    const [out] = blankSecretFieldsForServe(nodes, new Map([['x.trigger', plain]]));
+    expect(Object.keys(out.data)).toEqual(['componentId', 'pageToken', 'projectKey', 'issueKey', 'key']);
+    const expression: FlowNode[] = [{ ...nodes[0], data: { componentId: 'x.trigger', apiKey: '{{start.key}}', verifyToken: '' } }];
+    expect(blankSecretFieldsForServe(expression, new Map([['x.trigger', plain]]))).toEqual(expression);
+  });
+
   it('deletes a SECRET_FILE-typed field', () => {
     const nodes = [node('n1', { cert: '-----BEGIN CERTIFICATE-----' })];
     const out = blankSecretFieldsForServe(nodes, MANIFESTS);

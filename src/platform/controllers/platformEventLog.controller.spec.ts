@@ -10,7 +10,8 @@ import type { PlatformRequest } from '../helpers/platformRequest.js';
 
 // ── Fake HTTP helpers ──────────────────────────────────────────────────────────
 
-function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeader' | 'flushHeaders' | 'write'>> & { _statusCode: number } {
+function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeader' | 'flushHeaders' | 'write'>> & { _statusCode: number; on: jest.Mock; _fireClose: () => void } {
+  let closeListener: (() => void) | undefined;
   const res = {
     _statusCode: 200,
     status: jest.fn().mockReturnThis(),
@@ -18,6 +19,10 @@ function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeade
     setHeader: jest.fn().mockReturnThis(),
     flushHeaders: jest.fn().mockReturnThis(),
     write: jest.fn().mockReturnThis(),
+    on: jest.fn((event: string, cb: () => void) => {
+      if (event === 'close') closeListener = cb;
+    }),
+    _fireClose: () => closeListener?.(),
   };
   // Capture the status code set by res.status(n).
   res.status.mockImplementation((code: number) => {
@@ -27,18 +32,8 @@ function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeade
   return res;
 }
 
-type CloseListener = () => void;
-function fakeRequest(): { on: jest.Mock; _fireClose: () => void; user: { sub: string }; platformRole: string } {
-  let closeListener: CloseListener | undefined;
-  const req = {
-    user: { sub: 'user-1' },
-    platformRole: 'PLATFORM_ADMIN',
-    on: jest.fn((event: string, cb: CloseListener) => {
-      if (event === 'close') closeListener = cb;
-    }),
-    _fireClose: () => closeListener?.(),
-  };
-  return req;
+function fakeRequest(): { user: { sub: string }; platformRole: string } {
+  return { user: { sub: 'user-1' }, platformRole: 'PLATFORM_ADMIN' };
 }
 
 function fakeConn(onLog?: (fn: (row: unknown) => void) => void, onGap?: (fn: (g: unknown) => void) => void): { onLog: jest.Mock; onGap: jest.Mock; unsubscribe: jest.Mock } {
@@ -132,10 +127,30 @@ describe('PlatformEventLogController', () => {
 
       const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
 
-      req._fireClose();
+      res._fireClose();
 
       expect(conn.unsubscribe).toHaveBeenCalled();
       expect(clearIntervalSpy).toHaveBeenCalled();
+    });
+
+    // Guards run once, when the stream opens. The web client connects again with a new token.
+    it.each([
+      ['with the access token', 60_000, 60_000],
+      ['after a quarter of an hour for a token without an end', undefined, 15 * 60_000],
+    ])('ends %s (svc-081-04)', async (_name, tokenLeft, endsAfter) => {
+      const conn = fakeConn();
+      stream.subscribe = jest.fn().mockReturnValue(conn);
+      const res = fakeResponse();
+      const req = fakeRequest();
+      Object.assign(req.user, { exp: tokenLeft && (Date.now() + tokenLeft) / 1000 });
+
+      await ctrl.streamEvents({}, req as unknown as PlatformRequest, res as unknown as Response);
+      jest.advanceTimersByTime(endsAfter - 1_000);
+      expect(res.end).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1_000);
+      expect(res.end).toHaveBeenCalledTimes(1);
+      expect(conn.unsubscribe).toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
     });
 
     it('writes SSE events to the response via onLog', async () => {
@@ -198,7 +213,7 @@ describe('PlatformEventLogController', () => {
       const req = fakeRequest();
 
       await ctrl.streamEvents({}, req as unknown as PlatformRequest, res as unknown as Response);
-      req._fireClose();
+      res._fireClose();
       await jest.advanceTimersByTimeAsync(25_000 * 3);
 
       // A heartbeat that outlived the connection would hold the slot open

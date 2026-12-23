@@ -57,3 +57,13 @@ export function evaluateUserPermissions(user: EvaluatedUser, organizationId: str
 
   return anyOk && allOk;
 }
+
+/** The request fields that say who acts: during impersonation the target, not the administrator. */
+export interface ActingRequest {
+  user?: EvaluatedUser;
+  impersonation?: { effectiveUserId: string; effectiveUserPermissions: UserPermissionEntry[] } | null;
+}
+
+export function actingUserOf<U extends EvaluatedUser>(request: ActingRequest & { user?: U }): U | EvaluatedUser | undefined {
+  return request.impersonation ? { sub: request.impersonation.effectiveUserId, userPermissions: request.impersonation.effectiveUserPermissions } : request.user;
+}

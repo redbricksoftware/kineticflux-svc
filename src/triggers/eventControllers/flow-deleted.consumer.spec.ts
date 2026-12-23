@@ -1,3 +1,4 @@
+import type { TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
 import { Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerDisabledReasonENUM, TriggerKindENUM } from '@kineticflux/shared-dto';
@@ -75,6 +76,7 @@ describe('FlowDeletedTriggerConsumer', () => {
       runsCancel as unknown as RunsCancelService,
       crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
+      {} as unknown as TriggerPollScheduler,
     );
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -215,7 +217,7 @@ describe('FlowDeletedTriggerConsumer', () => {
       runsCancel as unknown as RunsCancelService,
       crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
-      pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
+      pollScheduler as unknown as TriggerPollScheduler,
     );
 
     await consumerWithScheduler.onFlowDeleted(payload);
@@ -234,24 +236,12 @@ describe('FlowDeletedTriggerConsumer', () => {
       runsCancel as unknown as RunsCancelService,
       crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
-      pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
+      pollScheduler as unknown as TriggerPollScheduler,
     );
 
     await consumerWithScheduler.onFlowDeleted(payload);
 
     expect(pollScheduler.unscheduleTrigger).not.toHaveBeenCalled();
-  });
-
-  it('does not throw if pollScheduler is null (no scheduler injected)', async () => {
-    const pollingTrigger = makeTrigger({
-      triggerId: 't-poll',
-      vertexId: 'v-poll',
-      kind: TriggerKindENUM.POLLING,
-    });
-    triggersRead.find.mockResolvedValueOnce([pollingTrigger]);
-
-    // consumer is constructed WITHOUT pollScheduler (the default null case)
-    await expect(consumer.onFlowDeleted(payload)).resolves.toBeUndefined();
   });
 
   it('continues processing when pollScheduler.unscheduleTrigger throws', async () => {
@@ -269,7 +259,7 @@ describe('FlowDeletedTriggerConsumer', () => {
       runsCancel as unknown as RunsCancelService,
       crud as unknown as TriggerCrudService,
       events as unknown as KFEventEmitterV2,
-      pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
+      pollScheduler as unknown as TriggerPollScheduler,
     );
 
     // Must not throw even though unscheduleTrigger throws.

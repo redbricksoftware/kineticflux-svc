@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Logger } from '@nestjs/common';
-import { type DataSource, MigrationExecutor, type QueryRunner } from 'typeorm';
+import { type DataSource, type Migration, MigrationExecutor, type QueryRunner } from 'typeorm';
 
 /** Any number that nothing else in svc uses as an advisory lock key. */
 const MIGRATION_LOCK_KEY = 5_318_008_001;
@@ -9,6 +9,15 @@ const LOCK_ATTEMPTS = 6;
 const LOCK_PAUSE_MS = 5_000;
 
 const log = new Logger('Migrations');
+
+/** A migration without a transaction that goes on from where an earlier run of it was stopped. */
+export interface RepeatableMigration {
+  repeatable: {
+    /** Names of indexes whose failed build it clears away itself. */
+    rebuilds: RegExp;
+  };
+}
+const repeatable = (migration: Migration | undefined): RepeatableMigration['repeatable'] | undefined => (migration?.instance as Partial<RepeatableMigration> | undefined)?.repeatable;
 
 /**
  * Runs what is pending, and returns how many that were. It can run while the
@@ -20,9 +29,13 @@ const log = new Logger('Migrations');
  */
 export async function runMigrations(dataSource: DataSource, lockPauseMs = LOCK_PAUSE_MS): Promise<number> {
   return withLock(dataSource, async (executor, queryRunner) => {
-    const pending = (await executor.getPendingMigrations()).length;
+    const waiting = await executor.getPendingMigrations();
+    const pending = waiting.length;
     if (pending === 0) return 0;
-    await assertIndexesValid(queryRunner);
+    await assertIndexesValid(
+      queryRunner,
+      waiting.flatMap((m) => repeatable(m)?.rebuilds ?? []),
+    );
     for (let attempt = 1; ; attempt++) {
       try {
         await executor.executePendingMigrations();
@@ -31,7 +44,7 @@ export async function runMigrations(dataSource: DataSource, lockPauseMs = LOCK_P
         if ((err as { code?: string }).code !== '55P03' || attempt >= LOCK_ATTEMPTS) throw err;
         // Without a transaction, what it had already done would be done again.
         const [failed] = await executor.getPendingMigrations();
-        if (failed?.instance?.transaction === false) throw err;
+        if (failed?.instance?.transaction === false && !repeatable(failed)) throw err;
         log.warn(`A table is in use (${(err as Error).message}). Trying again in ${lockPauseMs / 1000} s.`);
         await sleep(lockPauseMs);
       }
@@ -125,20 +138,21 @@ async function assertBuilt(query: (...args: unknown[]) => Promise<unknown>, inde
 /**
  * Finds what an index build that failed has left behind. Before anything runs: the
  * migration that builds it has IF NOT EXISTS, would take it for a finished one and
- * be recorded.
+ * be recorded. Except for `rebuilt`, which a migration that is about to run replaces.
  *
  * Not one that someone is building or dropping right now. That holds this lock on the
  * table, and pg_stat_progress_create_index hides the work of other users. VACUUM holds
  * it too and can hide a failed one here; assertBuilt then finds it.
  */
-async function assertIndexesValid(queryRunner: QueryRunner): Promise<void> {
-  const rows = (await queryRunner.query(`
+async function assertIndexesValid(queryRunner: QueryRunner, rebuilt: RegExp[]): Promise<void> {
+  const invalid = (await queryRunner.query(`
     SELECT c.relname AS name FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
     WHERE NOT i.indisvalid AND c.relkind = 'i' AND c.relnamespace = current_schema()::regnamespace
       AND NOT EXISTS (
         SELECT 1 FROM pg_locks l
         WHERE l.relation = i.indrelid AND l.mode = 'ShareUpdateExclusiveLock' AND l.granted AND l.pid <> pg_backend_pid()
           AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))`)) as Array<{ name: string }>;
+  const rows = invalid.filter(({ name }) => !rebuilt.some((own) => own.test(name)));
   if (rows.length > 0) {
     throw new Error(
       `Nothing has run, because the build of these indexes failed earlier: ${rows.map((r) => r.name).join(', ')}. Fix the cause (a unique index needs unique rows) and remove each one with DROP INDEX CONCURRENTLY. If its migration is recorded as done, or it is not from a migration, build it again yourself.`,

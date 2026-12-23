@@ -5,27 +5,13 @@ import { In, IsNull, LessThan, Repository } from 'typeorm';
 import { ImpersonationSession, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { PlatformImpersonationService } from './platformImpersonation.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+import { parseImpersonationEnvInt } from '../helpers/impersonationEnv.js';
 
 const LOCK_NAME = 'cron:platform-impersonation-sweeper';
 const LOCK_TTL_MS = 4 * 60 * 1000; // 4 min — sweep runs every 5 min, generously above expected duration
 
 /** Cap per find() page so a large backlog is drained in bounded batches rather than loaded whole. */
 const PAGE_SIZE = 200;
-
-/**
- * Parse a numeric impersonation env var. Throws if the raw value is set but
- * non-numeric (NaN) so a typo in deployment config fails loudly rather than
- * silently producing Invalid Date / NaN-minute cutoffs.
- */
-function parseImpersonationEnvInt(key: string, defaultValue: number): number {
-  const raw = process.env[key];
-  if (raw === undefined || raw === '') return defaultValue;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) {
-    throw new Error(`Env var ${key} must be a finite number; got: "${raw}"`);
-  }
-  return parsed;
-}
 
 @Injectable()
 export class PlatformImpersonationSweeperService {

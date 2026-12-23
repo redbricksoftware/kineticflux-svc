@@ -108,6 +108,14 @@ async function statusOf(fn: () => Promise<unknown>): Promise<number> {
 }
 
 describe('McpOAuthGuard', () => {
+  it.each(['', 'read', 'mcpx'])('refuses a token with the scope "%s", which lacks mcp, with 403 insufficient_scope (svc-070-01)', async (scope) => {
+    const { guard, ...f } = makeGuard();
+    primeHappyPath(f, userClaims({ scope }));
+    const { context, setHeader } = makeCtx({ authorization: 'Bearer t' });
+    expect(await statusOf(() => guard.canActivate(context))).toBe(403);
+    expect(setHeader).toHaveBeenCalledWith('WWW-Authenticate', expect.stringMatching(/error="insufficient_scope".*scope="mcp"/));
+  });
+
   // ── Step 1: bearer present ────────────────────────────────────────────────
   describe('step 1 — bearer token presence', () => {
     it('rejects a missing Authorization header with 401 + PRM WWW-Authenticate (no error attr)', async () => {

@@ -29,13 +29,14 @@ function baseArgs(overrides: Partial<RecordDeliveryArgs> = {}): RecordDeliveryAr
 }
 
 describe('WebhookDeliveryService', () => {
-  let repo: { create: jest.Mock; save: jest.Mock };
+  let repo: { create: jest.Mock; save: jest.Mock; update: jest.Mock };
   let svc: WebhookDeliveryService;
 
   beforeEach(() => {
     repo = {
       create: jest.fn().mockImplementation((data: unknown) => data),
       save: jest.fn().mockResolvedValue(undefined),
+      update: jest.fn().mockResolvedValue(undefined),
     };
     svc = new WebhookDeliveryService(repo as unknown as Repository<import('@kineticflux/shared-dto').WebhookDelivery>);
   });
@@ -69,11 +70,20 @@ describe('WebhookDeliveryService', () => {
     });
 
     it('truncates errorMessage to 500 chars', async () => {
-      const longMsg = 'x'.repeat(600);
+      const longMsg = 'word '.repeat(120);
       await svc.record(baseArgs({ errorMessage: longMsg }));
       const createArg = (repo.create.mock.calls[0] as [Record<string, unknown>])[0];
       expect(typeof createArg['errorMessage']).toBe('string');
       expect((createArg['errorMessage'] as string).length).toBe(500);
+    });
+
+    it('stores no part of a credential, not in the row of a released claim either (svc-954-01)', async () => {
+      const errorMessage = `${'word '.repeat(97)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} was refused`;
+      await svc.record(baseArgs({ errorMessage }));
+      expect(JSON.stringify(repo.create.mock.calls)).not.toContain('ghp_');
+      await svc.releaseClaim('d1', { result: WebhookDeliveryResultENUM.ERROR, status: 500, latencyMs: 1, errorMessage });
+      expect(JSON.stringify(repo.update.mock.calls)).toContain('word');
+      expect(JSON.stringify(repo.update.mock.calls)).not.toContain('ghp_');
     });
 
     it('passes null errorMessage when not provided', async () => {

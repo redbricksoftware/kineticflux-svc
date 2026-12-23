@@ -1,4 +1,4 @@
-import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type InputDefinitionDTO, InputTypeENUM } from '@kineticflux/shared-dto';
 
 interface InputLike {
   name: string;
@@ -26,4 +26,41 @@ export function wiredInputsOf(graph: { nodes: readonly { id: string; type?: stri
  */
 export function activeWhenMatches(activeWhen: Record<string, string | number | boolean> | undefined, data: Record<string, unknown>, inputs: readonly InputLike[], wired?: WiredInputs): boolean {
   return Object.entries(activeWhen ?? {}).every(([name, value]) => chosen(inputs, data, name, wired) === value);
+}
+
+/**
+ * Compute the effective allowed-values list for a DROPDOWN/TAB input given
+ * the node's data values. Returns:
+ *   - `null` when the input has a loadOptions block whose `activeWhen` is
+ *     satisfied by the current data (any non-empty string is acceptable;
+ *     options are dynamically loaded by svc — see LoadOptionsService).
+ *   - the per-dep list from `optionsByDep` when `dependsOn[0]`'s value is a
+ *     key in that map.
+ *   - `input.options` otherwise.
+ *
+ * Mirrors LoadOptionsService.invoke()'s `activeWhen` semantics (every key
+ * must match) and LlmComponent's optionsByDep keying (dependsOn[0]). When
+ * this helper diverges from those, save-time validation will reject values
+ * that the load-options endpoint and runtime actually accept.
+ */
+export function effectiveDropdownAllowed(input: InputDefinitionDTO, data: Record<string, unknown>, inputs: readonly InputDefinitionDTO[], wired?: WiredInputs): readonly string[] | null {
+  if (input.type !== InputTypeENUM.DROPDOWN) {
+    // TAB has no optionsByDep / loadOptions today — fall through to options.
+    return (input as { options: readonly string[] }).options;
+  }
+  const dd = input;
+
+  if (dd.loadOptions) {
+    if (activeWhenMatches(dd.loadOptions.activeWhen, data, inputs, wired)) return null;
+  }
+
+  if (dd.optionsByDep && dd.dependsOn && dd.dependsOn.length > 0) {
+    const depKey = dd.dependsOn[0];
+    const depVal = data[depKey];
+    if (typeof depVal === 'string' && Object.prototype.hasOwnProperty.call(dd.optionsByDep, depVal)) {
+      return dd.optionsByDep[depVal];
+    }
+  }
+
+  return dd.options;
 }

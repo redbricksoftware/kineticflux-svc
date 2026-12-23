@@ -4,6 +4,7 @@ import { FlowRunVertexResult, VertexResultStatusENUM } from '@kineticflux/shared
 import type { ConnectorVendorRowDTO } from '@kineticflux/shared-dto/health/connectorVendorHealth.dto';
 import { Repository } from 'typeorm';
 import { withPlatformContext } from '../../helpers/withPlatformContext.js';
+import { BUILT_IN_NAMESPACES } from '../builtInNamespaces.const.js';
 import { topErrorReason } from '../helpers/topErrorReason.js';
 
 type RawRow = {
@@ -39,9 +40,10 @@ export class VendorBreakdownProbe {
                   error ->> 'errorType' AS error_type,
                   count(*)              AS n
            FROM flow_run_vertex_results
-           WHERE vendor IS NOT NULL
+           WHERE vendor <> ALL($1) -- which leaves a NULL out as well
              AND "createdAt" > now() - interval '24 hours'
            GROUP BY vendor, status, error_code, error_type`,
+        [BUILT_IN_NAMESPACES],
       ),
     );
 

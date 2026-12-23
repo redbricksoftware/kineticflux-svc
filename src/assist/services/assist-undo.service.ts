@@ -1,22 +1,26 @@
 import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity.js';
-import type { FlowGraph } from '@kineticflux/shared-dto';
+import { Flow, type FlowGraph } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import { AssistUndoSnapshot } from '../entities/assist-undo-snapshot.entity.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
+import { AssistTurnLock, TURN_IN_PROGRESS_CODE, TURN_TAKEN_OVER_CODE, type TurnLease } from './assist-turn-lock.service.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import type { AssistUndoAvailabilityDTO, AssistUndoResultDTO } from '../dto/assist-undo.dto.js';
 
 // Minimal contract — same string-token FlowsService the AssistService injects.
 interface FlowsServiceLike {
-  getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
-  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string) => Promise<void>;
+  getById: (orgId: string, flowId: string, options?: { fromWriter?: boolean }) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
+  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>) => Promise<unknown>;
 }
 
 const EMPTY_GRAPH = { nodes: [], edges: [] } as unknown as FlowGraph;
+
+/** A stopped turn that finishes its last action is waited for, one that still answers is not. */
+const UNDO_WAIT_MS = 5_000;
 
 @Injectable()
 export class AssistUndoService {
@@ -24,9 +28,10 @@ export class AssistUndoService {
 
   constructor(
     @InjectRepository(AssistUndoSnapshot) private readonly snapRepo: Repository<AssistUndoSnapshot>,
-    @InjectRepository(AssistConversation, 'read') private readonly convRepoRead: Repository<AssistConversation>,
+    @InjectRepository(AssistConversation) private readonly convRepo: Repository<AssistConversation>,
     @Inject('FlowsService') private readonly flowsService: FlowsServiceLike,
     private readonly events: KFEventEmitterV2,
+    private readonly turnLock: AssistTurnLock,
   ) {}
 
   /**
@@ -44,37 +49,54 @@ export class AssistUndoService {
     }
   }
 
+  /** From the writer, as the rest here: this is asked for as soon as a turn has ended. */
+  private async snapshotOf(orgId: string, flowId: string): Promise<AssistUndoSnapshot | null> {
+    const conv = await this.convRepo.findOne({ where: { organizationId: orgId, flowId, archived: false } });
+    return conv && this.snapRepo.findOne({ where: { conversationId: conv.id, organizationId: orgId } });
+  }
+
   async getAvailability(orgId: string, flowId: string): Promise<AssistUndoAvailabilityDTO> {
-    const conv = await this.convRepoRead.findOne({ where: { organizationId: orgId, flowId, archived: false } });
-    if (!conv) return { available: false };
-    const snap = await this.snapRepo.findOne({ where: { conversationId: conv.id, organizationId: orgId } });
+    const snap = await this.snapshotOf(orgId, flowId);
     if (!snap) return { available: false };
-    const currentGraph = ((await this.flowsService.getById(orgId, flowId)).data as FlowGraph | null) ?? EMPTY_GRAPH;
+    const currentGraph = ((await this.flowsService.getById(orgId, flowId, { fromWriter: true })).data as FlowGraph | null) ?? EMPTY_GRAPH;
     if (stableGraphHash(currentGraph) !== snap.postGraphHash) return { available: false };
     return { available: true, messageId: snap.messageId, preGraph: snap.preGraph, currentGraph };
   }
 
-  // Known, accepted TOCTOU: the hash re-check below and the subsequent updateData
-  // are not transactional. A concurrent turn/edit landing in that sub-ms window
-  // could let undo write preGraph over newer state. The single-slot-per-conversation
-  // model + 409-on-mismatch keep the blast radius to a confusing UX state (never
-  // data loss or cross-org access), so a row lock is disproportionate pre-launch.
-  // Revisit if concurrent editing of one flow becomes real.
+  /**
+   * Runs as a turn does, one at a time over all servers, and compares the draft inside the
+   * transaction of the save, so that it takes back no edit that came after (svc-933-03).
+   */
   async undoLastChange(orgId: string, flowId: string, actorUserId: string): Promise<AssistUndoResultDTO> {
-    const conv = await this.convRepoRead.findOne({ where: { organizationId: orgId, flowId, archived: false } });
-    const snap = conv ? await this.snapRepo.findOne({ where: { conversationId: conv.id, organizationId: orgId } }) : null;
-    if (!conv || !snap) {
-      throw new ConflictException({ code: 'no_undo', message: 'There is nothing to undo.' });
+    // What the person asked to undo. A turn that ends while this waits leaves a snapshot of its own.
+    const snap = await this.snapshotOf(orgId, flowId);
+    if (!snap) throw new ConflictException({ code: 'no_undo', message: 'There is nothing to undo.' });
+    const conflict = () => new ConflictException({ code: 'undo_conflict', message: 'The flow changed since the last Assist change. Undo is no longer available.' });
+    const undo = async (lease: TurnLease): Promise<void> => {
+      if ((await this.snapshotOf(orgId, flowId))?.messageId !== snap.messageId) throw conflict();
+      const which = { conversationId: snap.conversationId, organizationId: orgId, messageId: snap.messageId };
+      let changed = false;
+      try {
+        await this.flowsService.updateData(orgId, flowId, snap.preGraph, actorUserId, async (em) => {
+          await lease.guard(em);
+          const flow = await em.findOneOrFail(Flow, { where: { flowId, organizationId: orgId }, relations: { draftVersion: true, publishedVersion: true } });
+          changed = stableGraphHash(flow.draftVersion?.data ?? flow.publishedVersion?.data ?? EMPTY_GRAPH) !== snap.postGraphHash;
+          if (changed) throw conflict();
+        });
+      } catch (e) {
+        // A manual edit since. Prune the snapshot, so that it is no longer offered.
+        if (changed) await this.snapRepo.delete(which);
+        throw e;
+      }
+      await this.snapRepo.delete(which);
+    };
+    try {
+      await this.turnLock.run(orgId, flowId, new AbortController().signal, () => undefined, undo, UNDO_WAIT_MS);
+    } catch (e) {
+      const { code } = (e instanceof ConflictException ? e.getResponse() : {}) as { code?: string };
+      if (code !== TURN_IN_PROGRESS_CODE && code !== TURN_TAKEN_OVER_CODE) throw e;
+      throw new ConflictException({ code: TURN_IN_PROGRESS_CODE, message: 'The assistant is still working on this flow. Nothing was undone. Wait until it has finished, then try again.' });
     }
-    const currentGraph = ((await this.flowsService.getById(orgId, flowId)).data as FlowGraph | null) ?? EMPTY_GRAPH;
-    if (stableGraphHash(currentGraph) !== snap.postGraphHash) {
-      // The flow changed since this snapshot was taken (manual edit / another turn).
-      // Prune the now-invalid snapshot so it stops being offered, then refuse.
-      await this.snapRepo.delete({ conversationId: snap.conversationId, organizationId: orgId });
-      throw new ConflictException({ code: 'undo_conflict', message: 'The flow changed since the last Assist change. Undo is no longer available.' });
-    }
-    await this.flowsService.updateData(orgId, flowId, snap.preGraph, actorUserId);
-    await this.snapRepo.delete({ conversationId: snap.conversationId, organizationId: orgId });
     // FU-9: emit FLOW_REVERTED (not FLOW_MUTATED) so the audit log records a
     // one-click undo distinctly from a forward Assist mutation. The graph did
     // change (to the pre-turn snapshot), but this is a revert, not new authoring.

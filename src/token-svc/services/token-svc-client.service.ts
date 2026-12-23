@@ -30,6 +30,7 @@ import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platfo
 import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
 import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
 import type { ServedModelDTO } from '@kineticflux/shared-dto/tiers/servedModel.dto';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 /**
  * What became of a credit hold that was named for settlement — the verdict
@@ -604,7 +605,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
     } catch {
       // Not JSON (an HTML gateway page, a bare string) — fall through.
     }
-    return { message: text.slice(0, 512) };
+    return { message: cleanAndCut(text, 512) };
   }
 
   private adminHeaders(extra?: Record<string, string>): Record<string, string> {

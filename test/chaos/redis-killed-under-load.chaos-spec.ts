@@ -39,7 +39,7 @@ import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { pointAppAtChaosPostgres, pointAppAtChaosRedis, sleep, startChaosPostgres, startChaosRedis, type ChaosContainer } from './helpers/chaosInfra.js';
 import { httpServer } from '../helpers/http.js';
-import { closeChaosApp, createChaosApp } from './helpers/chaosApp.js';
+import { closeChaosApp, createChaosApp, redisPortsOf } from './helpers/chaosApp.js';
 import { assertShutdownInstrumented, instrumentShutdownHooks, type ShutdownHookTracker } from './helpers/shutdownHangDiagnostic.js';
 
 /**
@@ -138,6 +138,10 @@ describe('chaos: Redis dies under a running svc', () => {
       // and swallows its own errors so teardown can never mask a test failure.
       await Promise.allSettled([redis?.stop(), pg?.stop()]);
     }
+  });
+
+  it('has no client that goes to another Redis than the one that dies', () => {
+    expect(redisPortsOf(app)).toEqual([redis.hostPort]);
   });
 
   it('is healthy and READY before the outage', async () => {

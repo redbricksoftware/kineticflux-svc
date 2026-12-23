@@ -3,9 +3,9 @@
  *
  * Found by sweeping every lifecycle hook for unbounded Redis work rather than
  * only for the `.subscribe(` that prompted the sweep. This hook awaits
- * `reconcileRepeatableJobs()`, which awaits BullMQ commands, and BullMQ's
+ * `reconcileSchedules()`, which awaits BullMQ commands, and BullMQ's
  * connection carries `maxRetriesPerRequest: null` — so against a down Redis
- * `getRepeatableJobs()` NEVER SETTLES. Verified directly: a real BullMQ Queue
+ * `getJobSchedulers()` NEVER SETTLES. Verified directly: a real BullMQ Queue
  * pointed at a closed port leaves that call pending indefinitely.
  *
  * `onApplicationBootstrap` runs inside `app.init()`, so an unbounded await here
@@ -25,7 +25,7 @@ import type { TriggerPollGate } from './triggerPollGate.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 
 /** The reconcile's first DB read: a QueryBuilder chain ending in getRawMany. */
-function triggersReadStub(): Repository<never> {
+function triggersStub(): Repository<never> {
   const qb = {
     comment: jest.fn().mockReturnThis(),
     innerJoin: jest.fn().mockReturnThis(),
@@ -40,8 +40,8 @@ function triggersReadStub(): Repository<never> {
 function build(queue: Partial<Queue>): TriggerPollScheduler {
   const empty = {} as unknown as Repository<never>;
   return new TriggerPollScheduler(
-    triggersReadStub(),
     empty,
+    triggersStub(),
     empty,
     empty,
     queue as Queue<never>,
@@ -68,7 +68,7 @@ describe('TriggerPollScheduler — boot cannot hang on Redis', () => {
     jest.useFakeTimers();
     try {
       // Exactly what a down Redis produces: pending forever, never rejecting.
-      const scheduler = build({ getRepeatableJobs: jest.fn().mockReturnValue(new Promise(() => undefined)) });
+      const scheduler = build({ getJobSchedulers: jest.fn().mockReturnValue(new Promise(() => undefined)) });
 
       let settled = false;
       const boot = scheduler.onApplicationBootstrap().then(() => {
@@ -92,7 +92,7 @@ describe('TriggerPollScheduler — boot cannot hang on Redis', () => {
   });
 
   it('reconciles normally, and logs no timeout, when Redis answers', async () => {
-    const scheduler = build({ getRepeatableJobs: jest.fn().mockResolvedValue([]) });
+    const scheduler = build({ getJobSchedulers: jest.fn().mockResolvedValue([]) });
 
     await scheduler.onApplicationBootstrap();
 

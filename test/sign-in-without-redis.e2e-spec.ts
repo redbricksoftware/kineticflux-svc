@@ -8,6 +8,7 @@ import { DataSource } from 'typeorm';
 import { User } from '@kineticflux/shared-dto';
 import { httpServer } from './helpers/http.js';
 import { SwitchedRedis } from './helpers/switchedRedis.js';
+import { setRedisUrl } from './helpers/testRedis.js';
 import { prodValidationPipe } from './helpers/validationPipe.js';
 
 const PASSWORD = 'Correct-Horse-9-Battery';
@@ -32,7 +33,7 @@ describe('Signing in without Redis (e2e)', () => {
   const login = (emailOrUserName: string, password: string, from = newAddress()): request.Test => request(httpServer(app)).post('/auth/login').set('X-Forwarded-For', from).send({ emailOrUserName, password });
 
   beforeAll(async () => {
-    process.env.REDIS_URL = await redis.listen();
+    setRedisUrl(process.env, await redis.listen());
     const { AppModule } = await import('../src/app.module.js'); // reads REDIS_URL when it is imported
     const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = module.createNestApplication<NestExpressApplication>();
@@ -50,7 +51,7 @@ describe('Signing in without Redis (e2e)', () => {
     for (const emailOrUserName of emails) await ds.getRepository(User).delete({ emailOrUserName });
     await app.close();
     redis.close();
-    process.env.REDIS_URL = before.redisUrl;
+    setRedisUrl(process.env, before.redisUrl);
   });
 
   describe.each(['refusing', 'silent'] as const)('while Redis is %s', (mode) => {

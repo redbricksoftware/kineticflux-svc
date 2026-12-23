@@ -25,6 +25,7 @@ import { readFile } from 'node:fs/promises';
 // `VaultTokenProvider` is type-only and therefore erased, so there is no ESM cycle.
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultUnavailableException } from './vault.client.js';
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 
 export interface AppRoleTokenProviderConfig {
   baseUrl: string;
@@ -170,7 +171,7 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
       // response cannot flood error logs or leak surprising upstream content. The
       // status code is the actionable signal; the excerpt is for debugging.
       const rawBody = await res.text().catch(() => '');
-      const excerpt = rawBody.slice(0, 200);
+      const excerpt = cleanAndCut(rawBody, 200);
       this.logger.warn(`Vault AppRole login failed (${res.status}): ${excerpt}`);
       const message = `Vault AppRole login failed (${res.status})`;
       throw res.status >= 500 ? new VaultUnavailableException(message, res.status) : new InternalServerErrorException(message);

@@ -3,10 +3,10 @@ import { Injectable } from '@nestjs/common';
 import type { Response } from 'express';
 import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
-import { InvalidGrantError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidGrantError, InvalidScopeError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull, OAuthTokens, OAuthTokenRevocationRequest } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
-import { getWebBaseUrl, parseCanonicalServerUrl } from '../oauth.config.js';
+import { MCP_SCOPE, getWebBaseUrl, parseCanonicalServerUrl } from '../oauth.config.js';
 import { OAuthClientService } from '../services/oauthClient.service.js';
 import { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
 import { OAuthTokenService } from '../services/oauthToken.service.js';
@@ -75,6 +75,12 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
       throw new InvalidTargetError('resource parameter is required (RFC 8707)');
     }
 
+    // The consent page must show what the token will open, so nothing is left unsaid or made up.
+    const unknown = params.scopes?.filter((scope) => scope !== MCP_SCOPE) ?? [];
+    if (unknown.length > 0) {
+      throw new InvalidScopeError(`unknown scope: ${unknown.join(' ')}. The only one is ${MCP_SCOPE}.`);
+    }
+
     const row = await this.clients.getClientRow(client.client_id);
     if (!row) {
       // The SDK resolved this client moments ago; a miss here means it was
@@ -85,7 +91,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
     const rawTicket = await this.authorization.createPendingAuthorization(row, {
       codeChallenge: params.codeChallenge,
       redirectUri: params.redirectUri,
-      scopes: params.scopes ?? [],
+      scopes: [MCP_SCOPE],
       state: params.state,
       resource: params.resource.href,
     });
@@ -295,7 +301,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
    */
   private async confirmConsent(row: ConsentKey, consentGrantId: string, refreshToken: string): Promise<void> {
     if ((await this.authorization.consentInForce(row)) === consentGrantId) return;
-    await this.tokens.revokeRefreshToken(refreshToken, row.clientId);
+    await this.tokens.discardRefreshToken(refreshToken, row.clientId);
     throw new InvalidGrantError('consent has been revoked');
   }
 
@@ -316,9 +322,9 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
   }
 
   /**
-   * RFC 7009 revocation. Only refresh tokens have a stored row; the delete is
-   * keyed by `sha256(token) + client_id`, so it revokes solely the presenting
-   * client's refresh token. Access tokens are stateless → nothing to delete
+   * RFC 7009 revocation. Only refresh tokens have a stored row; it is looked
+   * up by `sha256(token) + client_id`, so only the presenting client's token
+   * family is revoked. Access tokens are stateless → nothing to delete
    * (their sha never matches a refresh row) → an inherent no-op, per RFC 7009.
    */
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {

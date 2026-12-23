@@ -1,9 +1,7 @@
-import { isSensitiveKey, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { hasSecretForm, isSensitiveKey, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 /**
- * Keys that must never appear in MCP tool output. Any hit causes the
- * dispatcher to short-circuit with an internal_error rather than leak
- * sensitive data to the MCP client.
+ * Keys whose value never leaves in MCP tool output: a marker takes its place.
  *
  * Conservative set — we intentionally omit `key` and `authorization`:
  *   - `key`           — too generic; catalog tools return component input
@@ -47,6 +45,9 @@ const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext', 'password
  */
 const DESCRIPTOR_KEY_EXEMPTIONS = new Set(['key', 'fieldKey']);
 
+/** Our own place in a list. It is random to look at, and only the form of a credential makes it one. */
+const PAGE_CURSOR_KEYS = new Set(['nextCursor']);
+
 /**
  * Marker substituted for each value the MCP-server output redactor withholds.
  * Deliberately distinct from Assist's `SECRET_REDACTION_SENTINEL` so the two
@@ -73,18 +74,15 @@ export interface OutputRedaction {
 }
 
 /**
- * Redacting counterpart to `deepScanForbiddenKeys`. Where the scan returns the
- * first offending key (which the MCP-server dispatcher used to treat as a signal
- * to WITHHOLD the entire payload as an opaque internal_error — making legitimate
- * results with a single false-positive field permanently unretrievable), this
- * returns a deep-copied `sanitized` structure with ONLY the offending values
+ * Returns a deep-copied `sanitized` structure with ONLY the offending values
  * replaced by `MCP_OUTPUT_REDACTION_MARKER`, plus a `redactions` list
- * (path + which detector) for audit logging.
+ * (path + which detector) for audit logging. Withholding the whole payload
+ * instead made results with a single false-positive field unretrievable.
  *
- * Uses the SAME two detectors as `deepScanForbiddenKeys` (no detection drift):
+ * Two detectors:
  *  - key-based: FORBIDDEN_OUTPUT_KEYS membership, or isSensitiveKey minus
  *    DESCRIPTOR_KEY_EXEMPTIONS — replaces the ENTIRE value at that key WITHOUT
- *    descending (mirrors the scan returning on the key hit).
+ *    descending.
  *  - value-based: a string LEAF matching looksLikeSecret is replaced.
  *
  * The input is NEVER mutated — stored run results must be preserved verbatim.
@@ -123,50 +121,22 @@ function redactWalk(value: unknown, path: string, redactions: OutputRedaction[],
     const obj: Record<string, unknown> = {};
     for (const k of Object.keys(value)) {
       const childPath = path ? `${path}.${k}` : k;
-      // Key-based detector: forbidden/sensitive key → replace the ENTIRE value
-      // (matches deepScanForbiddenKeys returning on the key hit without descending).
+      // Key-based detector: forbidden/sensitive key → replace the ENTIRE value, without descending.
       if (FORBIDDEN_OUTPUT_KEYS.has(k) || (!DESCRIPTOR_KEY_EXEMPTIONS.has(k) && isSensitiveKey(k))) {
         redactions.push({ path: childPath, detector: 'key' });
         obj[k] = MCP_OUTPUT_REDACTION_MARKER;
         continue;
       }
-      obj[k] = redactWalk((value as Record<string, unknown>)[k], childPath, redactions, active);
+      const child = (value as Record<string, unknown>)[k];
+      if (PAGE_CURSOR_KEYS.has(k) && typeof child === 'string' && !hasSecretForm(child)) {
+        obj[k] = child;
+        continue;
+      }
+      obj[k] = redactWalk(child, childPath, redactions, active);
     }
     out = obj;
   }
   // Leave the active-path set clean so DAG-shared refs are re-walked, not skipped.
   active.delete(value);
   return out;
-}
-
-export function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakSet()): string | null {
-  // ASMISC-10: also flag secret-SHAPED string LEAF VALUES, not just key names.
-  // A tool returning `{ result: 'sk-ant-api03-…' }` (non-sensitive key, secret
-  // value) previously passed the key-only scan. Mirror redactSecretsDeep's
-  // value-pattern check (looksLikeSecret) so the MCP output gate blocks it too.
-  if (typeof value === 'string') return looksLikeSecret(value) ? '<secret-shaped value>' : null;
-  if (value === null || typeof value !== 'object') return null;
-  if (seen.has(value)) return null;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const v of value) {
-      const hit = deepScanForbiddenKeys(v, seen);
-      if (hit) return hit;
-    }
-    return null;
-  }
-  for (const k of Object.keys(value)) {
-    // Primary: exact-case membership in the known-bad set.
-    // Secondary: camelCase/UPPER/snake segment matching via isSensitiveKey
-    //   catches variants the Set misses: access_token, refreshToken,
-    //   refresh_token, id_token, client_secret, clientSecret, Token (title-case),
-    //   APIKey, ACCESSTOKEN, oauth2Token, private_key, secretKey, etc.
-    //   DESCRIPTOR_KEY_EXEMPTIONS carves out structural schema property names
-    //   (`key`, `fieldKey`) that isSensitiveKey would otherwise flag but that
-    //   hold field IDENTIFIERS, not credential values (H47 / svc-20-F1).
-    if (FORBIDDEN_OUTPUT_KEYS.has(k) || (!DESCRIPTOR_KEY_EXEMPTIONS.has(k) && isSensitiveKey(k))) return k;
-    const hit = deepScanForbiddenKeys((value as Record<string, unknown>)[k], seen);
-    if (hit) return hit;
-  }
-  return null;
 }

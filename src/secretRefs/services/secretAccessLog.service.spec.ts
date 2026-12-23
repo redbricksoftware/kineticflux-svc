@@ -123,6 +123,12 @@ describe('SecretAccessLogService', () => {
     expect(repo.createQueryBuilder).toHaveBeenCalled();
   });
 
+  it.each([0, -1, NaN, Infinity])('pruneOlderThan refuses to delete with a retention of %p days (svc-102-02)', async (days) => {
+    repo.createQueryBuilder.mockClear();
+    await expect(svc.pruneOlderThan(days)).rejects.toThrow('retention');
+    expect(repo.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
   it('pruneOlderThan emits the @cross-org: marker so the MissingOrgFilter guard allows the cross-tenant DELETE', async () => {
     await svc.pruneOlderThan(365);
     expect(repo.lastComments.some((c) => /@cross-org:/i.test(c))).toBe(true);

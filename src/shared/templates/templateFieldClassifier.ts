@@ -9,6 +9,8 @@ import {
   type FlowNode,
   type TemplateFieldKind,
 } from '@kineticflux/shared-dto';
+import { holdsWrittenCredential } from '@kineticflux/shared-dto/templates/writtenCredential';
+import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 // ── FLAT node-data secret classification (SVC-SEC-146) ───────────────────────
@@ -33,6 +35,9 @@ import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-dete
 // hand-duplicated copies are gone (SVC-SEC-146 / WEB-SEC-170, closed out by
 // SVC-SEC-171/172).
 
+/** A credential, or a text with one in it: headers as JSON, a form body, a command (svc-955-01). */
+const holdsSecret = (text: string): boolean => looksLikeSecret(text) || hideSecretsInValue(text, undefined, true) !== text;
+
 export type { TemplateFieldKind };
 export { RESERVED_NODE_DATA_KEYS };
 
@@ -41,7 +46,8 @@ export { RESERVED_NODE_DATA_KEYS };
  *
  *  - SECRET_LOCKED — manifest input type ∈ {SECRET, SECRET_FILE,
  *    CONNECTOR_INSTANCE}. Always blanked, server-authoritative.
- *  - SECRET_SUSPECTED — not locked, but the value looks like a raw credential —
+ *  - SECRET_SUSPECTED — not locked, but the input is named like a credential
+ *    (runner-202-01), or the value looks like a raw credential —
  *    either the string itself, or something NESTED inside an object/array value
  *    (SVC-SEC-172). Blanked by default; defense-in-depth for a secret pasted
  *    into a plain-text field or dropped into a headers/table config.
@@ -57,6 +63,9 @@ export { RESERVED_NODE_DATA_KEYS };
 export function classifyTemplateField(manifest: ComponentManifestDTO | undefined, fieldName: string, value: unknown): TemplateFieldKind {
   const input = manifest?.inputs.find((i) => i.name === fieldName);
   if (input && LOCKED_INPUT_TYPES.has(input.type)) return 'SECRET_LOCKED';
+  // Text inputs that hold a credential all the same, such as the `verifyToken` of a trigger. `pageToken` and `projectKey` are none.
+  // Also when the manifest does not know the input, or the component is gone (svc-941-02).
+  if (holdsWrittenCredential(fieldName, value)) return 'SECRET_SUSPECTED';
   // The sample key is scanned as sample data, never as a config value — a plain
   // secret scan would delete the whole key and take the legitimate hand-authored
   // samples with it.
@@ -64,12 +73,12 @@ export function classifyTemplateField(manifest: ComponentManifestDTO | undefined
     const { retained, changed } = scrubVertexSamplesForTemplate(value);
     // A hand-authored sample can still have a credential pasted into it; if so
     // the field is a secret, not merely a captured-sample field.
-    if (retained.length > 0 && containsNestedSecret(retained, looksLikeSecret)) return 'SECRET_SUSPECTED';
+    if (retained.length > 0 && containsNestedSecret(retained, holdsSecret)) return 'SECRET_SUSPECTED';
     return changed ? 'CAPTURED_SAMPLE' : 'OPTIONAL';
   }
   // Handles strings AND object/array values (DATA, TABLE, DATA_MAPPER_CONFIG,
-  // JSON_SCHEMA) — for a string this is exactly `looksLikeSecret`.
-  if (containsNestedSecret(value, looksLikeSecret)) return 'SECRET_SUSPECTED';
+  // JSON_SCHEMA) — for a string this is exactly `holdsSecret`.
+  if (containsNestedSecret(value, holdsSecret)) return 'SECRET_SUSPECTED';
   return 'OPTIONAL';
 }
 

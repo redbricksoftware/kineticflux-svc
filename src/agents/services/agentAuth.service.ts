@@ -1,6 +1,6 @@
 // svc/src/agents/services/agentAuth.service.ts
 import { Injectable, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
-import { Agent, AgentStatusENUM } from '@kineticflux/shared-dto';
+import { Agent, AgentStatusENUM, Organization } from '@kineticflux/shared-dto';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import * as argon2 from 'argon2';
@@ -152,6 +152,11 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
     }
     if (!ok) {
       throw new UnauthorizedException('invalid token');
+    }
+
+    // Finds no deleted one. (svc-962-04)
+    if (!(await this.ds.manager.existsBy(Organization, { organizationId: a.organizationId }))) {
+      throw new UnauthorizedException('organization deleted');
     }
 
     if (a.status !== AgentStatusENUM.ACTIVE) {

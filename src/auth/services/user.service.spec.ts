@@ -1,6 +1,6 @@
 import { Permission, RoleMembership, User } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { type EntityManager, Repository } from 'typeorm';
 import { UserService } from './user.service.js';
 
 interface QbState {
@@ -144,6 +144,17 @@ describe('UserService', () => {
       expect(out.map((g) => g.organizationId)).toEqual(['org-A', null]);
       expect(out[0].permissions).toEqual(expect.arrayContaining([PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]));
       expect(out[1].permissions).toEqual(expect.arrayContaining([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.ORGANIZATION_READ]));
+    });
+
+    it('reads with the entity manager it is given, not from the replica (svc-962-03)', async () => {
+      const replica = membershipRepoStub([]).repo;
+      const primary = membershipRepoStub(memberships).repo;
+      const getRepository = jest.fn(() => primary);
+      const sut = new UserService(userRepoStub([]), asMembershipRepo(replica));
+
+      await expect(sut.computeUserPermissions('u1', { getRepository } as unknown as EntityManager)).resolves.toHaveLength(2);
+      expect(getRepository).toHaveBeenCalledWith(RoleMembership);
+      expect(replica.createQueryBuilder).not.toHaveBeenCalled();
     });
 
     it('queries via QueryBuilder carrying the @cross-org: marker so the MissingOrgFilter guard allows it', async () => {

@@ -75,22 +75,25 @@ describe('The last administrator of an organization (e2e)', () => {
     it.each(WAYS)('cannot be %s, by themselves or by staff', async (how) => {
       const last = await person(role);
       await person(RoleENUM.MEMBER);
-      for (const by of [last, staff]) {
-        const refused = await attempt(how, last, by).expect(409);
-        expect(refused.body).toMatchObject({ code: 'LAST_ADMINISTRATOR' });
-      }
+      const refused = await attempt(how, last, last).expect(409);
+      expect(refused.body).toMatchObject({ code: 'LAST_ADMINISTRATOR' });
+      // Staff can never touch the membership of an owner, the last one or not (svc-073-04).
+      await attempt(how, last, staff).expect(role === RoleENUM.OWNER && how !== 'account closed' ? 403 : 409);
       expect(await administrators()).toBe(1);
       expect((await ds.getRepository(User).findOneByOrFail({ userId: last.user.userId })).tokenVersion).toBe(last.user.tokenVersion);
     });
   });
 
   it.each(WAYS)('an owner can be %s while an admin is left, and the other way round', async (how) => {
-    const [owner, admin, second] = [await person(RoleENUM.OWNER), await person(RoleENUM.ADMIN), await person(RoleENUM.ADMIN)];
-    await attempt(how, owner, admin).expect(how === 'removed' ? 204 : 200);
-    // Whoever is left can appoint a new owner.
-    await request(httpServer(app)).patch(`/organizations/${orgId}/memberships/${second.roleMembershipId}`).set('Authorization', `Bearer ${admin.accessToken}`).send({ roleENUM: RoleENUM.OWNER }).expect(200);
-    await attempt(how, admin, staff).expect(how === 'removed' ? 204 : 200);
-    await attempt(how, second, staff).expect(409);
+    const other = await newOrg();
+    for (const [organizationId, leaves, stays] of [
+      [orgId, RoleENUM.OWNER, RoleENUM.ADMIN],
+      [other, RoleENUM.ADMIN, RoleENUM.OWNER],
+    ] as const) {
+      const [first, last] = [await person(leaves, organizationId), await person(stays, organizationId)];
+      await attempt(how, first, first, organizationId).expect(how === 'removed' ? 204 : 200);
+      await attempt(how, last, last, organizationId).expect(409);
+    }
   });
 
   it('may change between owner and admin, and members come and go', async () => {
@@ -102,7 +105,7 @@ describe('The last administrator of an organization (e2e)', () => {
   });
 
   it('somebody whose account is closed does not count', async () => {
-    const [gone, last] = [await person(RoleENUM.OWNER), await person(RoleENUM.ADMIN)];
+    const [gone, last] = [await person(RoleENUM.ADMIN), await person(RoleENUM.OWNER)];
     await attempt('account closed', gone, staff).expect(200);
     await attempt('removed', last, last).expect(409);
     // The closed account itself can be cleaned up.
@@ -185,7 +188,7 @@ describe('The last administrator of an organization (e2e)', () => {
     for (let i = 0; i < 4; i++) {
       const organizationId = await newOrg();
       const [x, y] = [await person(RoleENUM.OWNER, organizationId), await person(RoleENUM.ADMIN, organizationId)];
-      const answers = await Promise.all([attempt(a, x, staff, organizationId), attempt(b, y, staff, organizationId)]);
+      const answers = await Promise.all([attempt(a, x, x, organizationId), attempt(b, y, staff, organizationId)]);
       expect(answers.map((r) => (r.status < 300 ? 'done' : r.status)).sort()).toEqual([409, 'done']);
       expect(await administrators(organizationId)).toBe(1);
     }

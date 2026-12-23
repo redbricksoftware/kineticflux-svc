@@ -63,4 +63,31 @@ describe('ConnectorVendorHealthSnapshotService', () => {
     const result = await svc.build();
     expect(result.kpi).toEqual({ totalCalls: 0, totalErrors: 0, errorRate: 0 });
   });
+
+  describe('is shared by all who look at the page (svc-080-04)', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const make = (probe: jest.Mock) => new ConnectorVendorHealthSnapshotService({ probe } as unknown as VendorBreakdownProbe, { probe: jest.fn().mockResolvedValue([]) } as unknown as RecentVendorFailuresProbe);
+
+    it('for 20 seconds, so that the next question of the same page gets a new one', async () => {
+      const probe = jest.fn().mockResolvedValue([]);
+      const svc = make(probe);
+      const [first, second] = await Promise.all([svc.build(), svc.build()]);
+      expect(second).toBe(first);
+      jest.advanceTimersByTime(19_000);
+      expect(await svc.build()).toBe(first);
+      expect(probe).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(2_000);
+      expect((await svc.build()).snapshotAt).not.toBe(first.snapshotAt);
+      expect(probe).toHaveBeenCalledTimes(2);
+    });
+
+    it('but not one that failed', async () => {
+      const probe = jest.fn().mockRejectedValueOnce(new Error('down')).mockResolvedValue([]);
+      const svc = make(probe);
+      await expect(svc.build()).rejects.toThrow('down');
+      await expect(svc.build()).resolves.toMatchObject({ vendors: [] });
+    });
+  });
 });

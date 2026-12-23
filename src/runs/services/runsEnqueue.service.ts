@@ -16,6 +16,7 @@ import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.
 import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
+import { assertNotRerun, lockForRerun } from './rerunOnce.js';
 import { RunAlreadyExistsError } from '../exceptions/runAlreadyExists.exception.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { withDeadline } from '../../shared/withDeadline.js';
@@ -169,8 +170,14 @@ export interface EnqueueRunInput {
   timeoutSeconds?: number;
   maxRetries?: number;
   parentFlowRunId?: string;
+  /** For a rerun: create nothing, and throw {@link RunAlreadyRerunError}, when `parentFlowRunId` was rerun already. */
+  rerunOnce?: boolean;
   /** Which version to run. Defaults to 'prod'. */
   mode?: 'test' | 'prod';
+  /** The caller has just saved the draft: read it from the primary, for a replica may not have it yet. */
+  draftJustSaved?: boolean;
+  /** For a test run: run this version of the draft or none (FLOW_VERSION_STALE), for somebody may have saved since the caller read it. */
+  expectedDraftVersionId?: string | null;
   /** Conversation session key — set by the Slack/chat ingress; null otherwise. */
   sessionId?: string | null;
   /** The principal (Slack user/bot) that initiated the run; null otherwise. */
@@ -262,6 +269,8 @@ export interface KickoffTransactionInput {
   triggerId?: string | null;
   actorUserId?: string;
   parentFlowRunId?: string;
+  /** See EnqueueRunInput.rerunOnce. */
+  rerunOnce?: boolean;
   inputs?: object;
   priorityTier: RunPriorityTierENUM;
   maxRetries: number;
@@ -328,7 +337,9 @@ export class RunsEnqueueService {
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
     assertNotSuspended(org);
 
-    const flow = await this.flowReadRepo.findOne({
+    const flowRepo = input.draftJustSaved ? this.dataSource.getRepository(Flow) : this.flowReadRepo;
+    const flowVersionRepo = input.draftJustSaved ? this.dataSource.getRepository(FlowVersion) : this.flowVersionReadRepo;
+    const flow = await flowRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
@@ -372,9 +383,12 @@ export class RunsEnqueueService {
           message: mode === 'test' ? 'Flow has no draft version to test-run.' : 'Flow has no published version. Publish before running.',
         });
       }
+      if (mode === 'test' && input.expectedDraftVersionId !== undefined && input.expectedDraftVersionId !== resolvedVersionId) {
+        throw new ConflictException({ code: 'FLOW_VERSION_STALE', message: 'The flow was changed in the meantime.', currentVersionId: resolvedVersionId });
+      }
       targetVersionId = resolvedVersionId;
 
-      const found = await this.flowVersionReadRepo.findOne({
+      const found = await flowVersionRepo.findOne({
         where: { flowVersionId: targetVersionId, organizationId: input.organizationId },
       });
       if (!found) {
@@ -530,6 +544,7 @@ export class RunsEnqueueService {
           triggerId: input.triggerId ?? null,
           actorUserId: input.actorUserId,
           parentFlowRunId: input.parentFlowRunId,
+          rerunOnce: input.rerunOnce,
           inputs: inputsForRun,
           priorityTier: tier,
           maxRetries,
@@ -572,6 +587,7 @@ export class RunsEnqueueService {
     // vs a double-run or a spurious error.
     try {
       await this.events.sendMessage('run.enqueued', {
+        actorUserId: input.actorUserId ?? null,
         flowRunId: run.flowRunId,
         organizationId: run.organizationId,
         flowVersionId: targetVersionId,
@@ -659,6 +675,11 @@ export class RunsEnqueueService {
       if (await em.getRepository(FlowRun).existsBy({ flowRunId: input.flowRunId, organizationId: input.organizationId })) {
         throw new RunAlreadyExistsError(input.flowRunId);
       }
+    }
+
+    if (input.triggeredBy === RunTriggerENUM.MANUAL_RERUN && input.parentFlowRunId) {
+      await lockForRerun(em, input.parentFlowRunId);
+      if (input.rerunOnce) await assertNotRerun(em, input.organizationId, input.parentFlowRunId);
     }
 
     const run = await em.save(
@@ -862,6 +883,7 @@ export class RunsEnqueueService {
     // svc-32-F2 (same pattern): best-effort emit after the job is durably queued.
     try {
       await this.events.sendMessage('run.partial_enqueued', {
+        actorUserId: input.actorUserId ?? null,
         flowRunId: run.flowRunId,
         organizationId: run.organizationId,
         targetVertexId: input.targetVertexId,
@@ -1022,6 +1044,7 @@ export class RunsEnqueueService {
 
     try {
       await this.events.sendMessage('run.single_vertex_enqueued', {
+        actorUserId: input.actorUserId ?? null,
         flowRunId: run.flowRunId,
         organizationId: run.organizationId,
         targetVertexId: input.vertexId,

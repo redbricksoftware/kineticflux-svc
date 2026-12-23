@@ -18,7 +18,7 @@ describe('PostgresReplicaProbe', () => {
   });
 
   it('returns down with truncated errorSummary when the pooled query fails (e.g. query_timeout fires)', async () => {
-    const poolQuery = jest.fn().mockRejectedValue(new Error('x'.repeat(250)));
+    const poolQuery = jest.fn().mockRejectedValue(new Error('word '.repeat(50)));
     const ds = dsWithPool(poolQuery);
     const p = new PostgresReplicaProbe(ds);
     const r = await p.probe();

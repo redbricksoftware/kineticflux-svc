@@ -147,7 +147,8 @@ async function bootstrapCommunityPublisher(ds: DataSource, jwt: JwtService, orga
       tokenVersion: user.tokenVersion,
       userPermissions: [
         { organizationId, permissions: [] },
-        { organizationId: null, permissions: [PermissionENUM.TEMPLATE_CREATE_ORG] },
+        // With FLOW_EDIT, as the only seeded role that has the other one: without it every hidden value stays out (svc-948-01).
+        { organizationId: null, permissions: [PermissionENUM.TEMPLATE_CREATE_ORG, PermissionENUM.FLOW_EDIT] },
       ],
     },
     {
@@ -469,7 +470,9 @@ describe('Community Templates (e2e)', () => {
     // patterns), so the blanker leaves it in place — but SVC-SEC-166 strips the
     // expression and scans the residual, so the deterministic scan still catches
     // it. This is exactly the kill-chain shape SEC-166 closes.
-    const plainFieldSecret = 'sk-ant-api03-' + 'Q1w2E3r4'.repeat(6);
+    // It has no form of its own: one that has is blanked wherever it stands in a text (svc-955-01).
+    const plainFieldSecret = 'Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8';
+    const gluedSecretWithForm = 'sk-ant-api03-' + 'Z9x8C7v6'.repeat(6);
     let leakyFlow: Flow;
     let leakyTemplateId: string;
 
@@ -478,6 +481,7 @@ describe('Community Templates (e2e)', () => {
         makeFlatNode('n1', {
           apiKey: secretInputValue,
           plainNote: `{{trigger.id}} ${plainFieldSecret}`,
+          otherNote: `{{trigger.id}} ${gluedSecretWithForm}`,
         }),
       ]);
       extraFlowIds.push(leakyFlow.flowId);
@@ -503,6 +507,7 @@ describe('Community Templates (e2e)', () => {
       // (b) stored nodes jsonb contains NO trace of the FIRST (auto-blanked) secret.
       const stored = JSON.stringify(settled.nodes);
       expect(stored).not.toContain(secretInputValue);
+      expect(stored).not.toContain(gluedSecretWithForm);
       // The plain-field secret DOES remain in storage (that's the whole point
       // of "braces" catching it via the scan rather than blanking) — the scan
       // findings should reference it via the deterministic secret_shaped_value code.
@@ -859,7 +864,7 @@ describe('Community Templates (e2e)', () => {
 
     it('a DISTINCT org installing the same template increments installCount to 2', async () => {
       // A flow-capable member of org A (distinct from org B) → counts as +1.
-      // publisherA holds only TEMPLATE_CREATE_ORG, not FLOW_EDIT, so bootstrap a
+      // publisherA holds FLOW_EDIT only platform-wide, so bootstrap a
       // real org-A member who can POST /flows.
       const memberA = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.MEMBER);
       await request(httpServer(app))

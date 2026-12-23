@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition } from '../types.js';
 import { capResult } from './cap-result.js';
-import { redactSecretsDeep } from '../mutation/secret-pattern-detector.js';
+import { hideSecretsInValue } from '../mutation/config-secrets.js';
 
 const inputSchema = z.object({
   flowRunId: z.string().uuid(),
@@ -27,5 +27,5 @@ export const getVertexOutputTool: AssistToolDefinition<z.infer<typeof inputSchem
   // reaches browser SSE + the conversation DB verbatim. Redacting the structured output
   // here — at the assist facade, leaving the REST run-inspector Output tab unchanged — then
   // capping closes the durable >8 KB hole and shrinks SVC-SEC-136's raw-to-model surface.
-  handler: async (args, ctx) => capResult(redactSecretsDeep(await ctx.services.runInspector.getVertexOutput(ctx.organizationId, args.flowRunId, args.vertexId, { flowId: ctx.flowId }))),
+  handler: async (args, ctx) => capResult(hideSecretsInValue(await ctx.services.runInspector.getVertexOutput(ctx.organizationId, args.flowRunId, args.vertexId, { flowId: ctx.flowId }))),
 };

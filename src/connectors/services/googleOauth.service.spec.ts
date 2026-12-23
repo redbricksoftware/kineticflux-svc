@@ -1,4 +1,4 @@
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
@@ -177,7 +177,7 @@ describe('GoogleOauthService', () => {
       const { svc } = build();
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const goodState = url.searchParams.get('state')!;
-      const tampered = goodState.replace(/[a-f0-9]$/, '0'); // flip last hex char
+      const tampered = goodState.slice(0, -1) + (goodState.endsWith('0') ? '1' : '0'); // always another last hex char
       await expect(svc.completeCallback('code', tampered)).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -378,6 +378,21 @@ describe('GoogleOauthService', () => {
       const body = rawBody as string;
       expect(body).toContain('grant_type=refresh_token');
       expect(body).toContain('refresh_token=1%2F%2FabcRefresh');
+    });
+
+    it('repeats no part of a credential from the answer of Google, in the error or the log (svc-954-01)', async () => {
+      const { svc } = build();
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const answer = `${'word '.repeat(38)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} was refused`;
+      jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status: 401, text: () => Promise.resolve(answer), json: () => Promise.resolve({}) } as unknown as Response);
+      const refused = (await svc.exchangeUserSuppliedRefresh({ clientId: 'c', clientSecret: 's', refreshToken: 'r' }).catch((e: unknown) => e)) as Error;
+      expect(refused.message).toContain('word');
+      expect(refused.message).not.toContain('ghp_');
+      const state = new URL(svc.buildAuthorizeUrl(ORG, USER)).searchParams.get('state')!;
+      await expect(svc.completeCallback('code', state)).rejects.toThrow();
+      expect(JSON.stringify(warn.mock.calls)).toContain('word');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('ghp_');
+      warn.mockRestore();
     });
 
     it('throws GOOGLE_OAUTH_REFRESH_FAILED on non-2xx', async () => {

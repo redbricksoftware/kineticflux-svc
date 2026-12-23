@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FlowRun, FlowSecretBinding, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
+import { FlowRun, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, type EntityTarget, type ObjectLiteral } from 'typeorm';
 import { buildPgConnection } from '../../src/shared/config/dbConnection.js';
 import { ENTITIES } from '../../src/entities.js';
@@ -12,11 +12,14 @@ import { OrgVaultUnsealService } from '../../src/orgVault/services/orgVaultUnsea
 import { ResolvedSecretCacheService } from '../../src/orgVault/services/resolvedSecretCache.service.js';
 import type { VaultEventBusService } from '../../src/orgVault/services/vaultEventBus.service.js';
 import { MigrationSweeperService } from '../../src/orgVault/services/migrationSweeper.service.js';
+import { OldSecretPathService } from '../../src/orgVault/services/oldSecretPath.service.js';
+import { VaultOperationService } from '../../src/orgVault/services/vaultOperation.service.js';
 import { KekRetirementService } from '../../src/orgVault/services/kekRetirement.service.js';
 import { VaultHandoverService } from '../../src/orgVault/services/vaultHandover.service.js';
 import { VaultLockService } from '../../src/orgVault/services/vaultLock.service.js';
 import { SVC_ORG_VAULT_DECRYPT_POLICY } from '../../src/orgVault/services/vaultPolicyProvisioner.service.js';
 import { VaultUnlockAttemptTrackerService } from '../../src/orgVault/services/vaultUnlockAttemptTracker.service.js';
+import { type SecretAccessLogEntry, SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
 import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
 import { SecretValuePurgeService } from '../../src/secretRefs/services/secretValuePurge.service.js';
 import { VaultClient } from '../../src/secretRefs/services/vault.client.js';
@@ -41,6 +44,7 @@ export interface VaultPod {
   keys: KDerivedCacheService;
   client: VaultClient;
   lock: VaultLockService;
+  operations: VaultOperationService;
   sweeper: MigrationSweeperService;
   ds: DataSource;
   events: Array<{ type: string; payload: Record<string, unknown> }>;
@@ -112,9 +116,11 @@ export interface VaultPodOptions {
   root?: boolean;
   /** The rotation lock is always free, as if the session that holds it had been lost. Nothing may depend on it. */
   withoutLock?: boolean;
+  /** Record every access to a value in the audit log, as the application does. */
+  audit?: boolean;
 }
 
-export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {}): Promise<VaultPod> {
+export async function startVaultPod({ root, withoutLock, audit }: VaultPodOptions = {}): Promise<VaultPod> {
   const applicationName = `vault-pod-${randomUUID()}`;
   let hook: PodHook | undefined;
   const around = async <T>(effect: PodEffect, run: () => Promise<T>): Promise<T> => {
@@ -142,7 +148,8 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
   const ds = await connect('primary', 10);
   const read = await connect('read', 5);
 
-  const recordAccess = () => Promise.resolve();
+  const accessLog = new SecretAccessLogService(ds.getRepository(SecretAccessLog));
+  const recordAccess = (entry: SecretAccessLogEntry) => (audit ? accessLog.record(entry) : Promise.resolve());
   const client = new VaultClient({ baseUrl: process.env.VAULT_ADDR!, tokenProvider: new StaticTokenProvider(root ? process.env.VAULT_TOKEN! : await (svcToken ??= appRoleToken(['svc-policy', SVC_ORG_VAULT_DECRYPT_POLICY]))), recordAccess });
   const http = client as unknown as { vaultFetch: (url: string, init: RequestInit, op: string) => Promise<Response> };
   const send = http.vaultFetch.bind(client);
@@ -158,11 +165,13 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
   const keys = new KDerivedCacheService();
   const values = new ResolvedSecretCacheService();
   const handovers = new VaultHandoverService(ds, client);
-  const purges = new SecretValuePurgeService(ds, client);
+  const purges = new SecretValuePurgeService(ds, client, accessLog);
   const keks = new KekRetirementService(ds, client);
+  const operations = new VaultOperationService(ds);
   const attempts = new VaultUnlockAttemptTrackerService();
   const unseal = new OrgVaultUnsealService(w(OrganizationVault), w(SecretAccessLog), client, keys, handovers);
   const lock = new VaultLockService(ds, client, keys, values, fanout, handovers);
+  const oldPaths = new OldSecretPathService(ds, client, unseal, purges);
   const vault = new OrgVaultService(
     w(OrganizationVault),
     r(OrganizationVault),
@@ -184,9 +193,11 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
     handovers,
     purges,
     keks,
+    operations,
+    oldPaths,
   );
-  const sweeper = new MigrationSweeperService(r(SecretRef), w(SecretRef), w(SecretAccessLog), client, { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService, handovers, purges, keks);
-  const secrets = new SecretRefService(r(SecretRef), w(SecretRef), w(FlowSecretBinding), w(OrganizationVault), w(SecretAccessLog), client, emitter, keys, values, ds, unseal, lock, purges);
+  const sweeper = new MigrationSweeperService(r(SecretRef), w(SecretRef), w(SecretAccessLog), client, { acquire: () => Promise.resolve(true), release: () => Promise.resolve() } as unknown as RedisLeaderLockService, handovers, purges, keks, oldPaths);
+  const secrets = new SecretRefService(r(SecretRef), w(SecretRef), w(OrganizationVault), w(SecretAccessLog), client, emitter, keys, values, ds, unseal, lock, purges);
 
   const forget = (): void => {
     keys.dropAll();
@@ -204,6 +215,7 @@ export async function startVaultPod({ root, withoutLock }: VaultPodOptions = {})
     keys,
     client,
     lock,
+    operations,
     sweeper,
     ds,
     events,

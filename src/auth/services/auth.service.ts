@@ -340,23 +340,25 @@ export class AuthService {
    * With `renewed` that session goes on, if its jti was not used meanwhile.
    */
   private async buildSession(userId: string, mayOpen: (user: User) => boolean | Promise<boolean>, renewed?: RefreshTokenSession): Promise<BuiltSession> {
-    const userPermissions = await this.userService.computeUserPermissions(userId);
     const jti = randomUUID();
     const refreshMaxAgeMs = expiresInToMs(this.refreshExpiresIn);
 
-    const { user, sid, signedInAt } = await this.sessionRepo.manager.transaction(async (em) => {
+    const { user, sid, signedInAt, userPermissions } = await this.sessionRepo.manager.transaction(async (em) => {
       const sessions = em.withRepository(this.sessionRepo);
       const row = await em.withRepository(this.userRepo).findOne({ where: { userId, isAccountActive: true }, lock: { mode: 'pessimistic_read' } });
       if (!row || !(await mayOpen(row))) throw new UnauthorizedException();
+      // Not before the lock: whatever ends a right raises the tokenVersion, so rights that were
+      // read earlier would go into a token with the new one, and stay in force. (svc-962-03)
+      const userPermissions = await this.userService.computeUserPermissions(userId, em);
       const fields = { jtiSha256: hashJti(jti), expiresAt: new Date(Date.now() + refreshMaxAgeMs), lastUsed: new Date() };
       if (renewed) {
         const { refreshTokenSessionId, jtiSha256, standardFields } = renewed;
         const { affected } = await sessions.update({ refreshTokenSessionId, jtiSha256 }, fields);
         if (affected !== 1) throw new UnauthorizedException();
-        return { user: row, sid: refreshTokenSessionId, signedInAt: standardFields.createdDate };
+        return { user: row, sid: refreshTokenSessionId, signedInAt: standardFields.createdDate, userPermissions };
       }
       const { refreshTokenSessionId, standardFields } = await sessions.save(sessions.create({ ...fields, platform: 'web', user: row }));
-      return { user: row, sid: refreshTokenSessionId, signedInAt: standardFields.createdDate };
+      return { user: row, sid: refreshTokenSessionId, signedInAt: standardFields.createdDate, userPermissions };
     });
 
     const accessToken = await this.jwt.signAsync(
@@ -430,8 +432,14 @@ export class AuthService {
   protected async loadMembershipsForProfile(userId: string): Promise<RoleMembership[]> {
     // Cross-org by design: profile shows every membership the user holds across
     // every org. The `@cross-org:` marker opts this query out of the
-    // MissingOrgFilter guard.
-    return this.membershipReadRepo.createQueryBuilder('m').comment('@cross-org: profile membership list across all orgs').where('m.userId = :userId', { userId }).getMany();
+    // MissingOrgFilter guard. The join finds no deleted organization. (svc-962-09)
+    return this.membershipReadRepo
+      .createQueryBuilder('m')
+      .comment('@cross-org: profile membership list across all orgs')
+      .leftJoin('m.organization', 'o')
+      .where('m.userId = :userId', { userId })
+      .andWhere('(m.organizationId IS NULL OR o.organizationId IS NOT NULL)')
+      .getMany();
   }
 
   async getUserAccess(userId: string): Promise<UserAccessResponseDTO> {

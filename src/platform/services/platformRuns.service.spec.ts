@@ -4,6 +4,7 @@ import { PlatformRunsService } from './platformRuns.service.js';
 
 // Local type for the chainable QB mock used by PlatformRunsService.listFailedRuns.
 interface RunsQbMock {
+  withDeleted: jest.Mock;
   innerJoin: jest.Mock;
   select: jest.Mock;
   addSelect: jest.Mock;
@@ -21,6 +22,7 @@ describe('PlatformRunsService', () => {
 
   function makeQb(rawRows: unknown[]): RunsQbMock {
     return {
+      withDeleted: jest.fn().mockReturnThis(),
       innerJoin: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),

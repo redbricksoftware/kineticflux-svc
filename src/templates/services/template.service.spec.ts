@@ -125,6 +125,7 @@ function makeCaller(overrides: Partial<TemplateCaller> = {}): TemplateCaller {
     userId: USER_ID,
     hasPlatformPermission: jest.fn().mockReturnValue(false),
     hasOrgRole: jest.fn().mockReturnValue(false),
+    mayEditFlowsOf: () => true,
     membershipOrgIds: [ORG_A],
     ...overrides,
   };
@@ -139,6 +140,7 @@ function makePlatformAdminCaller(): TemplateCaller {
     userId: USER_ID,
     hasPlatformPermission: jest.fn().mockReturnValue(true),
     hasOrgRole: jest.fn().mockReturnValue(false),
+    mayEditFlowsOf: () => true,
     membershipOrgIds: [ORG_A],
   };
 }
@@ -1536,6 +1538,7 @@ describe('TemplateService: PLATFORM-scoped template ingest org-membership check'
       userId: USER_ID,
       hasPlatformPermission: jest.fn().mockImplementation((p: PermissionENUM) => p === PermissionENUM.TEMPLATE_CREATE_PLATFORM),
       hasOrgRole: jest.fn().mockReturnValue(false),
+      mayEditFlowsOf: () => true,
       membershipOrgIds: opts.callerMembershipOrgIds,
     };
     const flow = makeFlow({ organizationId: opts.flowOrgId });

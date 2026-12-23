@@ -23,13 +23,16 @@ import {
   type ValidationError,
   uuidv7,
 } from '@kineticflux/shared-dto';
+import { keepHiddenSecrets, marksWithoutValue } from '../../assist/tools/mutation/config-secrets.js';
+import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
-import { DataSource, EntityManager, Repository, In } from 'typeorm';
+import { DataSource, EntityManager, MoreThan, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { namesOfMembers } from '../../shared/db/namesOfMembers.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { flushPendingEmits, type PendingEmit } from '../../shared/events/pendingEmit.js';
+import { notForFlows } from '../../secretRefs/secretRefNames.js';
 import { type NewSecrets, SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { graphForTriggers, type TriggerReconcile, TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import { TEMPLATE_INSTALLED } from '../../templates/events/template.events.js';
@@ -40,6 +43,7 @@ import { type FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowW
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
 import { cancelWaitingRunsOfDeletedFlows } from '../../runs/services/runsOfDeletedFlows.js';
+import { personOrNull } from '../../shared/events/personOrNull.js';
 
 /** A trigger that publishing leaves off, because a person switched it off or no reason is known. */
 export interface TriggerSwitchedOffWarning {
@@ -69,6 +73,12 @@ export interface RevertResult {
 }
 
 export type TriggerSecretReveal = { vertexId: string; signingSecret?: string; pollingSecret?: string };
+
+/** What `updateData` saved. */
+export interface SavedDraft {
+  flowVersionId: string;
+  triggerSecrets: TriggerSecretReveal[];
+}
 
 export interface UpdateFlowResult {
   flow: Flow;
@@ -108,6 +118,9 @@ type NamedVersion = FlowVersion & { createdByName: string | null };
 /** A flow as the editor reads it: with the names of who locked it and who saved the versions. */
 export type FlowForEditor = Flow & { lockedByName: string | null; draftVersion?: NamedVersion | null; publishedVersion?: NamedVersion | null };
 
+/** Versions of a flow that are looked through for what a person saved while the assistant worked. */
+const MAX_SAVED_MEANWHILE = 50;
+
 @Injectable()
 export class FlowService {
   private readonly logger = new Logger(FlowService.name);
@@ -135,7 +148,7 @@ export class FlowService {
       triggerSecrets,
       events,
     } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
-      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+      const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : this.withHiddenValues(dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, null);
 
       return this.insertFlowWithV1(
         em,
@@ -380,7 +393,7 @@ export class FlowService {
     // still wired into the source graph is dropped+logged rather than 422ing the
     // copy — the strict active-membership throw is for newly-authored graphs
     // (create/update), where a dangling ref is a real user error to reject.
-    const bindingEvents = await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate);
+    const bindingEvents = by(actorUserId, await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate));
     const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, graphData, actorUserId);
     // Whoever installs a template can set its schedule only afterwards; publishing that change checks it.
     if (fields.publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
@@ -388,8 +401,9 @@ export class FlowService {
     return { created, triggerSecrets: triggers.secrets, events: [...bindingEvents, ...triggers.events] };
   }
 
-  async findOne(organizationId: string, flowId: string): Promise<Flow> {
-    const flow = await this.flowReadRepo.findOne({
+  async findOne(organizationId: string, flowId: string, options: { fromWriter?: boolean } = {}): Promise<Flow> {
+    const repo = options.fromWriter ? this.dataSource.getRepository(Flow) : this.flowReadRepo;
+    const flow = await repo.findOne({
       where: { flowId, organizationId },
       relations: {
         draftVersion: true,
@@ -419,16 +433,18 @@ export class FlowService {
   /**
    * Thin wrapper used by feature areas (e.g. AssistService) that consume
    * FlowService through a string-token injection contract. Returns a
-   * minimal projection — `id` (== flowId), `data` (from draftVersion), and the
+   * minimal projection — `id` (== flowId), `data` (from draftVersion), its `flowVersionId`, and the
    * `basedOnTemplateId` linkage — without surfacing the full Flow row.
+   * `fromWriter` is for a caller that writes the graph back.
    */
-  async getById(organizationId: string, flowId: string): Promise<{ id: string; data: unknown; basedOnTemplateId: string | null }> {
-    const flow = await this.findOne(organizationId, flowId);
+  async getById(organizationId: string, flowId: string, options?: { fromWriter?: boolean }): Promise<{ id: string; data: unknown; flowVersionId: string | null; basedOnTemplateId: string | null }> {
+    const flow = await this.findOne(organizationId, flowId, options);
     const draftData = flow.draftVersion?.data;
     const publishedData = flow.publishedVersion?.data;
     return {
       id: flow.flowId,
       data: draftData ?? publishedData ?? null,
+      flowVersionId: flow.draftVersionId ?? flow.publishedVersionId ?? null,
       basedOnTemplateId: flow.basedOnTemplateId ?? null,
     };
   }
@@ -438,11 +454,44 @@ export class FlowService {
    * through the validated `update` path so size limits + secret bindings stay
    * consistent. Returns the reveal-once triggerSecrets envelope so the Assist
    * turn can push a `trigger-secret` SSE event to the human (the plaintext is
-   * never put into the LLM context).
+   * never put into the LLM context). `guard` runs in the transaction of the save,
+   * with the flow locked, and refuses it by throwing. `expectedVersionId` is the version
+   * that the graph started from, null when the flow had none: see `update`.
    */
-  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string): Promise<TriggerSecretReveal[]> {
-    const { triggerSecrets } = await this.update(organizationId, flowId, { data }, actorUserId ?? 'system');
-    return triggerSecrets;
+  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>, expectedVersionId?: string | null): Promise<SavedDraft> {
+    const { flow, triggerSecrets } = await this.update(organizationId, flowId, { data, expectedVersionId: expectedVersionId as string | undefined }, actorUserId ?? 'system', guard);
+    return { flowVersionId: flow.draftVersionId!, triggerSecrets };
+  }
+
+  /** The graph of one version, null if it is gone. */
+  async graphOfVersion(organizationId: string, flowId: string, flowVersionId: string): Promise<FlowGraph | null> {
+    const version = await this.dataSource.getRepository(FlowVersion).findOne({ where: { flowVersionId, flowId, organizationId } });
+    return version?.data ?? null;
+  }
+
+  /** The 409 for a caller that has seen another version. Only this case costs the extra queries. */
+  private async staleVersion(em: EntityManager, organizationId: string, currentVersionId: string): Promise<ConflictException> {
+    const version = await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } });
+    return new ConflictException({
+      // NOT 'FLOW_VERSION_CONFLICT' — FlowVersionService.createNewVersion() already
+      // throws that for a (flowId, versionNumber) unique-violation, which is an
+      // unrelated retryable condition. Reusing it would make the editor surface a
+      // concurrent-editor dialog for a version-number collision.
+      code: 'FLOW_VERSION_STALE',
+      currentVersionId,
+      currentVersionNumber: version?.versionNumber ?? null,
+      updatedByUserId: version?.createdByUserId ?? null,
+      updatedByName: (await namesOfMembers(em, organizationId, [version?.createdByUserId]))(version?.createdByUserId),
+      updatedAt: version?.standardFields?.createdDate ?? null,
+    });
+  }
+
+  /** What was saved after the version `sinceVersionId`, or at all if it is null, the oldest first. From the writer: it is asked for right after a save. */
+  async graphsSavedSince(organizationId: string, flowId: string, sinceVersionId: string | null): Promise<FlowGraph[]> {
+    const versions = this.dataSource.getRepository(FlowVersion);
+    const since = sinceVersionId && (await versions.findOne({ where: { flowVersionId: sinceVersionId, flowId, organizationId }, select: { flowVersionId: true, versionNumber: true } }));
+    const later = await versions.find({ where: { flowId, organizationId, versionNumber: MoreThan(since ? since.versionNumber : 0) }, order: { versionNumber: 'DESC' }, take: MAX_SAVED_MEANWHILE });
+    return later.reverse().map((v) => v.data);
   }
 
   /**
@@ -544,13 +593,14 @@ export class FlowService {
    * patch did not introduce new webhook vertices (including all scalar-only
    * patches). Callers MUST treat the plaintext as reveal-once.
    */
-  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string): Promise<UpdateFlowResult> {
+  async update(organizationId: string, flowId: string, patch: UpdateFlowDTO, actorUserId?: string, guard?: (em: EntityManager) => Promise<void>): Promise<UpdateFlowResult> {
     const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId ?? 'system', async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!flow) throw new NotFoundException(`Flow ${flowId} not found`);
+      await guard?.(em);
 
       // Apply scalar (header) field updates. `scalarChanged` drives F3: a patch
       // that mutates ANY header field must produce a `flow.updated` audit row —
@@ -621,30 +671,17 @@ export class FlowService {
         // patches take the `else` branch below, never create a version, and so must never
         // be rejected for a stale graph token.
         //
-        // An ABSENT token skips the check — the programmatic callers of updateData()
-        // (Assist publish-flow tool, assist-undo, assist.service) hold a working graph
-        // across a conversation and have none to send. Team-lead ruling 2026-08-03.
+        // An ABSENT token skips the check: assist-undo compares the graph in its guard.
+        // A turn of the assistant sends the version it started from (svc-013-07, svc-947-01).
         const currentVersionId = flow.draftVersionId ?? flow.publishedVersionId;
         if (patch.expectedVersionId !== undefined && currentVersionId !== null && patch.expectedVersionId !== currentVersionId) {
-          // Enrich the payload only on the throw path: the comparison itself needs
-          // nothing but the flow row we already hold, so a successful save — and a
-          // save that fails validation below — costs no extra query.
-          const conflictingVersion = await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } });
-          // NOT 'FLOW_VERSION_CONFLICT' — FlowVersionService.createNewVersion() already
-          // throws that for a (flowId, versionNumber) unique-violation, which is an
-          // unrelated retryable condition. Reusing it would make the editor surface a
-          // concurrent-editor dialog for a version-number collision.
-          throw new ConflictException({
-            code: 'FLOW_VERSION_STALE',
-            currentVersionId,
-            currentVersionNumber: conflictingVersion?.versionNumber ?? null,
-            updatedByUserId: conflictingVersion?.createdByUserId ?? null,
-            updatedByName: (await namesOfMembers(em, organizationId, [conflictingVersion?.createdByUserId]))(conflictingVersion?.createdByUserId),
-            updatedAt: conflictingVersion?.standardFields?.createdDate ?? null,
-          });
+          throw await this.staleVersion(em, organizationId, currentVersionId);
         }
 
-        await this.validateGraphStructure(patch.data, organizationId, em);
+        // Whoever loaded the flow without the right to edit has marks in place of its secrets.
+        const current = currentVersionId && JSON.stringify(patch.data).includes(SECRET_REDACTION_SENTINEL) ? await em.findOne(FlowVersion, { where: { flowVersionId: currentVersionId, organizationId } }) : null;
+        const graph = this.withHiddenValues(patch.data, current?.data ?? null);
+        await this.validateGraphStructure(graph, organizationId, em);
 
         // Resolve the createdByUserId for the new FlowVersion. flow_versions.createdByUserId
         // is a UUID FK to users with no ON DELETE behavior, so 'system' (a string sentinel)
@@ -659,7 +696,7 @@ export class FlowService {
           organizationId,
           flowId: flow.flowId,
           createdByUserId: resolvedCreatedBy,
-          data: patch.data,
+          data: graph,
         });
 
         flow.draftVersionId = newVersion.flowVersionId;
@@ -671,12 +708,12 @@ export class FlowService {
         // version depends on — that row is the secret's delete-protection.
         // Strict binding: this is a user-authored graph, so a dangling/inactive
         // secretRef is a real error to 422 (F1 leniency is for trusted callers).
-        const bindingEvents = await this.rebuildBindings(em, organizationId, flow.flowId, patch.data, newVersion.flowVersionId, [flow.publishedVersionId]);
+        const bindingEvents = by(actorUserId, await this.rebuildBindings(em, organizationId, flow.flowId, graph, newVersion.flowVersionId, [flow.publishedVersionId]));
         // rebuildForFlow emits nothing itself — its trigger.created/disabled
         // events join `pending` and flush with ours after this transaction
         // commits.
         const published = flow.publishedVersionId ? await em.findOne(FlowVersion, { where: { flowVersionId: flow.publishedVersionId, organizationId } }) : null;
-        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flow.flowId, graphForTriggers(published?.data, patch.data), resolvedCreatedBy);
+        const triggerReconcile = await this.triggerSync.rebuildForFlow(em, secrets, organizationId, flow.flowId, graphForTriggers(published?.data, graph), resolvedCreatedBy);
         triggerSecrets = triggerReconcile.secrets;
 
         pending.push(...bindingEvents, ...triggerReconcile.events);
@@ -743,7 +780,8 @@ export class FlowService {
     return result;
   }
 
-  async publish(organizationId: string, flowId: string, actorUserId: string): Promise<PublishResult> {
+  /** `expectedVersionId`: publish this version or none, for the draft may be another one by now (svc-955-04). */
+  async publish(organizationId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null): Promise<PublishResult> {
     const { result, events } = await this.secretRefs.transactionWithNewSecrets(organizationId, {}, actorUserId, async (em, secrets) => {
       const flow = await em.findOne(Flow, {
         where: { flowId, organizationId },
@@ -754,6 +792,8 @@ export class FlowService {
       if (!flow.draftVersionId) {
         throw new BadRequestException({ code: 'NO_DRAFT_TO_PUBLISH' });
       }
+      // The row is locked, so no save can come in between.
+      if (expectedVersionId !== undefined && expectedVersionId !== flow.draftVersionId) throw await this.staleVersion(em, organizationId, flow.draftVersionId);
 
       // Idempotent: draft is already published.
       if (flow.publishedVersionId === flow.draftVersionId) {
@@ -798,7 +838,7 @@ export class FlowService {
       // the delete of) secrets that NEITHER live version references any more.
       // No rebuild is needed: the newly-published version already owns the rows
       // the save that created it wrote (DTO-ARCH-002 — bindings are version-scoped).
-      const pruneEvents = await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]);
+      const pruneEvents = by(actorUserId, await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]));
 
       // Only now do the triggers of the version before give way: saving the draft left them alone.
       const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, draftVersion.data, actorUserId);
@@ -901,7 +941,7 @@ export class FlowService {
       // stored graph (like duplicate()). A secret that was soft-deleted
       // (isActive=false) while still wired into this version must NOT 422 the
       // restore; drop+log the inactive ref instead (deriveBackfillRows semantics).
-      const bindingEvents = await this.rebuildBindings(em, organizationId, flowId, version.data, flowVersionId, [], true);
+      const bindingEvents = by(actorUserId, await this.rebuildBindings(em, organizationId, flowId, version.data, flowVersionId, [], true));
 
       // SVC-BUG-003: Trigger rows are keyed by (org, flow, vertexId) and are
       // NOT version-scoped, so they reflect the version that was live until now.
@@ -1074,6 +1114,16 @@ export class FlowService {
     }
   }
 
+  /** The graph with the stored values in place of the marks for them. Refuses a mark that would be stored in place of a value (svc-941-03). */
+  private withHiddenValues(sent: FlowGraph, stored: FlowGraph | null): FlowGraph {
+    if (!JSON.stringify(sent).includes(SECRET_REDACTION_SENTINEL)) return sent;
+    const graph = keepHiddenSecrets(sent, stored ?? { nodes: [] }, this.validator.manifests);
+    const message = `${SECRET_REDACTION_SENTINEL} stands for a value that was hidden from you. Load the flow again, or enter the value.`;
+    const errors = marksWithoutValue(graph, stored, this.validator.manifests).map((mark) => ({ code: 'HIDDEN_VALUE', ...mark, message }));
+    if (errors.length > 0) throw new UnprocessableEntityException({ code: 'HIDDEN_VALUE', message: `The flow was not saved. ${message}`, errors });
+    return graph;
+  }
+
   private async validateGraphFull(data: FlowGraph, organizationId: string, em: EntityManager): Promise<void> {
     await this.validateGraphStructure(data, organizationId, em);
     const completenessErrors = await this.validator.validateCompleteness(data, organizationId, em);
@@ -1231,8 +1281,9 @@ export class FlowService {
           rows = derivedRows.filter((r) => validIds.has(r.secretRefId));
           this.logger.warn(`Rebinding flow ${flowId} version ${flowVersionId}: dropped ${derivedRows.length - rows.length} reference(s) to a missing/inactive secret (trusted-graph path)`);
         } else {
+          const reserved = (await notForFlows(em, organizationId, invalid)).size > 0;
           throw new UnprocessableEntityException({
-            message: 'One or more secret references are not found in this organization',
+            message: reserved ? 'One or more secrets belong to a connection, Assist or billing: a flow cannot use them' : 'One or more secret references are not found in this organization',
             invalidSecretRefIds: invalid,
           });
         }
@@ -1313,14 +1364,15 @@ export class FlowService {
     return this.computeBindingDiffEvents(organizationId, flowId, beforeContent, afterContent, [], existing, bindingKey);
   }
 
-  /** Which of `secretRefIds` are ACTIVE SecretRefs in this org. */
+  /** Which of `secretRefIds` are ACTIVE SecretRefs in this org that a flow may have (svc-944-05). */
   private async filterActiveSecretRefIds(em: EntityManager, organizationId: string, secretRefIds: string[]): Promise<Set<string>> {
     if (secretRefIds.length === 0) return new Set();
     const validRefs = await em.find(SecretRef, {
       where: { secretRefId: In(secretRefIds), organizationId, isActive: true },
       select: { secretRefId: true },
     });
-    return new Set(validRefs.map((r) => r.secretRefId));
+    const reserved = await notForFlows(em, organizationId, secretRefIds);
+    return new Set(validRefs.map((r) => r.secretRefId).filter((id) => !reserved.has(id)));
   }
 
   /**
@@ -1416,6 +1468,9 @@ export class FlowService {
     return flushPendingEmits(this.events, pending);
   }
 }
+
+/** Says in the events of a change who made it. */
+const by = (actorUserId: string | undefined, events: PendingEmit[]): PendingEmit[] => events.map((e) => ({ ...e, payload: { ...(e.payload as object), actorUserId: personOrNull(actorUserId) } }));
 
 /** A row as inserted into `flow_secret_bindings` (see FlowSecretBinding). */
 interface BindingRow {

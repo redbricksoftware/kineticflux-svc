@@ -57,7 +57,7 @@ describe('cancel_run tool', () => {
     const cancel = jest.fn().mockResolvedValue({ flowRunId: VALID_UUID, status: RunStatusENUM.CANCELLED });
     const ctx = buildCtx(cancel);
     await cancelRunTool.handler({ flowRunId: VALID_UUID }, ctx);
-    expect(cancel).toHaveBeenCalledWith('org-abc', VALID_UUID);
+    expect(cancel).toHaveBeenCalledWith('org-abc', VALID_UUID, 'user-xyz');
   });
 
   it('returns the result from runsCancel.cancel', async () => {

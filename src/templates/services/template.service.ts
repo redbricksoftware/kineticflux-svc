@@ -8,7 +8,7 @@ import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
-import { applyBlanking } from './templateBlanking.js';
+import { type SavedTemplate, stepsForTemplate } from './templateFromFlow.js';
 import { canEditTemplate } from './templatePermissions.js';
 import { loadOrgFlowGraph } from './templateGraphSource.js';
 import { isForeignKeyViolation, rethrowIfNameCollision } from './templateNameCollision.js';
@@ -20,6 +20,8 @@ export interface TemplateCaller {
   hasPlatformPermission(p: PermissionENUM): boolean;
   hasOrgRole(orgId: string, roles: RoleENUM[]): boolean;
   membershipOrgIds: string[];
+  /** Whether this person sees the credentials in the flows of the organization. */
+  mayEditFlowsOf(orgId: string): boolean;
 }
 
 // ─── List args ─────────────────────────────────────────────────────────────────
@@ -268,7 +270,7 @@ export class TemplateService {
 
   // ─── create ──────────────────────────────────────────────────────────────────
 
-  async create(dto: CreateTemplateDTO, caller: TemplateCaller): Promise<Template> {
+  async create(dto: CreateTemplateDTO, caller: TemplateCaller): Promise<SavedTemplate> {
     // Permission check
     if (dto.scope === TemplateScopeENUM.PLATFORM) {
       if (!caller.hasPlatformPermission(PermissionENUM.TEMPLATE_CREATE_PLATFORM)) {
@@ -310,7 +312,7 @@ export class TemplateService {
     }
 
     // Apply blanking
-    const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? [], this.manifestById);
+    const { nodes, blankedFields } = stepsForTemplate(graph.nodes ?? [], dto.blankedFields ?? [], this.manifestById, caller.mayEditFlowsOf(flow.organizationId));
     const edges = graph.edges ?? [];
 
     // Validate category IDs
@@ -360,12 +362,12 @@ export class TemplateService {
       });
     }
 
-    return this._reload(saved.templateId);
+    return Object.assign(await this._reload(saved.templateId), { blankedFields });
   }
 
   // ─── update ──────────────────────────────────────────────────────────────────
 
-  async update(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
+  async update(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<SavedTemplate> {
     if (dto.graph && dto.sourceFlowId) {
       throw new BadRequestException({ code: 'BOTH_GRAPH_AND_SOURCE', message: 'Provide either graph or sourceFlowId, not both' });
     }
@@ -375,7 +377,7 @@ export class TemplateService {
     return dto.graph ? this.updateInline(templateId, dto, caller) : this.updateFromSource(templateId, dto, caller);
   }
 
-  private async updateFromSource(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
+  private async updateFromSource(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<SavedTemplate> {
     const template = await this._loadAndCheckEditable(templateId, caller);
     this._assertLockVersion(template, dto.lockVersion);
 
@@ -393,7 +395,7 @@ export class TemplateService {
       graph = await this._loadPublishedGraph(flow);
     }
 
-    const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? [], this.manifestById);
+    const { nodes, blankedFields } = stepsForTemplate(graph.nodes ?? [], dto.blankedFields ?? [], this.manifestById, caller.mayEditFlowsOf(flow.organizationId));
     const edges = graph.edges ?? [];
 
     const prevCategories = template.categories;
@@ -430,14 +432,15 @@ export class TemplateService {
       });
     }
 
-    return this._reload(template.templateId);
+    return Object.assign(await this._reload(template.templateId), { blankedFields });
   }
 
-  private async updateInline(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<Template> {
+  private async updateInline(templateId: string, dto: UpdateTemplateDTO, caller: TemplateCaller): Promise<SavedTemplate> {
     const template = await this._loadAndCheckEditable(templateId, caller);
     this._assertLockVersion(template, dto.lockVersion);
 
-    const nodes = applyBlanking(dto.graph!.nodes ?? [], dto.blankedFields ?? [], this.manifestById);
+    // The graph is the caller's own, so nothing in it is hidden from them.
+    const { nodes, blankedFields } = stepsForTemplate(dto.graph!.nodes ?? [], dto.blankedFields ?? [], this.manifestById, true);
     const edges = dto.graph!.edges ?? [];
 
     const prevCategories = template.categories;
@@ -464,7 +467,7 @@ export class TemplateService {
       mode: 'inline',
     });
 
-    return this._reload(template.templateId);
+    return Object.assign(await this._reload(template.templateId), { blankedFields });
   }
 
   /**

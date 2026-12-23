@@ -16,6 +16,9 @@ export interface SecretAccessLogEntry {
   ts: Date;
 }
 
+/** null = platform-level operation; undefined makes TypeORM omit the column, so that Postgres writes NULL (the column is nullable). */
+export const accessLogRow = ({ ts, organizationId, ...entry }: SecretAccessLogEntry) => ({ ...entry, organizationId: organizationId ?? undefined, createdAt: ts });
+
 @Injectable()
 export class SecretAccessLogService {
   private readonly logger = new Logger(SecretAccessLogService.name);
@@ -36,20 +39,7 @@ export class SecretAccessLogService {
     // never fail the Vault operation itself. (Bounded retry / a durable outbox remains
     // the deeper SVC-SEC-012 fix; this closes the silent-async-drop gap.)
     try {
-      await this.repo.insert({
-        // null = platform-level operation; coerce to undefined so TypeORM omits
-        // the column and Postgres writes NULL (the column is nullable).
-        organizationId: entry.organizationId ?? undefined,
-        secretRefId: entry.secretRefId,
-        actorType: entry.actorType,
-        actorId: entry.actorId,
-        action: entry.action,
-        source: entry.source,
-        ipAddress: entry.ipAddress,
-        succeeded: entry.succeeded,
-        errorReason: entry.errorReason,
-        createdAt: entry.ts,
-      });
+      await this.repo.insert(accessLogRow(entry));
     } catch (err) {
       // Audit-trail loss is a compliance gap worth alerting on (svc-32-F1). Include
       // structured fields so log aggregators can alert on repeated failures. Never
@@ -64,6 +54,8 @@ export class SecretAccessLogService {
   }
 
   async pruneOlderThan(days: number): Promise<number> {
+    // 0 or less would delete the whole log.
+    if (!Number.isFinite(days) || days <= 0) throw new Error(`The retention must be a positive number of days, got ${days}.`);
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     // Cross-org by design: TTL prune sweeps every org's secret access logs.
     // The `@cross-org:` marker opts this DELETE out of the MissingOrgFilter guard.

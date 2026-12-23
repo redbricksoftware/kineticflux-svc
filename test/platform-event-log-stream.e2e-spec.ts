@@ -26,10 +26,11 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import * as http from 'node:http';
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, connect } from 'node:net';
 import { DataSource } from 'typeorm';
 import { PermissionENUM, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
+import { PlatformEventLogStream } from '../src/platform/services/platformEventLogStream.js';
 import { KFEventEmitterV2 } from '../src/shared/events/kfEventEmitterV2.service.js';
 import { bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
@@ -91,6 +92,30 @@ describe('Platform event-log SSE (e2e)', () => {
     // deterministic. Guarded for older http.Server without the method.
     server.closeAllConnections?.();
     await app.close();
+  });
+
+  it('a client that leaves while it is being subscribed leaves no subscription behind (svc-933-06)', async () => {
+    const stream = app.get(PlatformEventLogStream, { strict: false });
+    const open = () => (stream as unknown as { connections: Map<string, unknown> }).connections.size;
+    const subscribe = stream.subscribe.bind(stream);
+    const closed = new Promise((resolve) => server.once('request', (_q, res: http.ServerResponse) => res.once('close', resolve)));
+    let subscribed = false;
+    const spy = jest.spyOn(stream, 'subscribe').mockImplementation(async (...args) => {
+      req.destroy();
+      await closed;
+      const conn = await subscribe(...args);
+      subscribed = true;
+      return conn;
+    });
+    const before = open();
+    // A plain socket: nock stands between `http` and the server.
+    const req = connect((server.address() as AddressInfo).port, '127.0.0.1');
+    req.write(`GET /platform/event-log/stream HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${platformUser.accessToken}\r\n\r\n`);
+    req.on('error', () => undefined);
+    while (!subscribed) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 100));
+    spy.mockRestore();
+    expect(open()).toBe(before);
   });
 
   it('streams a fired event to a connected SSE client within 5s', async () => {

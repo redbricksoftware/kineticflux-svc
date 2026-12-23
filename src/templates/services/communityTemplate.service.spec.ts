@@ -130,6 +130,7 @@ function makeCaller(overrides: Partial<TemplateCaller> = {}): TemplateCaller {
     userId: USER_ID,
     hasPlatformPermission: jest.fn().mockReturnValue(false),
     hasOrgRole: jest.fn().mockReturnValue(false),
+    mayEditFlowsOf: () => true,
     membershipOrgIds: [ORG_A],
     ...overrides,
   };
@@ -338,9 +339,9 @@ describe('CommunityTemplateService', () => {
     const placed = { id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: {} };
     flowVersionRead.findOne.mockResolvedValue(makeFlowVersion({ nodes: [placed, { ...placed, id: 'n2', position }] as never, edges: [], viewport: { x: 0, y: 0, zoom: 1 } }));
     const refused = { status: 422, response: { code: 'TEMPLATE_STEP_WITHOUT_POSITION', nodeIds: ['n2'] } };
-    await expect(service.publish(ORG_A, USER_ID, makeDTO())).rejects.toMatchObject(refused);
+    await expect(service.publish(ORG_A, USER_ID, makeDTO(), true)).rejects.toMatchObject(refused);
     templateWrite.findOne.mockResolvedValue(makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null }));
-    await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toMatchObject(refused);
+    await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true)).rejects.toMatchObject(refused);
     expect(templateWrite.save).not.toHaveBeenCalled();
     expect(events.sendMessage).not.toHaveBeenCalled();
   });
@@ -355,7 +356,7 @@ describe('CommunityTemplateService', () => {
       templateWrite.save.mockImplementation((entity: Partial<Template>) => Promise.resolve({ ...entity, templateId: TPL_ID }));
 
       const dto = makeDTO({ blankedFields: [{ nodeId: 'n1', fieldName: 'secret' }] });
-      const result = await service.publish(ORG_A, USER_ID, dto);
+      const result = await service.publish(ORG_A, USER_ID, dto, true);
 
       expect(applyBlanking).toHaveBeenCalledWith(sourceNodes, dto.blankedFields, expect.any(Map));
       expect(templateWrite.save).toHaveBeenCalledWith(
@@ -372,6 +373,7 @@ describe('CommunityTemplateService', () => {
         }),
       );
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, {
+        actorUserId: USER_ID,
         templateId: TPL_ID,
         organizationId: ORG_A,
         mode: 'INITIAL',
@@ -384,7 +386,7 @@ describe('CommunityTemplateService', () => {
         throw new Error('blanking exploded');
       });
 
-      await expect(service.publish(ORG_A, USER_ID, makeDTO())).rejects.toThrow('blanking exploded');
+      await expect(service.publish(ORG_A, USER_ID, makeDTO(), true)).rejects.toThrow('blanking exploded');
       expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
@@ -392,7 +394,7 @@ describe('CommunityTemplateService', () => {
     it('unknown sourceFlowId → NotFoundException', async () => {
       flowRead.findOne.mockResolvedValue(null);
 
-      await expect(service.publish(ORG_A, USER_ID, makeDTO())).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.publish(ORG_A, USER_ID, makeDTO(), true)).rejects.toBeInstanceOf(NotFoundException);
       expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
@@ -403,7 +405,7 @@ describe('CommunityTemplateService', () => {
       });
       templateWrite.save.mockRejectedValue(err);
 
-      await expect(service.publish(ORG_A, USER_ID, makeDTO())).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.publish(ORG_A, USER_ID, makeDTO(), true)).rejects.toBeInstanceOf(ConflictException);
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
   });
@@ -415,7 +417,7 @@ describe('CommunityTemplateService', () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null }));
       templateWrite.save.mockImplementation((entity: Template) => Promise.resolve(entity));
 
-      await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO());
+      await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true);
 
       expect(templateWrite.findOne).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -440,7 +442,7 @@ describe('CommunityTemplateService', () => {
       templateWrite.save.mockImplementation((entity: Template) => Promise.resolve(entity));
 
       const dto = makeDTO({ name: 'Updated Name', description: 'new desc', icon: 'new-icon', gradient: '2' });
-      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, dto);
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, dto, true);
 
       expect(result.pendingNodes).toEqual([{ id: 'n2-blanked' }]);
       expect(result.pendingEdges).toEqual([{ id: 'e1' }]);
@@ -466,6 +468,7 @@ describe('CommunityTemplateService', () => {
       expect(result.reviewStatus).toBe(TemplateReviewStatusENUM.LIVE);
       expect(result.nodes).toEqual(live.nodes);
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, {
+        actorUserId: USER_ID,
         templateId: TPL_ID,
         organizationId: ORG_A,
         mode: 'UPDATE',
@@ -479,7 +482,7 @@ describe('CommunityTemplateService', () => {
         throw new Error('blanking exploded');
       });
 
-      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toThrow('blanking exploded');
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true)).rejects.toThrow('blanking exploded');
 
       expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
@@ -497,7 +500,7 @@ describe('CommunityTemplateService', () => {
       templateWrite.save.mockImplementation((entity: Template) => Promise.resolve(entity));
 
       const dto = makeDTO({ categoryIds: undefined });
-      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, dto);
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, dto, true);
 
       expect(categoryRead.findBy).not.toHaveBeenCalled();
       expect(result.categories).toEqual([existingCategory]);
@@ -512,7 +515,7 @@ describe('CommunityTemplateService', () => {
       templateWrite.save.mockImplementation((entity: Template) => Promise.resolve(entity));
 
       const dto = makeDTO({ categoryIds: ['cat-new'] });
-      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, dto);
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, dto, true);
 
       expect(categoryRead.findBy).toHaveBeenCalledWith({ categoryId: In(['cat-new']) });
       expect(result.categories).toEqual([newCategory]);
@@ -531,7 +534,7 @@ describe('CommunityTemplateService', () => {
       const tx = makeTxEm({ affected: 1 });
       dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
-      await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ categoryIds: ['cat-keep', 'cat-add'] }));
+      await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ categoryIds: ['cat-keep', 'cat-add'] }), true);
 
       // addAndRemove(toAdd, toRemove) — exactly the delta, not the whole next set.
       expect(tx.captured.addAndRemove).toEqual([[catAdd], [catRemove]]);
@@ -545,7 +548,7 @@ describe('CommunityTemplateService', () => {
       const tx = makeTxEm({ affected: 1 });
       dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
-      await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ categoryIds: ['cat-keep'] }));
+      await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ categoryIds: ['cat-keep'] }), true);
 
       expect(tx.captured.addAndRemove).toBeUndefined();
     });
@@ -558,13 +561,14 @@ describe('CommunityTemplateService', () => {
       applyBlanking.mockReturnValue([{ id: 'n3-blanked' }]);
       templateWrite.save.mockImplementation((entity: Template) => Promise.resolve(entity));
 
-      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO());
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true);
 
       expect(result.nodes).toEqual([{ id: 'n3-blanked' }]);
       expect(result.reviewStatus).toBe(TemplateReviewStatusENUM.SCANNING);
       expect(result.reviewNote).toBeNull();
       expect(result.pendingReviewStatus).toBeNull();
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, {
+        actorUserId: USER_ID,
         templateId: TPL_ID,
         organizationId: ORG_A,
         mode: 'INITIAL',
@@ -574,7 +578,7 @@ describe('CommunityTemplateService', () => {
     it('ARCHIVED (unpublished) row → ConflictException (must be republished, not updated)', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED, reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null }));
 
-      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true)).rejects.toBeInstanceOf(ConflictException);
       expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
@@ -582,7 +586,7 @@ describe('CommunityTemplateService', () => {
     it('row already SCANNING → ConflictException', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ reviewStatus: TemplateReviewStatusENUM.SCANNING, pendingReviewStatus: null }));
 
-      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true)).rejects.toBeInstanceOf(ConflictException);
       expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
@@ -590,7 +594,7 @@ describe('CommunityTemplateService', () => {
     it('pendingReviewStatus already set (update in flight) → ConflictException', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: TemplateReviewStatusENUM.SCANNING }));
 
-      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true)).rejects.toBeInstanceOf(ConflictException);
       expect(templateWrite.save).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
@@ -598,14 +602,14 @@ describe('CommunityTemplateService', () => {
     it('primary reviewStatus PENDING_REVIEW (neither LIVE nor REJECTED) → ConflictException', async () => {
       templateWrite.findOne.mockResolvedValue(makeTemplate({ reviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW, pendingReviewStatus: null }));
 
-      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true)).rejects.toBeInstanceOf(ConflictException);
       expect(templateWrite.save).not.toHaveBeenCalled();
     });
 
     it('template not found in this org / not COMMUNITY → NotFoundException', async () => {
       templateWrite.findOne.mockResolvedValue(null);
 
-      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true)).rejects.toBeInstanceOf(NotFoundException);
       expect(templateWrite.save).not.toHaveBeenCalled();
     });
 
@@ -618,7 +622,7 @@ describe('CommunityTemplateService', () => {
       const tx = makeTxEm({ affected: 1 });
       dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
-      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'V2' }));
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'V2' }), true);
 
       // The optimistic-lock predicate CAS's on the row version we read (the fix).
       expect(tx.captured.whereParams).toMatchObject({ templateId: TPL_ID, claimed: 7 });
@@ -643,7 +647,7 @@ describe('CommunityTemplateService', () => {
       const loser = makeTxEm({ affected: 0 });
       dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(winner.em)).mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(loser.em));
 
-      const settled = await Promise.allSettled([service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO()), service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())]);
+      const settled = await Promise.allSettled([service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true), service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO(), true)]);
 
       expect(settled.map((s) => s.status).sort()).toEqual(['fulfilled', 'rejected']);
       const rejected = settled.find((s) => s.status === 'rejected') as PromiseRejectedResult;
@@ -654,7 +658,7 @@ describe('CommunityTemplateService', () => {
       expect(loser.captured.whereParams).toMatchObject({ claimed: 3 });
       // The scan pipeline fires exactly once (the double-fire the finding names).
       expect(events.sendMessage).toHaveBeenCalledTimes(1);
-      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, { templateId: TPL_ID, organizationId: ORG_A, mode: 'UPDATE' });
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_COMMUNITY_PUBLISHED, { actorUserId: USER_ID, templateId: TPL_ID, organizationId: ORG_A, mode: 'UPDATE' });
     });
 
     it('F4: returns the DB-persisted updatedAt + lockVersion (from RETURNING), NOT the pre-update in-memory snapshot', async () => {
@@ -667,7 +671,7 @@ describe('CommunityTemplateService', () => {
       const tx = makeTxEm({ affected: 1, returnedUpdatedAt: freshUpdatedAt });
       dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(tx.em));
 
-      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'V2' }));
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'V2' }), true);
 
       // The RETURNING columns were requested for exactly the audit fields.
       expect(tx.captured.returning).toEqual(['updatedAt', 'lockVersion']);
@@ -685,7 +689,7 @@ describe('CommunityTemplateService', () => {
       });
       dataSource.transaction.mockImplementationOnce((cb: (em: unknown) => Promise<unknown>) => cb(makeTxEm({ executeError: collision }).em));
 
-      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'Taken' }))).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO({ name: 'Taken' }), true)).rejects.toBeInstanceOf(ConflictException);
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
   });

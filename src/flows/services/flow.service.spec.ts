@@ -2020,6 +2020,7 @@ describe('FlowService.rebuildBindings event emission', () => {
     expect(events.emit).toHaveBeenCalledWith(
       'flow_secret_binding.created',
       expect.objectContaining({
+        actorUserId: ACTOR,
         organizationId: ORG,
         flowId: FLOW_ID,
         // DTO-ARCH-002: the row (and the event) names the version it belongs to —
@@ -2490,12 +2491,12 @@ describe('FlowService.listForOrg keyset pagination (roulette-F4)', () => {
 // ─── FlowService.updateData ───────────────────────────────────────────────────
 
 describe('FlowService.updateData', () => {
-  it('updateData returns the triggerSecrets envelope from update', async () => {
+  it('updateData returns the new version and the trigger secrets of update', async () => {
     const secrets = [{ vertexId: 'v1', signingSecret: 's1' }];
     const flow = buildFlow();
     const { sut } = build(flow);
-    jest.spyOn(sut, 'update').mockResolvedValue({ flow: {} as Flow, triggerSecrets: secrets });
+    jest.spyOn(sut, 'update').mockResolvedValue({ flow: { draftVersionId: 'v2' } as Flow, triggerSecrets: secrets });
     const result = await sut.updateData('org1', 'flow1', { nodes: [], edges: [] }, 'u1');
-    expect(result).toEqual(secrets);
+    expect(result).toEqual({ flowVersionId: 'v2', triggerSecrets: secrets });
   });
 });

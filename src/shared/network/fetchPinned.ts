@@ -347,7 +347,10 @@ export function buildPinnedAgent(addresses: ReadonlyArray<{ address: string; fam
       lookup(_hostname, _options, cb) {
         // undici passes { all: true }; the connector expects an array of
         // { address, family }. Return the already-validated set.
-        cb(null, addresses as Array<{ address: string; family: number }>);
+        // Only after this has returned, as dns.lookup does: Node connects from inside the
+        // callback, and if that fails at once (no route), undici cannot listen for the
+        // error yet and the uncaught error ends the process. (runner-225-01)
+        process.nextTick(cb, null, addresses);
       },
     },
   });

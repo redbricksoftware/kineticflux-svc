@@ -29,7 +29,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import type { Redis } from 'ioredis';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 import type { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
-import { PartitionArchivalProbe } from '../../platform/health/probes/partitionArchival.probe.js';
+import { PartitionsOverdueProbe } from '../../platform/health/probes/partitionArchival.probe.js';
 import { PartitionArchivalService } from '../../platform/services/partitionArchival.service.js';
 import type { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 import { S3DeleteTimeoutError, SignedUrlService } from './signed-url.service.js';
@@ -354,7 +354,7 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
         expect(events).toEqual([
           ['artifact.files_left', { organizationId: org.organizationId, connectorInstanceId: '99999999-9999-4999-8999-999999999999', bucket: 'b', endpoint: null, files: 1, bucketKeys: ['gone.csv'], partition: 'run_artifacts_y1901m02' }],
         ]);
-        await expect(new PartitionArchivalProbe(redis).probe()).resolves.toMatchObject({ status: 'down', errorSummary: '1 overdue: run_artifacts_y1901m03' });
+        await expect(new PartitionsOverdueProbe(redis).probe()).resolves.toMatchObject({ status: 'down', errorSummary: '1 overdue: run_artifacts_y1901m03' });
 
         // Without the lock the next sweep deletes it, and the alert ends.
         deleteObject.mockResolvedValue('deleted');
@@ -362,7 +362,7 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
         await service.sweepExpired();
         await archival.archiveOldPartitions();
         expect(await partitions()).toEqual([]);
-        await expect(new PartitionArchivalProbe(redis).probe()).resolves.toEqual({ status: 'up' });
+        await expect(new PartitionsOverdueProbe(redis).probe()).resolves.toEqual({ status: 'up' });
       } finally {
         if (before === undefined) delete process.env.PARTITION_RETENTION_MONTHS;
         else process.env.PARTITION_RETENTION_MONTHS = before;
@@ -384,7 +384,7 @@ describe('RunArtifactService.sweepExpired — with the org-filter guard armed (F
         await archival.archiveOldPartitions();
         expect(await left(org.organizationId)).toEqual(['locked']);
         // It has only just expired: nothing to worry about yet.
-        await expect(new PartitionArchivalProbe(redis).probe()).resolves.toEqual({ status: 'up' });
+        await expect(new PartitionsOverdueProbe(redis).probe()).resolves.toEqual({ status: 'up' });
 
         await service.sweepExpired();
         await archival.archiveOldPartitions();

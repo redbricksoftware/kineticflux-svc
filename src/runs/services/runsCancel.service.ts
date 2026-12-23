@@ -31,7 +31,7 @@ const ANNOUNCE_BATCH = 20;
 const EVENTS_AT_ONCE = 5;
 const LISTENERS_TIMEOUT_MS = 30_000;
 
-const cancelledEvent = ({ organizationId, flowId, flowName, flowRunId }: CancelledRun) => ({ organizationId, flowId, flowName, flowRunId, errorType: null, errorMessage: null });
+const cancelledEvent = ({ organizationId, flowId, flowName, flowRunId }: CancelledRun, actorUserId: string | null) => ({ organizationId, flowId, flowName, flowRunId, errorType: null, errorMessage: null, actorUserId });
 
 @Injectable()
 export class RunsCancelService {
@@ -60,7 +60,7 @@ export class RunsCancelService {
     });
   }
 
-  async cancel(organizationId: string, flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
+  async cancel(organizationId: string, flowRunId: string, actorUserId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
     // svc-32-F4: use the PRIMARY (writer) repo for the cancel status read.
     // The previous read-replica read widened the replication-lag window: a run
     // that was already terminal on the writer but still QUEUED on the replica
@@ -93,8 +93,8 @@ export class RunsCancelService {
     const onAgent = !!run.executionTargetAgentId;
     let tellError: Error | null = null;
     try {
-      if (onAgent) await requestRunCancel(this.sharedRedis, flowRunId);
-      else await withDeadline(this.tellWorker(run), QUEUE_COMMAND_TIMEOUT_MS, 'cancel request');
+      if (onAgent) await requestRunCancel(this.sharedRedis, flowRunId, actorUserId);
+      else await withDeadline(this.tellWorker(run, actorUserId), QUEUE_COMMAND_TIMEOUT_MS, 'cancel request');
     } catch (err) {
       tellError = err as Error;
       this.log.error(`failed to pass on the cancel request for run=${flowRunId}: ${tellError.message}`);
@@ -134,7 +134,7 @@ export class RunsCancelService {
     // terminal-event bridge emits the terminal event when the worker finishes —
     // emitting here too would double-emit (M12).
     if (transitioned) {
-      await this.events.sendMessage('run.cancelled', cancelledEvent({ organizationId, flowId: run.flowId, flowName: run.flow?.name ?? null, flowRunId }));
+      await this.events.sendMessage('run.cancelled', cancelledEvent({ organizationId, flowId: run.flowId, flowName: run.flow?.name ?? null, flowRunId }, actorUserId));
     }
 
     return { flowRunId, status: nextStatus };
@@ -164,7 +164,7 @@ export class RunsCancelService {
       while (batch.length > 0 && !this.stopping) {
         const group = batch.splice(0, EVENTS_AT_ONCE);
         await Promise.all(
-          group.map((run) => withDeadline(this.events.sendAndWait('run.cancelled', cancelledEvent(run)), LISTENERS_TIMEOUT_MS, 'listeners of run.cancelled').catch((err: Error) => this.log.warn(`run.cancelled of ${run.flowRunId}: ${err.message}`))),
+          group.map((run) => withDeadline(this.events.sendAndWait('run.cancelled', cancelledEvent(run, null)), LISTENERS_TIMEOUT_MS, 'listeners of run.cancelled').catch((err: Error) => this.log.warn(`run.cancelled of ${run.flowRunId}: ${err.message}`))),
         );
         await announced(em, group);
       }
@@ -185,8 +185,8 @@ export class RunsCancelService {
   }
 
   /** Both are needed for certainty, and one is better than none: a failure is thrown at the end. */
-  private async tellWorker(run: FlowRun): Promise<void> {
-    const recorded = await requestRunCancel(this.sharedRedis, run.flowRunId).then(
+  private async tellWorker(run: FlowRun, actorUserId: string): Promise<void> {
+    const recorded = await requestRunCancel(this.sharedRedis, run.flowRunId, actorUserId).then(
       () => null,
       (err: Error) => err,
     );

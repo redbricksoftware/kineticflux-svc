@@ -82,11 +82,12 @@ describe('VendorBreakdownProbe', () => {
     expect(result[0].topErrorCode).toBe('TimeoutError');
   });
 
-  it('sends the right SQL (24h window, vendor IS NOT NULL)', async () => {
+  it('sends the right SQL (24h window, no built-in component)', async () => {
     const repo = makeRepo([]);
     await new VendorBreakdownProbe(asRepo(repo)).probe();
     const sql = repo.query.mock.calls[0][0];
-    expect(sql).toMatch(/vendor IS NOT NULL/);
+    expect(sql).toMatch(/vendor <> ALL\(\$1\)/);
+    expect(repo.query.mock.calls[0][1]).toEqual([['core', 'kineticflux']]);
     expect(sql).toMatch(/interval\s*'24 hours'/);
     expect(sql).toMatch(/GROUP BY/);
   });

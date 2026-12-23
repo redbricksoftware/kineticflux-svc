@@ -89,8 +89,8 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    * Caller is responsible for piping `axiosResponse.data` (Node Readable) to
    * the Express response.
    */
-  async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string | string[]>; body?: unknown; userId?: string }): Promise<AxiosResponse<IncomingMessage>> {
-    const { method, path, params, body, userId } = opts;
+  async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string | string[]>; body?: unknown; userId?: string; signal?: AbortSignal }): Promise<AxiosResponse<IncomingMessage>> {
+    const { method, path, params, body, userId, signal } = opts;
     // RES-SVC-14: `timeout: 0` (below) is correct for the BODY — an SSE stream
     // lives for the run's duration — but it left the CONNECT phase unbounded
     // too, so a blackholed eval-svc hung this await forever and the browser's
@@ -103,6 +103,10 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
     const connectTimer = setTimeout(() => {
       connectCtrl.abort();
     }, this.connectTimeoutMs);
+    // The caller's signal counts for the connect only, like the timer: afterwards the stream is the caller's.
+    const abort = (): void => connectCtrl.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
     try {
       return await this.client.request<IncomingMessage>({
         method,
@@ -122,6 +126,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
       throw this.toHttp(err, path);
     } finally {
       clearTimeout(connectTimer);
+      signal?.removeEventListener('abort', abort);
     }
   }
 

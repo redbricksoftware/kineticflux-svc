@@ -222,7 +222,7 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
       const [userId, organizationId] = [await createUser(ds), await createOrg(ds)];
       const sut = memberships(ds);
       const first = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, randomUUID());
-      await sut.delete(organizationId, first.roleMembershipId);
+      await sut.delete(organizationId, first.roleMembershipId, randomUUID());
       const second = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, randomUUID());
 
       expect(second.roleMembershipId).not.toBe(first.roleMembershipId);
@@ -236,7 +236,7 @@ describe('role_memberships uniqueness covers active rows only (real DB)', () => 
       const [userId, organizationId] = [await createUser(ds), await createOrg(ds)];
       const sut = memberships(ds);
       const viewer = await sut.create(organizationId, { userId, roleENUM: RoleENUM.VIEWER }, randomUUID());
-      await sut.delete(organizationId, viewer.roleMembershipId);
+      await sut.delete(organizationId, viewer.roleMembershipId, randomUUID());
       const member = await sut.create(organizationId, { userId, roleENUM: RoleENUM.MEMBER }, randomUUID());
 
       const updated = await sut.update(organizationId, member.roleMembershipId, { roleENUM: RoleENUM.VIEWER }, randomUUID());

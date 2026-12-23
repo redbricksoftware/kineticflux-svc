@@ -10,7 +10,8 @@ import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditC
 import { FLOW_NOT_DELETED } from '../../runs/services/runsOfDeletedFlows.js';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT, AGENT_ASSIGNED_RUNS_LIMIT } from './agentRuntime.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
-import { runCancelRequestKey } from '../../shared/runCancelRequest.js';
+import { requestRunCancel, runCancelRequestKey } from '../../shared/runCancelRequest.js';
+import { getImpersonationContext, withImpersonationContext } from '../../platform/helpers/impersonationContext.als.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
@@ -906,7 +907,19 @@ describe('AgentRuntimeService', () => {
         await svc.applyTerminal('run-1', agentCtx, cancelledDto);
         expect(sharedRedis.get).toHaveBeenCalledWith(runCancelRequestKey('run-1'));
         expect(terminalSetPatch()).toMatchObject({ status: RunStatusENUM.CANCELLED });
-        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'run-1', status: RunStatusENUM.CANCELLED }));
+        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ flowRunId: 'run-1', status: RunStatusENUM.CANCELLED, actorUserId: null }));
+      });
+
+      it('says in which impersonation staff cancelled it (svc-969-04)', async () => {
+        const impersonation = { sessionId: '55555555-5555-4555-8555-555555555555', adminUserId: '99999999-9999-4999-8999-999999999999', effectiveUserId: 'u', effectiveOrgId: 'o' };
+        const set = jest.fn().mockResolvedValue('OK');
+        await withImpersonationContext(impersonation, () => requestRunCancel({ set } as never, 'run-1', impersonation.adminUserId));
+        sharedRedis.get.mockResolvedValue((set.mock.lastCall as string[])[1]);
+        let audited: unknown;
+        events.emit.mockImplementation(() => (audited = getImpersonationContext()));
+        await svc.applyTerminal('run-1', agentCtx, cancelledDto);
+        expect(events.emit).toHaveBeenCalledWith('run.cancelled', expect.objectContaining({ actorUserId: impersonation.adminUserId }));
+        expect(audited).toEqual(impersonation);
       });
 
       it.each([RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT])('does not queue a retry after %s', async (status) => {
@@ -1308,7 +1321,8 @@ describe('AgentRuntimeService', () => {
 
     it('truncates message strings exceeding the 1024-byte cap', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
-      const longMessage = 'x'.repeat(2000);
+      // A credential crosses the cut: those who watch the run get the text cleaned, but a part is not recognized (svc-954-01).
+      const longMessage = `${'word '.repeat(200)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} ${'word '.repeat(200)}`;
 
       await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: longMessage }]);
       await new Promise((r) => setImmediate(r));
@@ -1316,7 +1330,8 @@ describe('AgentRuntimeService', () => {
       expect(streamRedis.xadd).toHaveBeenCalledTimes(1);
       const call = streamRedis.xadd.mock.calls[0] as string[];
       const payload = JSON.parse(call[call.length - 1]) as { message: string };
-      expect(payload.message.length).toBeLessThan(2000);
+      expect(payload.message.length).toBeLessThanOrEqual(1024);
+      expect(payload.message).not.toContain('ghp_');
       expect(payload.message).toContain('[truncated]');
     });
 

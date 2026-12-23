@@ -209,6 +209,19 @@ describe('GET /platform/connector-vendor-health (e2e)', () => {
         },
         createdAt: hAgo(1),
       }),
+      // Steps of our own, which call no vendor (svc-080-01). As the newest failures and
+      // the most frequent steps they would come first in both lists.
+      ...['core', 'kineticflux'].flatMap((vendor) =>
+        Array.from({ length: 40 }, () =>
+          baseRow({
+            vendor,
+            componentId: `${vendor}.step`,
+            status: VertexResultStatusENUM.FAILED,
+            error: { errorType: 'ComponentExecutionError', code: 'INVALID', message: 'invalid input', retryable: false, userMessage: null },
+            createdAt: hAgo(0.1),
+          }),
+        ),
+      ),
       // 1 slack FAILED RATE_LIMIT (-6d) → excluded from 24h breakdown, included in 7d failures
       baseRow({
         vendor: 'slack',
@@ -296,6 +309,7 @@ describe('GET /platform/connector-vendor-health (e2e)', () => {
     // 1 stripe FAILED (-4h) + 1 stripe TIMED_OUT (-5h) +
     // 1 slack FAILED (-6d) = 7 rows
     expect(body.recentFailures.length).toBeGreaterThanOrEqual(7);
+    expect([...body.vendors, ...body.recentFailures].filter((r) => ['core', 'kineticflux'].includes(r.vendor))).toEqual([]);
     // Most recent rows come first; the -2h slack rows should be at the top
     expect(body.recentFailures[0].status).toBe(VertexResultStatusENUM.FAILED);
     // Every row must have a vendor (null-vendor row is excluded)

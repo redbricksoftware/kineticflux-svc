@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from 
 import { InjectQueue } from '@nestjs/bullmq';
 import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
+import { isUUID } from 'class-validator';
 import type { Redis } from 'ioredis';
 import type { BulkJobOptions, Queue } from 'bullmq';
 import * as opentelemetry from '@opentelemetry/api';
@@ -799,14 +800,20 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    * database or the queue is away; usage that nobody can read is only logged. (svc-950-02)
    */
   private async billDeadLettered(id: string, fields: string[]): Promise<string> {
-    let event: RunEvent;
+    let event: RunEvent | null;
     try {
-      event = withStorableText(JSON.parse(fields[fields.indexOf('event') + 1]) as RunEvent);
+      event = withStorableText(JSON.parse(fields[fields.indexOf('event') + 1]) as RunEvent | null);
     } catch {
       return 'unknown';
     }
+    if (typeof event?.type !== 'string') return 'unknown';
     const used = this.billableOf(event);
     if (used.llm.length === 0 && used.connector.length === 0) return event.type;
+    // The lookups below throw on such an id as they do while the database is away, but for ever. (svc-950-06)
+    if (!isUUID(event.runId)) {
+      this.logger.error(`usage of dead-lettered entry ${id} names no run, so it is not billed`);
+      return event.type;
+    }
 
     const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
     if (!orgId) {

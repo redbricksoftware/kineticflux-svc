@@ -118,7 +118,12 @@ describe('CommunityTemplateService — real-DB hardening (F1-F4)', () => {
   });
 
   async function cleanup(): Promise<void> {
-    await templateRepo.createQueryBuilder().delete().from(Template).where('name LIKE :p', { p: `${NAME_PREFIX}%` }).execute();
+    await templateRepo
+      .createQueryBuilder()
+      .delete()
+      .from(Template)
+      .where('name LIKE :p', { p: `${NAME_PREFIX}%` })
+      .execute();
     // Null the circular Flow ↔ FlowVersion pointers before deleting versions.
     for (const orgId of seededOrgIds) {
       await flowRepo.update({ organizationId: orgId }, { publishedVersionId: null, draftVersionId: null });
@@ -127,8 +132,18 @@ describe('CommunityTemplateService — real-DB hardening (F1-F4)', () => {
       await orgRepo.delete({ organizationId: orgId });
     }
     seededOrgIds.length = 0;
-    await categoryRepo.createQueryBuilder().delete().from(Category).where('name LIKE :p', { p: `${NAME_PREFIX}%` }).execute();
-    await userRepo.createQueryBuilder().delete().from(User).where('name = :n', { n: `${NAME_PREFIX}seed` }).execute();
+    await categoryRepo
+      .createQueryBuilder()
+      .delete()
+      .from(Category)
+      .where('name LIKE :p', { p: `${NAME_PREFIX}%` })
+      .execute();
+    await userRepo
+      .createQueryBuilder()
+      .delete()
+      .from(User)
+      .where('name = :n', { n: `${NAME_PREFIX}seed` })
+      .execute();
   }
 
   async function seedOrg(): Promise<Organization> {
@@ -187,6 +202,7 @@ describe('CommunityTemplateService — real-DB hardening (F1-F4)', () => {
       userId: seedUserId,
       hasPlatformPermission: (_p: PermissionENUM) => false,
       hasOrgRole: (_o: string, _r: RoleENUM[]) => false,
+      mayEditFlowsOf: () => true,
       membershipOrgIds: [orgId],
     };
   }
@@ -285,18 +301,24 @@ describe('CommunityTemplateService — real-DB hardening (F1-F4)', () => {
 
   it('F4: publishUpdate returns the persisted updatedAt + lockVersion (read-your-writes), not the pre-update snapshot', async () => {
     const org = await seedOrg();
-    const flow = await seedFlow(org.organizationId, { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'echo' } }] as unknown as FlowGraph['nodes'], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const flow = await seedFlow(org.organizationId, { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'echo' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
     const seeded = await seedCommunityTemplate(org.organizationId, { reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, sourceFlowId: flow.flowId });
     // Force a clearly-old updatedAt WITHOUT bumping the version (raw SQL), so the
     // fresh CURRENT_TIMESTAMP the versioned UPDATE writes is unambiguously newer.
     const oldUpdatedAt = new Date('2020-01-01T00:00:00.000Z');
     await dataSource.query('UPDATE public.templates SET "updatedAt" = $1 WHERE "templateId" = $2', [oldUpdatedAt, seeded.templateId]);
 
-    const result = await service.publishUpdate(org.organizationId, seedUserId, seeded.templateId, {
-      sourceFlowId: flow.flowId,
-      name: seeded.name,
-      attribution: TemplateAttributionENUM.ANONYMOUS,
-    });
+    const result = await service.publishUpdate(
+      org.organizationId,
+      seedUserId,
+      seeded.templateId,
+      {
+        sourceFlowId: flow.flowId,
+        name: seeded.name,
+        attribution: TemplateAttributionENUM.ANONYMOUS,
+      },
+      true,
+    );
 
     const dbRow = await templateRepo.findOneByOrFail({ templateId: seeded.templateId });
     // Returned updatedAt is the FRESH persisted value (read-your-writes), not the old snapshot.

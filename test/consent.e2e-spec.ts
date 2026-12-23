@@ -15,7 +15,9 @@ import {
   CreateConsentNoticeDTO,
   PendingConsentNoticeDTO,
   PermissionENUM,
+  Role,
   RoleENUM,
+  RoleMembership,
 } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AccessTokenGuard } from '../src/auth/guards/accessToken.guard.js';
@@ -275,13 +277,16 @@ describe('Consent notices (e2e)', () => {
       const staff = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PLATFORM_ADMIN, PermissionENUM.PLATFORM_IMPERSONATE]);
       const as = (method: 'get' | 'post', url: string) => request(httpServer(app))[method](url).set('Authorization', `Bearer ${staff.accessToken}`);
       try {
+        const { roleId } = await ds.getRepository(Role).findOneByOrFail({ roleENUM: RoleENUM.PLATFORM_ADMIN });
+        await ds.getRepository(RoleMembership).insert({ userId: staff.user.userId, roleId, isActive: true });
         await as('get', plainUrl(orgA.org.organizationId)).expect(200);
         await as('get', pendingUrl(orgA.org.organizationId)).expect(200, []);
-        await as('post', '/platform/impersonate').send({ userId: member.user.userId, organizationId: orgA.org.organizationId, reason: 'consent e2e' }).expect(201);
+        await as('post', '/platform/impersonate').send({ targetUserId: member.user.userId, targetOrgId: orgA.org.organizationId, reason: 'consent e2e (SUP-9004)' }).expect(201);
         await as('get', plainUrl(orgA.org.organizationId)).expect(200);
         await as('post', '/platform/impersonate/end').expect(204);
       } finally {
         await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [staff.user.userId]);
+        await ds.getRepository(RoleMembership).delete({ userId: staff.user.userId });
         await deleteBootstrappedUser(ds, staff);
       }
     });

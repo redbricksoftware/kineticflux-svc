@@ -9,8 +9,14 @@ describe('shortErrorOf', () => {
       message: `${lead}postgres://app:hunter2pw9@db.invalid:5432/orders is unreachable`,
       userMessage: `${lead}password=hunter2pw9-and-more is wrong`,
     });
-    expect(message).toBe(lead);
+    // The mark for the address is a word too, and stays if there is room for it.
+    expect(message).toBe(at === 285 ? `${lead}[REDACTED] is ` : lead);
     expect(userMessage).toBe(lead);
+  });
+
+  it('hides what the error of a single run and its events hide, before the cut (svc-955-03)', () => {
+    const rows = JSON.stringify([{ name: 'X-Api-Key', value: 'hunter2' }, { note: 'word '.repeat(80) }]);
+    expect(shortErrorOf({ message: `refused: token=hunter2`, userMessage: rows })).toEqual({ message: 'refused: token=[REDACTED]', userMessage: expect.stringContaining('"X-Api-Key","value":"[REDACTED]"') as string });
   });
 
   it('keeps a text of 300 characters or less as it is', () => {

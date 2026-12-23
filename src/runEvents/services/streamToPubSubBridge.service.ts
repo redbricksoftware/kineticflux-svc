@@ -1,11 +1,11 @@
 import { Inject, Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events';
-import { SHARED_RUN_EVENTS_STREAM_KEY, redactSecrets } from './runEvents.service.js';
+import { SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service.js';
 import { xreadgroup, xack } from './redisStreamHelpers.js';
 import { SSE_BRIDGE_REDIS_CLIENT, XGROUP_CREATE_TIMEOUT_MS, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 import { withTimeout } from '../../shared/withTimeout.js';
-import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
+import { runEventForViewers } from './runEventForViewers.js';
 
 export const PUBLISH_REDIS_CLIENT = 'PUBLISH_REDIS_CLIENT';
 
@@ -158,7 +158,7 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
         // SEC-B-01: mask KF-tier served provider/model in usage[] — see
         // maskKfTierUsageIdentity's doc comment for why this is a read-path-only
         // redaction (billing fidelity is untouched upstream of this point).
-        const safePayload = maskKfTierUsageIdentity(redactSecrets(rawPayload));
+        const safePayload = runEventForViewers(rawPayload);
         await this.publishRedis.publish(runEventsChannel(parsed.runId), safePayload);
       } catch {
         this.logger.warn(`Bridge: unparseable event at ${id}`);

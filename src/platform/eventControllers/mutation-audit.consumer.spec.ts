@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { PlatformAuditLog } from '@kineticflux/shared-dto';
 import { MutationAuditConsumer } from './mutation-audit.consumer.js';
@@ -311,13 +312,40 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  describe('an event that does not say who did it (svc-083-01)', () => {
+    let warn: jest.SpyInstance;
+    beforeEach(() => (warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation()));
+    afterEach(() => warn.mockRestore());
+    const secret = { organizationId: ORG_A, secretRefId: SECRET_ID };
+
+    it('is not taken for one of a machine with the highest role, and the first one is logged', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onSecretRefCreated(secret);
+      expect(saved(auditWrite)).toMatchObject({ actorUserId: SYSTEM_USER, actorRole: 'UNKNOWN' });
+      await consumer.onSecretRefCreated(secret);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('secretref.created'));
+    });
+
+    it('is one of the system if it says that it was nobody, or if only the system sends it', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onRunEnqueued({ organizationId: ORG_A, flowRunId: RUN_ID, actorUserId: null });
+      expect(saved(auditWrite)).toMatchObject({ actorUserId: SYSTEM_USER, actorRole: 'SUPER_ADMIN' });
+      auditWrite.save.mockClear();
+      await consumer.onAlertCreated({ organizationId: ORG_A, alertId: 'a1' });
+      expect(saved(auditWrite)).toMatchObject({ actorUserId: SYSTEM_USER, actorRole: 'SUPER_ADMIN' });
+      expect(warn).not.toHaveBeenCalled();
+    });
+  });
+
   // ─── secretref.* ────────────────────────────────────────────────────────────
 
   describe('secretref.created', () => {
     it('maps secretRefId and org', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onSecretRefCreated({ organizationId: ORG_A, secretRefId: SECRET_ID });
+      await consumer.onSecretRefCreated({ organizationId: ORG_A, secretRefId: SECRET_ID, actorUserId: ACTOR_ID });
       const row = saved(auditWrite);
+      expect(row).toMatchObject({ actorUserId: ACTOR_ID, actorRole: 'UNKNOWN' });
       expect(row.action).toBe('secretref.created');
       expect(row.targetResourceId).toBe(SECRET_ID);
       expect(row.targetOrgId).toBe(ORG_A);
@@ -327,16 +355,17 @@ describe('MutationAuditConsumer', () => {
   describe('secretref.updated', () => {
     it('writes secretref.updated', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onSecretRefUpdated({ organizationId: ORG_A, secretRefId: SECRET_ID });
-      expect(saved(auditWrite).action).toBe('secretref.updated');
+      await consumer.onSecretRefUpdated({ organizationId: ORG_A, secretRefId: SECRET_ID, actorUserId: ACTOR_ID });
+      expect(saved(auditWrite)).toMatchObject({ action: 'secretref.updated', actorUserId: ACTOR_ID });
     });
   });
 
   describe('secretref.deleted', () => {
     it('captures hardDeleted in metadata', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onSecretRefDeleted({ organizationId: ORG_A, secretRefId: SECRET_ID, hardDeleted: true });
+      await consumer.onSecretRefDeleted({ organizationId: ORG_A, secretRefId: SECRET_ID, hardDeleted: true, actorUserId: ACTOR_ID });
       const row = saved(auditWrite);
+      expect(row.actorUserId).toBe(ACTOR_ID);
       expect(row.action).toBe('secretref.deleted');
       expect(row.metadata).toMatchObject({ hardDeleted: true });
     });
@@ -369,9 +398,9 @@ describe('MutationAuditConsumer', () => {
   describe('run.cancelled', () => {
     it('writes run.cancelled', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onRunCancelled({ organizationId: ORG_A, flowRunId: RUN_ID, flowId: FLOW_ID, flowName: 'Test Flow', errorType: null, errorMessage: null });
+      await consumer.onRunCancelled({ organizationId: ORG_A, flowRunId: RUN_ID, flowId: FLOW_ID, flowName: 'Test Flow', errorType: null, errorMessage: null, actorUserId: ACTOR_ID });
       const row = saved(auditWrite);
-      expect(row.action).toBe('run.cancelled');
+      expect(row).toMatchObject({ action: 'run.cancelled', actorUserId: ACTOR_ID });
       expect(row.targetOrgId).toBe(ORG_A);
     });
   });
@@ -826,7 +855,7 @@ describe('MutationAuditConsumer', () => {
   describe('assist.message.created', () => {
     it('captures messageId and role in metadata', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onAssistMessageCreated({ organizationId: ORG_A, conversationId: 'cv1', messageId: 'msg1', role: 'user' });
+      await consumer.onAssistMessageCreated({ organizationId: ORG_A, conversationId: 'cv1', messageId: 'msg1', role: 'user', actorUserId: ACTOR_ID });
       const row = saved(auditWrite);
       expect(row.action).toBe('assist.message.created');
       expect(row.metadata).toMatchObject({ messageId: 'msg1', role: 'user' });
@@ -836,8 +865,9 @@ describe('MutationAuditConsumer', () => {
   describe('assist.message.completed', () => {
     it('captures token counts and costUsd in metadata', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onAssistMessageCompleted({ organizationId: ORG_A, messageId: 'msg1', inputTokens: 100, outputTokens: 50, costUsd: 0.002, modelId: 'claude-3' });
+      await consumer.onAssistMessageCompleted({ organizationId: ORG_A, messageId: 'msg1', inputTokens: 100, outputTokens: 50, costUsd: 0.002, modelId: 'claude-3', actorUserId: ACTOR_ID });
       const row = saved(auditWrite);
+      expect(row.actorUserId).toBe(ACTOR_ID);
       expect(row.action).toBe('assist.message.completed');
       expect(row.metadata).toMatchObject({ inputTokens: 100, outputTokens: 50, costUsd: 0.002 });
     });
@@ -1042,7 +1072,7 @@ describe('MutationAuditConsumer', () => {
 
     it('falls back to the SYSTEM sentinel role when there is no actor at all', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onRunEnqueued({ organizationId: ORG_A, flowRunId: RUN_ID, flowVersionId: 'v1', mode: 'FULL' });
+      await consumer.onRunEnqueued({ organizationId: ORG_A, flowRunId: RUN_ID, flowVersionId: 'v1', mode: 'FULL', actorUserId: null });
       expect(saved(auditWrite).actorRole).toBe('SUPER_ADMIN');
     });
   });
@@ -1160,6 +1190,19 @@ describe('MutationAuditConsumer', () => {
       expect(uprow.action).toBe('user.updated');
       expect(uprow.actorUserId).toBe(GRANTER);
       expect(uprow.metadata).toMatchObject({ isAccountActive: false });
+    });
+
+    it('platform_setting.updated records who changed which setting (svc-080-03)', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onPlatformSettingUpdated({ key: 'vertex_payload_retention_days', oldValue: '30', newValue: '60', actorUserId: GRANTER });
+      expect(saved(auditWrite)).toMatchObject({
+        action: 'platform_setting.updated',
+        actorUserId: GRANTER,
+        targetOrgId: null,
+        targetResourceType: 'platform_setting',
+        targetResourceId: 'vertex_payload_retention_days',
+        metadata: { oldValue: '30', newValue: '60' },
+      });
     });
 
     // SVC-SEC-002: the blocked cross-org vault-role grant is a privileged security event.

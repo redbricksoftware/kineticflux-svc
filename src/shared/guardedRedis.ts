@@ -266,11 +266,15 @@ export class GuardedRedis extends Redis {
   }
 
   private noteRejection(command: Command): void {
-    if (this.options.commandTimeout === undefined || this.noted.has(command)) return;
+    if (this.noted.has(command)) return;
     this.noted.add(command);
     const reject = command.reject;
     command.reject = (error) => {
       this.rejected.add(command);
+      // ioredis adds the command with all it was given, and whoever logs the error shows it:
+      // of AUTH that is the password, of a write the data (svc-975-01).
+      const about = (error as Error & { command?: { name: string; args?: unknown } }).command;
+      if (about) delete about.args;
       reject(error);
     };
   }

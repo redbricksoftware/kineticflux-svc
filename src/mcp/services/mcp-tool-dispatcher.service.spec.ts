@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Test } from '@nestjs/testing';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../../assist/tools/types.js';
-import { McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service.js';
+import { type McpCallResult, McpToolDispatcher, MCP_TOOLS_TOKEN, MCP_TOOL_SERVICES_TOKEN } from './mcp-tool-dispatcher.service.js';
 import { McpAuditService } from './mcp-audit.service.js';
 
 const orgA = '00000000-0000-4000-8000-000000000001';
@@ -53,6 +53,14 @@ const flowTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefi
 const memberOk = { isMember: () => Promise.resolve(true) };
 const memberDeny = { isMember: () => Promise.resolve(false) };
 const flowOwnerOk = (orgId: string) => ({ getOwningOrgId: () => Promise.resolve(orgId) });
+
+/** The rest of the result arrives (svc-065-02), without the secret. */
+function expectWithheld(res: McpCallResult, secret: string): void {
+  expect(res.isError).toBe(false);
+  const text = res.content![0].text;
+  expect(text).toMatch(/\[(?:REDACTED|withheld: [^\]]*)\]/);
+  expect(JSON.stringify(JSON.parse(text))).not.toContain(JSON.stringify(secret).slice(1, -1));
+}
 
 describe('McpToolDispatcher', () => {
   // Boot invariant
@@ -341,7 +349,7 @@ describe('McpToolDispatcher', () => {
     expect(res).toBeDefined();
   });
 
-  it('output containing a "value" key triggers an assertion error (defensive)', async () => {
+  it('output containing a "value" key → withheld (defensive)', async () => {
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ variables: [{ name: 'x', value: 'leak' }] }) });
     const m = await Test.createTestingModule({
@@ -356,11 +364,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'leak');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('output containing a nested "password" key → internal_error (forbidden key extension)', async () => {
+  it('output containing a nested "password" key → withheld (forbidden key extension)', async () => {
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ user: { name: 'alice', password: 'p@ssw0rd' } }) });
     const m = await Test.createTestingModule({
@@ -375,12 +383,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'p@ssw0rd');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('output containing a nested "token" key → internal_error (forbidden key extension)', async () => {
+  it('output containing a nested "token" key → withheld (forbidden key extension)', async () => {
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ user: { name: 'alice', token: 'tok_abc123' } }) });
     const m = await Test.createTestingModule({
@@ -395,13 +402,12 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'tok_abc123');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
   // ASMISC-10: secret-SHAPED string value under a NON-sensitive key name.
-  it('output with a secret-shaped value under a non-sensitive key → internal_error', async () => {
+  it('output with a secret-shaped value under a non-sensitive key → withheld', async () => {
     const audit = fakeAudit();
     // `result` is not a sensitive key, but the value is a Slack-token shape that
     // looksLikeSecret matches — the value-level scan must now block it.
@@ -418,9 +424,8 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'xoxb-1234567890-abcdefghijklmnop');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
   // ASMISC-10 negative: a benign string value under a non-sensitive key passes.
@@ -557,7 +562,7 @@ describe('McpToolDispatcher', () => {
   // H47(b): GUARD tests — real secret VALUES must still be blocked even after the fix.
   // These must remain green after the fix to prove the gate was not weakened.
 
-  it('H47(b) guard: output with a key literally named "secret" carrying a real-looking value → internal_error (key-name block)', async () => {
+  it('H47(b) guard: output with a key literally named "secret" carrying a real-looking value → withheld (key-name block)', async () => {
     // The key NAME is "secret" — a member of FORBIDDEN_OUTPUT_KEYS.
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ secret: 'not-a-pattern-but-named-secret' }) });
@@ -573,12 +578,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'not-a-pattern-but-named-secret');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('H47(b) guard: output with a key named "apiKey" carrying any value → internal_error (key-name block)', async () => {
+  it('H47(b) guard: output with a key named "apiKey" carrying any value → withheld (key-name block)', async () => {
     // `apiKey` is in FORBIDDEN_OUTPUT_KEYS — this must remain blocked regardless of value.
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ apiKey: 'some-api-key-value-here' }) });
@@ -594,12 +598,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'some-api-key-value-here');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('H47(b) guard: output with a field named "key" but containing a Stripe secret-key-shaped value → internal_error (value-pattern block)', async () => {
+  it('H47(b) guard: output with a field named "key" but containing a Stripe secret-key-shaped value → withheld (value-pattern block)', async () => {
     // The key NAME is `key` (now allowed by the fix) BUT the VALUE is a real Stripe
     // secret key pattern. The value-level looksLikeSecret scan must still catch it.
     const audit = fakeAudit();
@@ -616,12 +619,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'sk_live_abcdefghijklmnopqrstuvwx');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('H47(b) guard: output with a field named "key" but containing a Slack-token-shaped value → internal_error (value-pattern block)', async () => {
+  it('H47(b) guard: output with a field named "key" but containing a Slack-token-shaped value → withheld (value-pattern block)', async () => {
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ data: { key: 'xoxb-1234567890-abcdefghijklmnop' } }) });
     const m = await Test.createTestingModule({
@@ -636,12 +638,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'xoxb-1234567890-abcdefghijklmnop');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('H47(b) guard: output with a "token" key → still blocked (FORBIDDEN_OUTPUT_KEYS)', async () => {
+  it('H47(b) guard: output with a "token" key → still withheld (FORBIDDEN_OUTPUT_KEYS)', async () => {
     // `token` is in FORBIDDEN_OUTPUT_KEYS — must stay blocked.
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ token: 'some-token-value' }) });
@@ -657,12 +658,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'some-token-value');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('H47(b) guard: output with "accessToken" key → still blocked (FORBIDDEN_OUTPUT_KEYS)', async () => {
+  it('H47(b) guard: output with "accessToken" key → still withheld (FORBIDDEN_OUTPUT_KEYS)', async () => {
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ accessToken: 'some-access-token' }) });
     const m = await Test.createTestingModule({
@@ -677,9 +677,8 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'some-access-token');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
   // W2.12 regression guard tests — these were RED at ddc0536 because removing
@@ -688,7 +687,7 @@ describe('McpToolDispatcher', () => {
   // (opaque/PEM tokens have no prefix pattern).
   // They must be GREEN after Option A (DESCRIPTOR_KEY_EXEMPTIONS surgical fix).
 
-  it('W2.12 regression: refreshToken with opaque value → internal_error (isSensitiveKey key-name block)', async () => {
+  it('W2.12 regression: refreshToken with opaque value → withheld (isSensitiveKey key-name block)', async () => {
     // `refreshToken` is not in FORBIDDEN_OUTPUT_KEYS and its value '1//04...' has
     // no prefix pattern that looksLikeSecret catches — only isSensitiveKey('refreshToken')
     // (segments: ['refresh','token']) blocks it. Regression introduced by ddc0536.
@@ -706,12 +705,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, '1//04opaque-refresh-token-value');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('W2.12 regression: clientSecret with opaque value → internal_error (isSensitiveKey key-name block)', async () => {
+  it('W2.12 regression: clientSecret with opaque value → withheld (isSensitiveKey key-name block)', async () => {
     // `clientSecret` segments: ['client','secret']. Value is opaque — looksLikeSecret misses it.
     const audit = fakeAudit();
     const leakyTool = okTool({ handler: () => Promise.resolve({ clientSecret: 'opaque-client-secret-not-a-pattern' }) });
@@ -727,12 +725,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'opaque-client-secret-not-a-pattern');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('W2.12 regression: private_key (snake) with PEM block → internal_error (isSensitiveKey key-name block)', async () => {
+  it('W2.12 regression: private_key (snake) with PEM block → withheld (isSensitiveKey key-name block)', async () => {
     // `private_key` segments: ['private','key']. PEM blocks have no prefix — looksLikeSecret misses them.
     // Scenario: get_vertex_output from an SSH keygen component returning a generated key pair.
     const audit = fakeAudit();
@@ -754,12 +751,11 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xHn/ygWep4PAtesNFoiTNpBxBLMoG7oMGcWL\n-----END RSA PRIVATE KEY-----');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 
-  it('W2.12 regression: access_token (snake) with opaque Google OAuth value → internal_error (isSensitiveKey key-name block)', async () => {
+  it('W2.12 regression: access_token (snake) with opaque Google OAuth value → withheld (isSensitiveKey key-name block)', async () => {
     // camelCase `accessToken` is in FORBIDDEN_OUTPUT_KEYS but snake `access_token` is NOT.
     // `access_token` segments: ['access','token']. Value 'ya29.A0...' looksLikeSecret = false
     // (no prefix pattern). Regression scenario: get_vertex_output from an HTTP Request
@@ -778,8 +774,7 @@ describe('McpToolDispatcher', () => {
     }).compile();
     const d = m.get(McpToolDispatcher);
     const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
-    expect(res.error?.code).toBe(-32000);
-    expect(res.error?.data).toMatchObject({ kind: 'internal' });
-    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+    expectWithheld(res, 'ya29.A0opaque-google-oauth-token-no-pattern');
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
 });

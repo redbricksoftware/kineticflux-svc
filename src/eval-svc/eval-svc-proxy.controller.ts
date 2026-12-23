@@ -164,6 +164,12 @@ export class EvalSvcProxyController {
   private async handleSse(req: Request, res: Response, path: string, params: Record<string, string | string[]>): Promise<void> {
     this.logger.debug(`[SSE] proxy handler start path=${path}`);
 
+    // From the start, not once the stream runs: the client may leave during any wait below, and
+    // its slot and the upstream connection would stay open until the time limit (svc-933-06).
+    const left = new AbortController();
+    res.on('close', () => left.abort());
+    if (res.destroyed) return;
+
     // M2 + ASMISC-6: distributed connection cap. INCR first to atomically claim
     // a slot fleet-wide (avoids the per-replica check-then-increment race), then
     // 429 + DECR if we blew past the cap. Refresh the key TTL on every claim so
@@ -196,10 +202,15 @@ export class EvalSvcProxyController {
       return;
     }
 
+    if (left.signal.aborted) {
+      if (slotClaimed) await this.releaseSlot();
+      return;
+    }
+
     // HIGH 1 fix (A+B): the slot is claimed above (via INCR), right before the
     // try, so the catch path can always release it directly (cleanup is not
     // registered yet at that point). The `cleaned` flag inside `cleanup` makes
-    // the three event listeners (req.close / stream.error / stream.end)
+    // the three event listeners (res.close / stream.error / stream.end)
     // idempotent — only the first one that fires releases the slot; subsequent
     // fires are no-ops.
 
@@ -217,13 +228,19 @@ export class EvalSvcProxyController {
     // `res`, so deferring the flush costs nothing and turns that into a real 502.
     let upstream: Awaited<ReturnType<EvalSvcProxyService['forwardStream']>>;
     try {
-      upstream = await this.proxy.forwardStream({ method, path, params, userId });
+      upstream = await this.proxy.forwardStream({ method, path, params, userId, signal: left.signal });
     } catch (err) {
       // forwardStream threw (e.g. ECONNREFUSED, or the connect-phase timeout)
       // after we may have claimed a slot. Release it now only if INCR
       // succeeded — cleanup is not registered yet.
       if (slotClaimed) await this.releaseSlot();
+      if (left.signal.aborted) return; // nobody is there to be told
       throw err;
+    }
+    if (left.signal.aborted) {
+      upstream.data.destroy();
+      if (slotClaimed) await this.releaseSlot();
+      return;
     }
 
     this.logger.debug(`[SSE] proxy upstream connected path=${path} status=${upstream.status}`);
@@ -255,9 +272,9 @@ export class EvalSvcProxyController {
     }, this.sseMaxDurationMs);
 
     // HIGH 1 fix (B): idempotency guard so cleanup fires exactly once regardless
-    // of how many of the three event paths (req.close, stream.error, stream.end)
+    // of how many of the three event paths (res.close, stream.error, stream.end)
     // arrive. Without this, a natural stream completion triggers stream.on('end')
-    // AND subsequently req.on('close'), driving the counter to −1.
+    // AND subsequently res.on('close'), driving the counter to −1.
     // svc-18-F4: only release the slot if we actually claimed one — a fail-open
     // INCR error means no slot was taken and DECR would drive the counter negative.
     // RES-SVC-14: SSE comment-line heartbeat. A quiet eval run emits nothing for
@@ -285,8 +302,8 @@ export class EvalSvcProxyController {
     stream.pipe(res);
 
     // Clean up when the client disconnects so we don't leak the upstream socket.
-    req.on('close', () => {
-      this.logger.debug(`[SSE] proxy req.close path=${path}`);
+    res.on('close', () => {
+      this.logger.debug(`[SSE] proxy res.close path=${path}`);
       stream.destroy();
       cleanup();
     });

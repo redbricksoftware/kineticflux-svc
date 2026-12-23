@@ -1,6 +1,6 @@
-import { Body, Controller, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Param, ParseUUIDPipe, Post, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { IsString, IsUUID, MaxLength } from 'class-validator';
 import { Throttle } from '@nestjs/throttler';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -73,7 +73,7 @@ export class ComponentAssistController {
   @ApiOkResponse({ description: 'SSE stream of `tool-call` / `tool-result` / `error` / `done` events.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Flow / vertex not found in this org, or `assistEnabled === false` on the target component.' })
-  async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StreamComponentAssistDTO, @Req() req: Request, @Res() res: Response): Promise<void> {
+  async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StreamComponentAssistDTO, @Res() res: Response): Promise<void> {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -81,15 +81,19 @@ export class ComponentAssistController {
     // until the first emit. That way NotFoundException (cross-org, missing
     // vertex, assistEnabled=false) bubbles to Nest's exception filter as a
     // proper HTTP 404 instead of a 200/201 SSE response with an error event.
+    // The client went away before the turn began.
+    if (res.destroyed) return;
     const sink = createSseSink(res);
     // Stream lifecycle (W15): abort the Anthropic stream when the SSE client
     // disconnects. The service wraps sink.close with an AbortController; calling
     // sink.close() here triggers the abort. Without this, the service's abort
     // wiring is dead — the AbortController is never fired on client disconnect.
-    req.on('close', () => sink.close());
+    // On the response: the request emits its 'close' as soon as its body is read.
+    res.on('close', () => sink.close());
     try {
       await this.svc.stream$(orgId, flowId, body.vertexId, body.userPrompt, sink);
     } catch (e) {
+      if (res.destroyed) return; // the client is gone, and its leaving is what broke the stream
       if (!res.headersSent) {
         // Service threw before emitting anything — let Nest map the exception
         // to its proper status code (NotFoundException → 404, etc).

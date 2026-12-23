@@ -35,6 +35,12 @@ describe('McpAuthBridgeGuard', () => {
     });
   });
 
+  it('refuses a temporary password and impersonation, which the global guards do not see on this route', () => {
+    const user = { sub: 'u1', username: 'u1', tokenVersion: 1, userPermissions: [] };
+    expect(() => guard.canActivate(ctxFor({ user: { ...user, mustChangePassword: true } }))).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'PASSWORD_CHANGE_REQUIRED' }) as object }) as Error);
+    expect(() => guard.canActivate(ctxFor({ user, impersonation: { sessionId: 's' } }))).toThrow(expect.objectContaining({ response: expect.objectContaining({ code: 'IMPERSONATION_NOT_ALLOWED' }) as object }) as Error);
+  });
+
   it('handles missing Authorization header by setting token to empty string (AuthGuard would have failed first, but the bridge is defensive)', () => {
     const req: { user?: unknown; auth?: unknown; header?: (n: string) => string } = {
       user: { sub: 'u1', username: 'u1', tokenVersion: 1, userPermissions: [] },

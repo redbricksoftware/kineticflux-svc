@@ -41,12 +41,18 @@ const LOCK_TTL_MS = 60 * 60_000; // 60 minutes
 const DETACH_LOCK_TIMEOUT_SECONDS = requirePosIntEnv('PARTITION_DETACH_LOCK_TIMEOUT_SECONDS', process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS, 5);
 export const DETACH_LOCK_TIMEOUT = `${DETACH_LOCK_TIMEOUT_SECONDS}s`;
 
-/** What the last run left behind; PartitionArchivalProbe turns it into an alert. */
+/** What the last run left behind; PartitionArchivalProbe and PartitionsOverdueProbe turn it into alerts. */
 export const ARCHIVAL_RESULT_KEY = 'kf:partition-archival:result';
 export interface ArchivalResult {
   at: string;
   /** Partitions that should have been gone OVERDUE_AFTER_DAYS ago. */
   overdue: string[];
+}
+
+/** Null before the first run, and while Redis does not answer: the Redis probes report that. */
+export async function readArchivalResult(redis: Redis): Promise<ArchivalResult | null> {
+  const stored = await redis.get(ARCHIVAL_RESULT_KEY).catch(() => null);
+  return stored ? (JSON.parse(stored) as ArchivalResult) : null;
 }
 
 /** The daily sweep has had this many tries at a file that expired, and the archiving at a partition. */

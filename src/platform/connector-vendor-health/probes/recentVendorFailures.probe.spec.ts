@@ -52,6 +52,13 @@ describe('RecentVendorFailuresProbe', () => {
     });
   });
 
+  it('shows no part of a credential in a message (svc-954-01)', async () => {
+    const errorMessage = `${'word '.repeat(97)}ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)} was refused`;
+    const [row] = await new RecentVendorFailuresProbe(asRepo(makeRepo([{ errorMessage, createdAt: new Date() }]))).probe();
+    expect(row.errorMessage).toMatch(/^word /);
+    expect(row.errorMessage).not.toContain('ghp_');
+  });
+
   it('passes null joins through unchanged', async () => {
     const repo = makeRepo([
       {
@@ -82,7 +89,8 @@ describe('RecentVendorFailuresProbe', () => {
     const repo = makeRepo([]);
     await new RecentVendorFailuresProbe(asRepo(repo)).probe();
     const sql = repo.query.mock.calls[0][0];
-    expect(sql).toMatch(/r\."vendor" IS NOT NULL/);
+    expect(sql).toMatch(/r\."vendor" <> ALL\(\$1\)/);
+    expect(repo.query.mock.calls[0][1]).toEqual([['core', 'kineticflux']]);
     expect(sql).toMatch(/r\."status" IN \('FAILED', 'FAILED_HANDLED', 'TIMED_OUT'\)/);
     expect(sql).toMatch(/interval\s*'7 days'/);
     expect(sql).toMatch(/ORDER BY r\."createdAt" DESC/);

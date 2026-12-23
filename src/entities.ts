@@ -79,6 +79,7 @@ import { ComponentAIMetadata } from './component-ai-metadata/entities/component-
 import { DroppedLlmUsageRecord } from './flowRunVertexResults/entities/droppedLlmUsageRecord.entity.js';
 import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from './assist/entities/assist-message.entity.js';
+import { AssistTurnLease } from './assist/entities/assist-turn-lease.entity.js';
 import { AssistUndoSnapshot } from './assist/entities/assist-undo-snapshot.entity.js';
 import { AssistUserConfig } from './assist-config/entities/assist-user-config.entity.js';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
@@ -90,6 +91,7 @@ export const ENTITIES = [
   BillingEventDelivery,
   AssistConversation,
   AssistMessage,
+  AssistTurnLease,
   AssistUndoSnapshot,
   AssistUserConfig,
   AssistOrgConfig,

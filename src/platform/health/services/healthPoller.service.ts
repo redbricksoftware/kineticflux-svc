@@ -7,6 +7,7 @@ import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
 import type { ProbeResult } from '../probes/healthProbe.interface.js';
 import { HealthStateService } from './healthState.service.js';
 import { HealthTransitionWriterService } from './healthTransitionWriter.service.js';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 
 // Lock name (namespaced to kf:leaderlock:<name> by the shared util).
 const LOCK_NAME = 'health:poller-leader';
@@ -81,7 +82,7 @@ export class HealthPollerService implements OnApplicationShutdown {
         const start = Date.now();
         const res: ProbeResult = await withTimeout(probe.probe(), PROBE_TIMEOUT_MS, () => ({ status: 'down' as const, errorSummary: `probe timed out after ${PROBE_TIMEOUT_MS}ms` })).catch((err) => ({
           status: 'down' as const,
-          errorSummary: (err as Error).message.slice(0, 200),
+          errorSummary: cleanAndCut((err as Error).message, 200),
         }));
         const durationMs = Date.now() - start;
         if (res.status !== 'up') {

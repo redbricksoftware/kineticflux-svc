@@ -1,12 +1,14 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { HttpStatus } from '@nestjs/common';
+import { ConflictException, HttpStatus } from '@nestjs/common';
 import { FlowRun, FlowRunKindENUM, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 
 // Mock @kineticflux/runner to avoid ESM transitive resolution issues
 jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [], augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m }));
 
 import { RunsBulkRerunService } from './runsBulkRerun.service.js';
+import { PostCommitEnqueueError } from '../exceptions/postCommitEnqueue.exception.js';
+import { RunAlreadyRerunError } from './rerunOnce.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
@@ -21,7 +23,7 @@ describe('RunsBulkRerunService', () => {
   const mockPayloadOffload = { rehydrate: jest.fn() };
   const mockRepo = {
     find: jest.fn(),
-    createQueryBuilder: jest.fn(),
+    query: jest.fn(),
   };
   const mockRedis = { eval: jest.fn() };
 
@@ -82,21 +84,12 @@ describe('RunsBulkRerunService', () => {
       expect(mockRepo.find).not.toHaveBeenCalled();
     });
 
-    function mockQueryBuilder(rows: Array<{ flowRunId: string; flowId: string; inputs: object; status: RunStatusENUM }>) {
-      const qb = {
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        select: jest.fn().mockReturnThis(),
-        take: jest.fn().mockReturnThis(),
-        getMany: jest.fn().mockResolvedValue(rows),
-      };
-      mockRepo.createQueryBuilder.mockReturnValue(qb);
-      return qb;
-    }
+    /** What the search for failed runs finds. */
+    const foundFailed = (rows: Array<{ flowRunId: string }>) => mockRepo.query.mockResolvedValue(rows);
 
     describe('rerunFailed — floor debit closes the free-replay gap (fix round 2)', () => {
       it('debits a FLOOR of 1 token BEFORE running the resolution query — a zero-match call still costs 1, not 0', async () => {
-        mockQueryBuilder([]);
+        foundFailed([]);
         mockRepo.find.mockResolvedValue([]);
 
         await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1');
@@ -109,26 +102,25 @@ describe('RunsBulkRerunService', () => {
         expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1', LIMIT);
         // The floor debit happened BEFORE the (now non-free) resolution query.
         const evalOrder = mockRedis.eval.mock.invocationCallOrder[0];
-        const queryOrder = mockRepo.createQueryBuilder.mock.invocationCallOrder[0];
+        const queryOrder = mockRepo.query.mock.invocationCallOrder[0];
         expect(evalOrder).toBeLessThan(queryOrder);
       });
 
       it('throws 429 on the floor debit alone and NEVER runs the resolution query — closes the "replay the SELECT for free at the IP-throttle rate" gap', async () => {
         mockRedis.eval.mockResolvedValueOnce([0, ORG_RUN_RATE_LIMIT_PER_MIN]);
-        const qb = mockQueryBuilder([]);
+        foundFailed([]);
 
         await expect(service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1')).rejects.toMatchObject({
           status: HttpStatus.TOO_MANY_REQUESTS,
           response: { code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' },
         });
-        expect(mockRepo.createQueryBuilder).not.toHaveBeenCalled();
-        expect(qb.getMany).not.toHaveBeenCalled();
+        expect(mockRepo.query).not.toHaveBeenCalled();
         expect(mockRepo.find).not.toHaveBeenCalled();
       });
 
       it('a successful N-row call debits exactly N total (floor 1 + remainder N-1), not N+1', async () => {
         const rows = Array.from({ length: 500 }, (_, i) => ({ flowRunId: `run-${i}`, flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED }));
-        mockQueryBuilder(rows);
+        foundFailed(rows);
         mockRepo.find.mockResolvedValue(rows);
         mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run' });
 
@@ -142,7 +134,7 @@ describe('RunsBulkRerunService', () => {
 
       it('a single-row match still costs exactly 1 total (floor covers it; the N-1=0 remainder call is a no-op)', async () => {
         const rows = [{ flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED }];
-        mockQueryBuilder(rows);
+        foundFailed(rows);
         mockRepo.find.mockResolvedValue(rows);
         mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run' });
 
@@ -193,7 +185,7 @@ describe('RunsBulkRerunService', () => {
 
       it('leaves only the SVC-SEC-208 floor charged after an oversized rerun-failed, so single-run creation still succeeds', async () => {
         const rows = Array.from({ length: 500 }, (_, i) => ({ flowRunId: `run-${i}`, flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED }));
-        mockQueryBuilder(rows);
+        foundFailed(rows);
 
         await expect(service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1')).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
 
@@ -362,6 +354,41 @@ describe('RunsBulkRerunService', () => {
         maxRetries: 0,
       }),
     );
+  });
+
+  it('refuses runs that were rerun already, and says of each run why (web-916-01)', async () => {
+    const run = (flowRunId: string) => ({ flowRunId, flowId: 'flow-1', inputs: {}, organizationId: 'org-1', kind: FlowRunKindENUM.FULL, status: RunStatusENUM.FAILED });
+    mockRepo.find.mockResolvedValue([run('run-1'), run('run-2')]);
+    mockEnqueue.enqueue.mockRejectedValueOnce(new RunAlreadyRerunError('run-1', 'newer')).mockRejectedValueOnce(new ConflictException({ code: 'FLOW_NOT_PUBLISHED', message: 'm' }));
+    const result = await service.rerunBulk('org-1', ['run-1', 'run-2', 'run-3'], 'user-1');
+    expect(mockEnqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ parentFlowRunId: 'run-1', rerunOnce: true }));
+    expect(result.accepted).toEqual([]);
+    expect(result.rejected.map((r) => [r.flowRunId, r.code])).toEqual([
+      ['run-3', 'NOT_FOUND'],
+      ['run-1', 'ALREADY_RERUN'],
+      ['run-2', 'FLOW_NOT_PUBLISHED'],
+    ]);
+  });
+
+  it('names the newer run, and does not say of a succeeded run that it has not finished (svc-967-03)', async () => {
+    mockRepo.find.mockResolvedValue([
+      { flowRunId: 'again', flowId: 'f', status: RunStatusENUM.FAILED, kind: FlowRunKindENUM.FULL },
+      { flowRunId: 'good', flowId: 'f', status: RunStatusENUM.SUCCEEDED, kind: FlowRunKindENUM.FULL },
+      { flowRunId: 'busy', flowId: 'f', status: RunStatusENUM.RUNNING, kind: FlowRunKindENUM.FULL },
+    ]);
+    mockEnqueue.enqueue.mockRejectedValueOnce(new RunAlreadyRerunError('again', 'newer'));
+    const { rejected } = await service.rerunBulk('org-1', ['again', 'good', 'busy']);
+    expect(rejected).toEqual([
+      expect.objectContaining({ flowRunId: 'again', code: 'ALREADY_RERUN', rerunFlowRunId: 'newer' }),
+      expect.objectContaining({ flowRunId: 'good', code: 'RUN_SUCCEEDED' }),
+      expect.objectContaining({ flowRunId: 'busy', code: 'RUN_NOT_TERMINAL' }),
+    ]);
+  });
+
+  it('counts a run that is created but not in the queue yet as accepted: it will run', async () => {
+    mockRepo.find.mockResolvedValue([{ flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, organizationId: 'org-1', kind: FlowRunKindENUM.FULL, status: RunStatusENUM.FAILED }]);
+    mockEnqueue.enqueue.mockRejectedValue(new PostCommitEnqueueError('new-1', new Error('redis')));
+    expect(await service.rerunBulk('org-1', ['run-1'], 'user-1')).toEqual({ accepted: ['new-1'], rejected: [] });
   });
 
   it('handles a mix of valid and invalid runs', async () => {
