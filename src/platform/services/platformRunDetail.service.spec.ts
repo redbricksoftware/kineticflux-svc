@@ -6,10 +6,12 @@ import { PlatformRunsService } from './platformRuns.service.js';
 
 // Chainable QB mock that covers the methods used by getRunDetail.
 interface DetailQbMock {
+  withDeleted: jest.Mock;
   innerJoin: jest.Mock;
   select: jest.Mock;
   addSelect: jest.Mock;
   where: jest.Mock;
+  andWhere: jest.Mock;
   getRawOne: jest.Mock;
 }
 
@@ -19,10 +21,12 @@ describe('PlatformRunsService.getRunDetail', () => {
 
   function makeQb(rawRow: unknown): DetailQbMock {
     return {
+      withDeleted: jest.fn().mockReturnThis(),
       innerJoin: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
       getRawOne: jest.fn().mockResolvedValue(rawRow),
     };
   }

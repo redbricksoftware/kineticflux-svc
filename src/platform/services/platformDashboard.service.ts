@@ -10,6 +10,9 @@ function windowToInterval(w: Window): string {
   return ({ '24h': '24 hours', '7d': '7 days', '30d': '30 days' } as const)[w];
 }
 
+/** The same as on the dashboard of an organization. (svc-086-03) */
+const HAS_FAILED = `r.status IN ('FAILED', 'TIMED_OUT')`;
+
 @Injectable()
 export class PlatformDashboardService {
   constructor(
@@ -48,7 +51,7 @@ export class PlatformDashboardService {
       this.runs
         .createQueryBuilder('r')
         .select('COUNT(*)::int', 'runsTotal')
-        .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
+        .addSelect(`COUNT(*) FILTER (WHERE ${HAS_FAILED})::int`, 'runsFailed')
         .addSelect(`COUNT(DISTINCT r.organizationId)::int`, 'activeOrgs')
         .addSelect(`COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`, 'runP95Ms')
         .where(activityWindow)
@@ -59,7 +62,7 @@ export class PlatformDashboardService {
         .createQueryBuilder('r')
         .select(`date_trunc('${bucket}', COALESCE(r.startedAt, r.enqueuedAt))`, 'at')
         .addSelect(`COUNT(*) FILTER (WHERE r.status = 'SUCCEEDED')::int`, 'success')
-        .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'failure')
+        .addSelect(`COUNT(*) FILTER (WHERE ${HAS_FAILED})::int`, 'failure')
         .where(activityWindow)
         .andWhere(enqueuedWindow)
         .groupBy('1')
@@ -72,7 +75,7 @@ export class PlatformDashboardService {
         .addSelect('o.name', 'name')
         .addSelect('o.externalOrgId', 'externalOrgId')
         .addSelect('COUNT(*)::int', 'runsTotal')
-        .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
+        .addSelect(`COUNT(*) FILTER (WHERE ${HAS_FAILED})::int`, 'runsFailed')
         .addSelect(`COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`, 'runP95Ms')
         .where(activityWindow)
         .andWhere(enqueuedWindow)

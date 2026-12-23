@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { Logger } from '@nestjs/common';
+import { RedisConnection } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { healthRedisUrl } from '../platform/health/healthRedis.provider.js';
 import { fanoutRedisUrl } from './eventing/fanout.constants.js';
-import { attachSampledErrorListener, defaultRedisUrl, streamRedisUrl } from './redisClientFactory.js';
+import { attachSampledErrorListener, bullRedisConnection, defaultRedisUrl, makeRedisClient, streamRedisUrl } from './redisClientFactory.js';
 
 /**
  * RES-SVC-7. ~17 of svc's Redis clients had no `'error'` listener at all, so
@@ -80,6 +81,34 @@ describe('attachSampledErrorListener', () => {
     const client = fakeClient();
     attachSampledErrorListener(client, 'MY_CLIENT');
     expect(() => client.emit('error', new Error('boom'))).not.toThrow();
+  });
+});
+
+/** Both ways to make a client: ours, and that of BullMQ. (svc-973-01) */
+describe.each<[string, (url: string) => Redis]>([
+  ['makeRedisClient', (url) => makeRedisClient('MY_CLIENT', url, { lazyConnect: true, retryStrategy: () => null })],
+  [
+    'the clients of BullMQ',
+    (url) => {
+      bullRedisConnection();
+      return (RedisConnection.clientFactory as unknown as (options: object) => Redis)({ url, lazyConnect: true, retryStrategy: () => null });
+    },
+  ],
+])('%s', (_name, make) => {
+  it('refuses an address that ioredis would read differently, without showing it', () => {
+    expect(() => make('redis://Geheim#Wort@redis.invalid')).toThrow(/^(?!.*Geheim).*is not a valid Redis address/i);
+  });
+
+  it('leaves the address out of what the client reports', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const client = make('redis://:Geheim@wort.invalid:1');
+    const reported = new Promise<Error & { hostname?: string }>((resolve) => client.on('error', resolve));
+    await client.connect().catch(() => undefined);
+    const error = await reported;
+    client.disconnect();
+    expect(error.message).toMatch(/ENOTFOUND|EAI_AGAIN/);
+    expect(`${error.message} ${error.stack} ${error.hostname}`).not.toMatch(/geheim|wort/i);
+    warn.mockRestore();
   });
 });
 

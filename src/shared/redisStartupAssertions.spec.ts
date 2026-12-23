@@ -39,6 +39,10 @@ describe('assertRedisNotPublic', () => {
     expect(() => start({ [name]: 'redis://0.0.0.0:6379', NODE_ENV: 'development' })).not.toThrow();
   });
 
+  it.each([...read])('refuses a %s that ioredis would read differently, on the computer of a developer as well (svc-973-01)', (name) => {
+    expect(() => start({ [name]: 'default:pass#word@redis.invalid:6379', NODE_ENV: 'development' })).toThrow(`${name} is not a valid Redis address`);
+  });
+
   it.each([...read])('names a %s that is no address and does not show it, because the password is in it (svc-961-04)', (name) => {
     let error: unknown;
     try {

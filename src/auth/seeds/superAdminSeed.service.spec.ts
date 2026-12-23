@@ -73,7 +73,7 @@ describe('SuperAdminSeedService', () => {
     const membershipRepo = repoStub<RoleMembership>([]);
     const sut = new SuperAdminSeedService(asRepo(userRepo), asRepo(roleRepo), asRepo(membershipRepo));
 
-    await sut.onApplicationBootstrap();
+    await sut.seed();
 
     expect(userRepo.save).not.toHaveBeenCalled();
     expect(membershipRepo.save).not.toHaveBeenCalled();
@@ -98,7 +98,7 @@ describe('SuperAdminSeedService', () => {
     const membershipRepo = repoStub<RoleMembership>([m]);
     const sut = new SuperAdminSeedService(asRepo(userRepo), asRepo(roleRepo), asRepo(membershipRepo));
 
-    await sut.onApplicationBootstrap();
+    await sut.seed();
 
     expect(userRepo.save).not.toHaveBeenCalled();
     expect(membershipRepo.save).not.toHaveBeenCalled();
@@ -112,7 +112,7 @@ describe('SuperAdminSeedService', () => {
     const membershipRepo = repoStub<RoleMembership>([]);
     const sut = new SuperAdminSeedService(asRepo(userRepo), asRepo(roleRepo), asRepo(membershipRepo));
 
-    await sut.onApplicationBootstrap();
+    await sut.seed();
 
     expect(userRepo.save).toHaveBeenCalled();
     const savedUser = firstArg<User>(userRepo.save);
@@ -136,7 +136,7 @@ describe('SuperAdminSeedService', () => {
     const membershipRepo = repoStub<RoleMembership>([]);
     const sut = new SuperAdminSeedService(asRepo(userRepo), asRepo(roleRepo), asRepo(membershipRepo));
 
-    await sut.onApplicationBootstrap();
+    await sut.seed();
 
     expect(userRepo.save).not.toHaveBeenCalled(); // existing user is reused
     expect(membershipRepo.save).toHaveBeenCalled();

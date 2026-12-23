@@ -37,6 +37,8 @@ function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
   } as FlowRun;
 }
 
+const USER = '99999999-9999-4999-8999-999999999999';
+
 describe('RunsCancelService', () => {
   let service: RunsCancelService;
   let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update' | 'findOne'>>;
@@ -85,7 +87,7 @@ describe('RunsCancelService', () => {
   it('throws ForbiddenException when run is not in the org', async () => {
     runsRepo.findOne.mockResolvedValueOnce(null);
 
-    await expect(service.cancel('org-1', 'fr-missing')).rejects.toThrow(ForbiddenException);
+    await expect(service.cancel('org-1', 'fr-missing', USER)).rejects.toThrow(ForbiddenException);
 
     expect(redisClient.publish).not.toHaveBeenCalled();
     expect(runsRepo.update).not.toHaveBeenCalled();
@@ -95,7 +97,7 @@ describe('RunsCancelService', () => {
   it.each([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED])('throws ConflictException when run is in terminal status %s', async (status) => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status }));
 
-    await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ConflictException);
+    await expect(service.cancel('org-1', 'fr-1', USER)).rejects.toThrow(ConflictException);
 
     expect(redisClient.publish).not.toHaveBeenCalled();
     expect(runsRepo.update).not.toHaveBeenCalled();
@@ -105,7 +107,7 @@ describe('RunsCancelService', () => {
   it('cancels a QUEUED run: writes CANCELLED + finishedAt, removes job, publishes, emits event', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
 
-    const result = await service.cancel('org-1', 'fr-1');
+    const result = await service.cancel('org-1', 'fr-1', USER);
 
     expect(redisClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
     expect(queues['runs-default'].remove).toHaveBeenCalledWith('fr-1');
@@ -125,6 +127,7 @@ describe('RunsCancelService', () => {
       flowRunId: 'fr-1',
       errorType: null,
       errorMessage: null,
+      actorUserId: USER,
     });
 
     expect(result).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
@@ -134,7 +137,7 @@ describe('RunsCancelService', () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
     runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
 
-    const result = await service.cancel('org-1', 'fr-1');
+    const result = await service.cancel('org-1', 'fr-1', USER);
 
     expect(redisClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
     expect(queues['runs-default'].remove).toHaveBeenCalledWith('fr-1');
@@ -151,7 +154,7 @@ describe('RunsCancelService', () => {
   it('RUNNING run whose attempt failed and is QUEUED for a retry by the time the Stop is out: cancels it', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
 
-    await expect(service.cancel('org-1', 'fr-1')).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
+    await expect(service.cancel('org-1', 'fr-1', USER)).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
 
     // Only after the message: until then the worker may still look for it itself.
     expect(redisClient.publish.mock.invocationCallOrder[0]).toBeLessThan(runsRepo.update.mock.invocationCallOrder[0]);
@@ -165,7 +168,7 @@ describe('RunsCancelService', () => {
     // to RUNNING between our read and write.
     runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
 
-    const result = await service.cancel('org-1', 'fr-1');
+    const result = await service.cancel('org-1', 'fr-1', USER);
 
     // We attempted the guarded write...
     expect(runsRepo.update).toHaveBeenCalledTimes(1);
@@ -191,7 +194,7 @@ describe('RunsCancelService', () => {
     );
     runsRepo.update.mockResolvedValueOnce({ affected: 1 } as unknown as UpdateResult);
 
-    await service.cancel(organizationId, flowRunId);
+    await service.cancel(organizationId, flowRunId, USER);
 
     expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', {
       organizationId,
@@ -200,6 +203,7 @@ describe('RunsCancelService', () => {
       flowRunId,
       errorType: null,
       errorMessage: null,
+      actorUserId: USER,
     });
   });
 
@@ -223,7 +227,7 @@ describe('RunsCancelService', () => {
     events.sendAndWait.mockRejectedValueOnce(new Error('no listener'));
     await service.announceCancelled();
     expect(events.sendAndWait).toHaveBeenCalledTimes(120);
-    expect(events.sendAndWait).toHaveBeenLastCalledWith('run.cancelled', { flowRunId: 'fr-119', organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone', errorType: null, errorMessage: null });
+    expect(events.sendAndWait).toHaveBeenLastCalledWith('run.cancelled', { flowRunId: 'fr-119', organizationId: 'org-1', flowId: 'flow-1', flowName: 'Gone', errorType: null, errorMessage: null, actorUserId: null });
     expect(told).toHaveLength(120);
     expect(queues['runs-low'].remove).toHaveBeenCalledTimes(120);
     expect(most).toBeGreaterThan(10);
@@ -242,26 +246,26 @@ describe('RunsCancelService', () => {
   // An agent only learns of a cancel from its heartbeat. (svc-003-04, D17)
   describe('a run that an on-prem agent executes', () => {
     const agentRun = (status: RunStatusENUM) => makeRun({ status, executionTargetAgentId: 'agent-1' });
-    const flagged = () => expect(sharedRedis.set).toHaveBeenCalledWith(runCancelRequestKey('fr-1'), '1', 'EX', RUN_CANCEL_REQUEST_TTL_SECONDS);
+    const flagged = () => expect(sharedRedis.set).toHaveBeenCalledWith(runCancelRequestKey('fr-1'), USER, 'EX', RUN_CANCEL_REQUEST_TTL_SECONDS);
 
     it('RUNNING: records the request for the next heartbeat and leaves the outcome to the agent', async () => {
       runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.RUNNING));
       runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
-      await expect(service.cancel('org-1', 'fr-1')).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.RUNNING });
+      await expect(service.cancel('org-1', 'fr-1', USER)).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.RUNNING });
       flagged();
       expect(events.sendMessage).not.toHaveBeenCalled();
     });
 
     it('RUNNING, then re-queued for a retry before the write: cancels the queued attempt', async () => {
       runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.RUNNING));
-      await expect(service.cancel('org-1', 'fr-1')).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
+      await expect(service.cancel('org-1', 'fr-1', USER)).resolves.toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
       expect(runsRepo.update.mock.calls[0][0]).toMatchObject({ status: RunStatusENUM.QUEUED });
       expect(events.sendMessage).toHaveBeenCalledTimes(1);
     });
 
     it('QUEUED: records the request BEFORE the write, so an agent that wins the race still learns of it', async () => {
       runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.QUEUED));
-      await service.cancel('org-1', 'fr-1');
+      await service.cancel('org-1', 'fr-1', USER);
       flagged();
       expect(sharedRedis.set.mock.invocationCallOrder[0]).toBeLessThan(runsRepo.update.mock.invocationCallOrder[0]);
     });
@@ -270,13 +274,13 @@ describe('RunsCancelService', () => {
       runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.RUNNING));
       runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
       sharedRedis.set.mockRejectedValueOnce(new Error('ECONNREFUSED'));
-      await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ServiceUnavailableException);
+      await expect(service.cancel('org-1', 'fr-1', USER)).rejects.toThrow(ServiceUnavailableException);
     });
 
     it('still cancels a QUEUED run when the request could not be recorded', async () => {
       runsRepo.findOne.mockResolvedValueOnce(agentRun(RunStatusENUM.QUEUED));
       sharedRedis.set.mockRejectedValueOnce(new Error('ECONNREFUSED'));
-      await expect(service.cancel('org-1', 'fr-1')).resolves.toMatchObject({ status: RunStatusENUM.CANCELLED });
+      await expect(service.cancel('org-1', 'fr-1', USER)).resolves.toMatchObject({ status: RunStatusENUM.CANCELLED });
     });
   });
 
@@ -302,18 +306,18 @@ describe('RunsCancelService', () => {
     it('RUNNING cloud run: says within two seconds that the worker was not told', async () => {
       runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
       runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
-      expect(await settle(service.cancel('org-1', 'fr-1'))).toEqual({ error: expect.any(ServiceUnavailableException) as unknown });
+      expect(await settle(service.cancel('org-1', 'fr-1', USER))).toEqual({ error: expect.any(ServiceUnavailableException) as unknown });
     });
 
     it('QUEUED cloud run: is cancelled all the same, because no worker claims a CANCELLED row', async () => {
       runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
-      expect(await settle(service.cancel('org-1', 'fr-1'))).toEqual({ value: { flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED } });
+      expect(await settle(service.cancel('org-1', 'fr-1', USER))).toEqual({ value: { flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED } });
     });
 
     it('agent run: does not touch the queue, which never holds one', async () => {
       runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, executionTargetAgentId: 'agent-1' }));
       runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
-      expect(await settle(service.cancel('org-1', 'fr-1'))).toEqual({ value: { flowRunId: 'fr-1', status: RunStatusENUM.RUNNING } });
+      expect(await settle(service.cancel('org-1', 'fr-1', USER))).toEqual({ value: { flowRunId: 'fr-1', status: RunStatusENUM.RUNNING } });
       expect(redisClient.publish).not.toHaveBeenCalled();
       expect(queues['runs-default'].remove).not.toHaveBeenCalled();
     });
@@ -323,14 +327,14 @@ describe('RunsCancelService', () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
     runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
     redisClient.publish.mockRejectedValueOnce(new Error('Connection is closed.'));
-    await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ServiceUnavailableException);
+    await expect(service.cancel('org-1', 'fr-1', USER)).rejects.toThrow(ServiceUnavailableException);
   });
 
   // A worker that has taken the run subscribes only a moment later. It then reads the record.
   it('cloud run: records the request BEFORE the publish, for a worker that does not listen yet', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
-    await service.cancel('org-1', 'fr-1');
-    expect(sharedRedis.set).toHaveBeenCalledWith(runCancelRequestKey('fr-1'), '1', 'EX', RUN_CANCEL_REQUEST_TTL_SECONDS);
+    await service.cancel('org-1', 'fr-1', USER);
+    expect(sharedRedis.set).toHaveBeenCalledWith(runCancelRequestKey('fr-1'), USER, 'EX', RUN_CANCEL_REQUEST_TTL_SECONDS);
     expect(sharedRedis.set.mock.invocationCallOrder[0]).toBeLessThan(redisClient.publish.mock.invocationCallOrder[0]);
   });
 
@@ -338,7 +342,7 @@ describe('RunsCancelService', () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
     runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
     sharedRedis.set.mockRejectedValueOnce(new Error('ECONNREFUSED'));
-    await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ServiceUnavailableException);
+    await expect(service.cancel('org-1', 'fr-1', USER)).rejects.toThrow(ServiceUnavailableException);
     expect(redisClient.publish).toHaveBeenCalledTimes(1);
   });
 
@@ -346,7 +350,7 @@ describe('RunsCancelService', () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
     queues['runs-default'].remove.mockRejectedValueOnce(new Error('job is active'));
 
-    const result = await service.cancel('org-1', 'fr-1');
+    const result = await service.cancel('org-1', 'fr-1', USER);
 
     expect(result.status).toBe(RunStatusENUM.CANCELLED);
     expect(events.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.any(Object));
@@ -402,7 +406,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   it('HIGH tier RUNNING run: publish goes to high-tier client, NOT default', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.HIGH }));
 
-    await service.cancel('org-1', 'fr-1');
+    await service.cancel('org-1', 'fr-1', USER);
 
     expect(highClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
     expect(defaultClient.publish).not.toHaveBeenCalled();
@@ -412,7 +416,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   it('LOW tier RUNNING run: publish goes to low-tier client, NOT default', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.LOW }));
 
-    await service.cancel('org-1', 'fr-1');
+    await service.cancel('org-1', 'fr-1', USER);
 
     expect(lowClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
     expect(defaultClient.publish).not.toHaveBeenCalled();
@@ -422,7 +426,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   it('DEFAULT tier RUNNING run: publish goes to default-tier client', async () => {
     runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.DEFAULT }));
 
-    await service.cancel('org-1', 'fr-1');
+    await service.cancel('org-1', 'fr-1', USER);
 
     expect(defaultClient.publish).toHaveBeenCalledWith('run:fr-1:cancel', '1');
     expect(highClient.publish).not.toHaveBeenCalled();

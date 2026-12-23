@@ -110,7 +110,7 @@ describe('sweep of queued runs (real Postgres)', () => {
     deletedWith(30, async (runs) => {
       await Promise.all([pod().sweeper.sweepStaleQueuedRuns(), pod().sweeper.sweepStaleQueuedRuns(), pod().canceller.announceCancelled()]);
       expect(ids()).toEqual(runs);
-      expect(told).toContainEqual({ organizationId, flowId, flowName: 'Nightly', flowRunId: runs[0], errorType: null, errorMessage: null });
+      expect(told).toContainEqual({ organizationId, flowId, flowName: 'Nightly', flowRunId: runs[0], errorType: null, errorMessage: null, actorUserId: null });
       await pod().sweeper.sweepStaleQueuedRuns();
       expect(told).toHaveLength(30);
     }));

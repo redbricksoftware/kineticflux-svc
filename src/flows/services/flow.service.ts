@@ -41,6 +41,7 @@ import { type FlowWithTriggerSecretsDTO, withTriggerSecrets } from '../dto/flowW
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
 import { cancelWaitingRunsOfDeletedFlows } from '../../runs/services/runsOfDeletedFlows.js';
+import { personOrNull } from '../../shared/events/personOrNull.js';
 
 /** A trigger that publishing leaves off, because a person switched it off or no reason is known. */
 export interface TriggerSwitchedOffWarning {
@@ -381,7 +382,7 @@ export class FlowService {
     // still wired into the source graph is dropped+logged rather than 422ing the
     // copy — the strict active-membership throw is for newly-authored graphs
     // (create/update), where a dangling ref is a real user error to reject.
-    const bindingEvents = await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate);
+    const bindingEvents = by(actorUserId, await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId, [], !fields.validate));
     const triggers = await this.triggerSync.rebuildForFlow(em, secrets, fields.organizationId, created.flowId, graphData, actorUserId);
     // Whoever installs a template can set its schedule only afterwards; publishing that change checks it.
     if (fields.publish && !fields.basedOnTemplateId) this.refuseInvalidSchedules(triggers.invalidSchedules);
@@ -672,7 +673,7 @@ export class FlowService {
         // version depends on — that row is the secret's delete-protection.
         // Strict binding: this is a user-authored graph, so a dangling/inactive
         // secretRef is a real error to 422 (F1 leniency is for trusted callers).
-        const bindingEvents = await this.rebuildBindings(em, organizationId, flow.flowId, patch.data, newVersion.flowVersionId, [flow.publishedVersionId]);
+        const bindingEvents = by(actorUserId, await this.rebuildBindings(em, organizationId, flow.flowId, patch.data, newVersion.flowVersionId, [flow.publishedVersionId]));
         // rebuildForFlow emits nothing itself — its trigger.created/disabled
         // events join `pending` and flush with ours after this transaction
         // commits.
@@ -799,7 +800,7 @@ export class FlowService {
       // the delete of) secrets that NEITHER live version references any more.
       // No rebuild is needed: the newly-published version already owns the rows
       // the save that created it wrote (DTO-ARCH-002 — bindings are version-scoped).
-      const pruneEvents = await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]);
+      const pruneEvents = by(actorUserId, await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]));
 
       // Only now do the triggers of the version before give way: saving the draft left them alone.
       const triggers = await this.publishTriggers(em, secrets, organizationId, flowId, draftVersion.data, actorUserId);
@@ -902,7 +903,7 @@ export class FlowService {
       // stored graph (like duplicate()). A secret that was soft-deleted
       // (isActive=false) while still wired into this version must NOT 422 the
       // restore; drop+log the inactive ref instead (deriveBackfillRows semantics).
-      const bindingEvents = await this.rebuildBindings(em, organizationId, flowId, version.data, flowVersionId, [], true);
+      const bindingEvents = by(actorUserId, await this.rebuildBindings(em, organizationId, flowId, version.data, flowVersionId, [], true));
 
       // SVC-BUG-003: Trigger rows are keyed by (org, flow, vertexId) and are
       // NOT version-scoped, so they reflect the version that was live until now.
@@ -1419,6 +1420,9 @@ export class FlowService {
     return flushPendingEmits(this.events, pending);
   }
 }
+
+/** Says in the events of a change who made it. */
+const by = (actorUserId: string | undefined, events: PendingEmit[]): PendingEmit[] => events.map((e) => ({ ...e, payload: { ...(e.payload as object), actorUserId: personOrNull(actorUserId) } }));
 
 /** A row as inserted into `flow_secret_bindings` (see FlowSecretBinding). */
 interface BindingRow {

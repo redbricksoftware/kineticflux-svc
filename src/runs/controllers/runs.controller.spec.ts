@@ -137,8 +137,8 @@ describe('RunsController', () => {
 
   it('POST /:flowRunId/cancel delegates to RunsCancelService', async () => {
     cancel.cancel.mockResolvedValueOnce({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
-    const out = await controller.cancelRun('org-1', 'fr-1');
-    expect(cancel.cancel).toHaveBeenCalledWith('org-1', 'fr-1');
+    const out = await controller.cancelRun('org-1', 'fr-1', { sub: 'user-1' } as unknown as RequestUser);
+    expect(cancel.cancel).toHaveBeenCalledWith('org-1', 'fr-1', 'user-1');
     expect(out).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
   });
 

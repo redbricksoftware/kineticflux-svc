@@ -234,7 +234,7 @@ async function createHarness(): Promise<Harness> {
 // ---------------------------------------------------------------------------
 
 const ORG_ID = 'org-test-111';
-const USER_ID = 'user-test-abc';
+const USER_ID = '01a00000-0000-7000-8000-00000000abcd';
 const KEK_VERSION = 1;
 const TRANSIT_KEY = `org-kek-${ORG_ID}`;
 
@@ -308,7 +308,7 @@ describe('SecretRefService', () => {
       expect(savedArg.kekVersion).toBeUndefined();
 
       expect(ref.secretRefId).toBe('ref-phase1-id');
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID, actorUserId: USER_ID }));
     });
 
     it('writes plaintext to Vault KV when orgVault status is UNINITIALIZED', async () => {
@@ -371,7 +371,7 @@ describe('SecretRefService', () => {
 
       await h.service.create(ORG_ID, BASE_DTO, USER_ID);
 
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID, actorUserId: USER_ID }));
     });
 
     it('appends a DEK_WRAP audit log entry with succeeded=true', async () => {
@@ -872,7 +872,11 @@ describe('SecretRefService', () => {
 
       await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, USER_ID);
 
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID });
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID, actorUserId: USER_ID });
+
+      // No person: the audit has no place for the name of a job. (svc-969-01)
+      await h.service.update(ORG_ID, 'ref-p1', { value: 'v2' }, 'system-oauth-refresh');
+      expect(h.events.sendMessage).toHaveBeenLastCalledWith('secretref.updated', { secretRefId: 'ref-p1', organizationId: ORG_ID, actorUserId: null });
       expect((h.vault.write as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan((h.events.sendMessage as jest.Mock).mock.invocationCallOrder[0]);
     });
 
@@ -1972,7 +1976,7 @@ describe('SecretRefService', () => {
 
       await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, (_em, secret) => Promise.resolve(secret));
 
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.created', expect.objectContaining({ organizationId: ORG_ID, actorUserId: USER_ID }));
       expect(createdEmits()).toHaveLength(1);
     });
 
@@ -2038,7 +2042,7 @@ describe('SecretRefService', () => {
       );
       expect(h.vault.delete).not.toHaveBeenCalled();
       expect(h.em.remove).not.toHaveBeenCalled();
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: false }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: false, actorUserId: USER_ID }));
     });
 
     it('hard branch (unbound ref) — writes a DELETE audit + removes the row and lists its value to be destroyed in one txn, then emits', async () => {
@@ -2054,7 +2058,7 @@ describe('SecretRefService', () => {
       expect(h.em.remove).toHaveBeenCalledWith(SecretRef, ref);
       expect(h.values.discard).toHaveBeenCalledWith(h.em, ORG_ID, DEL_PATH, true);
       expect(h.values.purge).not.toHaveBeenCalled(); // its time comes later (svc-919-05)
-      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: true }));
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: true, actorUserId: USER_ID }));
     });
 
     it('hard branch — destroys the value the row has when it is locked, not the one it had before', async () => {

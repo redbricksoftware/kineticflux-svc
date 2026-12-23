@@ -30,6 +30,7 @@
  * the run is interrupted. Nothing here ever stops or removes a container it did
  * not start.
  */
+import { randomUUID } from 'node:crypto';
 import net from 'node:net';
 import { GenericContainer, getContainerRuntimeClient, type StartedTestContainer, Wait } from 'testcontainers';
 import { migrateDatabase } from '../../helpers/migrateDatabase.js';
@@ -37,7 +38,7 @@ import { setRedisUrl } from '../../helpers/testRedis.js';
 
 /** Image tags are pinned so a chaos run never depends on `:latest` drifting. */
 const POSTGRES_IMAGE = process.env.KF_CHAOS_PG_IMAGE ?? 'postgres:18-alpine';
-const REDIS_IMAGE = process.env.KF_CHAOS_REDIS_IMAGE ?? 'redis:7';
+export const REDIS_IMAGE = process.env.KF_CHAOS_REDIS_IMAGE ?? 'redis:7';
 
 export const CHAOS_PG_USER = 'postgres';
 export const CHAOS_PG_PASSWORD = 'chaos-password';
@@ -164,12 +165,19 @@ function tryConnect(host: string, port: number, timeoutMs: number): Promise<bool
 }
 
 /** Starts a container on a freshly reserved port, picking another if something took it first. */
-async function startOnFreePort(start: (hostPort: number) => Promise<StartedTestContainer>): Promise<[StartedTestContainer, number]> {
+export async function startOnFreePort(build: (hostPort: number) => GenericContainer, reserve = reserveFreePort): Promise<[StartedTestContainer, number]> {
   for (let attempt = 1; ; attempt++) {
-    const hostPort = await reserveFreePort();
+    const hostPort = await reserve();
+    const name = `kf-chaos-${randomUUID()}`;
     try {
-      return [await start(hostPort), hostPort];
+      return [await build(hostPort).withName(name).start(), hostPort];
     } catch (err) {
+      // Docker has created the container before it finds the port taken, and testcontainers leaves it.
+      const { container } = await getContainerRuntimeClient();
+      await container.dockerode
+        .getContainer(name)
+        .remove({ force: true, v: true })
+        .catch(() => undefined);
       if (attempt === 5 || !/address already in use|port is already allocated/.test(String(err))) throw err;
     }
   }
@@ -188,8 +196,7 @@ export async function startChaosPostgres(): Promise<ChaosContainer> {
       // Postgres' entrypoint boots the server once for initdb and then restarts it
       // for real, so the readiness line appears TWICE. Waiting for the second one
       // avoids connecting to the short-lived init server.
-      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(120_000))
-      .start(),
+      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2).withStartupTimeout(120_000)),
   );
   try {
     await migrateDatabase({
@@ -208,12 +215,7 @@ export async function startChaosPostgres(): Promise<ChaosContainer> {
 
 /** Starts Redis on a FIXED host port. */
 export async function startChaosRedis(): Promise<ChaosContainer> {
-  const [started, hostPort] = await startOnFreePort((port) =>
-    new GenericContainer(REDIS_IMAGE)
-      .withExposedPorts({ container: 6379, host: port })
-      .withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/).withStartupTimeout(60_000))
-      .start(),
-  );
+  const [started, hostPort] = await startOnFreePort((port) => new GenericContainer(REDIS_IMAGE).withExposedPorts({ container: 6379, host: port }).withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/).withStartupTimeout(60_000)));
   return wrap(started, hostPort, 6379);
 }
 

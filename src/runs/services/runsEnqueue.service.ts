@@ -578,6 +578,7 @@ export class RunsEnqueueService {
     // vs a double-run or a spurious error.
     try {
       await this.events.sendMessage('run.enqueued', {
+        actorUserId: input.actorUserId ?? null,
         flowRunId: run.flowRunId,
         organizationId: run.organizationId,
         flowVersionId: targetVersionId,
@@ -873,6 +874,7 @@ export class RunsEnqueueService {
     // svc-32-F2 (same pattern): best-effort emit after the job is durably queued.
     try {
       await this.events.sendMessage('run.partial_enqueued', {
+        actorUserId: input.actorUserId ?? null,
         flowRunId: run.flowRunId,
         organizationId: run.organizationId,
         targetVertexId: input.targetVertexId,
@@ -1033,6 +1035,7 @@ export class RunsEnqueueService {
 
     try {
       await this.events.sendMessage('run.single_vertex_enqueued', {
+        actorUserId: input.actorUserId ?? null,
         flowRunId: run.flowRunId,
         organizationId: run.organizationId,
         targetVertexId: input.vertexId,

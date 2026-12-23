@@ -1,3 +1,4 @@
+import { personOrNull } from '../../shared/events/personOrNull.js';
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretMadeForENUM, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
@@ -311,7 +312,7 @@ export class SecretRefService {
           });
           // secretrefser-1-3: consumers run synchronously on connections of their own, so only after the commit.
           for (const { vaultPath } of created) unused.delete(vaultPath);
-          for (const { secretRefId } of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId });
+          for (const { secretRefId } of created) await this.events.sendMessage('secretref.created', { secretRefId, organizationId, actorUserId: personOrNull(actorUserId) });
           return result;
         } catch (err) {
           if (err instanceof MoreSecretsWanted) {
@@ -493,7 +494,7 @@ export class SecretRefService {
     // Invalidate BEFORE the event: any listener (and any concurrent resolve
     // racing this return) must already be unable to read the superseded value.
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
-    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
+    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId, actorUserId: personOrNull(actorUserId) });
     return saved;
   }
 
@@ -509,7 +510,7 @@ export class SecretRefService {
     await this.assertMayChange(organizationId, secretRefId, caller, 'set');
     const saved = await this.replaceValue(organizationId, secretRefId, { value }, caller.userId, caller.ipAddress, caller);
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
-    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId });
+    await this.events.sendMessage('secretref.updated', { secretRefId, organizationId, actorUserId: caller.userId });
     return saved;
   }
 
@@ -1057,7 +1058,7 @@ export class SecretRefService {
       if (err instanceof QueryFailedError && ['23001', '23503'].includes((err as QueryFailedError & { code?: string }).code ?? '')) throw inUse();
       throw err;
     });
-    await this.events.sendMessage('secretref.deleted', { secretRefId, organizationId, hardDeleted });
+    await this.events.sendMessage('secretref.deleted', { secretRefId, organizationId, hardDeleted, actorUserId: personOrNull(actorUserId) });
     this.resolvedSecretCache.invalidate(organizationId, secretRefId);
     return { hardDeleted };
   }

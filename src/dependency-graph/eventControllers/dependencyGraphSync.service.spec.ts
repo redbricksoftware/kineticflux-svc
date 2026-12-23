@@ -127,6 +127,13 @@ describe('DependencyGraphSyncService', () => {
     });
   });
 
+  // flow.deleted purges the edges, and a restored flow stayed without them until the next save.
+  it('re-extracts on flow.restored (svc-081-02)', async () => {
+    expect(Reflect.getMetadata('EVENT_LISTENER_METADATA', sync.onFlowRestored)).toEqual([expect.objectContaining({ event: 'flow.restored' })]);
+    await sync.onFlowRestored({ flowId: 'f1', organizationId: 'o1' });
+    expect(graph.extractEdgesForFlow).toHaveBeenCalledWith('f1', 'o1');
+  });
+
   it('purges both sides on flow.deleted', async () => {
     await sync.onFlowDeleted({ flowId: 'f1', organizationId: 'o1' });
     expect(graph.purgeBySource).toHaveBeenCalledWith({ organizationId: 'o1', sourceId: 'f1' });

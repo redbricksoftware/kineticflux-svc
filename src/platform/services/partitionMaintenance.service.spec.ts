@@ -98,30 +98,35 @@ describe('PartitionMaintenanceService', () => {
 
     // Only the plain-create statements carry IF NOT EXISTS; existence-probe and
     // count queries are not CREATEs and are excluded by createStatements().
-    expect(createStatements().length).toBe(TABLES.length);
+    expect(createStatements().length).toBe(TABLES.length * 3);
     for (const sql of createStatements()) {
       expect(sql.toUpperCase()).toContain('IF NOT EXISTS');
     }
   });
 
-  it('calculates the correct next-month range', async () => {
-    const now = new Date();
-    const nextMonthDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-    const monthAfterDate = new Date(now.getFullYear(), now.getMonth() + 2, 1);
-
-    const yyyy = String(nextMonthDate.getFullYear());
-    const mm = String(nextMonthDate.getMonth() + 1).padStart(2, '0');
-    const rangeStart = `${nextMonthDate.getFullYear()}-${mm}-01`;
-    const monthAfterMm = String(monthAfterDate.getMonth() + 1).padStart(2, '0');
-    const rangeEnd = `${monthAfterDate.getFullYear()}-${monthAfterMm}-01`;
-
-    await svc.createUpcomingPartitions();
-
-    for (const sql of createStatements()) {
-      expect(sql).toContain(`y${yyyy}m${mm}`);
-      expect(sql).toContain(rangeStart);
-      expect(sql).toContain(rangeEnd);
+  // One failed run on the 25th left a month without partitions, and nothing said so.
+  it('runs each day, for this month and the next two (svc-086-05)', async () => {
+    expect(Reflect.getMetadata('SCHEDULE_CRON_OPTIONS', svc.createUpcomingPartitions)).toMatchObject({ cronTime: '0 0 * * *' });
+    jest.useFakeTimers({ now: new Date(2026, 10, 30, 12), doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      await svc.createUpcomingPartitions();
+    } finally {
+      jest.useRealTimers();
     }
+    const flowRuns = createStatements().filter((sql) => sql.includes('"flow_runs"'));
+    expect(flowRuns.map((sql) => /"(flow_runs_y\w+)".*FROM \('(\S+)'\) TO \('(\S+)'\)/.exec(sql)?.slice(1))).toEqual([
+      ['flow_runs_y2026m11', '2026-11-01', '2026-12-01'],
+      ['flow_runs_y2026m12', '2026-12-01', '2027-01-01'],
+      ['flow_runs_y2027m01', '2027-01-01', '2027-02-01'],
+    ]);
+  });
+
+  it('says that it skips a run because Redis does not answer (svc-086-05)', async () => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    mockLeaderLock.acquire.mockRejectedValueOnce(new Error('connection refused'));
+    await svc.createUpcomingPartitions();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('connection refused'));
+    error.mockRestore();
   });
 
   it('probes with to_regclass and counts the _default partition in-range before creating', async () => {
@@ -188,10 +193,13 @@ describe('PartitionMaintenanceService', () => {
     expect(createStatements().some((sql) => sql.includes('run_artifacts_y'))).toBe(true);
   });
 
-  it('plain-creates (no transaction) when the _default partition has zero in-range rows', async () => {
+  // CREATE … PARTITION OF locks the parent too. While it waited, every insert into the run tables waited behind it.
+  it('plain-creates, with a limit on the wait for the lock, when the _default partition has zero in-range rows (svc-086-04)', async () => {
     await svc.createUpcomingPartitions();
 
-    expect(mockQueryRunner.startTransaction).not.toHaveBeenCalled();
+    const creates = executedSql.flatMap((sql, i) => (sql.startsWith('CREATE TABLE') ? [executedSql.slice(i - 2, i + 2)] : []));
+    expect(creates.length).toBeGreaterThan(0);
+    for (const steps of creates) expect(steps).toEqual(['START TRANSACTION', "SET LOCAL lock_timeout = '5s'", expect.any(String), 'COMMIT']);
     expect(executedSql.some((sql) => sql.startsWith('ALTER TABLE') && sql.includes('DETACH'))).toBe(false);
     for (const sql of createStatements()) {
       expect(sql).toContain('IF NOT EXISTS');
@@ -215,13 +223,15 @@ describe('PartitionMaintenanceService', () => {
     await svc.createUpcomingPartitions();
 
     const idx = (pred: (sql: string) => boolean): number => executedSql.findIndex(pred);
-    const iStart = idx((s) => s === 'START TRANSACTION');
-    const iLockTimeout = idx((s) => s.startsWith('SET LOCAL lock_timeout'));
     const iDetach = idx((s) => s.startsWith('ALTER TABLE "flow_runs" DETACH PARTITION "flow_runs_default"'));
     const iCreate = idx((s) => s.startsWith('CREATE TABLE "flow_runs_y') && s.includes('PARTITION OF "flow_runs"'));
     const iMove = idx((s) => s.startsWith('WITH moved') && s.includes('"flow_runs_default"') && s.includes('INSERT INTO "flow_runs"'));
     const iAttach = idx((s) => s.startsWith('ALTER TABLE "flow_runs" ATTACH PARTITION "flow_runs_default" DEFAULT'));
-    const iCommit = idx((s) => s === 'COMMIT');
+    // Those of the other tables come after it.
+    const iStart = executedSql.lastIndexOf('START TRANSACTION', iDetach);
+    const iLockTimeout = iStart + 1;
+    const iCommit = executedSql.indexOf('COMMIT', iDetach);
+    expect(executedSql[iLockTimeout]).toContain('SET LOCAL lock_timeout');
 
     // every step present …
     for (const [name, i] of Object.entries({ iStart, iLockTimeout, iDetach, iCreate, iMove, iAttach, iCommit })) {
@@ -239,7 +249,6 @@ describe('PartitionMaintenanceService', () => {
     // The heal CREATE is a bare PARTITION OF (default is detached, so IF NOT
     // EXISTS is unnecessary and the recipe is deterministic).
     expect(executedSql.find((s) => s.startsWith('CREATE TABLE "flow_runs_y'))).not.toContain('IF NOT EXISTS');
-    expect(mockQueryRunner.commitTransaction).toHaveBeenCalledTimes(1);
     expect(mockQueryRunner.rollbackTransaction).not.toHaveBeenCalled();
   });
 
@@ -330,10 +339,10 @@ describe('PartitionMaintenanceService', () => {
       return Promise.resolve([]);
     });
 
-    await expect(svc.createUpcomingPartitions()).rejects.toThrow(/Partition maintenance failed for 1 unit/);
+    await expect(svc.createUpcomingPartitions()).rejects.toThrow(/Partition maintenance failed for 3 unit/);
 
-    expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalledTimes(1);
-    expect(mockQueryRunner.commitTransaction).not.toHaveBeenCalled();
+    expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalledTimes(3);
+    expect(executedSql[executedSql.findIndex((sql) => sql.startsWith('WITH moved')) + 1]).toBe('ROLLBACK');
     // Isolation: the other two tables were still provisioned.
     expect(createStatements().some((sql) => sql.includes('flow_run_vertex_results_y'))).toBe(true);
     expect(createStatements().some((sql) => sql.includes('run_artifacts_y'))).toBe(true);
@@ -343,8 +352,8 @@ describe('PartitionMaintenanceService', () => {
   // ── failure isolation across every table × month ─────────────────────────
 
   it('attempts every remaining table and month when one unit fails (no early abort)', async () => {
-    // The flow_runs to_regclass probe fails for BOTH months; the other two
-    // tables must still be created for BOTH months (2 tables × 2 months = 4).
+    // The flow_runs to_regclass probe fails for all months; the other two
+    // tables must still be created for all months (2 tables × 3 months = 6).
     mockQueryRunner.query.mockImplementation((sql: string) => {
       executedSql.push(sql);
       if (sql.startsWith('SELECT to_regclass') && sql.includes('flow_runs_y')) {
@@ -355,11 +364,11 @@ describe('PartitionMaintenanceService', () => {
       return Promise.resolve([]);
     });
 
-    // boot path provisions current + next month with checkDefaults
+    // boot path provisions this month and the next two with checkDefaults
     await svc.onApplicationBootstrap();
 
-    expect(createStatements().filter((sql) => sql.includes('flow_run_vertex_results_y')).length).toBe(2);
-    expect(createStatements().filter((sql) => sql.includes('run_artifacts_y')).length).toBe(2);
+    expect(createStatements().filter((sql) => sql.includes('flow_run_vertex_results_y')).length).toBe(3);
+    expect(createStatements().filter((sql) => sql.includes('run_artifacts_y')).length).toBe(3);
     expect(createStatements().some((sql) => sql.includes('flow_runs_y'))).toBe(false);
   });
 
@@ -387,7 +396,7 @@ describe('PartitionMaintenanceService', () => {
   });
 
   it('rethrows one aggregate error naming the failed-unit count (cron surfaces it)', async () => {
-    // flow_runs probe fails on the single (next) month → exactly 1 failed unit.
+    // flow_runs probe fails for its three months → exactly 3 failed units.
     mockQueryRunner.query.mockImplementation((sql: string) => {
       executedSql.push(sql);
       if (sql.startsWith('SELECT to_regclass') && sql.includes('flow_runs_y')) {
@@ -398,7 +407,7 @@ describe('PartitionMaintenanceService', () => {
       return Promise.resolve([]);
     });
 
-    await expect(svc.createUpcomingPartitions()).rejects.toThrow(/Partition maintenance failed for 1 unit/);
+    await expect(svc.createUpcomingPartitions()).rejects.toThrow(/Partition maintenance failed for 3 unit/);
   });
 
   // ── SVC-BUG-209: boot-time provisioning of current + next month ──────────────
@@ -420,8 +429,8 @@ describe('PartitionMaintenanceService', () => {
       expect(createStatements().some((sql) => sql.includes(`${table}_${curTag}`))).toBe(true);
       expect(createStatements().some((sql) => sql.includes(`${table}_${nextTag}`))).toBe(true);
     }
-    // 3 tables × 2 months
-    expect(createStatements().length).toBe(6);
+    // 3 tables × 3 months
+    expect(createStatements().length).toBe(9);
   });
 
   it('uses IF NOT EXISTS on the boot plain-create path so re-running is a no-op (BUG-209)', async () => {
@@ -496,7 +505,7 @@ describe('PartitionMaintenanceService', () => {
     });
 
     await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
-    expect(createStatements().length).toBe(6);
+    expect(createStatements().length).toBe(9);
     expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
   });
 });
