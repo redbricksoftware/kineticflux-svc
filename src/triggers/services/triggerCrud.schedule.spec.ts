@@ -1,3 +1,4 @@
+import type { TriggerPollScheduler } from './triggerPollScheduler.service.js';
 import { BadRequestException } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { DEFAULT_SCHEDULE_TRIGGER_CONFIG, Flow, Organization, Trigger, TriggerKindENUM, type ScheduleTriggerConfig } from '@kineticflux/shared-dto';
@@ -118,7 +119,7 @@ describe('TriggerCrudService — SCHEDULE create', () => {
       secretRefsService as unknown as SecretRefService,
       events as unknown as KFEventEmitterV2,
       dataSource as unknown as DataSource,
-      null, // pollScheduler
+      {} as unknown as TriggerPollScheduler,
       orgRead as unknown as Repository<Organization>,
     );
   });
