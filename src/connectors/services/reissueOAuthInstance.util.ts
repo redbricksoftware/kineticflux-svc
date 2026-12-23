@@ -111,7 +111,10 @@ export async function reissueOAuthSecretAndUpsertInstance(deps: ReissueOAuthInst
   const { instances, created } = await deps.secretRefService.reissueActive(organizationId, newSecret, userId, async (em, secret): Promise<{ instances: ConnectorInstance[]; created: boolean }> => {
     const secretRefId = secret.secretRefId;
 
-    // reissueActive holds the lock on the reconnects of this organization, so this list is current.
+    // Nobody may change a connection between this read and the save, which writes only what differs from the
+    // read: the new token would join the address that somebody else entered (svc-994-01). After the secrets, as
+    // ConnectorInstanceService.update. A lock on a read with relations would leave these as they were before it.
+    await em.find(ConnectorInstance, { select: { connectorInstanceId: true }, where: { organizationId }, order: { connectorInstanceId: 'ASC' }, lock: { mode: 'pessimistic_write' } });
     const all = await em.find(ConnectorInstance, { where: { organizationId }, relations: { secretRef: true }, order: { connectorInstanceId: 'ASC' } });
     const own = all.filter((i) => i.connectorId === connectorId && isOfAccount(i, params));
     const stillActive = new Set(own.flatMap((i) => (i.secretRef?.isActive ? i.secretRef.secretRefId : [])));
