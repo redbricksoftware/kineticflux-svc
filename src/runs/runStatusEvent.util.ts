@@ -10,7 +10,7 @@ import { TerminalStatusString } from '@kineticflux/shared-dto';
  * private function in internalRunTerminal.controller.ts; the agent paths
  * hardcoded `run.completed` for every terminal, including failures.
  */
-export function mapStatusToEventName(status: TerminalStatusString): string {
+export function mapStatusToEventName(status: TerminalStatusString): 'run.failed' | 'run.completed' | 'run.timed_out' | 'run.cancelled' {
   switch (status) {
     case 'FAILED':
       return 'run.failed';

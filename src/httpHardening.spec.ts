@@ -4,6 +4,7 @@ import request from 'supertest';
 import {
   buildGlobalHelmetOptions,
   CORS_ALLOWED_HEADERS,
+  CORS_EXPOSED_HEADERS,
   GLOBAL_JSON_BODY_LIMIT,
   getCspNonce,
   isSwaggerEnabled,
@@ -264,5 +265,11 @@ describe('getCspNonce', () => {
   it('returns the nonce when present', () => {
     const fakeRes = { locals: { cspNonce: 'abc' } } as unknown as Parameters<typeof getCspNonce>[0];
     expect(getCspNonce(fakeRes)).toBe('abc');
+  });
+});
+
+describe('CORS_EXPOSED_HEADERS', () => {
+  it('lets web read how long to wait after a 429 or 503 (svc-982-01)', () => {
+    expect(CORS_EXPOSED_HEADERS).toContain('Retry-After');
   });
 });

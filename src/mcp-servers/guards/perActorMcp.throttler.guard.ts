@@ -1,13 +1,13 @@
 // svc/src/mcp-servers/guards/perActorMcp.throttler.guard.ts
 import { Injectable } from '@nestjs/common';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { PerUserMcpThrottlerGuard } from '../../mcp/guards/perUserMcp.throttler.guard.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 
 /**
  * Per-actor throttle for the virtual MCP server runtime endpoint
  * (`McpServerRuntimeController`, program D task 8).
  *
- * Mirrors `PerUserMcpThrottlerGuard` (the Assist MCP throttler) but keys off
+ * Counts as `PerUserMcpThrottlerGuard` (the Assist MCP throttler) does, with its limit, but keys off
  * `req.mcpActor` — the principal `McpOAuthGuard` (program C) attaches after
  * verifying the OAuth 2.1 access token — rather than `req.user`. A single IP
  * bucket would let one attacker exhaust a shared-egress co-tenant's budget, or
@@ -26,8 +26,8 @@ import type { McpActor } from '../../oauth/oauth.types.js';
  * — single argument, no context param (as of @nestjs/throttler v6).
  */
 @Injectable()
-export class PerActorMcpThrottlerGuard extends ThrottlerGuard {
-  protected getTracker(req: Record<string, unknown>): Promise<string> {
+export class PerActorMcpThrottlerGuard extends PerUserMcpThrottlerGuard {
+  protected override getTracker(req: Record<string, unknown>): Promise<string> {
     const a = req.mcpActor as McpActor | undefined;
     const key = a?.kind === 'user' && a.userId ? `mcp-server:user:${a.userId}` : a?.kind === 'client' ? `mcp-server:client:${a.clientId}` : `mcp-server:ip:${(req.ip as string | undefined) ?? 'unknown'}`;
     return Promise.resolve(key);

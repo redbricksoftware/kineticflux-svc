@@ -6,7 +6,7 @@ import { buildLlmProvider, apiKeyCredential, METERED_LLM_MAX_RETRIES } from '../
 import { stopReasonError } from '../llm/stop-reason-message.js';
 import { emptyUsage } from '../llm/types.js';
 import { unreportedUsageOf } from '../llm/usage.js';
-import type { LlmProvider, LlmMessage, LlmBlock, LlmReplay, LlmStopReason, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
+import type { LlmProvider, LlmMessage, LlmBlock, LlmReplay, LlmStopReason, LlmSystem, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
   AssistConversationKindENUM,
@@ -36,7 +36,7 @@ import { CanvasSummaryService, xmlEscape } from './canvas-summary.service.js';
 import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
-import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
+import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, ConfirmedVersion, isDeferredResult } from '../tools/types.js';
 import { hideSecretsInGraph, hideSecretsInToolArgs, hideSecretsInValue, holdsSentinel } from '../tools/mutation/config-secrets.js';
 import { redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
@@ -52,10 +52,10 @@ import { RunsQueryService } from '../../runs/services/runsQuery.service.js';
 import { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
-import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
+import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, reachedLimit, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
-import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel } from './flow-changed-meanwhile.js';
+import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel, takePositions } from './flow-changed-meanwhile.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistTurnLock, type TurnLease, TURN_TAKEN_OVER_CODE, TURN_TAKEN_OVER_MESSAGE } from './assist-turn-lock.service.js';
@@ -259,6 +259,8 @@ interface FlowsServiceLike {
   updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string, guard?: TurnLease['guard'], expectedVersionId?: string | null) => Promise<{ flowVersionId: string; triggerSecrets: TriggerSecretReveal[] }>;
   /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
   publish: (orgId: string, flowId: string, actorUserId: string, expectedVersionId?: string | null) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+  /** What would be published, or what is live. */
+  currentVersion: (orgId: string, flowId: string, which: ConfirmedVersion['which']) => Promise<{ flowVersionId: string; graph: FlowGraph } | null>;
   /** The graph of one version, null if it is gone. */
   graphOfVersion: (orgId: string, flowId: string, flowVersionId: string) => Promise<FlowGraph | null>;
 }
@@ -269,11 +271,14 @@ interface SavedFlow {
   graph: FlowGraph;
   /** Saved by a person while the turn ran, with all that the turn had changed in it. */
   byPerson?: true;
+  /** What a person saved while the turn ran, when only steps were moved in it. */
+  moved?: FlowGraph;
 }
 
 /** The question, as it is stored, with the version of the flow that it is about. Older ones have none. */
-type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null };
+type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null; askedAt: string };
 
+type Written = Awaited<ReturnType<FlowsServiceLike['updateData']>> & Pick<SavedFlow, 'moved'>;
 type SavedByPerson = SavedFlow & { byPerson: true };
 
 interface TemplatesServiceLike {
@@ -285,6 +290,7 @@ interface TemplatesServiceLike {
 interface SecretRefsServiceLike {
   listVariableNamesForFlow: (orgId: string, flowId: string) => Promise<Array<{ variableName: string; displayName: string | null; kind: string | null }>>;
   createFromForm: (orgId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string) => Promise<{ variableName: string; secretRefId: string }>;
+  idsForFlowsByName: (orgId: string, names: string[]) => Promise<Map<string, string>>;
 }
 
 interface ComponentsServiceLike {
@@ -374,7 +380,7 @@ interface RunTurnParams {
   /** FLOW only — the mutable in-memory graph. Undefined for ORG. */
   workingFlowData?: AssistToolWorkingFlowData;
   /** Builds the surface's system prompt once the rolling summary is known. */
-  buildSystemPromptFor: (priorSummary: string | undefined) => string;
+  buildSystemPromptFor: (priorSummary: string | undefined) => Pick<LlmSystem, 'text' | 'changing'>;
   /** FLOW only — persist a confirmed mutation tool's graph in the resume pre-step. */
   onConfirmResumePersist?: (suspended: { id: string; name: string; input: unknown }) => Promise<void>;
   /** FLOW only — persist the working graph before a form-prompt/confirmation suspend. */
@@ -855,6 +861,8 @@ export class AssistService {
     const workingFlowData = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as AssistToolWorkingFlowData;
     // T2: untouched pre-turn graph for the undo snapshot (mutation tools never touch this clone).
     const preTurnGraph = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as FlowGraph;
+    // An answer goes on with the turn that asked for it, so its undo takes back that part, too (svc-011-09).
+    const undoTo = (body.formSubmission && (await this.assistUndo.graphBeforePause(orgId, conv.id, preTurnGraph))) || preTurnGraph;
     // FU-8: what this turn read or wrote last. A save is skipped when nothing changed
     // since (no throwaway flow_versions row, no spurious FLOW_MUTATED), and refused when
     // somebody else saved since (svc-947-01).
@@ -866,7 +874,10 @@ export class AssistService {
     let isShared = false;
     /** Gives whether the turn has seen all that is saved now. */
     const save = async (into: AssistMessageBlock[], options?: { always?: boolean; toStart?: boolean }): Promise<boolean> => {
+      const before = saved.graph;
       saved = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, abortCtrl.signal, assistantMsg.id, into, lease.guard, saved, shown, options?.always);
+      // Neither the next save nor an undo moves them back.
+      if (saved.moved) for (const graph of [workingFlowData, undoTo]) takePositions(graph, before, saved.moved);
       const isSeen = !saved.byPerson || isSameFlow(saved.graph, workingFlowData);
       isShared ||= !isSeen;
       if (!isShared) undoFrom = saved.graph;
@@ -947,11 +958,15 @@ export class AssistService {
       },
       onSuspendPersist: async () => {
         // The question is about the flow as this turn knows it: what a person changed meanwhile is not in the yes.
-        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && 'flowVersionId' in b);
+        const question = blocks.findLast((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.toolName === (AssistToolNameENUM.PUBLISH_FLOW as string));
         if (question) question.flowVersionId = saved.versionId;
         // Before a form-prompt pause, so the resumed turn re-reads any mid-turn mutations.
-        const isSeen = await save(blocks);
-        if (question && isSeen) question.flowVersionId = saved.versionId;
+        try {
+          const isSeen = await save(blocks);
+          if (question && isSeen) question.flowVersionId = saved.versionId;
+        } finally {
+          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, undoTo, undoFrom, true);
+        }
       },
       onSaveForTool: async (options) => {
         try {
@@ -990,7 +1005,7 @@ export class AssistService {
           // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
           // didn't change the graph — captureIfChanged hash-compares pre vs post).
           // Also when this save fails: a test run may have saved earlier in the turn.
-          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, undoFrom);
+          if (!lease.isLost()) await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, undoTo, undoFrom);
         }
       },
     });
@@ -1228,7 +1243,7 @@ export class AssistService {
         // prompt for caching; Ollama and other adapters ignore it.
         const req: LlmTurnRequest = {
           modelId: resolved.modelId,
-          system: { text: systemPrompt, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
+          system: { ...systemPrompt, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
           messages: pendingMessages,
           tools: this.buildNeutralToolsManifest(surface),
           maxOutputTokens: TURN_MAX_OUTPUT_TOKENS,
@@ -1454,12 +1469,8 @@ export class AssistService {
             // emitted the SSE event; we mirror the form-deferral teardown here:
             // persist any pre-suspend workingFlowData mutations (so the resume turn
             // doesn't reload a stale graph) then finalize + exit the turn.
-            // T2: intentionally NO assistUndo.captureIfChanged here — a suspended
-            // turn is not complete. If it already mutated the graph, the prior
-            // snapshot's postGraphHash no longer matches the now-further-mutated
-            // draft, so getAvailability fail-closes to { available:false } and undo
-            // is hidden until the next completed turn. Do not "fix" this into a
-            // capture call: it would offer undo for a half-finished turn.
+            // T2: a suspended turn is not complete, so its undo is stored but not
+            // offered (`paused` in onSuspendPersist) until the resumed turn has ended.
             // FLOW only: persist the working graph before the pause (ORG omits).
             // MUST be non-fatal: the form SSE has already been delivered, so a
             // persist throw here must NOT skip the finalize below — otherwise the
@@ -1948,7 +1959,7 @@ export class AssistService {
           .join(',')}]`,
     );
     const graph = structuredClone<FlowGraph>(workingFlowData);
-    let written: Awaited<ReturnType<FlowsServiceLike['updateData']>> | SavedByPerson;
+    let written: Written | SavedByPerson;
     try {
       written = await this.saveOver(saved, orgId, flowId, graph, shown, actorUserId, guard);
     } catch (e) {
@@ -1992,7 +2003,7 @@ export class AssistService {
       sink.emit({ type: 'trigger-secret', messageId, vertexId: s.vertexId, componentId, signingSecret: s.signingSecret });
       blocks.push({ kind: 'trigger-secret-delivered', vertexId: s.vertexId, componentId });
     }
-    return { versionId: written.flowVersionId, graph };
+    return { versionId: written.flowVersionId, graph, moved: written.moved };
   }
 
   /**
@@ -2000,15 +2011,18 @@ export class AssistService {
    * (svc-947-01). It is the answer if it holds all that the turn changed, because the person saved what the
    * canvas showed of the turn (svc-956-01).
    */
-  private async saveOver(saved: SavedFlow, orgId: string, flowId: string, graph: FlowGraph, shown: FlowGraph[], actorUserId: string, guard: TurnLease['guard']): Promise<Awaited<ReturnType<FlowsServiceLike['updateData']>> | SavedByPerson> {
+  private async saveOver(saved: SavedFlow, orgId: string, flowId: string, graph: FlowGraph, shown: FlowGraph[], actorUserId: string, guard: TurnLease['guard']): Promise<Written | SavedByPerson> {
     try {
       return await this.flowsService.updateData(orgId, flowId, graph, actorUserId, guard, saved.versionId);
     } catch (e) {
       if (!isStaleVersion(e)) throw e;
       const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
       const current = (now.data ?? { nodes: [], edges: [] }) as FlowGraph;
-      // A new version with the same content: there is nothing to lose.
-      if (stableGraphHash(current) === stableGraphHash(saved.graph)) return this.saveOver({ ...saved, versionId: now.flowVersionId }, orgId, flowId, graph, shown, actorUserId, guard);
+      // A new version with the same content, but for the places of the steps: there is nothing to lose.
+      if (isSameFlow(current, saved.graph)) {
+        takePositions(graph, saved.graph, current);
+        return { moved: current, ...(await this.saveOver({ versionId: now.flowVersionId, graph: current }, orgId, flowId, graph, shown, actorUserId, guard)) };
+      }
       const versions = await this.flowsService.graphsSavedSince(orgId, flowId, saved.versionId);
       const missing = changesMissing({ from: saved.graph, shown: [...shown, graph], saved: [...versions, current] });
       if (missing) throw flowChangedMeanwhile(missing);
@@ -2031,22 +2045,21 @@ export class AssistService {
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
     const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides, onFlowShown, stopped, saveWorkingFlow } = dctx;
-    // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
-    if (stopped.aborted) {
-      const err = toToolFailure('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
+    // Every call that fails ends here: the history needs a result for each call, and so does the browser, whose card would say "running" until a reload.
+    const failed = (code: string, message: string): DispatchOutcome => {
+      const err = toToolFailure(code, message);
       blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
+      this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
       return { kind: 'result', content: JSON.stringify(err), isError: true };
-    }
+    };
+    // Stop ends the turn between two tools. One that has started is finished, so no write is cut in the middle.
+    if (stopped.aborted) return failed('turn_stopped', `${tu.name} was not run: the user stopped the turn first.`);
     // tu.name is an LLM-provided string; compare against the enum's string value.
     const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
     if (!tool) {
       const err = `unknown tool: ${tu.name}`;
       blocks.push({ kind: 'error', code: 'unknown_tool', message: err });
-      // Persist a synthesized tool-result so that on subsequent turns the
-      // replay of this assistant message satisfies Anthropic's pairing
-      // rule (every tool_use must be followed by a tool_result).
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('unknown_tool', err), isError: true });
-      return { kind: 'result', content: JSON.stringify(toToolFailure('unknown_tool', err)), isError: true };
+      return failed('unknown_tool', err);
     }
     // Per-tool RBAC gate: tools call svc services directly, bypassing the
     // controller @RequirePermissions guard. We enforce `requiredPermissions`
@@ -2065,10 +2078,7 @@ export class AssistService {
       // `code` gives the model AND the web client a stable, machine-readable
       // discriminant for "permission denied" they can branch on, distinct
       // from generic tool errors. Keep this shape stable.
-      const err = toToolFailure('tool_permission_denied', message);
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
-      this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
-      return { kind: 'result', content: JSON.stringify(err), isError: true };
+      return failed('tool_permission_denied', message);
     }
     try {
       const parsed = tool.inputSchema.parse(tu.input);
@@ -2110,6 +2120,7 @@ export class AssistService {
         !fixTargetsSecretField(parsed, workingFlowData, ctx.services.components);
       if (consequence === 'confirm' && !autoApplyFix) {
         const status = this.confirmationStatus(history, tu.id);
+        const confirms = tool.confirmsVersionOf?.(parsed, ctx);
         if (status === undefined) {
           // First time we see this consequential call this conversation: suspend
           // with a confirmation-required block instead of invoking. Mirrors the
@@ -2118,9 +2129,9 @@ export class AssistService {
           // target's real name server-side before the card is built); fall back to the sync
           // summary, then to a bare title.
           const summary = tool.resolveConfirmationSummary ? await tool.resolveConfirmationSummary(parsed, ctx) : tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
-          const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary };
-          // On the FLOW surface onSuspendPersist puts it in, after the save.
-          if (tool.confirmsDraftOf) question.flowVersionId = workingFlowData ? null : (await this.flowsService.getById(orgId, tool.confirmsDraftOf(parsed, ctx), { fromWriter: true })).flowVersionId;
+          const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary, askedAt: new Date().toISOString() };
+          // For the draft of the FLOW surface onSuspendPersist corrects it, after the save.
+          if (confirms) question.flowVersionId = (await this.flowsService.currentVersion(orgId, confirms.flowId, confirms.which))?.flowVersionId ?? null;
           blocks.push(question);
           this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
           return { kind: 'suspend' };
@@ -2135,7 +2146,7 @@ export class AssistService {
           return { kind: 'result', content: JSON.stringify(declined) };
         }
         // status === 'confirmed' → fall through and invoke exactly once below.
-        if (tool.confirmsDraftOf) ctx.confirmedVersionId = await this.versionOfYes(orgId, tool.confirmsDraftOf(parsed, ctx), history, tu.id);
+        if (confirms) ctx.confirmedVersionId = await this.versionOfYes(orgId, confirms, history, tu.id);
       }
 
       // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
@@ -2156,11 +2167,8 @@ export class AssistService {
         const caps = autonomyCaps;
         const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
         if (isOverAutonomyCap(assessment, caps)) {
-          const message = `Reached the automatic test-run limit (${caps.maxSelfDrivenRuns}) for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
-          const err = toToolFailure('autonomy_cap_reached', message);
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
-          this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
-          return { kind: 'result', content: JSON.stringify(err), isError: true };
+          const message = `Reached ${reachedLimit(assessment, caps)} for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
+          return failed('autonomy_cap_reached', message);
         }
       }
 
@@ -2177,9 +2185,8 @@ export class AssistService {
           const errMsg = redactSecretsFromText(`outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`);
           this.logger.warn(errMsg, { toolName: tu.name });
           blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_output_invalid', errMsg), isError: true });
           this.stream.emitError(sink, assistantMessageId, 'tool_output_invalid', errMsg);
-          return { kind: 'result', content: JSON.stringify(toToolFailure('tool_output_invalid', errMsg)), isError: true };
+          return failed('tool_output_invalid', errMsg);
         }
         result = parsed2.data;
       }
@@ -2188,8 +2195,9 @@ export class AssistService {
         // form-prompt block reflecting the parsed form descriptor so
         // re-loading the conversation surfaces the form again.
         const form = parsed as AssistFormDescriptor;
-        blocks.push({
+        const question: AssistMessageBlock & { askedAt: string } = {
           kind: 'form-prompt',
+          askedAt: new Date().toISOString(),
           callId: result.callId,
           form: {
             title: form.title,
@@ -2198,7 +2206,8 @@ export class AssistService {
             vendor: form.vendor,
             fields: form.fields,
           },
-        });
+        };
+        blocks.push(question);
         return { kind: 'suspend' };
       }
       // Defense-in-depth (P0.1): a tool handler can return data that
@@ -2241,8 +2250,7 @@ export class AssistService {
       // a thrown handler error / ZodError echoed inline.
       const message = redactSecretsFromText(e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message);
       blocks.push({ kind: 'error', code: 'tool_error', message });
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_error', message), isError: true });
-      return { kind: 'result', content: JSON.stringify(toToolFailure('tool_error', message)), isError: true };
+      return failed('tool_error', message);
     }
   }
 
@@ -2278,19 +2286,19 @@ export class AssistService {
   }
 
   /**
-   * The version that a yes is for: the draft as it is now, if it is still the flow that the question was
+   * The version that a yes is for: the draft or the live version as it is now, if it is still the flow that the question was
    * about. Otherwise it throws, for nobody was asked about the change (svc-955-06). A step that was only moved does not
    * count. Undefined for a question that was stored without a version.
    */
-  private async versionOfYes(orgId: string, flowId: string, history: AssistMessage[], callId: string): Promise<string | undefined> {
+  private async versionOfYes(orgId: string, { flowId, which }: ConfirmedVersion, history: AssistMessage[], callId: string): Promise<string | undefined> {
     const question = history.flatMap((m) => m.blocks).find((b): b is ConfirmationQuestion => b.kind === 'confirmation-required' && b.callId === callId);
     const asked = question?.flowVersionId;
     if (asked === undefined) return undefined;
-    const now = await this.flowsService.getById(orgId, flowId, { fromWriter: true });
-    if (now.flowVersionId === null) return undefined;
+    const now = await this.flowsService.currentVersion(orgId, flowId, which);
+    if (!now) return undefined;
     if (now.flowVersionId !== asked) {
       const before = asked && (await this.flowsService.graphOfVersion(orgId, flowId, asked));
-      if (!before || !isSameFlow(before, now.data as FlowGraph)) throw flowChangedSinceQuestion();
+      if (!before || !isSameFlow(before, now.graph)) throw flowChangedSinceQuestion(which);
     }
     return now.flowVersionId;
   }

@@ -1,21 +1,25 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun } from '@kineticflux/shared-dto';
+import { FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, RunStatusENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import { signatureOfRun } from './runErrorSignature.js';
 import { DiagnosisQueryService } from './diagnosisQuery.service.js';
 
 describe('DiagnosisQueryService', () => {
   let service: DiagnosisQueryService;
   let diagRead: jest.Mocked<Pick<Repository<FlowDiagnosis>, 'findOne' | 'find'>>;
   let runRead: jest.Mocked<Pick<Repository<FlowRun>, 'findOne'>>;
+  let vertexResults: { findByRunId: jest.Mock };
 
   beforeEach(async () => {
     diagRead = { findOne: jest.fn(), find: jest.fn() };
     runRead = { findOne: jest.fn() };
+    vertexResults = { findByRunId: jest.fn().mockResolvedValue([]) };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [DiagnosisQueryService, { provide: getRepositoryToken(FlowDiagnosis, 'read'), useValue: diagRead }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runRead }],
+      providers: [DiagnosisQueryService, { provide: getRepositoryToken(FlowDiagnosis, 'read'), useValue: diagRead }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runRead }, { provide: FlowRunVertexResultService, useValue: vertexResults }],
     }).compile();
 
     service = moduleRef.get(DiagnosisQueryService);
@@ -39,7 +43,7 @@ describe('DiagnosisQueryService', () => {
 
       const out = await service.getForRun('org-1', 'run-1');
 
-      expect(out).toEqual({ relation: 'OWN', diagnosis: own });
+      expect(out).toEqual({ relation: 'OWN', diagnosis: own, isSameError: true });
       expect(diagRead.findOne).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', flowRunId: 'run-1' },
         order: { standardFields: { createdDate: 'DESC' } },
@@ -57,8 +61,8 @@ describe('DiagnosisQueryService', () => {
 
       const out = await service.getForRun('org-1', 'run-1');
 
-      expect(out).toEqual({ relation: 'LATEST_FOR_FLOW', diagnosis: latest });
-      expect(runRead.findOne).toHaveBeenCalledWith({ where: { flowRunId: 'run-1', organizationId: 'org-1' }, select: { flowId: true } });
+      expect(out).toEqual({ relation: 'LATEST_FOR_FLOW', diagnosis: latest, isSameError: false });
+      expect(runRead.findOne).toHaveBeenCalledWith({ where: { flowRunId: 'run-1', organizationId: 'org-1' }, select: { flowId: true, status: true, error: true } });
       expect(diagRead.findOne).toHaveBeenNthCalledWith(2, {
         where: { organizationId: 'org-1', flowId: 'flow-1', status: FlowDiagnosisStatusENUM.COMPLETED },
         order: { standardFields: { createdDate: 'DESC' } },
@@ -91,7 +95,7 @@ describe('DiagnosisQueryService', () => {
       runRead.findOne.mockResolvedValueOnce(null); // foreign-org run never matches the org-scoped WHERE
 
       await expect(service.getForRun('org-attacker', 'run-1')).rejects.toThrow(NotFoundException);
-      expect(runRead.findOne).toHaveBeenCalledWith({ where: { flowRunId: 'run-1', organizationId: 'org-attacker' }, select: { flowId: true } });
+      expect(runRead.findOne).toHaveBeenCalledWith({ where: { flowRunId: 'run-1', organizationId: 'org-attacker' }, select: { flowId: true, status: true, error: true } });
     });
 
     it('own-row lookup is org-scoped — a same-flowRunId row in a different org is invisible', async () => {
@@ -103,6 +107,36 @@ describe('DiagnosisQueryService', () => {
         where: { organizationId: 'org-victim', flowRunId: 'run-shared-id' },
         order: { standardFields: { createdDate: 'DESC' } },
       });
+    });
+  });
+
+  describe('the diagnosis of another run (svc half of web-010-01)', () => {
+    const error = { type: 'HttpError', message: 'Request 42 failed' };
+    const failing = { vertexId: 'v1', componentId: 'core.http', status: VertexResultStatusENUM.FAILED, error: { code: 'HTTP_500' } };
+    const errorSignature = signatureOfRun(error, [failing] as never)!;
+    const find = (run: Partial<FlowRun>, rows: Partial<FlowDiagnosis>[]) => {
+      vertexResults.findByRunId.mockResolvedValue([failing, { ...failing, vertexId: 'v2', status: VertexResultStatusENUM.BUILT }]);
+      runRead.findOne.mockResolvedValue({ flowId: 'flow-1', ...run } as FlowRun);
+      diagRead.findOne.mockImplementation((options) => {
+        const where = options.where as Partial<FlowDiagnosis>;
+        return Promise.resolve(where.flowRunId ? null : (rows.map((r) => makeDiagnosis(r)).find((r) => !where.errorSignature || r.errorSignature === where.errorSignature) ?? null));
+      });
+      return service.getForRun('org-1', 'run-1');
+    };
+    const other = { diagnosisId: 'newest', errorSignature: 'another' };
+    const same = { diagnosisId: 'same', errorSignature };
+
+    it.each([RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT])('is that of the same error if there is one, and says so (%s)', async (status) => {
+      await expect(find({ status, error: { ...error, message: 'Request 7 failed' } }, [other, same])).resolves.toMatchObject({ relation: 'LATEST_FOR_FLOW', isSameError: true, diagnosis: { diagnosisId: 'same' } });
+    });
+
+    it('is the latest of the flow otherwise, and says that it is about another error', async () => {
+      await expect(find({ status: RunStatusENUM.FAILED, error }, [other])).resolves.toMatchObject({ isSameError: false, diagnosis: { diagnosisId: 'newest' } });
+    });
+
+    it('is not said to be about the error of a run that has none', async () => {
+      await expect(find({ status: RunStatusENUM.SUCCEEDED, error: null }, [other, same])).resolves.toMatchObject({ isSameError: false });
+      expect(vertexResults.findByRunId).not.toHaveBeenCalled();
     });
   });
 

@@ -32,7 +32,7 @@ export const getVertexHandlesTool: AssistToolDefinition<z.infer<typeof Input>, z
       const nodes = ctx.workingFlowData!.nodes;
       const vertex = nodes.find((n) => n.id === args.vertexId);
       if (!vertex) {
-        throw new Error(`vertex not found: ${args.vertexId}. Copy the exact id from add_node, generate_flow's refs map, or get_canvas_summary.`);
+        throw new Error(`vertex not found: ${args.vertexId}. Copy the exact id from add_node, generate_flow's refs map, or the canvas state.`);
       }
       const data = vertex.data as Record<string, unknown>;
       const componentId = typeof data.componentId === 'string' ? data.componentId : '';

@@ -163,9 +163,9 @@ describe('SquareOauthService', () => {
     it('requests space-delimited scopes covering exactly what the shipped components need', () => {
       const url = new URL(build().svc.buildAuthorizeUrl(ORG, USER));
       const scopes = (url.searchParams.get('scope') ?? '').split(' ');
-      expect(scopes).toEqual(expect.arrayContaining(['MERCHANT_PROFILE_READ', 'PAYMENTS_READ', 'CUSTOMERS_READ', 'CUSTOMERS_WRITE', 'ORDERS_READ', 'ORDERS_WRITE']));
+      expect(scopes).toEqual(expect.arrayContaining(['MERCHANT_PROFILE_READ', 'PAYMENTS_READ', 'PAYMENTS_WRITE', 'CUSTOMERS_READ', 'CUSTOMERS_WRITE', 'ORDERS_READ', 'ORDERS_WRITE']));
       // Guard against scope creep: anything beyond this set needs a deliberate change.
-      expect(scopes).toHaveLength(6);
+      expect(scopes).toHaveLength(7);
     });
 
     it('sets session=false so a second account is not silently re-authorized as the first', () => {

@@ -7,18 +7,21 @@ function makeInstance(
     connectorInstanceId: string;
     name: string;
     lastUsedAt: Date | null;
+    enabled: boolean;
     connector: { vendor: string; displayName: string };
   }> = {},
 ): {
   connectorInstanceId: string;
   name: string;
   lastUsedAt: Date | null;
+  enabled: boolean;
   connector: { vendor: string; displayName: string };
 } {
   return {
     connectorInstanceId: 'ci-1',
     name: 'Prod S3',
     lastUsedAt: new Date('2024-01-15T10:00:00Z'),
+    enabled: true,
     connector: { vendor: 's3', displayName: 'AWS S3' },
     ...overrides,
   };
@@ -64,6 +67,16 @@ describe('list_connector_instances', () => {
     expect(result.instances).toEqual([]);
     const svc = ctx.services.connectorInstances as { listForOrg: jest.Mock };
     expect(svc.listForOrg).toHaveBeenCalledWith('org-abc');
+  });
+
+  it('marks a connection that is switched off, and says not to use it (svc-014-03)', async () => {
+    const ctx = buildCtx([makeInstance(), makeInstance({ connectorInstanceId: 'ci-off', enabled: false, lastUsedAt: null })]);
+    const { instances } = (await listConnectorInstancesTool.handler({}, ctx)) as { instances: Array<{ connectorInstanceId: string; enabled: boolean }> };
+    expect(instances.map((i) => [i.connectorInstanceId, i.enabled])).toEqual([
+      ['ci-1', true],
+      ['ci-off', false],
+    ]);
+    expect(listConnectorInstancesTool.description).toContain('`enabled: false`');
   });
 
   it('returns mapped instance fields without vendor filter', async () => {

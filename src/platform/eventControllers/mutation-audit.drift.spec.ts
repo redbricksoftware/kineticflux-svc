@@ -4,12 +4,10 @@
  * SVC-SEC-134's systemic root cause was that audit coverage rotted silently:
  * new mutation events shipped with no @OnEvent handler in MutationAuditConsumer
  * (the only durable-audit writer) and nothing failed CI. This spec closes that
- * hole. It STATICALLY enumerates every event name svc emits — both direct
- * `.emit('literal')` / `.sendMessage('literal')` calls AND every event-name
- * constant declared in an `events/` registry directory — and asserts each is
- * a member of {handlers in MutationAuditConsumer ∪ a documented explicit-skip
- * allowlist}. When a new mutation event ships without an audit decision, this
- * test goes red.
+ * hole. It takes every name in EVENT_NAMES, the only ones that the compiler lets
+ * anyone emit (svc-083-02), and asserts each is a member of {handlers in
+ * MutationAuditConsumer ∪ a documented explicit-skip allowlist}. When a new
+ * mutation event ships without an audit decision, this test goes red.
  *
  * The allowlist below is the audit-scope contract: every entry is an event that
  * is deliberately NOT written to platform_audit_logs, with the reason. Adding an
@@ -17,21 +15,19 @@
  * decision — make it consciously.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EVENT_NAMES } from '../../shared/events/eventNames.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = join(HERE, '..', '..'); // src/platform/eventControllers -> src
 const CONSUMER = join(HERE, 'mutation-audit.consumer.ts');
 
-// <feature>.<action> or <feature>.<subject>.<action>, matching KFEventEmitterV2.
-const EVENT_NAME = /^[a-z]+(?:_[a-z]+)*(?:\.[a-z]+(?:_[a-z]+)*){1,2}$/;
-
 function walk(dir: string, acc: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     const p = join(dir, entry);
     if (statSync(p).isDirectory()) walk(p, acc);
-    else if (p.endsWith('.ts') && !p.endsWith('.spec.ts')) acc.push(p);
+    else if (p.endsWith('.ts') && !/[.-]spec\.ts$/.test(p)) acc.push(p);
   }
   return acc;
 }
@@ -44,26 +40,9 @@ function auditedEvents(): Set<string> {
   return out;
 }
 
-/**
- * Every event name svc emits: direct `.emit`/`.sendMessage` string literals
- * across all source, PLUS every event-name literal declared in an `events/`
- * registry directory (those files exist solely to name emitted events; the
- * emit sites reference them by constant). Both are unioned so a
- * constant-based emit (e.g. template.*, assist.*, mcp_server.*) is covered too.
- */
-function emittedEvents(): Set<string> {
-  const files = walk(SRC_ROOT);
-  const out = new Set<string>();
-  const emitLit = /\.(?:emit|sendMessage)\(\s*(['"`])([a-zA-Z][\w.]*)\1/g;
-  const strLit = /(['"`])([a-z][\w.]*)\1/g;
-  for (const f of files) {
-    const src = readFileSync(f, 'utf8');
-    for (const m of src.matchAll(emitLit)) if (EVENT_NAME.test(m[2])) out.add(m[2]);
-    if (/[/\\]events[/\\]/.test(f)) {
-      for (const m of src.matchAll(strLit)) if (EVENT_NAME.test(m[2])) out.add(m[2]);
-    }
-  }
-  return out;
+/** Source files that may emit: not the registry itself, and not the consumers, which only listen. */
+function emitters(): string[] {
+  return walk(SRC_ROOT).filter((f) => !f.endsWith('eventNames.ts') && !f.startsWith(HERE));
 }
 
 /**
@@ -91,7 +70,9 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
   // flow_compute_events row (which is what the balance is computed from); a
   // platform_audit_logs row would duplicate it without adding accountability.
   'run.compute_charged',
+  'run.completed',
   'run.failed',
+  'run.timed_out',
   'run.retrying',
   'run.vertex.usage_recorded',
   'metering.record_dropped',
@@ -116,11 +97,14 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
   'webhook.accepted',
   'webhook.rejected',
   'webhook.outbound.dispatched',
+  'webhook.outbound.permanently_failed',
+  'webhook.outbound.rate_limited',
   'pro_service_quote.webhook_failed',
 
   // Trigger polling scheduler — system-driven, high volume.
   'trigger.poll_scheduled',
   'trigger.poll_unscheduled',
+  'trigger.message_stuck',
 
   // Advisory flow edit-locks — concurrency mechanism, not a security mutation.
   'flow.locked',
@@ -138,6 +122,8 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
   'flow_todo_item.created',
   'flow_todo_item.updated',
   'flow_todo_item.deleted',
+  'flow_todo_item.completed',
+  'flow_todo_item.uncompleted',
   'category.created',
   'category.updated',
   'category.deleted',
@@ -217,7 +203,7 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
 
 describe('mutation-audit drift gate (SVC-TEST-112 / SVC-SEC-134)', () => {
   const audited = auditedEvents();
-  const emitted = emittedEvents();
+  const emitted = new Set<string>(EVENT_NAMES);
 
   it('every emitted event has an audit handler OR a documented explicit skip', () => {
     const uncovered = [...emitted].filter((e) => !audited.has(e) && !DOCUMENTED_SKIP.has(e)).sort();
@@ -255,14 +241,23 @@ describe('mutation-audit drift gate (SVC-TEST-112 / SVC-SEC-134)', () => {
     expect(missing).toEqual([]);
   });
 
-  it('discriminates: a synthetic un-handled mutation event would fail the gate', () => {
-    const fake = 'newfeature.privileged_thing_created';
-    expect(audited.has(fake)).toBe(false);
-    expect(DOCUMENTED_SKIP.has(fake)).toBe(false);
-    // => it would land in `uncovered` above and fail CI, which is the point.
+  it('the registry has no stale entries: somebody names each of them', () => {
+    const source = emitters()
+      .map((f) => readFileSync(f, 'utf8'))
+      .join('\n');
+    expect(EVENT_NAMES.filter((name) => !source.includes(`'${name}'`))).toEqual([]);
   });
 
-  it('sanity: the static scan found a non-trivial set of events', () => {
+  it('every handler listens to an event that exists', () => {
+    expect([...audited].filter((e) => !emitted.has(e))).toEqual([]);
+  });
+
+  it('nothing is emitted past the registry: only KFEventEmitterV2 has the emitter of Nest', () => {
+    const users = emitters().filter((f) => /import \{[^}]*\bEventEmitter2\b[^}]*\} from '@nestjs\/event-emitter'/.test(readFileSync(f, 'utf8')));
+    expect(users.map((f) => basename(f)).sort()).toEqual(['kfEventEmitterV2.service.ts', 'platformEventLog.listener.ts']); // the second one listens
+  });
+
+  it('sanity: there is a non-trivial set of events', () => {
     expect(emitted.size).toBeGreaterThan(100);
     expect(audited.size).toBeGreaterThan(80);
   });

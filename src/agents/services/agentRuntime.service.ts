@@ -42,6 +42,7 @@ import { requireRatioEnv } from '../../shared/config/requireRatioEnv.js';
 import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import { withStorableText } from '../../shared/storableText.js';
 import { buildRunAssignedPayload, type RunAssignedPayload } from './runAssigned.payload.js';
+import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { agentSecretsProblem, notEnrolled, secretsOf } from '../agentSecretsPolicy.js';
 
@@ -1043,7 +1044,7 @@ export class AgentRuntimeService {
       // Cap message + meta to prevent stream bloat.
       const message = cleanAndCut(entry.message, MAX_LOG_MESSAGE_BYTES, '[truncated]', (s) => Buffer.byteLength(s));
       // normalizeMeta enforces depth/key-count bounds before the byte-size cap
-      const meta = entry.meta ? normalizeMeta(entry.meta, MAX_META_DEPTH, MAX_META_KEYS, MAX_LOG_META_BYTES) : undefined;
+      const meta = entry.meta ? (hideSecretsInValue(normalizeMeta(entry.meta, MAX_META_DEPTH, MAX_META_KEYS, MAX_LOG_META_BYTES)) as Record<string, unknown>) : undefined;
 
       const event: RunEvent = {
         type: 'log',

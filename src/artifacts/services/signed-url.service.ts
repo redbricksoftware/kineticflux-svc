@@ -44,9 +44,11 @@ export interface S3ClientContext {
   s3: S3Client;
   bucket: string;
   bucketKey: string;
+  /** Whether the row leads to the endpoint in the settings of the connector, or to AWS itself. */
+  trustedEndpoint: boolean;
 }
 
-type S3Creds = { accessKeyId: string; secretAccessKey: string };
+type S3Creds = { accessKeyId: string; secretAccessKey: string; endpoint?: unknown };
 
 /**
  * Why there is no usable S3 context.
@@ -96,6 +98,11 @@ export function isAnswerOfS3(err: unknown): boolean {
 
 function isPlatformStored(artifact: RunArtifact): boolean {
   return (artifact.destinationRef as { connectorInstanceId?: unknown } | null)?.connectorInstanceId === PLATFORM_S3_SENTINEL;
+}
+
+function sameOrigin(endpoint: string, configured: unknown): boolean {
+  const origin = URL.parse(endpoint)?.origin;
+  return origin !== undefined && typeof configured === 'string' && URL.parse(configured)?.origin === origin;
 }
 
 @Injectable()
@@ -153,6 +160,13 @@ export class SignedUrlService implements OnModuleDestroy {
 
     const ctx = await this.resolveS3Context(orgId, artifact, credsCache);
     if (typeof ctx === 'string') {
+      return null;
+    }
+
+    // A runner or an agent wrote the endpoint of the row, and the browser of a user opens this
+    // link. (web-022-01)
+    if (!ctx.trustedEndpoint) {
+      this.logger.warn(`run_artifact ${artifact.runArtifactId} has another endpoint than its connector; no link`);
       return null;
     }
 
@@ -248,12 +262,13 @@ export class SignedUrlService implements OnModuleDestroy {
     // of secretAccessKey). The secret suffix means a credential rotation
     // automatically evicts the stale client on the next request — no pod
     // restart required. The suffix is NOT logged anywhere.
-    const cacheKey = `${region}|${ref.endpoint ?? ''}|${creds.accessKeyId}|${creds.secretAccessKey.slice(-8)}`;
+    // As JSON, so that no text in a stored row can make two combinations read the same. (web-022-01)
+    const cacheKey = JSON.stringify([region, ref.endpoint ?? '', creds.accessKeyId, creds.secretAccessKey.slice(-8)]);
     let s3 = this.s3ClientCache.get(cacheKey);
     if (!s3) {
       s3 = new S3Client({
         region,
-        credentials: creds,
+        credentials: { accessKeyId: creds.accessKeyId, secretAccessKey: creds.secretAccessKey },
         // RES-SVC-10: this cached client missed the SVC-PERF-003 hardening the
         // two hot-path S3 clients got, so a stalled tenant bucket held a
         // signed-URL request open indefinitely.
@@ -269,7 +284,7 @@ export class SignedUrlService implements OnModuleDestroy {
       this.s3ClientCache.set(cacheKey, s3);
     }
 
-    return { s3, bucket, bucketKey };
+    return { s3, bucket, bucketKey, trustedEndpoint: !ref.endpoint || sameOrigin(ref.endpoint, creds.endpoint) };
   }
 
   /**
@@ -288,7 +303,7 @@ export class SignedUrlService implements OnModuleDestroy {
       this.logger.warn(`run_artifact ${artifact.runArtifactId} names the bucket of the platform, but not its own step trace there`);
       return 'incomplete_ref';
     }
-    return { ...platform, bucketKey };
+    return { ...platform, bucketKey, trustedEndpoint: true };
   }
 
   private async resolveS3Creds(orgId: string, ref: { connectorInstanceId?: string }, credsCache?: S3CredsCache): Promise<S3Creds | S3ResolutionFailure> {
@@ -345,8 +360,8 @@ export class SignedUrlService implements OnModuleDestroy {
 
       // The secret normally holds only secretAccessKey, with accessKeyId in the
       // connector's metadata; a hand-made secret may hold both.
-      const { accessKeyId, secretAccessKey } = readS3KeyPair(connectorInstanceId, instance, JSON.parse(rawValue) as Record<string, unknown>);
-      return { accessKeyId, secretAccessKey };
+      const { accessKeyId, secretAccessKey, merged } = readS3KeyPair(connectorInstanceId, instance, JSON.parse(rawValue) as Record<string, unknown>);
+      return { accessKeyId, secretAccessKey, endpoint: merged.endpoint };
     } catch {
       // SVC-XUX-004: do NOT interpolate the caught error's message. This catch
       // wraps JSON.parse(rawValue) where rawValue is the DECRYPTED S3 credential

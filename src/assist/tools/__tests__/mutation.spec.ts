@@ -61,7 +61,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
       flows: {},
       // templates.applyTo still returns { vertices, edges } — adapt at the boundary.
       templates: { applyTo: jest.fn().mockResolvedValue({ vertices: [{ id: 'v-new', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }) },
-      secretRefs: {},
+      secretRefs: { idsForFlowsByName: () => Promise.resolve(new Map()) },
       componentAiMetadata: {},
       connectorInstances: {},
       connectorRegistry: {},
@@ -363,13 +363,16 @@ describe('mutation tools', () => {
       expect(data.config).toBeUndefined();
     });
 
-    it('writes a variable-name reference for secret fields', async () => {
+    it('writes the id of the secret that a variable name stands for (svc-015-08)', async () => {
       const ctx = buildCtx();
+      const idsForFlowsByName = jest.fn(() => Promise.resolve(new Map([['KF_VAR_apiKey_abc', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b']])));
+      ctx.services.secretRefs = { idsForFlowsByName };
       pushNode(ctx, 'v-1', 'http.request');
       const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_apiKey_abc' } }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
       const n = ctx.workingFlowData!.nodes[0];
-      expect((n.data as Record<string, unknown>).apiKey).toEqual({ variableName: 'KF_VAR_apiKey_abc' });
+      expect((n.data as Record<string, unknown>).apiKey).toBe('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b');
+      expect(idsForFlowsByName).toHaveBeenCalledWith(ctx.organizationId, ['KF_VAR_apiKey_abc']);
     });
 
     it('rejects values that look like raw secrets', async () => {
@@ -514,6 +517,28 @@ describe('mutation tools', () => {
       expect((edges[0] as { sourceHandle?: string }).sourceHandle).toBe('result');
       // Config template expression rewritten from the old ref to the new node id.
       expect((nodes[1].data as { text: string }).text).toBe(`Hi {{${newSrc}.body.name}}`);
+    });
+
+    it('takes a step without settings, as an old template may hold one (svc-015-04)', async () => {
+      const ctx = buildCtx();
+      (ctx.services.templates as { applyTo: jest.Mock }).applyTo = jest.fn().mockResolvedValue({ vertices: [{ id: 'note', type: 'note', position: { x: 0, y: 0 } }], edges: [] });
+      await applyTemplateTool.handler({ templateId: 't-3' }, ctx);
+      expect(ctx.workingFlowData!.nodes).toMatchObject([{ type: 'note', data: {} }]);
+    });
+
+    it('gives the two ends of a loop the new ids of each other (svc-015-04)', async () => {
+      const ctx = buildCtx();
+      (ctx.services.templates as { applyTo: jest.Mock }).applyTo = jest.fn().mockResolvedValue({
+        vertices: [
+          { id: 'loop', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'core.loop', endVertexId: 'end', itemsPath: 'end' } },
+          { id: 'end', type: 'component', position: { x: 200, y: 0 }, data: { componentId: 'core.loop-end', loopId: 'loop' } },
+        ],
+        edges: [],
+      });
+      await applyTemplateTool.handler({ templateId: 't-3' }, ctx);
+      const [loop, end] = ctx.workingFlowData!.nodes;
+      expect(loop.data).toEqual({ componentId: 'core.loop', endVertexId: end.id, itemsPath: 'end' });
+      expect(end.data).toEqual({ componentId: 'core.loop-end', loopId: loop.id });
     });
 
     it('rejects when target flow already has nodes', async () => {
@@ -692,6 +717,12 @@ describe('mutation tools', () => {
   });
 
   describe('create_connector_instance — credential leak guard', () => {
+    it('svc-994-04: links no stored secret, because that takes SECRET_MANAGE', () => {
+      const input = { vendor: 'stripe', name: 'My Stripe' };
+      expect(createConnectorInstanceTool.inputSchema.safeParse(input).success).toBe(true);
+      expect(createConnectorInstanceTool.inputSchema.safeParse({ ...input, secretRefId: '11111111-1111-4111-8111-111111111111' }).success).toBe(false);
+    });
+
     it('throws a tool_error when credsJson contains a secret-shaped string', async () => {
       const ctx = buildCtx();
       await expect(createConnectorInstanceTool.handler({ connectorId: '11111111-1111-1111-1111-111111111111', name: 'My Stripe', credsJson: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } }, ctx)).rejects.toThrow(/request_user_input/i);

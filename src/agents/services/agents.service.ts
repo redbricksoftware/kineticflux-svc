@@ -290,6 +290,8 @@ export class AgentsService {
       tokenOk = false;
     }
     if (!tokenOk) throw OPAQUE_401;
+    // Finds no deleted one. (svc-973-05)
+    if (!(await this.ds.manager.existsBy(Organization, { organizationId: agent.organizationId }))) throw OPAQUE_401;
 
     const sessionToken = generateToken();
     const sessionHash = await argon2.hash(sessionToken, { type: argon2.argon2id });

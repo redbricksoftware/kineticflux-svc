@@ -49,6 +49,7 @@ const ELIGIBILITY_MESSAGES: Record<McpFlowIneligibilityReason, string> = {
   NOT_PUBLISHED: 'Flow has no published version and cannot be exposed as an MCP tool.',
   NOT_CALLABLE: 'Flow interface is not callable (no FlowInputTrigger) and cannot be exposed as an MCP tool.',
   SCHEMA_UNDERIVABLE: 'Flow interface declares inputs that cannot be turned into a tool schema. Fix the offending field on the FlowInputTrigger and republish.',
+  FLOW_DISABLED: 'Flow is disabled and cannot be exposed as an MCP tool. Enable it first.',
 };
 
 /**

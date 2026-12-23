@@ -1,3 +1,4 @@
+import { MAX_RUN_ATTEMPTS } from '../dto/enqueueRun.dto.js';
 import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { MASKED_SEED, type MaskedOutput } from '@kineticflux/shared-dto/runs/maskedOutputs';
@@ -179,8 +180,8 @@ export interface EnqueueRunInput {
   mode?: 'test' | 'prod';
   /** The caller has just saved the draft: read it from the primary, for a replica may not have it yet. */
   draftJustSaved?: boolean;
-  /** For a test run: run this version of the draft or none (FLOW_VERSION_STALE), for somebody may have saved since the caller read it. */
-  expectedDraftVersionId?: string | null;
+  /** Run this version, of the draft or the published one, or none (FLOW_VERSION_STALE), for somebody may have saved or published since the caller read it. */
+  expectedVersionId?: string | null;
   /** Conversation session key — set by the Slack/chat ingress; null otherwise. */
   sessionId?: string | null;
   /** The principal (Slack user/bot) that initiated the run; null otherwise. */
@@ -340,8 +341,9 @@ export class RunsEnqueueService {
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
     assertNotSuspended(org);
 
-    const flowRepo = input.draftJustSaved ? this.dataSource.getRepository(Flow) : this.flowReadRepo;
-    const flowVersionRepo = input.draftJustSaved ? this.dataSource.getRepository(FlowVersion) : this.flowVersionReadRepo;
+    const fromWriter = input.draftJustSaved || input.expectedVersionId !== undefined;
+    const flowRepo = fromWriter ? this.dataSource.getRepository(Flow) : this.flowReadRepo;
+    const flowVersionRepo = fromWriter ? this.dataSource.getRepository(FlowVersion) : this.flowVersionReadRepo;
     const flow = await flowRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
     });
@@ -386,7 +388,7 @@ export class RunsEnqueueService {
           message: mode === 'test' ? 'Flow has no draft version to test-run.' : 'Flow has no published version. Publish before running.',
         });
       }
-      if (mode === 'test' && input.expectedDraftVersionId !== undefined && input.expectedDraftVersionId !== resolvedVersionId) {
+      if (input.expectedVersionId !== undefined && input.expectedVersionId !== resolvedVersionId) {
         throw new ConflictException({ code: 'FLOW_VERSION_STALE', message: 'The flow was changed in the meantime.', currentVersionId: resolvedVersionId });
       }
       targetVersionId = resolvedVersionId;
@@ -526,7 +528,7 @@ export class RunsEnqueueService {
     await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     const tier = input.priorityTier ?? org.runsPriorityTier;
-    const maxRetries = input.maxRetries ?? 3;
+    const maxRetries = Math.min(input.maxRetries ?? 3, MAX_RUN_ATTEMPTS); // a re-run brings that of a run from before the limit
 
     // Offload BEFORE the transaction opens (runsenq-3) so the S3 PUT does not hold
     // a pooled DB connection across a network round-trip. Guards + budget above
@@ -828,7 +830,7 @@ export class RunsEnqueueService {
     await this.budgetGate.assertCreditsAvailable(input.organizationId, 'deny');
 
     const tier = input.priorityTier ?? org.runsPriorityTier;
-    const maxRetries = input.maxRetries ?? 3;
+    const maxRetries = Math.min(input.maxRetries ?? 3, MAX_RUN_ATTEMPTS);
 
     let seedOutputs: Record<string, unknown> | null = null;
     let parentFlowRunId: string | null = null;

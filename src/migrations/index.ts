@@ -102,6 +102,7 @@ import { AddRunArtifactsSweepRetry1781340000000 } from './1781340000000-AddRunAr
 import { AddVendorHealthIndexes1781350000000 } from './1781350000000-AddVendorHealthIndexes.js';
 import { CreateOrganizationVaultOperations1781360000000 } from './1781360000000-CreateOrganizationVaultOperations.js';
 import { AddSecretRefsMadeFor1781370000000 } from './1781370000000-AddSecretRefsMadeFor.js';
+import { CreatePasswordLinkCodesPending1781380000000 } from './1781380000000-CreatePasswordLinkCodesPending.js';
 import { AddAgentSecretDelivery1781390000000 } from './1781390000000-AddAgentSecretDelivery.js';
 
 /**
@@ -215,5 +216,6 @@ export const MIGRATIONS = [
   AddVendorHealthIndexes1781350000000,
   CreateOrganizationVaultOperations1781360000000,
   AddSecretRefsMadeFor1781370000000,
+  CreatePasswordLinkCodesPending1781380000000,
   AddAgentSecretDelivery1781390000000,
 ];

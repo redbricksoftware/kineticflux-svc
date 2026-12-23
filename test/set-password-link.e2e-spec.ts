@@ -1,8 +1,9 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
-import { DataSource } from 'typeorm';
+import { DataSource, type Repository } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM, PlatformAuditLog, RefreshTokenSession, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
@@ -175,6 +176,129 @@ describe('The link to set a first password (e2e)', () => {
     expect(JSON.stringify(staffChosen)).not.toContain('chosen-by-staff');
     await confirm(token).expect(204);
     expect(await detail()).toMatchObject({ hasOwnPassword: true });
+  });
+
+  describe('of "Forgot password" (svc-973-03)', () => {
+    const until = async (done: () => boolean | Promise<boolean>): Promise<void> => {
+      while (!(await done())) await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    /** Asks for a link. The mail is on its way until `arrive` or `fail` is called. */
+    const ask = async (email: string): Promise<{ token: string; arrive: () => void; fail: () => void }> => {
+      let mail: SendMailParams | undefined;
+      let arrive!: () => void;
+      let fail!: () => void;
+      const outcome = new Promise<void>((resolve, reject) => {
+        arrive = resolve;
+        fail = () => reject(new Error('no mail server'));
+      });
+      send.mockImplementationOnce((params) => {
+        mail = params;
+        return outcome;
+      });
+      await request(httpServer(app)).post('/auth/password-reset/request').send({ emailOrUserName: email }).expect(204);
+      await until(() => mail !== undefined);
+      return { token: tokenIn(mail!), arrive, fail };
+    };
+    const codeOf = async (userId: string): Promise<unknown> => (await row(userId)).passwordResetCodeHash;
+
+    it('works from the moment that its mail can arrive, and only once', async () => {
+      const { userId, email } = await invite();
+      const link = await ask(email);
+      await confirm(link.token).expect(204);
+      link.arrive();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(await codeOf(userId)).toBeNull();
+      await confirm(link.token, `${PASSWORD}-2`).expect(400);
+    });
+
+    it('leaves the earlier one good until its mail went out', async () => {
+      const { userId, email, token } = await invite();
+      const before = await codeOf(userId);
+      const failed = await ask(email);
+      failed.fail();
+      await until(async () => (await ds.query<unknown[]>(`SELECT 1 FROM password_link_codes_pending WHERE "userId" = $1`, [userId])).length === 0);
+      await confirm(failed.token).expect(400);
+      expect(await codeOf(userId)).toBe(before);
+
+      const link = await ask(email);
+      link.arrive();
+      await until(async () => (await codeOf(userId)) !== before);
+      await confirm(token).expect(400);
+      await confirm(link.token).expect(204);
+    });
+
+    it('is the last one asked for, also when its mail goes out first', async () => {
+      const { userId, email } = await invite();
+      const before = await codeOf(userId);
+      const [first, second] = [await ask(email), await ask(email)];
+      second.arrive();
+      await until(async () => (await codeOf(userId)) !== before);
+      first.arrive();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await confirm(first.token).expect(400);
+      await confirm(second.token).expect(204);
+    });
+
+    it('stays good when an earlier mail goes out while its own is still on its way (svc-983-02)', async () => {
+      const { userId, email } = await invite();
+      const before = await codeOf(userId);
+      const [first, second] = [await ask(email), await ask(email)];
+      first.arrive();
+      await until(async () => (await codeOf(userId)) !== before);
+      await confirm(second.token).expect(204);
+      second.arrive();
+    });
+
+    it.each(['before', 'after'])('works when its mail goes out in the middle of the confirmation, just %s the user is read (svc-983-01)', async (when) => {
+      const { userId, email } = await invite();
+      const before = await codeOf(userId);
+      const link = await ask(email);
+      const goesOut = async (): Promise<void> => {
+        link.arrive();
+        await until(async () => (await codeOf(userId)) !== before);
+      };
+      const users = app.get<Repository<User>>(getRepositoryToken(User), { strict: false });
+      const read = users.findOne.bind(users);
+      const spy = jest.spyOn(users, 'findOne').mockImplementationOnce(async (options) => {
+        if (when === 'before') await goesOut();
+        const user = await read(options);
+        if (when === 'after') await goesOut();
+        return user;
+      });
+      try {
+        await confirm(link.token).expect(204);
+        expect(spy).toHaveBeenCalledWith({ where: { userId, isAccountActive: true } });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('ends when the person changes the password another way (svc-976-01)', async () => {
+      const { userId, email, token } = await invite();
+      await confirm(token).expect(204);
+      const link = await ask(email);
+      link.arrive();
+      await until(async () => (await codeOf(userId)) !== null);
+      const { accessToken } = jsonBody<{ accessToken: string }>(await login(email).expect(200));
+      await request(httpServer(app))
+        .post('/auth/change-password')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ oldPassword: PASSWORD, newPassword: `${PASSWORD}-2` })
+        .expect((res) => expect(res.status).toBeLessThan(300));
+      await confirm(link.token, `${PASSWORD}-3`).expect(400);
+      await login(email, `${PASSWORD}-2`).expect(200);
+    });
+
+    it('ends with a new one from staff, also while its mail is on its way', async () => {
+      const { userId, email } = await invite();
+      const link = await ask(email);
+      await post(`/admin/users/${userId}/set-password-link`).expect(200);
+      await confirm(link.token).expect(400);
+      link.arrive();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await confirm(link.token).expect(400);
+      await confirm(tokenIn(mails.at(-1)!)).expect(204);
+    });
   });
 
   it('is not sent to a closed account (svc-907-04)', async () => {

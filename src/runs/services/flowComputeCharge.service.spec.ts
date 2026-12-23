@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, Logger } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, UnprocessableEntityException, Logger } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
@@ -134,6 +134,15 @@ describe('FlowComputeChargeService.chargeForRun', () => {
    * "token-svc is down" would sit at the head of every future batch and starve
    * every run behind it.
    */
+  it('says when token-svc does not know the organization, which goes for all its runs', async () => {
+    const h = harness(makeRun());
+    h.recordFlowComputeAdmin.mockRejectedValue(new UnprocessableEntityException({ code: 'ORG_NOT_PROVISIONED', message: 'x', upstreamStatus: 422 }));
+    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_unknown_org');
+    errorSpy.mockRestore();
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
   it('leaves the run uncharged and logs at ERROR on a permanent 4xx', async () => {
     const h = harness(makeRun());
     h.recordFlowComputeAdmin.mockRejectedValue(new BadRequestException({ message: 'durationMs must be a number string' }));

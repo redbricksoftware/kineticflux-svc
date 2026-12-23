@@ -204,6 +204,7 @@ const nullOrgConfigRead = { findOne: () => Promise.resolve(null) } as unknown as
 function fakeAssistUndoService(): AssistUndoService {
   return {
     captureIfChanged: jest.fn().mockResolvedValue(undefined),
+    graphBeforePause: jest.fn().mockResolvedValue(null),
     clearForConversation: jest.fn().mockResolvedValue(undefined),
   } as unknown as AssistUndoService;
 }
@@ -437,6 +438,7 @@ function fakeFlowsService() {
     getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
     graphsSavedSince: () => Promise.resolve([]),
     graphOfVersion: () => Promise.resolve(null),
+    currentVersion: () => Promise.resolve(null),
     updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
     publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
@@ -447,6 +449,7 @@ function fakeFlowsServiceThatThrows(error: Error) {
     getById: (_orgId: string, _flowId: string) => Promise.reject(error),
     graphsSavedSince: () => Promise.resolve([]),
     graphOfVersion: () => Promise.resolve(null),
+    currentVersion: () => Promise.resolve(null),
     updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
     publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
@@ -1183,6 +1186,29 @@ describe('AssistService — sendUserMessage', () => {
     expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
   });
 
+  it('ends a turn whose time is up, and stores what it has (svc-012-08)', async () => {
+    const budget = new AbortController();
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => (ms === TURN_BUDGET_MS ? budget.signal : new AbortController().signal));
+    try {
+      const sink = fakeSink();
+      anthropicMock.messages.stream.mockReturnValueOnce({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-late', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } };
+          yield { type: 'content_block_stop', index: 0 };
+          yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 10, output_tokens: 5 } };
+          budget.abort();
+        },
+      });
+      await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).rejects.toThrow(/wall-clock budget/);
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+      const stored = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      expect(stored?.blocks).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'tool-result', callId: 'tu-late' }), expect.objectContaining({ kind: 'error' })]));
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   describe('what a tool is given (svc-926-07)', () => {
     const SHEET = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
     const call = (id: string, name: AssistToolNameENUM, input: unknown) =>
@@ -1235,6 +1261,7 @@ describe('AssistService — sendUserMessage', () => {
           getById: () => Promise.resolve({ id: 'flow-1', flowVersionId: 'v1', data: { nodes: [node], edges: [] } }),
           graphsSavedSince: () => Promise.resolve([]),
           graphOfVersion: () => Promise.resolve(null),
+          currentVersion: () => Promise.resolve(null),
           updateData: (...args: unknown[]) => {
             order.push('save');
             expect(args[4]).toBe(noTakeover);
@@ -1464,6 +1491,7 @@ describe('AssistService — sendUserMessage', () => {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [OLD_STEP], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
       graphOfVersion: () => Promise.resolve(null),
+      currentVersion: () => Promise.resolve(null),
       updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -1522,6 +1550,37 @@ describe('AssistService — sendUserMessage', () => {
     expect(events.find((e) => e.name === ASSIST_EVENTS.FLOW_MUTATED)).toBeTruthy();
   });
 
+  it('an undo after the answer takes back what the turn did before it asked, too (svc-011-09)', async () => {
+    const asks = { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-ask', name: AssistToolNameENUM.REQUEST_USER_INPUT, input: { fields: [{ name: 'channel', label: 'Channel', kind: 'text', required: true }] } } };
+    const end = { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 1 } };
+    const other = { ...OLD_STEP, id: '01890a5d-ac96-774b-bcce-b302099a8058' };
+    const start = { nodes: [OLD_STEP, other], edges: [] };
+    let draft: unknown = start;
+    const flows = (svc as unknown as { flowsService: Record<'getById' | 'updateData', (...args: unknown[]) => Promise<unknown>> }).flowsService;
+    jest.spyOn(flows, 'getById').mockImplementation(() => Promise.resolve({ id: 'flow-1', flowVersionId: 'v1', data: draft, basedOnTemplateId: null }));
+    jest.spyOn(flows, 'updateData').mockImplementation((_o, _f, data) => {
+      draft = structuredClone(data);
+      return Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] });
+    });
+    const { AssistUndoService: RealUndo } = await import('./assist-undo.service.js');
+    let row: unknown = null;
+    const snapRepo = { upsert: (r: unknown) => Promise.resolve((row = r)), findOne: () => Promise.resolve(row) };
+    const convRepo = { findOne: () => Promise.resolve({ id: 'conv' }) };
+    const undo = new RealUndo(snapRepo as never, convRepo as never, flows as never, {} as never, {} as never);
+    jest.replaceProperty(svc as unknown as { assistUndo: unknown }, 'assistUndo', undo);
+
+    anthropicMock.messages.stream.mockReturnValueOnce(asyncIterable([removesOldStep, asks, end]));
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'post it to the chat' }, fakeSink());
+    expect(draft).toEqual({ nodes: [other], edges: [] });
+    expect(await undo.getAvailability('org-1', 'flow-1')).toEqual({ available: false });
+
+    const removesOther = { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-2', name: AssistToolNameENUM.REMOVE_NODE, input: { vertexId: other.id } } };
+    anthropicMock.messages.stream.mockReturnValueOnce(asyncIterable([removesOther, end])).mockReturnValueOnce(asyncIterable([{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done.' } }, end]));
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-ask', values: { channel: 'general' } } }, fakeSink());
+    expect(draft).toEqual({ nodes: [], edges: [] });
+    expect(await undo.getAvailability('org-1', 'flow-1')).toMatchObject({ available: true, preGraph: start });
+  });
+
   it('does NOT wedge the conversation when the suspend persist throws (finalizes the form-prompt anyway)', async () => {
     // Regression for flow 019f1ea7…: the model added a structurally-incomplete
     // node then called request_user_input. onSuspendPersist → updateData threw
@@ -1554,6 +1613,7 @@ describe('AssistService — sendUserMessage', () => {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [OLD_STEP], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
       graphOfVersion: () => Promise.resolve(null),
+      currentVersion: () => Promise.resolve(null),
       updateData: jest.fn().mockRejectedValue(persistError),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -1656,6 +1716,7 @@ describe('AssistService — sendUserMessage', () => {
           Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
         graphsSavedSince: () => Promise.resolve([]),
         graphOfVersion: () => Promise.resolve(null),
+        currentVersion: () => Promise.resolve(null),
         updateData,
         publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
       };
@@ -1936,6 +1997,7 @@ describe('AssistService — sendUserMessage', () => {
         getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
         graphsSavedSince: () => Promise.resolve([]),
         graphOfVersion: () => Promise.resolve(null),
+        currentVersion: () => Promise.resolve(null),
         updateData,
         publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
       };
@@ -2197,6 +2259,7 @@ describe('AssistService — sendUserMessage', () => {
         }),
       graphsSavedSince: () => Promise.resolve([]),
       graphOfVersion: () => Promise.resolve(null),
+      currentVersion: () => Promise.resolve(null),
       updateData: jest.fn(() => {
         if (left) sink.close();
         return Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [{ vertexId: 'wh1', signingSecret: 'plain-sig' }] });
@@ -2290,6 +2353,7 @@ describe('AssistService — sendUserMessage', () => {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } }], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
       graphOfVersion: () => Promise.resolve(null),
+      currentVersion: () => Promise.resolve(null),
       updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -2956,6 +3020,20 @@ describe('AssistService — sendUserMessage', () => {
       expect(message).not.toContain(secret);
       expect(message).toContain('[REDACTED]');
     });
+
+    it.each([
+      ['whose handler throws', AssistToolNameENUM.GET_RUN_ERROR, 'tool_error'],
+      ['that does not exist', 'no_such_tool', 'unknown_tool'],
+    ])('tells the browser the result of a tool %s, the same as it stores (svc-012-02)', async (_, name, code) => {
+      const riSvc = makeSvc({ runInspector: { getError: jest.fn().mockRejectedValue(new Error('gone')) } as unknown as RunInspectorService });
+      toolUseThenText(name, { flowRunId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' });
+      const sink = fakeSink();
+      await riSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'why did it fail' }, sink);
+
+      const stored = lastAssistantBlocks().find((b) => b.kind === 'tool-result');
+      expect(stored?.result).toMatchObject({ error: { code } });
+      expect(sink.events.filter((e) => e.type === 'tool-result')).toEqual([expect.objectContaining({ callId: 'tu-b1', result: stored?.result, isError: true })]);
+    });
   });
 
   describe('F5 settle-retry (flow-surface prose-question nudge)', () => {
@@ -3250,6 +3328,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
 
     const errorEvent = sinkEvents.find((e) => e.type === 'error' && (e as unknown as { code: string }).code === 'tool_output_invalid');
     expect(errorEvent).toBeDefined();
+    expect(sinkEvents.find((e) => e.type === 'tool-result')).toMatchObject({ callId: 'tu-bad-1', isError: true });
     expect(sinkEvents.at(-1)?.type).toBe('done');
   });
 });
@@ -4070,8 +4149,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
     // The row carries an error block instead of being orphaned empty.
     const blocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string; code?: string }>;
     expect(blocks.some((b) => b.kind === 'error' && b.code === 'provider_stream_error')).toBe(true);
-    // MESSAGE_COMPLETED fired (the spend-recording event).
-    expect(events.some((e) => e.name === ASSIST_EVENTS.MESSAGE_COMPLETED)).toBe(true);
+    // MESSAGE_COMPLETED fired (the spend-recording event), and says for whom (svc-981-05).
+    expect(events.filter((e) => e.name === ASSIST_EVENTS.MESSAGE_COMPLETED)).toEqual([expect.objectContaining({ payload: expect.objectContaining({ actorUserId: 'user-1' }) as object })]);
   });
 
   // ASMISC-2-GAP2: on a SUCCESSFUL turn the actual spend is recorded via the
@@ -5355,8 +5434,10 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     expect(confSummarySpy).toHaveBeenCalledWith({ mode: 'prod' }, expect.anything());
     // The persisted assistant message carries a confirmation-required block.
     const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
-    const confBlock = (assistantMsg?.blocks as Array<{ kind: string; callId?: string }>).find((b) => b.kind === 'confirmation-required');
+    const confBlock = (assistantMsg?.blocks as Array<{ kind: string; callId?: string; askedAt?: string }>).find((b) => b.kind === 'confirmation-required');
     expect(confBlock?.callId).toBe('tu-prod');
+    // The time limit of a debugging loop leaves out what comes after it (svc-011-03).
+    expect(Date.now() - Date.parse(confBlock!.askedAt!)).toBeLessThan(60_000);
     // Turn closed cleanly.
     expect(sink.events.at(-1)?.type).toBe('done');
     // Only one LLM stream call (suspend before the loop re-streams).
@@ -5787,7 +5868,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
     // (2) The tool-result SSE event for tu-run-4 must carry autonomy_cap_reached.
     const toolResultEvent = sinkEvents.find((e) => e.type === 'tool-result' && (e as { callId?: string }).callId === 'tu-run-4') as { result?: { error?: { code?: string } } } | undefined;
     expect(toolResultEvent).toBeDefined();
-    expect(toolResultEvent!.result?.error?.code).toBe('autonomy_cap_reached');
+    expect(toolResultEvent!.result?.error).toMatchObject({ code: 'autonomy_cap_reached', message: expect.stringContaining('the automatic test-run limit (3)') as unknown });
 
     // (3) The persisted assistant message carries the autonomy_cap_reached tool-result block.
     const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
@@ -5983,6 +6064,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
       graphOfVersion: () => Promise.resolve(null),
+      currentVersion: () => Promise.resolve(null),
       updateData: () => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -6101,6 +6183,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
         Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post_message' } }], edges: [] }, basedOnTemplateId: null }),
       graphsSavedSince: () => Promise.resolve([]),
       graphOfVersion: () => Promise.resolve(null),
+      currentVersion: () => Promise.resolve(null),
       updateData: () => Promise.resolve({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -6160,6 +6243,7 @@ describe('AssistService — org surface (O4)', () => {
       getById: jest.fn((_orgId: string, flowId: string) => Promise.resolve({ id: flowId, flowVersionId: 'v1', data: { nodes: [], edges: [] }, basedOnTemplateId: null })),
       graphsSavedSince: () => Promise.resolve([]),
       graphOfVersion: () => Promise.resolve(null),
+      currentVersion: () => Promise.resolve(null),
       updateData: jest.fn().mockResolvedValue({ flowVersionId: 'v2', triggerSecrets: [] }),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };

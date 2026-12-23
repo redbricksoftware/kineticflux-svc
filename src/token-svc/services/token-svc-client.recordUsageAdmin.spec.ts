@@ -51,6 +51,36 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
     expect(scope.isDone()).toBe(true);
   });
 
+  // Every provider that the runner reports for llm, embedding, speech-to-text and text-to-speech,
+  // with the name under which token-svc looks for its models. (token-svc-014-01)
+  it.each([
+    ['anthropic', 'anthropic'],
+    ['openai', 'openai'],
+    ['ollama', 'ollama'],
+    ['cohere', 'cohere'],
+    ['deepgram', 'deepgram'],
+    ['elevenlabs', 'elevenlabs'],
+    ['gemini', 'google'],
+    ['vertex-ai', 'google'],
+    // Not in the catalog, so their usage is still refused.
+    ['mistral', 'mistral'],
+    ['azure-openai', 'azure-openai'],
+    ['aws-bedrock', 'aws-bedrock'],
+    ['perplexity', 'perplexity'],
+    ['groq', 'groq'],
+    ['openrouter', 'openrouter'],
+  ])('names the vendor of %s as the catalog does: %s', async (llm, expected) => {
+    let sent: Record<string, unknown> = {};
+    nock(baseUrl)
+      .post('/v1/admin/usage', (body: Record<string, unknown>) => {
+        sent = body;
+        return true;
+      })
+      .reply(201, { id: 'evt-1', replayed: false, costCents: '0', costUsd: '$0.00' });
+    await svc.recordUsageAdmin({ orgId: 'org-1', name: 'flow-run:v', occurredAt: '2026-05-21T00:00:00.000Z', llm, model: 'm', inputTokens: '1', outputTokens: '2' });
+    expect(sent).toMatchObject({ llm: expected, model: 'm', inputTokens: '1' });
+  });
+
   it('forwards optional cacheWriteTokens and cacheReadTokens in the body', async () => {
     const scope = nock(baseUrl)
       .post('/v1/admin/usage', (body: Record<string, unknown>) => body.cacheWriteTokens === '50' && body.cacheReadTokens === '75')

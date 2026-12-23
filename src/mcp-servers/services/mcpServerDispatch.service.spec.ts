@@ -1,4 +1,4 @@
-import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, InternalServerErrorException, UnprocessableEntityException } from '@nestjs/common';
 import { SpanStatusCode } from '@opentelemetry/api';
 import type { FindOperator } from 'typeorm';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -8,7 +8,10 @@ import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.ent
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { McpActor } from '../../oauth/oauth.types.js';
+import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { MCP_OUTPUT_REDACTION_MARKER } from '../../mcp/shared/outputSecretScan.js';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { BudgetGateUnavailableException } from '../../budget/exceptions/budgetGateUnavailable.exception.js';
 import type { ResolvedTool } from './mcpServerToolset.service.js';
 import { McpServerDispatchService, NO_FLOW_RETURN_NOTE } from './mcpServerDispatch.service.js';
 
@@ -56,7 +59,7 @@ function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
 // --- suite --------------------------------------------------------------
 
 describe('McpServerDispatchService', () => {
-  let toolset: { resolveToolset: jest.Mock };
+  let toolset: { resolveToolset: jest.Mock; reservedNames: jest.Mock };
   let waiter: { waitForTerminal: jest.Mock };
   let enqueue: { enqueue: jest.Mock };
   let audit: { record: jest.Mock };
@@ -66,7 +69,7 @@ describe('McpServerDispatchService', () => {
   let service: McpServerDispatchService;
 
   beforeEach(() => {
-    toolset = { resolveToolset: jest.fn().mockResolvedValue([makeTool()]) };
+    toolset = { resolveToolset: jest.fn().mockResolvedValue([makeTool()]), reservedNames: jest.fn().mockResolvedValue(new Map()) };
     waiter = { waitForTerminal: jest.fn() };
     enqueue = { enqueue: jest.fn().mockResolvedValue(makeRun()) };
     audit = { record: jest.fn() };
@@ -220,6 +223,25 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
   });
 
+  it.each([
+    ['FLOW_DISABLED', new ConflictException({ code: 'FLOW_DISABLED', message: 'The flow is disabled' }), 'The flow is disabled'],
+    ['BUDGET_EXCEEDED', new BudgetExceededException({ code: 'BUDGET_EXCEEDED', message: 'Credit balance exhausted' } as never), 'Credit balance exhausted'],
+    ['BUDGET_CHECK_UNAVAILABLE', new BudgetGateUnavailableException('credit_check'), 'Billing service is temporarily unavailable — your credit balance could not be checked. Please try again in a moment.'],
+    ['RUN_REFUSED', new BadRequestException('Set that step to BYO'), 'Set that step to BYO'],
+  ])('says why no run was started: %s (svc-063-03)', async (code, err, message) => {
+    enqueue.enqueue.mockRejectedValue(err);
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(res).toEqual({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code, message }) }] });
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('keeps a failure of svc itself an internal error', async () => {
+    enqueue.enqueue.mockRejectedValue(new InternalServerErrorException('relation "x" does not exist'));
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(res.jsonRpcError).toMatchObject({ code: -32000, message: 'internal error' });
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error' }));
+  });
+
   it('starts the run without automatic retry: the caller waits, and gets a failure at once', async () => {
     waiter.waitForTerminal.mockResolvedValue({ state: 'timeout' });
     await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
@@ -274,6 +296,17 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'running', flowRunId: RUN_ID }));
   });
 
+  it.each([
+    ['the queue could not be reached after the run was saved', () => enqueue.enqueue.mockRejectedValue(new PostCommitEnqueueError(RUN_ID, new Error('redis down')))],
+    ['the wait for its end failed', () => waiter.waitForTerminal.mockRejectedValue(new Error('db down'))],
+  ])('gives the id of the run when %s, so that the caller does not start a second one (svc-063-01)', async (_when, fail) => {
+    fail();
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(res.isError).toBe(false);
+    expect(JSON.parse(res.content![0].text)).toEqual({ runId: RUN_ID, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` });
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'running', flowRunId: RUN_ID }));
+  });
+
   // ---- tools/call: per-field secret redaction -----------------------------
   // (Behavioral change from the old withhold-all gate: an offending field is
   // now redacted in place and the rest of the payload is still returned, so a
@@ -291,7 +324,7 @@ describe('McpServerDispatchService', () => {
   // SVC-SEC-056: redactForbiddenValues catches whole-string-secret leaves + sensitive
   // keys, but a vendor token embedded INSIDE a larger free-text value (spaces defeat the
   // whole-string looksLikeSecret) used to return verbatim to the FLOW_READ MCP client.
-  // The dispatch boundary now scrubs residual string leaves with redactSecretsFromText.
+  // The dispatch boundary now scrubs residual string leaves with hideInMessage.
   it('SVC-SEC-056: FAILED errorMessage with an embedded secret is scrubbed, surrounding prose preserved', async () => {
     waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.FAILED, result: null, error: { type: 'ComponentExecutionError', message: 'auth failed for token xoxb-1234567890-abcdefghijklmnop retry' } });
     const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
@@ -301,6 +334,12 @@ describe('McpServerDispatchService', () => {
     expect(parsed.errorMessage).toContain('[REDACTED]');
     expect(parsed.errorMessage).toContain('auth failed for token');
     expect(parsed.errorType).toBe('ComponentExecutionError');
+  });
+
+  it('takes the password out of an address in an error message (svc-989-02)', async () => {
+    waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.FAILED, result: null, error: { type: 'Error', message: 'cannot reach postgres://app:Tr0ub4dor@db.internal:5432/crm' } });
+    const { text } = (await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {})).content![0];
+    expect(text).toContain('cannot reach [REDACTED]');
   });
 
   it('SVC-SEC-056: SUCCEEDED output with a secret embedded in free text under a benign key is scrubbed', async () => {
@@ -580,6 +619,14 @@ describe('McpServerDispatchService', () => {
       ]);
     });
 
+    it('gives long names of tools and inputs as tools/list does, not the mark for a secret (svc-063-02)', async () => {
+      const toolName = 'sync_salesforce_accounts_q3_2026_to_hubspot_v2';
+      const fields = ['employee_time_off_balance_as_of_date', 'api_token'];
+      toolset.resolveToolset.mockResolvedValue([makeTool({ toolName, inputSchema: { type: 'object', properties: Object.fromEntries(fields.map((f) => [f, { type: 'string' }])) } })]);
+      const [flow] = JSON.parse((await service.listFlows(makeUserActor(), makeServer())).content![0].text) as ListFlowsPayloadItem[];
+      expect(flow).toEqual({ toolName, description: 'Greeter', inputFields: fields.map((name) => ({ name, type: 'string', required: false })) });
+    });
+
     it('emits a single audit event with toolName kf_list_flows', async () => {
       await service.listFlows(makeUserActor(), makeServer());
       expect(audit.record).toHaveBeenCalledTimes(1);
@@ -664,6 +711,13 @@ describe('McpServerDispatchService', () => {
       ]);
     });
 
+    it('gives a long tool name as it is (svc-063-02)', async () => {
+      const toolName = 'create_zendesk_ticket_from_slack_message';
+      toolset.resolveToolset.mockResolvedValue([makeTool({ flowId: FLOW_ID, toolName })]);
+      const [run] = JSON.parse((await service.listRuns(makeUserActor(), makeServer(), 60)).content![0].text) as ListRunsPayloadItem[];
+      expect(run.toolName).toBe(toolName);
+    });
+
     it('emits startedAt: null for a QUEUED run that has not started (still reports enqueuedAt)', async () => {
       runsRead.find.mockResolvedValue([makeRunRow({ status: RunStatusENUM.QUEUED, startedAt: null, finishedAt: null })]);
       const res = await service.listRuns(makeUserActor(), makeServer(), 60);
@@ -671,6 +725,20 @@ describe('McpServerDispatchService', () => {
       expect(payload[0].startedAt).toBeNull();
       expect(payload[0].enqueuedAt).toBe(ENQUEUED_AT.toISOString());
       expect(payload[0].finishedAt).toBeUndefined();
+    });
+
+    it('names the tool of a flow that is off now, and prefers the name of today (svc-989-01)', async () => {
+      const today = makeTool();
+      toolset.reservedNames.mockResolvedValue(
+        new Map([
+          ['off-flow-id', 'send_invoice'],
+          [today.flowId, 'old_name'],
+        ]),
+      );
+      runsRead.find.mockResolvedValue([makeRunRow({ flowId: 'off-flow-id' }), makeRunRow({ flowId: today.flowId })]);
+      const res = await service.listRuns(makeUserActor(), makeServer(), 60);
+      const payload = JSON.parse(res.content![0].text) as ListRunsPayloadItem[];
+      expect(payload.map((p) => p.toolName)).toEqual(['send_invoice', today.toolName]);
     });
 
     it('falls back to flowId when run.flowId not in current toolset', async () => {

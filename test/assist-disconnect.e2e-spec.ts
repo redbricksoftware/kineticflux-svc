@@ -892,6 +892,106 @@ describe('A client that goes away ends its Assist turn (e2e)', () => {
       });
     });
 
+    describe('a person only moves a step, in a tab that does not show the change of the assistant (svc-968-05)', () => {
+      const moved = async (y: number): Promise<FlowGraph> => {
+        const { graph } = await draft();
+        return { ...graph, nodes: graph.nodes.map((n) => (n.id === STEP ? { ...n, position: { x: 7, y } } : n)) };
+      };
+      const run = { type: 'tool-call', id: 'toolu_run', name: 'run_flow', input: { mode: 'test' } } as LlmStreamEvent;
+
+      it('both are saved, and the step stays where it was put', async () => {
+        servers[0].model.scripts.push(calls(set('url', 'https://assistant.example'), run), calls(set('method', 'POST')), says('done'));
+        const spy = personSavesFirst(0, { ...(await moved(9)) });
+        const a = open(panel(), { text: 'try it' });
+        await until('the answer', a.ended);
+        spy.mockRestore();
+        expect((await answers())[0].blocks.filter((b) => b.kind === 'error')).toEqual([]);
+        expect(await runs()).toBe(1);
+        const { graph, step } = await draft();
+        expect(step).toMatchObject({ url: 'https://assistant.example', method: 'POST' });
+        expect(graph.nodes.map((n) => n.position)).toEqual([GRAPH.nodes[0].position, { x: 7, y: 9 }]);
+      });
+
+      it('an undo of the change leaves the step there', async () => {
+        servers[0].model.scripts.push(calls(set('url', 'https://assistant.example')), says('done'));
+        const spy = personSavesFirst(0, { ...(await moved(9)) });
+        const a = open(panel(), { text: 'try it' });
+        await until('the answer', a.ended);
+        spy.mockRestore();
+        const undo = servers[0].app.get(AssistUndoService);
+        const { revertedGraph } = await undo.undoLastChange(orgId, flowId, users.at(-1)!.user.userId);
+        const step = revertedGraph.nodes.find((n) => n.id === STEP)!;
+        expect(step).toMatchObject({ position: { x: 7, y: 9 }, data: { url: 'https://example.com' } });
+      });
+    });
+
+    describe('a yes to a production run is for the version that was live when it was asked (svc-968-04)', () => {
+      const flows = () => servers[0].app.get(FlowService);
+      const goLive = async (change: Record<string, unknown> | FlowGraph) => {
+        await personSaves(change);
+        await flows().publish(orgId, flowId, users.at(-1)!.user.userId);
+      };
+      const versionsRun = async () => (await servers[0].ds.getRepository(FlowRun).findBy({ organizationId: orgId })).map((r) => r.flowVersionId);
+      const live = async () => (await servers[0].ds.getRepository(Flow).findOneByOrFail({ flowId, organizationId: orgId })).publishedVersionId;
+      const resultOf = async (callId: string) => (await answers()).flatMap((m) => m.blocks).find((b) => b.kind === 'tool-result' && b.callId === callId);
+
+      describe.each([
+        ['the panel of a flow', () => panel(), 'run_flow', () => ({ mode: 'prod' })],
+        ['the assistant of the organization', () => 'assist/messages', 'run_flow_by_id', () => ({ mode: 'prod', flowId })],
+      ])('%s', (_surface, path, name, input) => {
+        const askAndSayYes = async (meanwhile: () => Promise<void>, late?: () => Promise<void>) => {
+          await goLive({ method: 'POST' });
+          servers[0].model.scripts.push(calls({ type: 'tool-call', id: 'toolu_prod', name, input: input() }));
+          const question = open(path(), { text: 'run it' });
+          await until('the question', question.ended);
+          expect(question.text()).toContain('confirmation-required');
+          const conversationId = /"conversationId":"([^"]+)"/.exec(question.text())?.[1];
+          await meanwhile();
+          const runner = servers[1].app.get(RunsEnqueueService);
+          const enqueue = runner.enqueue.bind(runner);
+          const spy = jest.spyOn(runner, 'enqueue').mockImplementationOnce(async (run) => {
+            await late?.();
+            return enqueue(run);
+          });
+          servers[1].model.scripts.push(says('done'));
+          const answer = open(path(), { ...(conversationId && { conversationId }), formSubmission: { callId: 'toolu_prod', values: { __confirmation: true, confirmed: true } } });
+          await until('the answer', answer.ended);
+          spy.mockRestore();
+        };
+        const refused = () => expect.objectContaining({ isError: true, result: { error: { code: 'tool_error', message: expect.stringMatching(/version.*published after you asked.*not run/) as string } } }) as object;
+
+        it('it runs', async () => {
+          await askAndSayYes(() => Promise.resolve());
+          expect(await versionsRun()).toEqual([await live()]);
+        });
+
+        it('not one that was published after the question', async () => {
+          await askAndSayYes(() => goLive({ method: 'PUT' }));
+          expect(await resultOf('toolu_prod')).toEqual(refused());
+          expect(await versionsRun()).toEqual([]);
+          expect(servers[1].model.asked.at(-1)).toContain('published after you asked');
+        });
+
+        it('nor one that is published right before the run', async () => {
+          await askAndSayYes(
+            () => Promise.resolve(),
+            () => goLive({ method: 'PUT' }),
+          );
+          expect(await resultOf('toolu_prod')).toEqual(refused());
+          expect(await versionsRun()).toEqual([]);
+        });
+
+        it('a draft that was saved, or a version in which a step was only moved, changes nothing', async () => {
+          await askAndSayYes(async () => {
+            const { graph } = await draft();
+            await goLive({ ...graph, nodes: graph.nodes.map((n) => ({ ...n, position: { x: 1, y: 1 } })) });
+            await personSaves({ method: 'PUT' });
+          });
+          expect(await versionsRun()).toEqual([await live()]);
+        });
+      });
+    });
+
     it('a turn that saves twice is no conflict with itself, nor is a person who saved the flow as it was', async () => {
       servers[0].model.scripts.push(calls(set('url', 'https://one.example'), { type: 'tool-call', id: 'toolu_run', name: 'run_flow', input: { mode: 'test' } }), calls(set('method', 'POST')), says('done'));
       const spy = personSavesFirst(0, {});

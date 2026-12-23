@@ -29,7 +29,7 @@ export const publishFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchem
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_PUBLISH,
   consequence: 'confirm',
-  confirmsDraftOf: (args) => args.flowId,
+  confirmsVersionOf: (args) => ({ flowId: args.flowId, which: 'draft' }),
   // SVC-SEC-172: resolve the flow's real NAME (org-scoped) before the confirmation gate so
   // the card names a human-recognizable flow, not just an opaque model-supplied UUID.
   resolveConfirmationSummary: async (a, ctx) => ({
@@ -41,7 +41,7 @@ export const publishFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchem
     // Org-guard: findOne throws NotFoundException if the flow does not exist in this org.
     await flows.findOne(ctx.organizationId, args.flowId);
     const r = await flows.publish(ctx.organizationId, args.flowId, ctx.actorUserId, ctx.confirmedVersionId).catch((e: unknown) => {
-      throw isStaleVersion(e) ? flowChangedSinceQuestion() : e;
+      throw isStaleVersion(e) ? flowChangedSinceQuestion('draft') : e;
     });
     return {
       publishedVersionId: r.publishedVersionId,

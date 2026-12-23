@@ -461,6 +461,13 @@ export class FlowService {
     return { flowVersionId: flow.draftVersionId!, triggerSecrets };
   }
 
+  /** The draft, or the published version if there is none, or the published version alone. From the writer: it is compared with what is started next. */
+  async currentVersion(organizationId: string, flowId: string, which: 'draft' | 'published'): Promise<{ flowVersionId: string; graph: FlowGraph } | null> {
+    const flow = await this.findOne(organizationId, flowId, { fromWriter: true });
+    const version = (which === 'draft' ? flow.draftVersion : null) ?? flow.publishedVersion;
+    return version ? { flowVersionId: version.flowVersionId, graph: version.data } : null;
+  }
+
   /** The graph of one version, null if it is gone. */
   async graphOfVersion(organizationId: string, flowId: string, flowVersionId: string): Promise<FlowGraph | null> {
     const version = await this.dataSource.getRepository(FlowVersion).findOne({ where: { flowVersionId, flowId, organizationId } });

@@ -20,6 +20,7 @@ function makeFlow(overrides: Partial<Flow> = {}): Flow {
     name: 'Untitled Flow',
     description: null,
     publishedVersionId: null,
+    isActive: true,
     ...overrides,
   } as Flow;
 }
@@ -549,6 +550,8 @@ describe('McpServerToolsetService', () => {
 
     expect(tools).toHaveLength(1);
     expect(tools[0].toolName).toBe('get_worker_2');
+    // The list of runs names it (svc-989-01).
+    expect((await service.reservedNames(server)).get(broken.flowId)).toBe('get_worker');
   });
 
   it('reuses an existing reservation instead of writing it again', async () => {

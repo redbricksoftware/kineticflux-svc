@@ -34,7 +34,6 @@ import { deriveKDerived } from '../utils/hkdf.util.js';
 import { buildCanary, verifyCanary } from '../utils/canary.util.js';
 import { decryptToken, decryptValue, encryptValue, openUnderKey, removeTransitLayer, sealUnderKey, isSameValue, isSameVault } from '../utils/envelope.util.js';
 import { generatePlatformOrgToken } from '../utils/tokenGenerator.util.js';
-import { assertOrgTokenEntropy } from '../utils/tokenEntropy.util.js';
 import { computeAdvisoryLockKey, lockValues, tryLockValues } from '../utils/advisoryLock.util.js';
 import { split, combine } from 'shamir-secret-sharing';
 
@@ -85,8 +84,7 @@ export interface RotateOrgVaultResult {
   kekVersion: number;
   rotatedAt: Date;
   /**
-   * The new token, when it is not the one the caller sent: generated, or that of
-   * the unfinished change this call completed. The same call returns it again
+   * The new token, unless the caller of resume has sent it. The same call returns it again
    * until it has been used for the first time.
    */
   generatedToken?: string;
@@ -113,10 +111,10 @@ export interface RotatePreviewResult {
   organizationId: string;
   /** The KEK version that will be promoted on commit (current + 1). */
   pendingKekVersion: number;
-  /** The new org token. Echoed back regardless of who supplied it so the wizard always has it. */
+  /** The new org token. */
   newToken: string;
-  /** True when the server generated newToken (caller omitted it). False when the caller supplied it. */
-  generatedToken: boolean;
+  /** Always, since nobody can choose the token any more (D80). */
+  generatedToken: true;
   /** Freshly re-split recovery shares from K_derived_new. Empty when the org has no recovery config. */
   newShares: string[];
   /** Total share count copied from the existing recovery_shares metadata. 0 when no recovery config. */
@@ -194,7 +192,7 @@ export interface RecoverOrgVaultResult {
   organizationId: string;
   status: OrgVaultStatusENUM;
   kekVersion: number;
-  /** The new token, when it is not the one the caller sent. See {@link RotateOrgVaultResult.generatedToken}. */
+  /** The new token. See {@link RotateOrgVaultResult.generatedToken}. */
   generatedToken?: string;
   /**
    * Freshly regenerated recovery shares (one per holder) — issued once and
@@ -476,8 +474,8 @@ export class OrgVaultService {
   }
 
   /**
-   * Initialize an org vault: create the Transit key, derive K_derived from the
-   * supplied (or generated) T_org, encrypt the canary, and optionally split
+   * Initialize an org vault: create the Transit key, derive K_derived from a
+   * generated T_org, encrypt the canary, and optionally split
    * T_org into Shamir recovery shares.
    * Spec §4.3.
    *
@@ -494,21 +492,29 @@ export class OrgVaultService {
     }
   }
 
+  /**
+   * Nobody chooses the token (D80, svc-078-03): whoever has the stored data can try
+   * guesses against it as fast as they like. Tests that need a known one replace this.
+   */
+  protected newOrgToken(): string {
+    return generatePlatformOrgToken();
+  }
+
   /** The answer of an initialize whose own answer was lost, to the same person with the same key (web-910-02). */
-  private async initializedAlready(orgId: string, dto: InitOrgVaultDTO, userId: string, kRetry: Buffer | undefined): Promise<InitOrgVaultResult | undefined> {
+  private async initializedAlready(orgId: string, userId: string, kRetry: Buffer | undefined): Promise<InitOrgVaultResult | undefined> {
     if (!kRetry) return undefined;
     const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
     const done = orgVault && (await this.lostResult(orgVault, kRetry, [`init:${userId}`, `init-own:${userId}`], this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_INIT)));
     if (!done) return undefined;
     try {
       const shares = await this.splitKey(done.kNew, await this.shareRows(orgId));
-      return this.initResult(orgVault, done.newToken === dto.orgToken ? undefined : done.newToken, shares);
+      return this.initResult(orgVault, done.newToken, shares);
     } finally {
       done.kNew.fill(0);
     }
   }
 
-  private initResult(orgVault: OrganizationVault, generatedToken: string | undefined, shares: string[]): InitOrgVaultResult {
+  private initResult(orgVault: OrganizationVault, generatedToken: string, shares: string[]): InitOrgVaultResult {
     return {
       orgVaultId: orgVault.orgVaultId,
       organizationId: orgVault.organizationId,
@@ -529,21 +535,13 @@ export class OrgVaultService {
     const existing = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
     this.assertNotStranded(existing);
     if (existing && (existing.status === OrgVaultStatusENUM.ACTIVE || existing.status === OrgVaultStatusENUM.LOCKED)) {
-      const again = await this.initializedAlready(orgId, dto, userId, kRetry);
+      const again = await this.initializedAlready(orgId, userId, kRetry);
       if (again) return again;
       throw new ConflictException(`Organization vault already exists for org "${orgId}" with status "${existing.status}". ` + 'Use the rotate endpoint to change the org token.');
     }
 
     // Step 2 — Resolve T_org.
-    let orgToken: string;
-    let generatedToken: string | undefined;
-    if (dto.orgToken) {
-      assertOrgTokenEntropy(dto.orgToken);
-      orgToken = dto.orgToken;
-    } else {
-      generatedToken = generatePlatformOrgToken();
-      orgToken = generatedToken;
-    }
+    const orgToken = this.newOrgToken();
 
     // Step 3 — Derive K_derived (32-byte HKDF-SHA256).
     const kDerived = deriveKDerived(orgToken, orgId);
@@ -616,14 +614,14 @@ export class OrgVaultService {
           ...(sealedKDerived != null ? { sealedKDerived, sealedKekVersion: 1, sealTransitKeyName } : {}),
         } as OrganizationVault);
         if (dto.recovery) await this.replaceShareRows(em, orgId, dto.recovery);
-        if (lostAnswer) await this.handovers.recordInitialized(em, orgId, { kekVersion: 1, canaryCiphertext }, lostAnswer, generatedToken ? `init:${userId}` : `init-own:${userId}`);
+        if (lostAnswer) await this.handovers.recordInitialized(em, orgId, { kekVersion: 1, canaryCiphertext }, lostAnswer, `init:${userId}`);
         await em.save(SecretAccessLog, this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_INIT));
         return row;
       });
     } catch (err) {
       // Two at once: the other one has the vault, and its token is the one that counts.
       if (err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505') {
-        const again = await this.initializedAlready(orgId, dto, userId, kRetry);
+        const again = await this.initializedAlready(orgId, userId, kRetry);
         if (again) return again;
         throw new ConflictException(`Organization vault already exists for org "${orgId}"`);
       }
@@ -634,7 +632,7 @@ export class OrgVaultService {
     this.kDerivedCache.put(orgId, 1, kDerived);
     kDerived.fill(0);
 
-    return this.initResult(saved, generatedToken, shareStrings ?? []);
+    return this.initResult(saved, orgToken, shareStrings ?? []);
   }
 
   /**
@@ -658,15 +656,15 @@ export class OrgVaultService {
       // without that answer.
       const stored = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(stored);
-      const again = stored && (await this.answerAgain(stored, dto.currentToken, dto.newToken, userId));
+      const again = stored && (await this.answerAgain(stored, dto.currentToken, undefined, userId));
       if (again) return again;
       const orgVault = this.assertActive(orgId, stored);
 
       const kOld = await this.proveCurrentToken(orgVault, dto.currentToken, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
       });
-      const change = await this.beginKeyChange(orgVault, kOld, dto.newToken, 'token');
-      const { rotatedAt, toSave } = await this.completeForCaller(change, userId, dto.newToken, { label: 'rotate', returnTo: 'token' });
+      const change = await this.beginKeyChange(orgVault, kOld, 'token');
+      const { rotatedAt, toSave } = await this.completeForCaller(change, userId, undefined, { label: 'rotate', returnTo: 'token' });
       return { orgVaultId: orgVault.orgVaultId, organizationId: orgId, kekVersion: change.toKekVersion, rotatedAt, ...toSave };
     });
   }
@@ -688,9 +686,9 @@ export class OrgVaultService {
       const kOld = await this.proveCurrentToken(orgVault, dto.currentToken, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
       });
-      const change = await this.beginKeyChange(orgVault, kOld, dto.newToken, 'token');
+      const change = await this.beginKeyChange(orgVault, kOld, 'token');
       try {
-        this.assertNotOfOthers(change, 'token', dto.newToken);
+        this.assertNotOfOthers(change, 'token', undefined);
         const rows = await this.shareRows(orgId);
         const newShares = await this.splitKey(change.kNew, rows);
 
@@ -703,7 +701,7 @@ export class OrgVaultService {
           organizationId: orgId,
           pendingKekVersion: change.toKekVersion,
           newToken: change.newToken,
-          generatedToken: change.newToken !== dto.newToken,
+          generatedToken: true,
           newShares,
           totalShares: rows[0]?.totalShares ?? 0,
           threshold: rows[0]?.threshold ?? 0,
@@ -1196,7 +1194,6 @@ export class OrgVaultService {
     // last-resort recovery path. Failures here DO count toward the shared
     // counter, so bad-share attempts accelerate the lockout of the token-verify
     // oracles; success resets it.
-    if (dto.newToken) assertOrgTokenEntropy(dto.newToken);
     return this.withExclusiveRotationLock(orgId, async () => {
       // SVC-BUG-009: from the WRITER, and inside the lock.
       const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
@@ -1240,12 +1237,12 @@ export class OrgVaultService {
       if (!done) await this.secretAccessLogWrite.save(this.vaultAudit(orgId, userId, SecretAccessActionENUM.KEK_RECOVER));
 
       const result = { orgVaultId: orgVault.orgVaultId, organizationId: orgId, status: OrgVaultStatusENUM.ACTIVE };
-      if (done) return { ...result, kekVersion: orgVault.kekVersion, ...(await this.secretsToSave(orgId, done.kNew, done.newToken, dto.newToken)) };
+      if (done) return { ...result, kekVersion: orgVault.kekVersion, ...(await this.secretsToSave(orgId, done.kNew, done.newToken, undefined)) };
 
       kOld ??= kShares;
-      const change = await this.beginKeyChange(orgVault, kOld, dto.newToken, returnTo, ofPendingKey);
+      const change = await this.beginKeyChange(orgVault, kOld, returnTo, ofPendingKey);
       try {
-        const { toSave } = await this.completeForCaller(change, userId, dto.newToken, { label: 'recover-rewrap', reason: 'recovery-initiated', returnTo });
+        const { toSave } = await this.completeForCaller(change, userId, undefined, { label: 'recover-rewrap', reason: 'recovery-initiated', returnTo });
         return { ...result, kekVersion: change.toKekVersion, ...toSave };
       } catch (err) {
         this.vaultEventBus.publish(orgId, 'rotation.failed', {
@@ -1846,42 +1843,36 @@ export class OrgVaultService {
   }
 
   /**
-   * Record a change to `requestedToken`, or to a generated one. Takes over `kOld`.
+   * Record a change to a generated token. Takes over `kOld`.
    *
    * A change that is already recorded is continued, with ITS token, when some
    * secrets are under its key (a new one would lose them: svc-074-03, svc-076-02,
-   * svc-077-01), when it is to the same token, or when `keepRecorded`. Otherwise
+   * svc-077-01), or when `keepRecorded`. Otherwise
    * nobody needs it any more and the new one replaces it.
    *
    * If the process dies in here, either nothing is recorded, or the change is and
    * no secret has been touched.
    */
-  private async beginKeyChange(orgVault: OrganizationVault, kOld: Buffer, requestedToken: string | undefined, caller: ReturnTo, keepRecorded = false): Promise<KeyChange> {
+  private async beginKeyChange(orgVault: OrganizationVault, kOld: Buffer, caller: ReturnTo, keepRecorded = false): Promise<KeyChange> {
     try {
-      return await this.recordKeyChange(orgVault, kOld, requestedToken, caller, keepRecorded);
+      return await this.recordKeyChange(orgVault, kOld, caller, keepRecorded);
     } catch (err) {
       kOld.fill(0);
       throw err;
     }
   }
 
-  private async recordKeyChange(orgVault: OrganizationVault, kOld: Buffer, requestedToken: string | undefined, caller: ReturnTo, keepRecorded: boolean): Promise<KeyChange> {
+  private async recordKeyChange(orgVault: OrganizationVault, kOld: Buffer, caller: ReturnTo, keepRecorded: boolean): Promise<KeyChange> {
     const orgId = orgVault.organizationId;
     if (orgVault.pendingKekVersion != null) {
       const handover = await this.recordedChange(orgVault);
       const recorded = handover && (await this.handovers.openToken(orgVault, handover, kOld));
       const underWay = await this.hasRefsAtKekVersion(this.secretRefWrite.manager, orgId, orgVault.pendingKekVersion);
-      if (recorded !== undefined && (keepRecorded || underWay || recorded === requestedToken)) return this.continueKeyChange(orgVault, kOld, recorded, handover);
-      if (underWay) {
-        const pendingCanary = orgVault.pendingCanaryCiphertext ?? '';
-        const requestedIsRecorded = requestedToken !== undefined && verifyCanary(pendingCanary, orgVault.canaryExpected, deriveKDerived(requestedToken, orgId));
-        if (requestedIsRecorded) return this.continueKeyChange(orgVault, kOld, requestedToken, handover);
-        throw this.needsNewToken();
-      }
+      if (recorded !== undefined && (keepRecorded || underWay)) return this.continueKeyChange(orgVault, kOld, recorded, handover);
+      if (underWay) throw this.needsNewToken();
     }
 
-    if (requestedToken) assertOrgTokenEntropy(requestedToken);
-    const newToken = requestedToken ?? generatePlatformOrgToken();
+    const newToken = this.newOrgToken();
     const kNew = deriveKDerived(newToken, orgId);
     const toKekVersion = await this.nextTransitVersion(orgVault);
     const pendingCanary = buildCanary(kNew, orgVault.canaryExpected);

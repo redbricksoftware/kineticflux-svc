@@ -4,10 +4,10 @@ import { Cron } from '@nestjs/schedule';
 import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import { withTimeout } from '../../../shared/withTimeout.js';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
-import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
+import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { RedisFanoutBus } from '../../../shared/eventing/redisFanoutBus.service.js';
 import { QUEUE_HEALTH_FANOUT_CHANNEL } from '../../../shared/eventing/fanout.constants.js';
-import { QueueHealthSnapshotService, type QueueHealthBuildResult } from './queueHealthSnapshot.service.js';
+import { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
 import { QueueHealthStateService } from './queueHealthState.service.js';
 
 // Lock name (namespaced to kf:leaderlock:<name> by the shared util).
@@ -77,18 +77,17 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
   /** `givenUp` turns true when a newer cycle may run: from then on this one's snapshot is old. */
   private async runCycle(cycle: { givenUp: boolean }): Promise<void> {
     // build() is internally per-probe timeout-guarded and yields a (possibly
-    // degraded) envelope rather than rejecting. Keep a defensive catch; on the
+    // degraded) snapshot rather than rejecting. Keep a defensive catch; on the
     // (unexpected) throw path we simply skip — the sticky leader retries next
     // tick without releasing the lock (no leadership churn).
-    let result: QueueHealthBuildResult;
+    let snapshot: QueueHealthSnapshotDTO;
     try {
-      result = await this.snapshotSvc.build();
+      snapshot = await this.snapshotSvc.build();
     } catch (err) {
       this.log.error('queue_health_snapshot_failed', err as Error);
       return;
     }
     if (cycle.givenUp) return;
-    const { snapshot, degraded } = result;
 
     // "Cold" is a property of THIS pod's worker baseline, not of the (now
     // cluster-wide) snapshot cache: on a leadership handover the cache is warm
@@ -110,7 +109,7 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
     // do NOT emit any worker transitions when the workers probe degraded.
     // Nor may an old snapshot move the baseline back. Once the delta is taken, its
     // events are sent in any case: no later cycle would see these transitions again.
-    if (degraded.workers || cycle.givenUp) return;
+    if (snapshot.unavailable.workers || cycle.givenUp) return;
 
     const delta = this.state.applyWorkerDelta(snapshot.workers);
 

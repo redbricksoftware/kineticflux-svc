@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type Anthropic from '@anthropic-ai/sdk';
-import { LlmResponseError, readStopReason, type LlmProvider, type LlmTurnRequest, type LlmCompleteRequest, type LlmCompleteResult, type LlmStreamEvent, type LlmMessage, type LlmStopReason, type LlmToolCall, type LlmToolDef } from './types.js';
+import { LlmResponseError, readStopReason, systemText, type LlmProvider, type LlmTurnRequest, type LlmCompleteRequest, type LlmCompleteResult, type LlmStreamEvent, type LlmMessage, type LlmStopReason, type LlmToolCall, type LlmToolDef } from './types.js';
 import { anthropicUsage } from './usage.js';
 import { pairToolCalls } from './tool-pairing.js';
 
@@ -60,7 +60,10 @@ export class AnthropicProvider implements LlmProvider {
 
   async *streamTurn(req: LlmTurnRequest, signal: AbortSignal): AsyncIterable<LlmStreamEvent> {
     const messages = toAnthropicWire(pairToolCalls(req.messages));
-    const system = req.system.cacheable ? [{ type: 'text', text: req.system.text, cache_control: { type: 'ephemeral' } }] : [{ type: 'text', text: req.system.text }];
+    // Each part is a cache point of its own: the first (with the tools, which come before it) for every
+    // turn, the second for the calls of this one.
+    const { text, changing, cacheable } = req.system;
+    const system = [text, ...(changing ? [changing] : [])].map((part) => ({ type: 'text', text: part, ...(cacheable && { cache_control: { type: 'ephemeral' } }) }));
 
     const stream = this.client.messages.stream(
       {
@@ -154,7 +157,7 @@ export class AnthropicProvider implements LlmProvider {
       {
         model: req.modelId,
         max_tokens: req.maxOutputTokens,
-        ...(req.system ? { system: req.system.text } : {}),
+        ...(req.system ? { system: systemText(req.system) } : {}),
         messages: toAnthropicWire(pairToolCalls(req.messages)) as never,
         ...(req.tools?.length ? { tools: this.wireTools(req.tools) as never } : {}),
         // Left unset unless a caller asks for a tool call, which preserves the

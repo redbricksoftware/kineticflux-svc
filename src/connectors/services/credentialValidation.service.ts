@@ -58,7 +58,7 @@ import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors
 import { LdapBindCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ldap-bind-credentials.dto';
 import { OneloginOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/onelogin-oauth2-credentials.dto';
 import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
+import { Matches, validate } from 'class-validator';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
 import type { FormatOnlyEntry, ValidationEntry } from '../internal/credentials/validation.types.js';
@@ -267,6 +267,12 @@ export const VALIDATION_TABLE = REGISTRY.validationTable;
  */
 export const FORMAT_DTO_BY_AUTH_TYPE = REGISTRY.formatDtoByAuthType;
 
+/** Slack and Telegram both have a `botToken`, each in a form of its own (runner-132-02). `123456:ABC-DEF…`, see https://core.telegram.org/bots/api. */
+class TelegramBotTokenCredentialsDTO {
+  @Matches(/^\d+:[A-Za-z0-9_-]+$/, { message: 'botToken must be the token that @BotFather gave you, such as 123456:ABC-DEF' })
+  botToken!: string;
+}
+
 @Injectable()
 export class CredentialValidationService {
   constructor(
@@ -312,7 +318,7 @@ export class CredentialValidationService {
       // and requiredWhen; this layer adds FORMAT on present, declared fields only.
       // skipMissingProperties tolerates vendor-divergent missing fields; forbidNonWhitelisted:false
       // tolerates legitimate metadata fields the DTO doesn't declare.
-      const FormatDto = FORMAT_DTO_BY_AUTH_TYPE.get(authType);
+      const FormatDto = this.getCredsDTOClass(connector, authType);
       if (FormatDto) {
         const instance = plainToInstance(FormatDto, credsJson);
         const formatErrors = await validate(instance, { skipMissingProperties: true, forbidNonWhitelisted: false, whitelist: true });
@@ -489,6 +495,7 @@ export class CredentialValidationService {
    * caller (here, validateMetadataPatch) supplies its own thrown shape.
    */
   getCredsDTOClass(connector: Connector, authType: ConnectorAuthTypeENUM): (new () => object) | null {
+    if (connector.vendor === 'telegram' && authType === ConnectorAuthTypeENUM.BOT_TOKEN) return TelegramBotTokenCredentialsDTO;
     if (connector.vendor === 'generic_http') {
       return GENERIC_HTTP_DTO_BY_AUTH_TYPE.get(authType) ?? null;
     }

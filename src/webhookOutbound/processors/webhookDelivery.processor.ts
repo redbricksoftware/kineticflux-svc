@@ -380,7 +380,7 @@ export class WebhookDeliveryProcessor extends WorkerHost implements OnApplicatio
       if (!(err instanceof UnrecoverableError)) {
         await this.recordError(organizationId, flowId, flowRunId, `delivery abandoned after ${job.attemptsMade.toString()} attempts: ${err.message}`);
       }
-      await this.events.sendMessage('webhook.outbound.permanentlyFailed', {
+      this.events.emit('webhook.outbound.permanently_failed', {
         organizationId,
         flowId,
         flowRunId,

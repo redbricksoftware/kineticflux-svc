@@ -37,6 +37,24 @@ const manifests = [
     outputs: [],
   },
   { componentId: 'kineticflux.http_request', displayName: 'HTTP Request', inputs: [{ name: 'url', type: InputTypeENUM.STRING, displayName: 'URL', accepts: 'json' }], outputs: [{ name: 'body', type: 'DATA' }] },
+  {
+    componentId: 'core.loop',
+    displayName: 'Loop',
+    inputs: [
+      { name: 'items', type: InputTypeENUM.HANDLE, accepts: 'json' },
+      { name: 'endVertexId', type: InputTypeENUM.STRING },
+    ],
+    outputs: [{ name: 'currentItem', type: 'DATA' }],
+  },
+  {
+    componentId: 'core.loop-end',
+    displayName: 'Loop End',
+    inputs: [
+      { name: 'bodyResult', type: InputTypeENUM.HANDLE, accepts: 'json' },
+      { name: 'loopId', type: InputTypeENUM.STRING },
+    ],
+    outputs: [{ name: 'results', type: 'DATA' }],
+  },
   { componentId: 'core.flow_return', displayName: 'Return', inputs: [{ name: '__fields', type: InputTypeENUM.DATA, noHandle: true, displayName: 'Output fields' }], outputs: [] },
 ];
 
@@ -51,6 +69,7 @@ function ctx(nodes: unknown[] = [], resolveForComponent?: (id: string) => Promis
     emit: () => {},
     services: {
       components: { listManifests: () => manifests },
+      secretRefs: { idsForFlowsByName: () => Promise.resolve(new Map()) },
       componentAiMetadata: {
         resolveForComponent: resolveForComponent ?? ((_id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null })),
       },
@@ -79,6 +98,52 @@ describe('generate_flow', () => {
     expect(c.workingFlowData!.edges[0].source).toBe(c.workingFlowData!.nodes[0].id);
     expect(c.workingFlowData!.nodes[0].position.x).not.toBe(c.workingFlowData!.nodes[1].position.x);
     expect(out.setupChecklist).toEqual([expect.objectContaining({ componentId: 'slack.post', missingConnector: { vendor: 'slack' } })]);
+  });
+
+  const loopPlan = (endVertexId: string) => ({
+    nodes: [
+      { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+      { ref: 'loop', componentId: 'core.loop', config: { endVertexId } },
+      { ref: 'http', componentId: 'kineticflux.http_request' },
+      { ref: 'end', componentId: 'core.loop-end', config: { loopId: 'loop' } },
+    ],
+    edges: [
+      { sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'loop', targetInput: 'items' },
+      { sourceRef: 'loop', sourceOutput: 'currentItem', targetRef: 'http', targetInput: 'url' },
+      { sourceRef: 'http', sourceOutput: 'body', targetRef: 'end', targetInput: 'bodyResult' },
+    ],
+  });
+
+  it('gives the two ends of a loop the real ids of each other (svc-015-05)', async () => {
+    const c = ctx();
+    const { refs } = (await generateFlowTool.handler(loopPlan('end'), c)) as { refs: Record<string, string> };
+    const dataOf = (ref: string) => c.workingFlowData!.nodes.find((n) => n.id === refs[ref])!.data as Record<string, unknown>;
+    expect(dataOf('loop').endVertexId).toBe(refs.end);
+    expect(dataOf('end').loopId).toBe(refs.loop);
+  });
+
+  it('refuses a loop whose end is no node of the plan', async () => {
+    const c = ctx();
+    await expect(generateFlowTool.handler(loopPlan('finish'), c)).rejects.toThrow(/"endVertexId" must be the `ref`.*"finish"/);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
+  });
+
+  it('refuses a plan with a cycle and applies nothing (svc-015-07)', async () => {
+    const c = ctx();
+    const plan = {
+      nodes: [
+        { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+        { ref: 'a', componentId: 'kineticflux.http_request' },
+        { ref: 'b', componentId: 'kineticflux.http_request' },
+      ],
+      edges: [
+        { sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'a', targetInput: 'url' },
+        { sourceRef: 'a', sourceOutput: 'body', targetRef: 'b', targetInput: 'url' },
+        { sourceRef: 'b', sourceOutput: 'body', targetRef: 'a', targetInput: 'url' },
+      ],
+    };
+    await expect(generateFlowTool.handler(plan, c)).rejects.toThrow(/edges between "b", "a" form a cycle/);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('declines on a non-empty flow without mutating', async () => {
@@ -213,6 +278,17 @@ describe('generate_flow', () => {
     // counted as the one required trigger (isTriggerComponentId now maps SCHEDULE).
     expect(data).toMatchObject({ componentId: 'generic.schedule_trigger', frequency: 'daily', atTime: '09:00', timezone: 'America/New_York' });
     expect(data.mode).toBeUndefined();
+  });
+
+  it.each([
+    ['without a frequency', { atTime: '09:00' }, /node "s" \(generic\.schedule_trigger\): frequency/],
+    ['at a time that no clock shows', { frequency: 'daily', atTime: '99:99' }, /atTime must be a valid 24-hour/],
+    ['in an unknown time zone', { frequency: 'daily', atTime: '09:00', timezone: 'Mars/Base' }, /timezone must be a valid IANA zone/],
+    ['of a frequency that there is not', { frequency: 'fortnightly', atTime: '09:00' }, /frequency/],
+  ])('refuses a schedule %s, with nothing applied (svc-015-07)', async (_what, config, message) => {
+    const c = ctx();
+    await expect(generateFlowTool.handler({ nodes: [{ ref: 's', componentId: 'generic.schedule_trigger', config }], edges: [] }, c)).rejects.toThrow(message);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('rejects a schedule plan whose config sets an undeclared field (e.g. mode)', async () => {

@@ -6,7 +6,7 @@ import { agentSecretsProblem } from '../../agents/agentSecretsPolicy.js';
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 export interface RunRefusal {
-  code: 'ORG_SUSPENDED' | 'VAULT_LOCKED' | AgentSecretsRefusalENUM;
+  code: 'ORG_NOT_FOUND' | 'ORG_SUSPENDED' | 'VAULT_LOCKED' | AgentSecretsRefusalENUM;
   message: string;
 }
 
@@ -20,6 +20,9 @@ export const ORG_SUSPENDED: RunRefusal = {
   message: 'This organization is suspended, so it cannot start runs. Its flows and data are kept. Contact support or an administrator to have it reactivated.',
 };
 
+/** The organization was deleted, perhaps while this run was being asked for. (svc-980-02) */
+const ORG_NOT_FOUND: RunRefusal = { code: 'ORG_NOT_FOUND', message: 'This organization no longer exists, so it cannot start runs.' };
+
 /**
  * The early answer, for a caller that already has the organization: it comes
  * before checks that would name another reason, or ask token-svc. `runRefusal`
@@ -27,14 +30,6 @@ export const ORG_SUSPENDED: RunRefusal = {
  */
 export function assertNotSuspended(org: Pick<Organization, 'isActive'>): void {
   if (org.isActive === false) throw new ConflictException(ORG_SUSPENDED);
-}
-
-const REFUSAL_CODES: ReadonlySet<unknown> = new Set(['ORG_SUSPENDED', ...Object.values(AgentSecretsRefusalENUM)]);
-
-/** The refusal that a failed enqueue carries, if it is one of the above. */
-export function refusalOf(err: unknown): RunRefusal | null {
-  const body = err instanceof ConflictException ? (err.getResponse() as Partial<RunRefusal>) : null;
-  return body?.code && REFUSAL_CODES.has(body.code) && body.message ? { code: body.code, message: body.message } : null;
 }
 
 /**
@@ -54,13 +49,15 @@ export function refusalOf(err: unknown): RunRefusal | null {
  */
 export async function runRefusal(em: EntityManager, organizationId: string, graph: FlowGraph, agentId: string | null | undefined): Promise<RunRefusal | null> {
   const ids = [...new Set(JSON.stringify((graph.nodes ?? []).map((n) => n.data ?? null)).match(UUID_RE) ?? [])];
-  const [state] = await em.query<Array<{ suspended: boolean; needsLockedVault: boolean }>>(
-    `SELECT EXISTS (SELECT 1 FROM "organizations" WHERE "organizationId" = $1 AND NOT "isActive") AS "suspended",
+  const [state] = await em.query<Array<{ missing: boolean; suspended: boolean; needsLockedVault: boolean }>>(
+    `SELECT NOT EXISTS (SELECT 1 FROM "organizations" WHERE "organizationId" = $1 AND "deletedDate" IS NULL) AS "missing",
+            EXISTS (SELECT 1 FROM "organizations" WHERE "organizationId" = $1 AND NOT "isActive") AS "suspended",
             EXISTS (SELECT 1 FROM "organization_vaults" WHERE "organizationId" = $1 AND "status" = 'LOCKED')
         AND (EXISTS (SELECT 1 FROM "secret_refs" WHERE "organizationId" = $1 AND "secretRefId" = ANY($2::uuid[]))
           OR EXISTS (SELECT 1 FROM "connector_instances" WHERE "organizationId" = $1 AND "connectorInstanceId" = ANY($2::uuid[]) AND "secretRefId" IS NOT NULL)) AS "needsLockedVault"`,
     [organizationId, ids],
   );
+  if (state.missing) return ORG_NOT_FOUND;
   if (state.suspended) return ORG_SUSPENDED;
   if (state.needsLockedVault) {
     return { code: 'VAULT_LOCKED', message: 'This flow uses secrets, and the organization vault is locked. Unlock the vault with the organization token or the recovery shares, then run it again.' };

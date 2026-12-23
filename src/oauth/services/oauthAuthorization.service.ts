@@ -13,6 +13,7 @@ import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGra
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { sha256Hex } from '../oauth.crypto.js';
+import { mayReceiveCode } from '../redirectAddress.js';
 import { McpServerLookupService } from './mcpServerLookup.service.js';
 import { OauthAuditService } from './oauthAudit.service.js';
 import { OAUTH_EVENTS } from '../events/oauth.events.js';
@@ -131,7 +132,7 @@ export class OAuthAuthorizationService {
       throw new InvalidTargetError(`Unknown or disabled resource: ${p.resource}`);
     }
 
-    if (!client.redirectUris.some((registered) => redirectUriMatches(p.redirectUri, registered))) {
+    if (!mayReceiveCode(p.redirectUri) || !client.redirectUris.some((registered) => redirectUriMatches(p.redirectUri, registered))) {
       throw new InvalidRequestError('redirect_uri is not registered for this client');
     }
 
@@ -170,7 +171,7 @@ export class OAuthAuthorizationService {
       where: { ticketSha256: sha256Hex(rawTicket) },
       relations: { client: true, mcpServer: { organization: true } },
     });
-    if (!ticket || ticket.consumedAt != null || ticket.expiresAt.getTime() <= Date.now()) {
+    if (!ticket || ticket.consumedAt != null || ticket.expiresAt.getTime() <= Date.now() || !mayReceiveCode(ticket.redirectUri)) {
       throw new NotFoundException('Authorization request not found or expired');
     }
 
@@ -201,7 +202,7 @@ export class OAuthAuthorizationService {
     const ticketSha256 = sha256Hex(rawTicket);
 
     const ticket = await this.pending.findOne({ where: { ticketSha256 } });
-    if (!ticket || ticket.expiresAt.getTime() <= Date.now()) {
+    if (!ticket || ticket.expiresAt.getTime() <= Date.now() || !mayReceiveCode(ticket.redirectUri)) {
       throw new NotFoundException('Authorization request not found or expired');
     }
 
@@ -260,7 +261,7 @@ export class OAuthAuthorizationService {
    */
   async deny(rawTicket: string, user: RequestUser): Promise<{ redirectTo: string }> {
     const consumed = await this.consumeTicket(sha256Hex(rawTicket));
-    if (!consumed) {
+    if (!consumed || !mayReceiveCode(consumed.redirectUri)) {
       throw new NotFoundException('Authorization request not found or expired');
     }
     this.audit.record(OAUTH_EVENTS.CONSENT_DENIED, {

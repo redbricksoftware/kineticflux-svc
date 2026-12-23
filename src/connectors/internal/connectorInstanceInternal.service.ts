@@ -26,6 +26,7 @@ import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
+import { ShopwareTokenService } from '../services/shopwareToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
@@ -114,6 +115,7 @@ export class ConnectorInstanceInternalService {
     private readonly xeroToken: XeroTokenService,
     private readonly zohoToken: ZohoTokenService,
     private readonly yotpoToken: YotpoTokenService,
+    private readonly shopwareToken: ShopwareTokenService,
     private readonly gustoToken: GustoTokenService,
     private readonly squareToken: SquareTokenService,
     private readonly oauthRefreshToken: OauthRefreshTokenService,
@@ -153,6 +155,7 @@ export class ConnectorInstanceInternalService {
       xeroToken,
       zohoToken,
       yotpoToken,
+      shopwareToken,
       gustoToken,
       squareToken,
       oauthRefreshToken,
@@ -255,8 +258,11 @@ export class ConnectorInstanceInternalService {
    * envelope. The runner-side dispatcher branches on `authType` to pick
    * the right parser. New auth-types extend `SUPPORTED_AUTH_TYPES` and add a
    * materialiser to the credential registry (`credentials/vendors/`).
+   *
+   * To resolve can refresh a token at the vendor and store it. A caller that can use one
+   * kind only names it in `onlyAuthType`: another kind is refused before that (svc-979-01).
    */
-  async resolveCredentialsEnvelope(connectorInstanceId: string, organizationId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
+  async resolveCredentialsEnvelope(connectorInstanceId: string, organizationId: string, onlyAuthType?: ConnectorAuthTypeENUM): Promise<ResolvedConnectorCredentialsEnvelope> {
     // G2 IDOR fix: scope the lookup by organizationId. Previously this resolved
     // by connectorInstanceId alone, so a caller (a compromised runner, or anyone
     // holding a leaked SVC_INTERNAL_TOKEN) could resolve ANY org's Vault-backed
@@ -286,6 +292,10 @@ export class ConnectorInstanceInternalService {
     // ship with instance.authType === null so behavior is unchanged.
     const authType: ConnectorAuthTypeENUM | undefined = instance.authType ?? instance.connector?.authType;
     const vendor = instance.connector?.vendor;
+
+    if (onlyAuthType !== undefined && authType !== onlyAuthType) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has authType='${authType}', not '${onlyAuthType}'`);
+    }
 
     if (!authType || !SUPPORTED_AUTH_TYPES.has(authType)) {
       this.logger.warn(`ConnectorInstanceInternalService: refused credential resolution for unsupported authType='${authType}' connectorInstanceId=${connectorInstanceId}`);

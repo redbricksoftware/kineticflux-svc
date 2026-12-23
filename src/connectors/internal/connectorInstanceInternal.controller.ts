@@ -95,6 +95,9 @@ class ResolvedCredentialsEnvelopeResponse {
     oneOf: [{ $ref: getSchemaPath(ResolvedS3CredentialsResponse) }, { $ref: getSchemaPath(ResolvedSftpCredentialsResponse) }, { type: 'object', additionalProperties: true }],
   })
   creds!: ResolvedS3Credentials | ResolvedSftpCredentials | Record<string, unknown>;
+
+  @ApiPropertyOptional({ type: String, format: 'date-time', description: 'When `creds` stop working, for a token that can end before the runner would ask again.' })
+  expiresAt?: string;
 }
 
 /**

@@ -1,7 +1,9 @@
+import { HttpException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { BudgetGate } from './budgetGate.service.js';
+import { BudgetGateUnavailableException } from '../exceptions/budgetGateUnavailable.exception.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 
 function makeCreditVerdict(overrides: Record<string, unknown> = {}) {
@@ -42,6 +44,52 @@ describe('BudgetGate.assertCreditsAvailable', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
+  });
+
+  describe('one question to token-svc for the runs that start together (svc-974-01)', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    /** As token-svc: 10 calls a second for an organization. */
+    const allowTenASecond = (verdict: unknown) => {
+      const calls: number[] = [];
+      tokenSvc.creditCheck.mockImplementation(() => {
+        calls.push(Date.now());
+        return calls.filter((at) => at > Date.now() - 1_000).length > 10 ? Promise.reject(new HttpException('slow down', 429)) : Promise.resolve(verdict);
+      });
+    };
+
+    it('lets 50 runs of one request start, one after the other', async () => {
+      allowTenASecond(makeCreditVerdict());
+      for (let i = 0; i < 50; i++) await gate.assertCreditsAvailable('org-1', 'deny');
+      expect(tokenSvc.creditCheck).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses 50 runs without credit with that reason', async () => {
+      allowTenASecond(makeCreditVerdict({ canProceed: false, blockedBy: TokenBudgetBlockerENUM.CREDITS }));
+      for (let i = 0; i < 50; i++) await expect(gate.assertCreditsAvailable('org-1', 'deny')).rejects.toBeInstanceOf(BudgetExceededException);
+    });
+
+    it('asks once when many ask at the same time, and for each organization', async () => {
+      allowTenASecond(makeCreditVerdict());
+      await Promise.all(['org-1', 'org-1', 'org-2', 'org-1'].map((org) => gate.assertCreditsAvailable(org, 'deny')));
+      expect(tokenSvc.creditCheck.mock.calls.map(([org]) => org as string)).toEqual(['org-1', 'org-2']);
+    });
+
+    it('asks again after a second, so that credit that runs out stops the rest', async () => {
+      tokenSvc.creditCheck.mockResolvedValueOnce(makeCreditVerdict()).mockResolvedValueOnce(makeCreditVerdict({ canProceed: false, blockedBy: TokenBudgetBlockerENUM.CREDITS }));
+      await gate.assertCreditsAvailable('org-1', 'deny');
+      jest.advanceTimersByTime(1_000);
+      await expect(gate.assertCreditsAvailable('org-1', 'deny')).rejects.toBeInstanceOf(BudgetExceededException);
+    });
+
+    it('does not keep a failure, and applies the posture of each that waited for it', async () => {
+      tokenSvc.creditCheck.mockRejectedValueOnce(new Error('down')).mockResolvedValue(makeCreditVerdict());
+      const [denied, allowed] = await Promise.allSettled([gate.assertCreditsAvailable('org-1', 'deny'), gate.assertCreditsAvailable('org-1', 'allow')]);
+      expect(denied).toMatchObject({ status: 'rejected', reason: expect.any(BudgetGateUnavailableException) as unknown });
+      expect(allowed.status).toBe('fulfilled');
+      await expect(gate.assertCreditsAvailable('org-1', 'deny')).resolves.toBeUndefined();
+    });
   });
 
   it('throws BudgetExceededException (blockedBy=CREDITS) when over the credit limit', async () => {

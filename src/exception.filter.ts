@@ -5,12 +5,15 @@ import { QueryFailedError } from 'typeorm';
 import { isKFError } from '@kineticflux/shared-dto/errors/kf-error';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 import { PostCommitEnqueueError } from './runs/exceptions/postCommitEnqueue.exception.js';
+import { idsForClient } from './shared/errors/idsForClients.js';
 import { DB_UNAVAILABLE_CODE, DB_UNAVAILABLE_RETRY_AFTER_SECONDS, isDbUnavailableError, isRedisUnavailableError, REDIS_UNAVAILABLE_CODE, REDIS_UNAVAILABLE_MESSAGE, retryAfterSecondsOf, sqlState } from './shared/errors/infraUnavailable.js';
 
 // Widened to `number` so it can be compared against `HttpException.getStatus()`,
 // which is a plain number and not the enum type.
 const SERVICE_UNAVAILABLE: number = HttpStatus.SERVICE_UNAVAILABLE;
 const TOO_MANY_REQUESTS: number = HttpStatus.TOO_MANY_REQUESTS;
+
+const NONE: ReadonlySet<string> = new Set();
 
 function isBodyTooLarge(err: unknown): boolean {
   return err instanceof Error && (err as { type?: unknown }).type === 'entity.too.large';
@@ -53,24 +56,26 @@ export class GlobalExceptionFilter implements ExceptionFilter {
    * value (never mutates the exception's own response). Dev keeps everything raw
    * for debuggability.
    *
+   * `shown`: the fields that name an id to the client on purpose ({@link idsForClient}).
+   *
    * BACKSTOP, NOT A LICENSE (svc-auth-rbac-14): this only scrubs canonical UUID
    * shapes. It does NOT scrub integer PKs, slugs, email addresses, or vault
    * paths. Services MUST construct deliberate KFError / userMessage bodies and
    * never interpolate raw internal identifiers into error messages — do not rely
    * on this function as a substitute.
    */
-  private redact<T>(value: T): T {
-    if (this.isDev) return value;
+  private redact<T>(value: T, shown: ReadonlySet<string> = NONE, field = ''): T {
+    if (this.isDev || (typeof value === 'string' && shown.has(field))) return value;
     if (typeof value === 'string') {
       return value.replace(GlobalExceptionFilter.INTERNAL_ID_RE, '[id]') as T;
     }
     if (Array.isArray(value)) {
-      return (value as unknown[]).map((v) => this.redact(v)) as T;
+      return (value as unknown[]).map((v) => this.redact(v, shown, field)) as T;
     }
     if (value !== null && typeof value === 'object') {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        out[k] = this.redact(v);
+        out[k] = this.redact(v, shown, field === '' ? k : `${field}.${k}`);
       }
       return out as T;
     }
@@ -174,7 +179,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       }
       // Redact UUIDs from every string leaf of the body (prod) before spreading,
       // so `errors` / `details` / validator-array messages can't leak an id.
-      const responseBody = this.redact((resp ?? {}) as Record<string, unknown>);
+      const responseBody = this.redact((resp ?? {}) as Record<string, unknown>, idsForClient(resp ?? {}));
       // Spread the full HttpException response so callers see fields like
       // `errors` (validator), `details`, etc — not just `message`.
       // `error: reasonPhrase` is placed BEFORE the spread so the spread's own

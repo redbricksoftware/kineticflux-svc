@@ -1419,6 +1419,16 @@ describe('AgentRuntimeService', () => {
       expect(payload.meta?._reason).toBe('too_deep');
     });
 
+    it('stores no credential of the meta in the stream (svc-963-05)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+
+      await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: 'ok', meta: { password: 'x1y2', target: 'postgres://app:hunter2pw9@db.invalid/orders', headers: { 'X-Api-Key': 'x3y4' }, rows: 3 } }]);
+      await new Promise((r) => setImmediate(r));
+
+      const call = streamRedis.xadd.mock.calls[0] as string[];
+      expect(JSON.parse(call[call.length - 1])).toMatchObject({ meta: { password: '[REDACTED]', target: '[REDACTED]', headers: { 'X-Api-Key': '[REDACTED]' }, rows: 3 } });
+    });
+
     it('passes shallow well-formed meta through unchanged', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
       const goodMeta = { rowCount: 42, durationMs: 120, status: 'ok' };

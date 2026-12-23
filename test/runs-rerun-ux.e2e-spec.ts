@@ -380,6 +380,24 @@ describe('Rerun-UX (e2e)', () => {
   // ---------------------------------------------------------------------------
   // 6. Billing invariant (spec D6): rerun and a fresh enqueue return the same 4xx
   // ---------------------------------------------------------------------------
+  it('no run gets more than 10 attempts: neither a new one nor the rerun of an older one (svc-995-03)', async () => {
+    const orgId = mainFixture.org.organizationId;
+    const start = (maxRetries: number) => request(httpServer(app)).post(`/organizations/${orgId}/flows/${mainFixture.flow.flowId}/runs`).set('Authorization', `Bearer ${mainOwner.accessToken}`).send({ maxRetries });
+    for (const tooMany of [11, 1_000_000]) {
+      const refused = await start(tooMany);
+      expect(refused.status).toBe(400);
+      expect(JSON.stringify(refused.body)).toContain('maxRetries must not be greater than 10');
+    }
+    const taken = await start(10);
+    expect(taken.status).toBe(201);
+    expect(jsonBody<RunDetail>(await getRunDetail(orgId, jsonBody<RerunCreated>(taken).flowRunId, mainOwner.accessToken)).maxRetries).toBe(10);
+
+    const older = await seedRun(orgId, mainFixture.flow.flowId, { status: RunStatusENUM.FAILED, flowVersionId: mainFixture.flow.publishedVersionId, flowSnapshot: MAIN_FLOW_GRAPH, inputs: { a: 1 }, maxRetries: 1_000_000 });
+    const rerun = await request(httpServer(app)).post(`/organizations/${orgId}/runs/${older.flowRunId}/rerun`).set('Authorization', `Bearer ${mainOwner.accessToken}`).send({});
+    expect(rerun.status).toBe(201);
+    expect(jsonBody<RunDetail>(await getRunDetail(orgId, jsonBody<RerunCreated>(rerun).flowRunId, mainOwner.accessToken)).maxRetries).toBe(10);
+  });
+
   it('6: rerun and a fresh enqueue on the same flow return the identical 4xx when BudgetGate rejects', async () => {
     const orgId = billingFixture.org.organizationId;
     const original = await seedRun(orgId, billingFixture.flow.flowId, {

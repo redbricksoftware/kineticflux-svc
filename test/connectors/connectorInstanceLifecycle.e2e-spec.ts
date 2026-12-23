@@ -222,6 +222,60 @@ describe('connector instance lifecycle (e2e)', () => {
     expect((await reload(connectorInstanceId)).stored).toEqual(newer);
   });
 
+  describe('svc-994-03: a connection that somebody else changes while it is being saved', () => {
+    let n = 0;
+    /** Runs `meanwhile` in the first save that follows, after that has read the row and before it writes. */
+    function duringNextSave(meanwhile: () => Promise<unknown>): void {
+      const inside = service as unknown as { isServiceOwnedSecretRef: (...args: unknown[]) => Promise<boolean> };
+      const original = inside.isServiceOwnedSecretRef.bind(service);
+      jest.spyOn(inside, 'isServiceOwnedSecretRef').mockImplementationOnce(async (...args) => {
+        const answer = await original(...args);
+        await meanwhile();
+        return answer;
+      });
+    }
+    const gitlab = async () => (await service.create(orgId, { connectorId: await connectorId('gitlab'), name: `gitlab ${++n}`, credsJson: { baseUrl: 'https://one.invalid', accessToken: 'first-token-0000000000' } } as never, actor)).connectorInstanceId;
+    const moved = { baseUrl: 'https://two.invalid', accessToken: 'second-token-000000000' };
+
+    it.each([
+      ['a save of another field', { enabled: false }, { enabled: false }, moved],
+      ['a new name', { name: 'renamed meanwhile' }, { name: 'renamed meanwhile' }, moved],
+      ['a new secret', { credsJsonPatch: { accessToken: 'third-token-0000000000' } }, {}, { ...moved, accessToken: 'third-token-0000000000' }],
+    ])('%s does not put back the secret of the old address', async (_name, late, expected, creds) => {
+      const id = await gitlab();
+      duringNextSave(() => service.update(orgId, id, { credsJsonPatch: moved }, actor));
+      await service.update(orgId, id, late, actor);
+      const { instance, stored } = await reload(id);
+      expect(instance).toMatchObject({ ...expected, metadata: { baseUrl: creds.baseUrl } });
+      expect(stored).toMatchObject({ accessToken: creds.accessToken });
+      expect(await ds.getRepository(SecretRef).existsBy({ secretRefId: instance.secretRefId!, organizationId: orgId, isActive: true })).toBe(true);
+    });
+
+    it('nor a secret of a person that was linked to it, which stays', async () => {
+      const { secretRefId } = await app.get(SecretRefService, { strict: false }).create(orgId, { name: 'linked to gitlab', kind: SecretKindENUM.GENERIC, value: '{"accessToken":"first-token-0000000000"}' }, actor);
+      const { connectorInstanceId: id } = await service.create(orgId, { connectorId: await connectorId('gitlab'), name: 'gitlab linked', secretRefId, metadata: { baseUrl: 'https://one.invalid' } } as never, actor, { managesSecrets: true });
+      duringNextSave(() => service.update(orgId, id, { credsJsonPatch: moved }, actor));
+      await service.update(orgId, id, { enabled: false }, actor);
+      const { instance, stored } = await reload(id);
+      expect(instance).toMatchObject({ enabled: false, metadata: { baseUrl: 'https://two.invalid' } });
+      expect(stored).toMatchObject({ accessToken: moved.accessToken });
+    });
+
+    it('checks the address again: the secret that was entered meanwhile does not go to it', async () => {
+      const id = await gitlab();
+      duringNextSave(() => service.update(orgId, id, { credsJsonPatch: moved }, actor));
+      await expect(service.update(orgId, id, { metadata: { baseUrl: 'https://one.invalid' } }, actor)).rejects.toMatchObject({ response: { code: 'SECRET_REENTRY_REQUIRED' } });
+      expect((await reload(id)).instance.metadata).toMatchObject({ baseUrl: 'https://two.invalid' });
+    });
+
+    it.each([{ enabled: false }, { credsJsonPatch: { accessToken: 'third-token-0000000000' } }])('one that was deleted meanwhile does not come back: %j', async (late) => {
+      const id = await gitlab();
+      duringNextSave(() => service.delete(orgId, id, actor));
+      await expect(service.update(orgId, id, late, actor)).rejects.toMatchObject({ status: 404 });
+      expect(await ds.getRepository(ConnectorInstance).countBy({ connectorInstanceId: id, organizationId: orgId })).toBe(0);
+    });
+  });
+
   describe('the secret of an OAuth connection', () => {
     async function connection(name: string, metadata: Record<string, unknown>, sharedWith?: ConnectorInstance) {
       const refs = ds.getRepository(SecretRef);
@@ -280,7 +334,9 @@ describe('connector instance lifecycle (e2e)', () => {
     it('is kept when a client claims an account id of its own', async () => {
       const refs = ds.getRepository(SecretRef);
       const { secretRefId } = await refs.save(refs.create({ organizationId: orgId, name: 'my own secret', kind: SecretKindENUM.GENERIC, vaultPath: `user/${randomUUID()}`, isActive: true }));
-      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('generic_http'), name: 'Forged', authType: ConnectorAuthTypeENUM.BEARER, secretRefId, metadata: { oauthAccountId: 'T1' } } as never, actor);
+      const { connectorInstanceId } = await service.create(orgId, { connectorId: await connectorId('generic_http'), name: 'Forged', authType: ConnectorAuthTypeENUM.BEARER, secretRefId, metadata: { oauthAccountId: 'T1' } } as never, actor, {
+        managesSecrets: true,
+      });
       const updated = await service.update(orgId, connectorInstanceId, { metadata: { oauthAccountId: 'T1' } }, actor);
       expect(updated.metadata).not.toHaveProperty('oauthAccountId');
       await service.delete(orgId, connectorInstanceId, actor);
@@ -289,8 +345,8 @@ describe('connector instance lifecycle (e2e)', () => {
 
     it('stays known when the metadata is replaced', async () => {
       const instance = await connection('T4', { oauthAccountId: 'T4' });
-      const updated = await service.update(orgId, instance.connectorInstanceId, { metadata: { note: 'x' } }, actor);
-      expect(updated.metadata).toEqual({ note: 'x', oauthAccountId: 'T4' });
+      const updated = await service.update(orgId, instance.connectorInstanceId, { metadata: { grantedScopes: 'x' } }, actor);
+      expect(updated.metadata).toEqual({ grantedScopes: 'x', oauthAccountId: 'T4' });
     });
 
     it('is renewed once when two connections that share it are used at the same time', async () => {

@@ -1,7 +1,8 @@
 import { rerunRunTool } from '../rerun-run.tool.js';
 import { AssistToolContext } from '../../types.js';
-import { AssistToolNameENUM, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM, RerunVersionModeENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 
+const { ORIGINAL } = RerunVersionModeENUM;
 const VALID_UUID = '00000000-0000-0000-0000-000000000004';
 
 function buildCtx(rerunImpl: jest.Mock = jest.fn()): AssistToolContext {
@@ -46,11 +47,35 @@ describe('rerun_run tool', () => {
     expect(rerunRunTool.consequence).toBe('confirm');
   });
 
-  it('confirmationSummary returns title and detail including flowRunId', () => {
-    const ctx = buildCtx();
-    const summary = rerunRunTool.confirmationSummary?.({ flowRunId: VALID_UUID }, ctx);
-    expect(summary?.title).toBe('Re-run');
-    expect(summary?.detail).toContain(VALID_UUID);
+  describe('the card says what will run (svc-016-06)', () => {
+    const card = (versionMode: RerunVersionModeENUM | undefined, get: jest.Mock, inputs?: Record<string, unknown>) => {
+      const ctx = buildCtx();
+      ctx.services.runsQuery = { get } as never;
+      ctx.services.flows = { findOne: () => Promise.resolve({ name: 'Pay invoices' }) };
+      return rerunRunTool.resolveConfirmationSummary!({ flowRunId: VALID_UUID, versionMode, inputs }, ctx);
+    };
+    const found = jest.fn().mockResolvedValue({ flowId: 'flow-9', flowVersionNumber: 3 });
+
+    it('names the flow, production, both versions and the inputs', async () => {
+      const { title, detail } = await card(undefined, found, { amount: 12 });
+      expect(title).toBe('Re-run in production');
+      expect(detail).toBe(`Run "Pay invoices" (flow-9) again in production, after run ${VALID_UUID}, which ran version 3. It uses the version that is published now, which can differ from that of the run. Inputs: {"amount":12}`);
+      expect(found).toHaveBeenCalledWith('org-abc', VALID_UUID);
+    });
+
+    it('says that the version of the run is used', async () => {
+      expect((await card(ORIGINAL, found)).detail).toMatch(/It uses the version of that run\.$/);
+    });
+
+    it('is still shown when the run cannot be read', async () => {
+      expect((await card(undefined, jest.fn().mockRejectedValue(new Error('gone')))).detail).toContain(`Run the flow again in production, after run ${VALID_UUID}.`);
+    });
+  });
+
+  it('runs the version that was asked for', async () => {
+    const rerun = jest.fn().mockResolvedValue({ flowRunId: 'r', status: RunStatusENUM.QUEUED });
+    await rerunRunTool.handler({ flowRunId: VALID_UUID, versionMode: ORIGINAL }, buildCtx(rerun));
+    expect(rerun).toHaveBeenCalledWith('org-abc', VALID_UUID, { inputs: undefined, versionMode: ORIGINAL }, 'user-xyz', { autoRetry: false });
   });
 
   it('calls runsRerun.rerun with orgId, flowRunId, inputs, and actorUserId', async () => {

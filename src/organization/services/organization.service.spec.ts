@@ -173,7 +173,7 @@ function callArg<T>(fn: jest.Mock, argIndex = 0, callIndex = 0): T {
 type TxCallback = (m: EntityManager) => Promise<unknown>;
 interface DataSourceStub {
   dataSource: DataSource;
-  mgr: { update: jest.Mock; save: jest.Mock };
+  mgr: { update: jest.Mock; save: jest.Mock; softDelete: jest.Mock; query: jest.Mock };
   // `transaction` exposed as a standalone handle so assertions reference it
   // directly without tripping `unbound-method` on the DataSource method.
   transaction: jest.Mock;
@@ -183,6 +183,8 @@ function makeDataSourceStub(): DataSourceStub {
     update: jest.fn(),
     save: jest.fn(),
     create: jest.fn((_entity: unknown, row: object) => row),
+    softDelete: jest.fn(() => Promise.resolve({ affected: 1 })),
+    query: jest.fn(() => Promise.resolve([])),
   };
   mgr.update.mockResolvedValue({ affected: 1 });
   mgr.save.mockImplementation((_entity: unknown, row: object) => Promise.resolve(row));
@@ -425,16 +427,15 @@ describe('OrganizationService', () => {
     await expect(sut.create({ name: 'Whatever', slug: 'acme' }, { userId: 'u-super' })).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('softDelete delegates to repo.softDelete', async () => {
+  it('softDelete deletes the organization and voids the tokens of its members in one transaction (svc-073-02)', async () => {
     const orgRepo = repoStub<Organization>([]);
     const orgReadRepo = repoStub<Organization>([{ organizationId: 'org-A' } as Organization]);
     const membershipReadRepo = repoStub<RoleMembership>([]);
-    const { dataSource } = makeDataSourceStub();
+    const { dataSource, mgr } = makeDataSourceStub();
     const sut = new OrganizationService(orgRepo, orgReadRepo, membershipReadRepo, makeProvisioningStub(), dataSource, makePlatformAuditLogStub(), makeEventsStub(), noFirstOwner);
     await sut.softDelete('org-A', 'u-actor');
-    expect(orgRepo.softDelete).toHaveBeenCalledWith({
-      organizationId: 'org-A',
-    });
+    expect(mgr.softDelete).toHaveBeenCalledWith(Organization, { organizationId: 'org-A' });
+    expect(mgr.query).toHaveBeenCalledWith(expect.stringContaining('"tokenVersion" = "tokenVersion" + 1'), ['org-A']);
   });
 
   // ─── HIGH 3: softDelete audit log + event ─────────────────────────────

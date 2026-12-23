@@ -18,6 +18,6 @@ export function vertexIdString() {
     .string()
     .min(1)
     .refine((s) => UUID_RE.test(s), {
-      message: 'malformed UUID — copy-paste the exact vertexId returned by add_node (or returned by get_canvas_summary). Do not retype, abbreviate, or modify the UUID.',
+      message: 'malformed UUID — copy-paste the exact vertexId returned by add_node (or shown in the canvas state). Do not retype, abbreviate, or modify the UUID.',
     });
 }
