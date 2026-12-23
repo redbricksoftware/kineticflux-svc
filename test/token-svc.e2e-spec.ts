@@ -369,6 +369,14 @@ describe('Token-svc proxy (e2e)', () => {
       tokenSvcAdminNock().get('/v1/admin/billing-exports').query({ status: 'failed' }).reply(200, { items: [], nextCursor: null });
       await request(httpServer(app)).get('/admin/token-svc/billing-exports?status=failed').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
     });
+
+    it('GET /admin/token-svc/billing-exports is narrowed to one organization, named by its id', async () => {
+      const orgId = '11111111-1111-4111-8111-111111111111';
+      tokenSvcAdminNock().get('/v1/admin/billing-exports').query({ orgId, cursor: 'c' }).reply(200, { items: [], nextCursor: null });
+      const get = (query: string) => request(httpServer(app)).get(`/admin/token-svc/billing-exports?${query}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`);
+      await get(`orgId=${orgId}&cursor=c`).expect(200);
+      await get('orgId=acme').expect(400);
+    });
   });
 
   // ─── T22: catalog price history ───────────────────────────────────────

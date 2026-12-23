@@ -330,8 +330,9 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'List billing-export runs across all orgs' })
   @ApiQuery({ name: 'cursor', required: false, type: String })
   @ApiQuery({ name: 'status', required: false, type: String })
-  async listBillingExports(@Query('cursor') cursor?: string, @Query('status') status?: string): Promise<unknown> {
-    return this.client.adminGet('/v1/admin/billing-exports', { cursor, status });
+  @ApiQuery({ name: 'orgId', required: false, format: 'uuid', description: 'Only the runs of this organization' })
+  async listBillingExports(@Query('cursor') cursor?: string, @Query('status') status?: string, @Query('orgId', new ParseUUIDPipe({ optional: true })) orgId?: string): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/billing-exports', { cursor, status, orgId });
   }
 
   // ─── CAT-2: Admin catalog list routes ───────────────────────────────
