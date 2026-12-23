@@ -1,10 +1,13 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import type { Response } from 'express';
 import { CreateProServiceQuoteDTO, PermissionENUM, PreviewProServiceQuoteDTO, ProServiceQuoteOrgRead, QuoteStatusENUM, UpdateProServiceQuoteDTO } from '@kineticflux/shared-dto';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { ASSIST_STREAM_THROTTLE } from '../../assist/controllers/assist-throttle.const.js';
 import { ProServiceQuoteService } from '../services/pro-service-quote.service.js';
 import { mapQuoteDomainError } from './quote-domain-error.mapper.js';
 
@@ -19,11 +22,16 @@ export class ProServiceQuoteController {
   @ApiOperation({ summary: 'Preview a pro-service quote estimate for a flow' })
   @ApiResponse({ status: 200, description: 'Preview estimate returned.' })
   @ApiResponse({ status: 404, description: 'Flow not found.' })
+  @ApiResponse({ status: 429, description: 'Too many previews in a minute.' })
+  // It drafts a text with an LLM, at the cost of the platform for some organizations (svc-089-03).
+  @Throttle(ASSIST_STREAM_THROTTLE)
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT)
   @Post('flows/:flowId/pro-service-quotes/preview')
-  async preview(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string): Promise<PreviewProServiceQuoteDTO> {
+  async preview(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Res({ passthrough: true }) res: Response): Promise<PreviewProServiceQuoteDTO> {
+    const left = new AbortController();
+    res.once('close', () => left.abort());
     try {
-      return await this.svc.preview({ organizationId: orgId, flowId });
+      return await this.svc.preview({ organizationId: orgId, flowId, signal: left.signal });
     } catch (err) {
       mapQuoteDomainError(err);
       throw err;

@@ -100,7 +100,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     }
   }
 
-  async preview(args: { organizationId: string; flowId: string }): Promise<PreviewProServiceQuoteDTO> {
+  async preview(args: { organizationId: string; flowId: string; signal?: AbortSignal }): Promise<PreviewProServiceQuoteDTO> {
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: args.flowId, organizationId: args.organizationId },
     });
@@ -118,6 +118,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       componentBreakdown: aggregate.breakdown,
       organizationId: args.organizationId,
       flowId: args.flowId,
+      signal: args.signal,
     });
     return {
       minutesLow: aggregate.low,
@@ -288,12 +289,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
    * emit, or clear the flow flag. Mirrors submit()'s conditional flag claim.
    */
   private async claimStatusTransition(em: EntityManager, quoteId: string, from: QuoteStatusENUM, to: QuoteStatusENUM): Promise<void> {
-    const claim = await em
-      .createQueryBuilder()
-      .update(ProServiceQuote)
-      .set({ status: to })
-      .where('id = :id AND status = :from', { id: quoteId, from })
-      .execute();
+    const claim = await em.createQueryBuilder().update(ProServiceQuote).set({ status: to }).where('id = :id AND status = :from', { id: quoteId, from }).execute();
     if (claim.affected !== 1) throw new ConcurrentModificationError();
   }
 
@@ -339,6 +335,18 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     return row;
   }
 
+  /**
+   * Writes what this request changed, and nothing else: save() writes every column that differs
+   * from the row, so a change of the notes put back the status of before a close that came in
+   * between (svc-089-01). Returns the row as it is then.
+   */
+  private async saveChanges(em: EntityManager, before: ProServiceQuote, quote: ProServiceQuote): Promise<ProServiceQuote> {
+    const key = { id: quote.id, organizationId: quote.organizationId };
+    const changes = Object.fromEntries(Object.entries(quote).filter(([column, value]) => value !== before[column as keyof ProServiceQuote]));
+    if (Object.keys(changes).length > 0) await em.update(ProServiceQuote, key, changes);
+    return em.findOneByOrFail(ProServiceQuote, key);
+  }
+
   async patchOrg(args: PatchArgs): Promise<ProServiceQuote> {
     const quote = await this.writeRepo.findOne({
       where: { id: args.quoteId, organizationId: args.organizationId },
@@ -349,6 +357,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     // mutated. The transactional compare-and-set re-asserts it under the row
     // lock so a concurrent transition can't slip through the out-of-txn read.
     const expectedStatus = quote.status;
+    const before = { ...quote };
 
     let touchedNotes = false;
     let touchedStatus = false;
@@ -389,7 +398,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
         // clear / the emit — so no duplicate `closed` event and no flag drift.
         await this.claimStatusTransition(em, quote.id, expectedStatus, quote.status);
       }
-      const savedQuote = await em.save(ProServiceQuote, quote);
+      const savedQuote = await this.saveChanges(em, before, quote);
       if (touchedStatus && savedQuote.status === QuoteStatusENUM.CLOSED && savedQuote.flowId) {
         // svc-30-F1: include organizationId in every tenant-scoped UPDATE so the
         // dev/CI MissingOrgFilterGuard is satisfied and defense-in-depth is held.
@@ -458,6 +467,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     // psq-1: snapshot the status BEFORE any mutation for the transactional
     // compare-and-set (see patchOrg / claimStatusTransition).
     const expectedStatus = quote.status;
+    const before = { ...quote };
 
     let changedAdminNotes = false;
     let changedOrgNotes = false;
@@ -514,7 +524,7 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
         // in_progress/closed events, no proServiceQuoteActive drift.
         await this.claimStatusTransition(em, quote.id, expectedStatus, statusTo);
       }
-      const savedQuote = await em.save(ProServiceQuote, quote);
+      const savedQuote = await this.saveChanges(em, before, quote);
       if (statusTo === QuoteStatusENUM.CLOSED && savedQuote.flowId) {
         // Flow PK is flowId — use { flowId: ... } not { id: ... }
         // svc-30-F1: include organizationId so patchAdmin also satisfies the
