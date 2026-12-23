@@ -52,7 +52,7 @@ import { RunsQueryService } from '../../runs/services/runsQuery.service.js';
 import { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
-import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
+import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, reachedLimit, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
 import { changesMissing, FLOW_CHANGED_MEANWHILE_CODE, flowChangedMeanwhile, flowChangedSinceQuestion, flowNotSeen, isFlowChangedMeanwhile, isSameFlow, isStaleVersion, noteForModel, takePositions } from './flow-changed-meanwhile.js';
@@ -276,7 +276,7 @@ interface SavedFlow {
 }
 
 /** The question, as it is stored, with the version of the flow that it is about. Older ones have none. */
-type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null };
+type ConfirmationQuestion = Extract<AssistMessageBlock, { kind: 'confirmation-required' }> & { flowVersionId?: string | null; askedAt: string };
 
 type Written = Awaited<ReturnType<FlowsServiceLike['updateData']>> & Pick<SavedFlow, 'moved'>;
 type SavedByPerson = SavedFlow & { byPerson: true };
@@ -2126,7 +2126,7 @@ export class AssistService {
           // target's real name server-side before the card is built); fall back to the sync
           // summary, then to a bare title.
           const summary = tool.resolveConfirmationSummary ? await tool.resolveConfirmationSummary(parsed, ctx) : tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
-          const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary };
+          const question: ConfirmationQuestion = { kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary, askedAt: new Date().toISOString() };
           // For the draft of the FLOW surface onSuspendPersist corrects it, after the save.
           if (confirms) question.flowVersionId = (await this.flowsService.currentVersion(orgId, confirms.flowId, confirms.which))?.flowVersionId ?? null;
           blocks.push(question);
@@ -2164,7 +2164,7 @@ export class AssistService {
         const caps = autonomyCaps;
         const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
         if (isOverAutonomyCap(assessment, caps)) {
-          const message = `Reached the automatic test-run limit (${caps.maxSelfDrivenRuns}) for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
+          const message = `Reached ${reachedLimit(assessment, caps)} for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
           return failed('autonomy_cap_reached', message);
         }
       }
@@ -2192,8 +2192,9 @@ export class AssistService {
         // form-prompt block reflecting the parsed form descriptor so
         // re-loading the conversation surfaces the form again.
         const form = parsed as AssistFormDescriptor;
-        blocks.push({
+        const question: AssistMessageBlock & { askedAt: string } = {
           kind: 'form-prompt',
+          askedAt: new Date().toISOString(),
           callId: result.callId,
           form: {
             title: form.title,
@@ -2202,7 +2203,8 @@ export class AssistService {
             vendor: form.vendor,
             fields: form.fields,
           },
-        });
+        };
+        blocks.push(question);
         return { kind: 'suspend' };
       }
       // Defense-in-depth (P0.1): a tool handler can return data that

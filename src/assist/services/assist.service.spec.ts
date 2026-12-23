@@ -5402,8 +5402,10 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     expect(confSummarySpy).toHaveBeenCalledWith({ mode: 'prod' }, expect.anything());
     // The persisted assistant message carries a confirmation-required block.
     const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
-    const confBlock = (assistantMsg?.blocks as Array<{ kind: string; callId?: string }>).find((b) => b.kind === 'confirmation-required');
+    const confBlock = (assistantMsg?.blocks as Array<{ kind: string; callId?: string; askedAt?: string }>).find((b) => b.kind === 'confirmation-required');
     expect(confBlock?.callId).toBe('tu-prod');
+    // The time limit of a debugging loop leaves out what comes after it (svc-011-03).
+    expect(Date.now() - Date.parse(confBlock!.askedAt!)).toBeLessThan(60_000);
     // Turn closed cleanly.
     expect(sink.events.at(-1)?.type).toBe('done');
     // Only one LLM stream call (suspend before the loop re-streams).
@@ -5834,7 +5836,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
     // (2) The tool-result SSE event for tu-run-4 must carry autonomy_cap_reached.
     const toolResultEvent = sinkEvents.find((e) => e.type === 'tool-result' && (e as { callId?: string }).callId === 'tu-run-4') as { result?: { error?: { code?: string } } } | undefined;
     expect(toolResultEvent).toBeDefined();
-    expect(toolResultEvent!.result?.error?.code).toBe('autonomy_cap_reached');
+    expect(toolResultEvent!.result?.error).toMatchObject({ code: 'autonomy_cap_reached', message: expect.stringContaining('the automatic test-run limit (3)') as unknown });
 
     // (3) The persisted assistant message carries the autonomy_cap_reached tool-result block.
     const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);

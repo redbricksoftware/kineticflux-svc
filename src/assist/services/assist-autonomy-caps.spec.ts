@@ -1,4 +1,4 @@
-import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, DEFAULT_AUTONOMY_CAPS, isAutonomousFixConsentActive, isSafeAutoApplyFix } from './assist-autonomy-caps.js';
+import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, reachedLimit, DEFAULT_AUTONOMY_CAPS, isAutonomousFixConsentActive, isSafeAutoApplyFix } from './assist-autonomy-caps.js';
 import { AssistMessageRoleENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
 import type { AssistMessageBlock } from '@kineticflux/shared-dto';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
@@ -56,6 +56,27 @@ describe('assessSelfDrivenRuns', () => {
   it('ignores prod run_flow_by_id (gated by the confirmation card, not this cap)', () => {
     const block: AssistMessageBlock = { kind: 'tool-call', callId: 'c', toolName: AssistToolNameENUM.RUN_FLOW_BY_ID, args: { mode: 'prod' } };
     expect(assessSelfDrivenRuns([userMsg(), assistMsg([block], new Date(1))], [], 5).count).toBe(0);
+  });
+});
+
+describe('the time that the user takes for an answer (svc-011-03)', () => {
+  const answer = (callId: string, at: number) => ({ role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'form-submission', callId, values: { __confirmation: true, confirmed: true } }], createdAt: new Date(at) }) as unknown as AssistMessage;
+  const question = (callId: string, askedAt?: number) => ({ kind: 'confirmation-required', callId, toolName: 'propose_flow_fix', summary: {}, ...(askedAt !== undefined && { askedAt: new Date(askedAt).toISOString() }) });
+
+  it('does not count, in one round and in several', () => {
+    // 1 s to 90 s: work. Waits until 600 s. 600 s to 610 s: work. Waits until 2000 s.
+    const history = [userMsg(), assistMsg([testRunBlock, question('a', 90_000)], new Date(1_000)), answer('a', 600_000), assistMsg([testRunBlock, question('b', 610_000)], new Date(600_000)), answer('b', 2_000_000)];
+    expect(assessSelfDrivenRuns(history, [testRunBlock], 2_005_000)).toEqual({ count: 3, elapsedMs: 89_000 + 10_000 + 5_000 });
+  });
+
+  it('tells the limit of time from that of runs', () => {
+    expect(reachedLimit({ count: 4, elapsedMs: 500_000 }, DEFAULT_AUTONOMY_CAPS)).toBe('the automatic test-run limit (3)');
+    expect(reachedLimit({ count: 2, elapsedMs: 500_000 }, DEFAULT_AUTONOMY_CAPS)).toBe('the time limit (120 seconds of work)');
+  });
+
+  it('counts only from the first run on, and takes a turn without the time of its question for waiting', () => {
+    const history = [userMsg(), assistMsg([question('a', 2_000)], new Date(1_000)), answer('a', 600_000), assistMsg([testRunBlock, question('b')], new Date(600_000)), answer('b', 900_000)];
+    expect(assessSelfDrivenRuns(history, [], 905_000).elapsedMs).toBe(5_000);
   });
 });
 
