@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants.js';
+import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter';
 import type { FlowDiagnosis } from '@kineticflux/shared-dto';
 import type { DiagnosisEligibilityService, DiagnosisLease, EvaluateAndCreateResult } from '../services/diagnosisEligibility.service.js';
 import type { DiagnosisJobService } from '../services/diagnosisJob.service.js';

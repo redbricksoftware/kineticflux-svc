@@ -62,7 +62,15 @@ describe('workerCloseable', () => {
     expect(close).toHaveBeenCalledWith(true);
   });
 
-  it('force() detaches close(), so a later hook does not wait on the overrunning job', async () => {
+  it("the library's own hook, which comes first, neither closes the worker nor waits for it", async () => {
+    const { worker, close } = makeWorker(unresolved, unresolved);
+    close.mockReturnValue(new Promise(() => undefined));
+    workerCloseable(worker, 'w');
+    await expect(worker.close()).resolves.toBeUndefined();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('force() ends the connections under an overrunning job', async () => {
     const main = client('ready');
     const { worker, close, connection, blockingConnection } = makeWorker(Promise.resolve(main), Promise.resolve(client('ready')));
     close.mockReturnValue(new Promise(() => undefined));
@@ -73,7 +81,6 @@ describe('workerCloseable', () => {
     closeable.force();
     await flush();
 
-    await expect(worker.close()).resolves.toBeUndefined();
     expect(main.disconnect).toHaveBeenCalled();
     // Without this BullMQ spins forever once the abandoned job settles (see force()).
     expect(connection.close).toHaveBeenCalledWith(true);

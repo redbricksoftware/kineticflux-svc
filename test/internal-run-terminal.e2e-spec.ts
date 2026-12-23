@@ -119,7 +119,7 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
   });
 
   it('404 when flowRunId does not exist', async () => {
-    const path = '/internal/runs/00000000-0000-0000-0000-000000000099/terminal';
+    const path = '/internal/runs/00000000-0000-4000-8000-000000000099/terminal';
     const reqBody = body();
     await request(httpServer(app))
       .post(path)

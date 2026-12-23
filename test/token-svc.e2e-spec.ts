@@ -77,7 +77,7 @@ describe('Token-svc proxy (e2e)', () => {
   // ─── T10: admin org CRUD ─────────────────────────────────────────────
   describe('admin org CRUD', () => {
     const upstreamRow = {
-      id: '11111111-2222-3333-4444-555555555555',
+      id: '11111111-2222-4333-8444-555555555555',
       name: 'Acme',
       emailRecipients: ['ops@acme.com'],
       currency: 'USD',
@@ -103,8 +103,8 @@ describe('Token-svc proxy (e2e)', () => {
     });
 
     it('GET /admin/token-svc/orgs/:id forwards 404', async () => {
-      tokenSvcAdminNock().get('/v1/admin/organizations/99999999-9999-9999-9999-999999999999').reply(404, { code: 'ORG_NOT_FOUND', message: 'no' });
-      await request(httpServer(app)).get('/admin/token-svc/orgs/99999999-9999-9999-9999-999999999999').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
+      tokenSvcAdminNock().get('/v1/admin/organizations/99999999-9999-4999-8999-999999999999').reply(404, { code: 'ORG_NOT_FOUND', message: 'no' });
+      await request(httpServer(app)).get('/admin/token-svc/orgs/99999999-9999-4999-8999-999999999999').set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(404);
     });
 
     it('PATCH /admin/token-svc/orgs/:id returns updated row', async () => {
@@ -118,8 +118,8 @@ describe('Token-svc proxy (e2e)', () => {
 
   // ─── T11: admin api keys ─────────────────────────────────────────────
   describe('admin api keys', () => {
-    const orgId = '11111111-2222-3333-4444-555555555555';
-    const keyId = '22222222-2222-2222-2222-222222222222';
+    const orgId = '11111111-2222-4333-8444-555555555555';
+    const keyId = '22222222-2222-4222-8222-222222222222';
 
     it('POST issues a key and returns plaintext', async () => {
       tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/api-keys`, { name: 'primary' }).reply(201, {
@@ -142,7 +142,7 @@ describe('Token-svc proxy (e2e)', () => {
 
   // ─── T12: admin webhooks ─────────────────────────────────────────────
   describe('admin webhooks', () => {
-    const orgId = '11111111-2222-3333-4444-555555555555';
+    const orgId = '11111111-2222-4333-8444-555555555555';
 
     it('GET webhooks returns the settings of the org, and no secret', async () => {
       tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}`).reply(200, {
@@ -207,7 +207,7 @@ describe('Token-svc proxy (e2e)', () => {
 
     it('POST /admin/token-svc/catalog/models/:id/prices inserts a price', async () => {
       // ParseUUIDPipe guards :id — use a UUID here (mirrors the GET-prices test below).
-      const modelId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const modelId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
       const body = {
         inputMicroCentsPerToken: '300',
         outputMicroCentsPerToken: '1500',
@@ -238,7 +238,7 @@ describe('Token-svc proxy (e2e)', () => {
 
   // ─── T14: admin billing-export trigger ───────────────────────────────
   describe('admin billing-export trigger', () => {
-    const orgId = '11111111-2222-3333-4444-555555555555';
+    const orgId = '11111111-2222-4333-8444-555555555555';
 
     it('POST proxies and emits the period query', async () => {
       tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/billing-export/run`).query({ period: '2026-04' }).reply(201, {
@@ -267,7 +267,7 @@ describe('Token-svc proxy (e2e)', () => {
 
   // ─── T15: admin usage history ─────────────────────────────────────────
   describe('admin usage history', () => {
-    const orgId = '11111111-2222-3333-4444-555555555555';
+    const orgId = '11111111-2222-4333-8444-555555555555';
 
     it('GET forwards pagination params', async () => {
       tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}/usage`).query({ from: '2026-04-01', to: '2026-05-01', cursor: 'c1' }).reply(200, { items: [], nextCursor: null });
@@ -309,7 +309,7 @@ describe('Token-svc proxy (e2e)', () => {
 
   // ─── T22: catalog price history ───────────────────────────────────────
   describe('catalog price history', () => {
-    const modelId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const modelId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 
     it('GET /admin/token-svc/catalog/models/:id/prices returns rows', async () => {
       tokenSvcAdminNock()
@@ -353,7 +353,7 @@ describe('Token-svc proxy (e2e)', () => {
       const eventEmitter = app.get(EventEmitter2);
       const spy = jest.spyOn(eventEmitter, 'emit');
       tokenSvcAdminNock().post('/v1/admin/organizations').reply(201, {
-        id: '99999999-aaaa-bbbb-cccc-dddddddddddd',
+        id: '99999999-aaaa-4bbb-8ccc-dddddddddddd',
         name: 'EventSpyOrg',
         emailRecipients: [],
         currency: 'USD',
@@ -370,8 +370,8 @@ describe('Token-svc proxy (e2e)', () => {
 
   // ─── CSV stream pass-through ──────────────────────────────────────────
   describe('CSV stream pass-through', () => {
-    const orgId = '11111111-2222-3333-4444-555555555555';
-    const exportId = '33333333-3333-3333-3333-333333333333';
+    const orgId = '11111111-2222-4333-8444-555555555555';
+    const exportId = '33333333-3333-4333-8333-333333333333';
 
     it('pipes the upstream CSV with content-type + filename headers', async () => {
       const csv = 'id,cost\nrow1,100\nrow2,200\n';

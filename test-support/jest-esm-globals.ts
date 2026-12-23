@@ -7,3 +7,9 @@
 import { jest } from '@jest/globals';
 
 (globalThis as typeof globalThis & { jest: typeof jest }).jest = jest;
+
+// `@nestjs/throttler` is CommonJS and require()s these two, which are ESM only. Jest
+// refuses that while a spec is still loading them ("require() ES Module in a cycle"),
+// where Node does not. Loaded here, they are complete before any spec starts.
+await import('@nestjs/common');
+await import('@nestjs/core');
