@@ -35,9 +35,15 @@ export interface ListedError {
   details?: object;
 }
 
-/** Credentials are taken out before the text is cut, since a part of one has no longer the form of one (svc-953-01). */
+/**
+ * Credentials are taken out before the text is cut, since a part of one has no longer the form of one (svc-953-01).
+ * The word that the cut splits is left out as well, for the forms that only later rules know.
+ */
 export function shortErrorOf(error: ListedError): ListedError {
-  const short = (value: string) => redactSecretsFromText(value).slice(0, SHOWN_LENGTH);
+  const short = (value: string) => {
+    const clean = redactSecretsFromText(value);
+    return clean.length > SHOWN_LENGTH ? clean.slice(0, SHOWN_LENGTH).replace(/\S+$/, '') : clean;
+  };
   return {
     ...error,
     ...(error.message !== undefined && { message: short(error.message) }),
