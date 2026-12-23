@@ -1482,7 +1482,8 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
     expect(forwardedHeaders).not.toHaveProperty('x-api-key');
   });
 
-  it('strips authorization from the enqueue seed headers', async () => {
+  // ADP's is the same on every delivery of a project: who reads it in a run can pass for ADP elsewhere. (runner-212-03)
+  it.each(['authorization', 'adpx-messageauthentication'])('strips %s from the enqueue seed headers', async (header) => {
     const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
@@ -1490,13 +1491,13 @@ describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
     });
     const args = {
       ...baseArgs,
-      headers: { authorization: 'Bearer TOKEN_SECRET', 'content-type': 'application/json' },
+      headers: { [header]: 'Bearer TOKEN_SECRET', 'content-type': 'application/json' },
     };
     await ingressRun(svc, args);
 
     const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
     const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
-    expect(forwardedHeaders).not.toHaveProperty('authorization');
+    expect(forwardedHeaders).not.toHaveProperty(header);
   });
 
   it('strips x-kf-signature from the enqueue seed headers', async () => {
