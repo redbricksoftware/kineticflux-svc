@@ -22,10 +22,10 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
 
   intercept(ctx: ExecutionContext, next: CallHandler): Observable<unknown> {
     // finalize fires on BOTH success and error paths. Spec §5.6 wants every
-    // impersonated request audited regardless of handler outcome (forensic
-    // completeness — failed permission checks during impersonation are still
-    // interesting). The maybeAudit call is fire-and-forget; we never block the
+    // impersonated request audited regardless of handler outcome. One that a guard
+    // refuses never gets here: ImpersonationContextMiddleware writes that row. The maybeAudit call is fire-and-forget; we never block the
     // response on the audit write.
+    ctx.switchToHttp().getRequest<RequestWithImpersonation>().auditedByInterceptor = true;
     return next.handle().pipe(
       finalize(() => {
         void this.maybeAudit(ctx);

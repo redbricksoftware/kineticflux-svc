@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { ImpersonationSession } from '@kineticflux/shared-dto';
 import { ImpersonationContextMiddleware } from './impersonationContext.middleware.js';
 import type { RequestWithImpersonation } from './impersonationContext.middleware.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
@@ -32,7 +33,7 @@ type ReqInit = {
 function makeReq(init: ReqInit): RequestWithImpersonation {
   return init as unknown as RequestWithImpersonation;
 }
-const emptyRes = {} as unknown as Response;
+const emptyRes = { once: jest.fn() } as unknown as Response;
 
 function makeRepos() {
   return {
@@ -55,6 +56,7 @@ async function build(deps: ReturnType<typeof makeRepos>): Promise<ImpersonationC
       { provide: getRepositoryToken(ImpersonationSession), useValue: deps.sessionsWriter },
       { provide: UserService, useValue: deps.users },
       { provide: ACCESS_TOKEN_SECRET_INJECT, useValue: SECRET },
+      { provide: PlatformAuditLogService, useValue: { auditPlatformAction: jest.fn().mockResolvedValue(undefined) } },
     ],
   }).compile();
   return mod.get(ImpersonationContextMiddleware);

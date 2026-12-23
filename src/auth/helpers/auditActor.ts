@@ -18,7 +18,7 @@ export interface AuditActor {
  * over PLATFORM_ADMIN. Returns undefined for a non-platform actor (the audit
  * consumer then records 'UNKNOWN' rather than fabricating a privileged role).
  */
-export function derivePlatformActorRole(user: RequestUser): PlatformAuditActorRole | undefined {
+export function derivePlatformActorRole(user: Partial<Pick<RequestUser, 'userPermissions'>>): PlatformAuditActorRole | undefined {
   const platformEntry = (user.userPermissions ?? []).find((e) => e.organizationId === null);
   if (!platformEntry) return undefined;
   if (platformEntry.permissions.includes(PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)) return 'SUPER_ADMIN';

@@ -104,6 +104,33 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
     }
   });
 
+  // Guards run before interceptors, so the one that writes the rows never saw these.
+  it('a request that a guard refuses is audited too, with its status (svc-085-02)', async () => {
+    const [a, b] = seeded.orgs.map((o) => o.organizationId);
+    const as = (method: 'get' | 'post', path: string) => request(httpServer(app))[method](path).set('Authorization', `Bearer ${admin.accessToken}`);
+    const start = await as('post', '/platform/impersonate').send({ targetUserId: target.user.userId, targetOrgId: a, reason: 'support-ticket-refused' }).expect(201);
+    const sessionId = jsonBody<{ id: string }>(start).id;
+    const rows = (): Promise<unknown[]> =>
+      ds.query(`SELECT action, "actorUserId", "actorRole", "targetOrgId", metadata FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action LIKE 'platform.impersonation.%' AND action NOT LIKE '%started' ORDER BY "createdAt"`, [sessionId]);
+    try {
+      await as('get', `/organizations/${b}/flows`).expect(403);
+      await pollUntilTrue(async () => (await rows()).length === 1);
+      await as('post', `/organizations/${a}/flows`).send({}).expect(403);
+      await pollUntilTrue(async () => (await rows()).length === 2);
+      await as('get', `/organizations/${a}/flows`).expect(200);
+      await pollUntilTrue(async () => (await rows()).length === 3);
+      await new Promise((r) => setTimeout(r, 100)); // no second row for the one that was allowed
+      const refused = { action: 'platform.impersonation.refused', actorUserId: admin.user.userId, actorRole: 'PLATFORM_ADMIN' };
+      expect(await rows()).toEqual([
+        { ...refused, targetOrgId: b, metadata: expect.objectContaining({ method: 'GET', status: 403 }) as unknown },
+        { ...refused, targetOrgId: a, metadata: expect.objectContaining({ method: 'POST', status: 403 }) as unknown },
+        expect.objectContaining({ action: 'platform.impersonation.viewed', targetOrgId: a }),
+      ]);
+    } finally {
+      await as('post', '/platform/impersonate/end').expect(204);
+    }
+  });
+
   it('bucket 2: non-impersonated GET /platform/flows writes NO audit row', async () => {
     const before = await ds.query<{ c: number }[]>(`SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     await request(httpServer(app)).get('/platform/flows').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
