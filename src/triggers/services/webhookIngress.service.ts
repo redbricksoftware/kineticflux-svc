@@ -13,7 +13,7 @@ import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { allowsArrayBody, awaitsVendorSecret, handshakeTokenOf, normalizeVerifyToken, triggerAcceptsEvent, VERIFY_TOKEN_KEY } from './connectorWebhookTriggers.js';
 import { webhookIngressUrl } from './webhookIngressUrl.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
-import { EVENT_NOT_SELECTED } from './webhookDeliveryResults.js';
+import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
 import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
 import { WebhookHandshakeService } from './webhookHandshake.service.js';
 import { WebhookReplayGuardService, type WebhookReplayHandle } from './webhookReplayGuard.service.js';
@@ -208,6 +208,7 @@ export class WebhookIngressService {
     private readonly events: KFEventEmitterV2,
     private readonly replayGuard: WebhookReplayGuardService,
     private readonly handshakes: WebhookHandshakeService,
+    private readonly ignored: WebhookIgnoredEvents,
     // SVC-BUG-251: the `WebhookDelivery` READ-REPLICA repository that used to be
     // injected here is gone. Dedup state is read-your-write by definition, so
     // every read of it now goes through WebhookDeliveryService, which is bound
@@ -752,7 +753,16 @@ export class WebhookIngressService {
     // Before the claims below: after the author has selected this type, the same
     // delivery sent again must start a run.
     if (!triggerAcceptsEvent(publishedVertexData, body, args.headers)) {
-      await this.recordWithoutRun(trigger, EVENT_NOT_SELECTED, 200, { startedAt, bodyHash, sigHeaderRaw, sourceIp: args.sourceIp, userAgent: args.userAgent });
+      await this.ignored.ignore({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        latencyMs: Date.now() - startedAt,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        bodyHash,
+        sigHeader: this.redactSig(sigHeaderRaw),
+      });
       return { ignored: true };
     }
 
@@ -1187,9 +1197,8 @@ export class WebhookIngressService {
   }
 
   /**
-   * Write the row of a request that is rightly answered without a run: a challenge,
-   * or an event that is not selected. Deliberately NOT `recordReject`: that
-   * helper also emits `webhook.rejected`, and neither is a rejection.
+   * Write the row of a request that is rightly answered without a run. Deliberately
+   * NOT `recordReject`: that helper also emits `webhook.rejected`, and this is no rejection.
    * `flowRunId` is always null, and this
    * calls `WebhookDeliveryService.record` directly — never the claim trio —
    * so no dedup claim is taken or consumed. Fire-and-forget from the caller's

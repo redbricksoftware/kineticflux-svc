@@ -1,4 +1,6 @@
+import type { Redis } from 'ioredis';
 import type { WebhookHandshakeService } from './webhookHandshake.service.js';
+import { WebhookIgnoredEvents } from './webhookIgnoredEvents.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { createHmac } from 'node:crypto';
 import { type HttpException, ConflictException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
@@ -235,6 +237,7 @@ function makeSvc(
       events as unknown as KFEventEmitterV2,
       replayGuard as unknown as WebhookReplayGuardService,
       (overrides.handshakes ?? { keep: jest.fn().mockResolvedValue(undefined) }) as WebhookHandshakeService,
+      new WebhookIgnoredEvents({ eval: jest.fn().mockResolvedValue(1) } as unknown as Redis, delivery as unknown as WebhookDeliveryService),
     ),
     triggersRead: triggersRead as { findOne: jest.Mock },
     flowsRead: flowsRead as { findOne: jest.Mock },
@@ -290,7 +293,7 @@ describe('WebhookIngressService — an event that the trigger does not accept st
     const { result, enqueue, made } = await deliver(step, body, headers);
     expect(result).toEqual({ ignored: true });
     expect(enqueue).not.toHaveBeenCalled();
-    expect(made.delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: 'EVENT_NOT_SELECTED', status: 200, flowRunId: null, errorMessage: null }));
+    expect(made.delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: 'EVENT_NOT_SELECTED', status: 200, flowRunId: null }));
     expect(made.delivery.claimAccepted).not.toHaveBeenCalled();
     expect(made.replayGuard.claim).not.toHaveBeenCalled();
     expect(made.events.sendMessage).not.toHaveBeenCalled();

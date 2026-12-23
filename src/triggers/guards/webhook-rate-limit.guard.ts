@@ -82,6 +82,9 @@ export function bucketKeyForIp(ip: string): string {
   return new ipaddr.IPv6([h0, h1, h2, h3, 0, 0, 0, 0]).toNormalizedString();
 }
 
+/** The requests to a trigger in the current minute. WebhookIgnoredEvents takes some out again. */
+export const webhookTriggerRateKey = (triggerId: string): string => `kf:wh:trigger:${triggerId}:rl`;
+
 /**
  * Per-trigger AND per-source-IP Redis INCR+EXPIRE rate limiter for the
  * unauthenticated webhook ingress endpoint (POST /webhooks/:flowId/:triggerId).
@@ -100,7 +103,8 @@ export function bucketKeyForIp(ip: string): string {
  *     an unauthenticated amplification vector. Checked first so a flood is
  *     rejected before we even touch the per-trigger counter.
  *   - Layer 2 — per-trigger: the functional cap (default 60 req/min/triggerId
- *     via WEBHOOK_RATE_LIMIT_PER_MIN).
+ *     via WEBHOOK_RATE_LIMIT_PER_MIN). A verified event of a type that is not
+ *     selected is taken out of the count again, see WebhookIgnoredEvents.
  *
  * Degraded-mode policy (svc-auth-rbac-9 / svc-flows-runs-4 / THEME-FAILOPEN-RL):
  * a Redis blip must never turn webhooks into a hard outage, but it must ALSO not
@@ -150,7 +154,7 @@ export class WebhookRateLimitGuard implements CanActivate {
     const triggerId = (req.params!.triggerId as string).toLowerCase();
 
     // Layer 2 — per-trigger functional cap.
-    const key = `kf:wh:trigger:${triggerId}:rl`;
+    const key = webhookTriggerRateKey(triggerId);
     let count: number;
     try {
       // Atomic increment-and-conditionally-set-TTL via a Lua script.

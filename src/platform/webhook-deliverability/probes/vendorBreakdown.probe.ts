@@ -3,7 +3,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { VendorRowDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { Repository } from 'typeorm';
-import { EVENT_NOT_SELECTED } from '../../../triggers/services/webhookDeliveryResults.js';
 import { withPlatformContext } from '../../helpers/withPlatformContext.js';
 import { parseVendor } from '../helpers/parseVendor.js';
 import { UNKNOWN_VENDOR } from '../vendorMap.const.js';
@@ -47,7 +46,7 @@ export class VendorBreakdownProbe {
       // Defense in depth alongside the SQL exclusion above: a CHALLENGE row
       // reaching this loop (a query regression, a mocked repo in a test) must
       // still not fall into the catch-all "rejected" arm below.
-      if (r.result === WebhookDeliveryResultENUM.CHALLENGE || r.result === EVENT_NOT_SELECTED) continue;
+      if (r.result === WebhookDeliveryResultENUM.CHALLENGE || r.result === WebhookDeliveryResultENUM.EVENT_NOT_SELECTED) continue;
       const vendor = parseVendor(r.userAgent);
       const n = Number(r.n);
       let bucket = buckets.get(vendor);

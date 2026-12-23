@@ -1,4 +1,3 @@
-import { EVENT_NOT_SELECTED } from '../../../triggers/services/webhookDeliveryResults.js';
 import type { Repository } from 'typeorm';
 import { WebhookDeliveryResultENUM, type WebhookDelivery } from '@kineticflux/shared-dto';
 import { InboundRollupProbe } from './inboundRollup.probe.js';
@@ -44,7 +43,7 @@ describe('InboundRollupProbe', () => {
       // the guard must key off `result`, not `isAccepted`, or this row would
       // silently fall into `rejected`.
       { hour: oneHourAgo, isAccepted: false, result: WebhookDeliveryResultENUM.CHALLENGE, n: '9' },
-      { hour: oneHourAgo, isAccepted: false, result: EVENT_NOT_SELECTED, n: '9' },
+      { hour: oneHourAgo, isAccepted: false, result: WebhookDeliveryResultENUM.EVENT_NOT_SELECTED, n: '9' },
     ]);
     const probe = new InboundRollupProbe(repo);
 

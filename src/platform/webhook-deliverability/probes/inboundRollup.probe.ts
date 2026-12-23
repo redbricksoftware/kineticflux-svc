@@ -3,7 +3,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
 import type { InboundKpiDTO, InboundRollupBucketDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { Repository } from 'typeorm';
-import { EVENT_NOT_SELECTED } from '../../../triggers/services/webhookDeliveryResults.js';
 import { withPlatformContext } from '../../helpers/withPlatformContext.js';
 
 type RawRow = { hour: Date; isAccepted: boolean; result: WebhookDeliveryResultENUM; n: string };
@@ -63,7 +62,7 @@ export class InboundRollupProbe {
     for (const row of rows) {
       // Defense in depth alongside the SQL exclusion above — see
       // vendorBreakdown.probe.ts's identical guard.
-      if (row.result === WebhookDeliveryResultENUM.CHALLENGE || row.result === EVENT_NOT_SELECTED) continue;
+      if (row.result === WebhookDeliveryResultENUM.CHALLENGE || row.result === WebhookDeliveryResultENUM.EVENT_NOT_SELECTED) continue;
       const key = truncateToHourUTC(new Date(row.hour));
       const bucket = buckets.get(key);
       const n = Number(row.n);
