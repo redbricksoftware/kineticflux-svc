@@ -4,7 +4,7 @@ import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/componen
 import { AssistToolDefinition } from '../types.js';
 import { isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import { hideSecretsInField, holdsConnection, holdsSentinel } from './config-secrets.js';
-import { applySetField, dependenciesFirst } from './apply-set-field.js';
+import { applySetField, dependenciesFirst, secretIdsIn } from './apply-set-field.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
 import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
@@ -80,11 +80,12 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       data,
     };
     // As set_field_value would set them, on a graph of their own: with an error nothing is added (svc-015-06).
+    const secretIds = await secretIdsIn(Object.values(args.initialConfig ?? {}), ctx);
     const errors: string[] = [];
     for (const [fieldName, value] of dependenciesFirst(args.initialConfig ?? {}, manifest.inputs ?? [])) {
       if (value === undefined) continue;
       try {
-        applySetField({ nodes: [node], edges: [] }, ctx.services.components, { vertexId: id, fieldName, value });
+        applySetField({ nodes: [node], edges: [] }, ctx.services.components, { vertexId: id, fieldName, value }, secretIds);
       } catch (e) {
         errors.push(`- ${e instanceof Error ? e.message : String(e)}`);
       }

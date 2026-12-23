@@ -290,6 +290,7 @@ interface TemplatesServiceLike {
 interface SecretRefsServiceLike {
   listVariableNamesForFlow: (orgId: string, flowId: string) => Promise<Array<{ variableName: string; displayName: string | null; kind: string | null }>>;
   createFromForm: (orgId: string, flowId: string, actorUserId: string, plaintext: string, displayName?: string) => Promise<{ variableName: string; secretRefId: string }>;
+  idsForFlowsByName: (orgId: string, names: string[]) => Promise<Map<string, string>>;
 }
 
 interface ComponentsServiceLike {

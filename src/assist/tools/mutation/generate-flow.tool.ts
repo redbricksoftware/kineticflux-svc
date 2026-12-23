@@ -4,7 +4,7 @@ import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/componen
 import { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.js';
 import { unknownComponentError } from './add-node.tool.js';
 import { validateHandleConnection, ManifestForHandleCheck } from './handle-compat.js';
-import { applySetField, dependenciesFirst } from './apply-set-field.js';
+import { applySetField, dependenciesFirst, secretIdsIn } from './apply-set-field.js';
 import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
 import { scheduleSchema } from '../trigger/add-trigger.tool.js';
@@ -158,6 +158,10 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
     const scratchGraph: AssistToolWorkingFlowData = { nodes: scratchNodes, edges: [] };
 
     // 4d. Field config validation via applySetField (known components only).
+    const secretIds = await secretIdsIn(
+      args.nodes.flatMap((n) => Object.values(n.config ?? {})),
+      ctx,
+    );
     for (const n of args.nodes) {
       if (!knownRefs.has(n.ref)) continue;
       const id = refToId.get(n.ref)!;
@@ -171,7 +175,7 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
             rewritten = refToId.get(value as string);
             if (rewritten === undefined) throw new Error(`"${fieldName}" must be the \`ref\` of another node of this plan; there is no ref ${JSON.stringify(value)}.`);
           }
-          applySetField(scratchGraph, components, { vertexId: id, fieldName, value: rewritten });
+          applySetField(scratchGraph, components, { vertexId: id, fieldName, value: rewritten }, secretIds);
         } catch (err) {
           errors.push(`node "${n.ref}" (${n.componentId}): ${err instanceof Error ? err.message : String(err)}`);
         }

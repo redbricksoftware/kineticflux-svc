@@ -96,11 +96,13 @@ describe('applySetField', () => {
   it('SVC-BUG-188 — still rejects a bare KF_VAR_ name with the wrap-it hint', () => {
     expect(() => applySetField(wf(), components, { vertexId: 'v1', fieldName: 'apiKey', value: 'KF_VAR_my_key_abc123' })).toThrow(/wrap it as/i);
   });
-  it('SVC-BUG-188 — accepts a { variableName } reference on a SECRET field (VarRef path intact)', () => {
+  it('stores the id of the secret that a { variableName } names, and refuses one that is not known (svc-015-08)', () => {
     const data = wf();
-    const out = applySetField(data, components, { vertexId: 'v1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_my_key_abc123' } });
-    expect(out).toEqual({ applied: true });
-    expect((data.nodes[0].data as Record<string, unknown>).apiKey).toEqual({ variableName: 'KF_VAR_my_key_abc123' });
+    const set = { vertexId: 'v1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_my_key_abc123' } };
+    expect(() => applySetField(data, components, set)).toThrow(/no secret "KF_VAR_my_key_abc123" that a flow can use/);
+    expect((data.nodes[0].data as Record<string, unknown>).apiKey).toBeUndefined();
+    expect(applySetField(data, components, set, new Map([['KF_VAR_my_key_abc123', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b']]))).toEqual({ applied: true });
+    expect((data.nodes[0].data as Record<string, unknown>).apiKey).toBe('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b');
   });
 
   // DATA_MAPPER_CONFIG validation at set time (self-correction, not a fatal end-of-turn abort).

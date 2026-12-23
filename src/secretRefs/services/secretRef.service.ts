@@ -5,7 +5,7 @@ import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatu
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
-import { DataSource, EntityManager, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, QueryFailedError, Repository } from 'typeorm';
 import * as crypto from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -19,7 +19,7 @@ import { currentVaultRunId } from '../../orgVault/vaultRunContext.js';
 import { lockValues } from '../../orgVault/utils/advisoryLock.util.js';
 import { decryptToken, decryptValue, encryptValue, openUnderKey, removeTransitLayer, sealUnderKey, isSameValue, isSameVault } from '../../orgVault/utils/envelope.util.js';
 import { SecretValuePurgeService } from './secretValuePurge.service.js';
-import { mayBeReadBy, notForFlows, SecretReservedException } from '../secretRefNames.js';
+import { isForAnyUse, mayBeReadBy, notForFlows, SecretReservedException } from '../secretRefNames.js';
 
 export interface UpdateSecretRefPayload {
   name?: string;
@@ -202,6 +202,15 @@ export class SecretRefService {
   /** Which of these secrets saving a flow refuses, and a run too. */
   async notBindable(organizationId: string, secretRefIds: string[]): Promise<Set<string>> {
     return notForFlows(this.dataSource, organizationId, secretRefIds);
+  }
+
+  /**
+   * The ids of the active secrets with these names that a flow may use. What is missing from the
+   * answer does not exist, or is not for flows. From the writer, as {@link resolveByVariableName}.
+   */
+  async idsForFlowsByName(organizationId: string, names: string[]): Promise<Map<string, string>> {
+    const refs = await this.repo.find({ where: { organizationId, name: In(names), isActive: true }, select: { secretRefId: true, name: true, madeFor: true } });
+    return new Map(refs.filter(isForAnyUse).map((r) => [r.name, r.secretRefId]));
   }
 
   /**

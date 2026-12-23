@@ -6,7 +6,7 @@ import { holdsWrittenCredential } from '@kineticflux/shared-dto/templates/writte
 import { hideSecretsInField, holdsConnection, holdsSentinel } from './config-secrets.js';
 import { deepScanForSecret, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
 import { effectiveDropdownAllowed, type WiredInputs, wiredInputsOf } from '../../../flows/services/activeInputs.js';
-import type { AssistToolWorkingFlowData } from '../types.js';
+import type { AssistToolContext, AssistToolWorkingFlowData } from '../types.js';
 
 const logger = new Logger('ApplySetField');
 
@@ -61,6 +61,16 @@ interface ComponentsLike {
   listManifests: () => ManifestEntry[];
 }
 
+/** The ids of secrets, by the name of their variable: {@link secretIdsIn}. */
+export type SecretIds = ReadonlyMap<string, string>;
+
+/** The ids of the secrets that these values name by `{ variableName }`, for {@link applySetField}. */
+export async function secretIdsIn(values: readonly unknown[], ctx: Pick<AssistToolContext, 'organizationId' | 'services'>): Promise<SecretIds> {
+  const names = [...new Set(values.filter(isVarRef).map((v) => v.variableName))];
+  if (names.length === 0) return new Map();
+  return (ctx.services.secretRefs as { idsForFlowsByName: (organizationId: string, names: string[]) => Promise<SecretIds> }).idsForFlowsByName(ctx.organizationId, names);
+}
+
 function isVarRef(v: unknown): v is { variableName: string } {
   return typeof v === 'object' && v !== null && typeof (v as { variableName?: unknown }).variableName === 'string';
 }
@@ -73,12 +83,15 @@ function isVarRef(v: unknown): v is { variableName: string } {
  * Coercion is intentionally narrow — only the common LLM type goofs
  * (number↔string, "true"/"false"↔boolean) — to keep silent rewrites visible.
  */
-function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown, data: Record<string, unknown>, inputs: readonly ManifestInput[], wired: WiredInputs): unknown {
+function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown, data: Record<string, unknown>, inputs: readonly ManifestInput[], wired: WiredInputs, secretIds: SecretIds): unknown {
   // VarRef: only valid for SECRET / SECRET_FILE; reject elsewhere so a raw
   // secret reference doesn't leak into a non-secret field.
   if (isVarRef(value)) {
     if (input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE) {
-      return value;
+      // The save, the publish and the run know a secret only by its id (svc-015-08).
+      const secretRefId = secretIds.get(value.variableName);
+      if (secretRefId) return secretRefId;
+      throw new Error(`field "${fieldName}": there is no secret "${value.variableName}" that a flow can use. See list_user_variables, or ask the user for the value with request_user_input (kind: secret).`);
     }
     throw new Error(`field "${fieldName}" expects type ${input.type}; got a { variableName } reference (only valid for SECRET / SECRET_FILE inputs)`);
   }
@@ -204,7 +217,7 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
  * tool_error) on a secret-shaped value, unknown vertex, unknown field, or type
  * mismatch. Mutates `workingFlowData` in place.
  */
-export function applySetField(workingFlowData: AssistToolWorkingFlowData, components: unknown, args: { vertexId: string; fieldName: string; value: unknown }): { applied: true } {
+export function applySetField(workingFlowData: AssistToolWorkingFlowData, components: unknown, args: { vertexId: string; fieldName: string; value: unknown }, secretIds: SecretIds = new Map()): { applied: true } {
   const node = workingFlowData.nodes.find((n: FlowNode) => n.id === args.vertexId);
   if (!node) throw new Error(`vertex not found: ${args.vertexId}`);
   const data = node.data as Record<string, unknown>;
@@ -232,7 +245,7 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
   if (holdsSentinel(args.value)) {
     throw new Error(`${SECRET_REDACTION_SENTINEL} stands for a value that is hidden from you. Leave the field as it is, or ask the user for the value.`);
   }
-  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value, data, manifest.inputs, wiredInputsOf(workingFlowData, node.id));
+  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value, data, manifest.inputs, wiredInputsOf(workingFlowData, node.id), secretIds);
   // DATA_MAPPER_CONFIG: validate the full config shape now (not just at end-of-turn
   // persist) so a malformed config surfaces as a recoverable tool_error this turn.
   if (inputDef.type === InputTypeENUM.DATA_MAPPER_CONFIG) {

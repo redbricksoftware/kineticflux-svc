@@ -69,6 +69,7 @@ function ctx(nodes: unknown[] = [], resolveForComponent?: (id: string) => Promis
     emit: () => {},
     services: {
       components: { listManifests: () => manifests },
+      secretRefs: { idsForFlowsByName: () => Promise.resolve(new Map()) },
       componentAiMetadata: {
         resolveForComponent: resolveForComponent ?? ((_id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null })),
       },
