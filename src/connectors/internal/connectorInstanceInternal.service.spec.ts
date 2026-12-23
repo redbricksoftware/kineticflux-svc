@@ -29,6 +29,7 @@ import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
 import { ShopwareTokenService } from '../services/shopwareToken.service.js';
+import { ClientCredentialsTokenService } from '../services/clientCredentialsToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import type { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
@@ -344,6 +345,8 @@ function build(
   const yotpoToken = { mintToken: yotpoMintFn } as unknown as YotpoTokenService;
   const shopwareMintFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-shopware-token', expiresAt: new Date('2026-12-23T10:10:00Z') });
   const shopwareToken = { mintToken: shopwareMintFn } as unknown as ShopwareTokenService;
+  const clientCredentialsMintFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-token', expiresAt: new Date(Date.now() + 3_600_000) });
+  const clientCredentialsToken = { mintToken: clientCredentialsMintFn } as unknown as ClientCredentialsTokenService;
   // GustoTokenService.refresh / SquareTokenService.refresh are exercised by the
   // GUSTO_OAUTH2 / SQUARE_OAUTH2 refresh-writeback arms. Default mocks return a
   // fresh pair; gusto.credentials.spec.ts and square.credentials.spec.ts cover
@@ -405,6 +408,7 @@ function build(
     zohoToken,
     yotpoToken,
     shopwareToken,
+    clientCredentialsToken,
     gustoToken,
     squareToken,
     oauthRefreshToken,
@@ -438,6 +442,7 @@ function build(
     zohoMintFn,
     yotpoMintFn,
     shopwareMintFn,
+    clientCredentialsMintFn,
     gustoRefreshFn,
     squareRefreshFn,
   };
@@ -2496,6 +2501,86 @@ describe('ConnectorInstanceInternalService', () => {
 
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/no secretKey\. Reconnect it/);
       expect(shopwareMintFn).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each([
+    {
+      vendor: 'helpscout',
+      metadata: { appId: 'id-1' },
+      secret: { appSecret: 'secret-1' },
+      creds: {},
+      asked: ['helpscout', 'https://api.helpscout.net', 'id-1', 'secret-1'],
+      old: { apiKey: 'pasted' },
+      missing: /no appId\. Reconnect it with the App ID and the App Secret/,
+    },
+    {
+      vendor: 'zuora',
+      metadata: { baseUrl: 'https://rest.zuora.com', clientId: 'id-1' },
+      secret: { clientSecret: 'secret-1' },
+      creds: { baseUrl: 'https://rest.zuora.com' },
+      asked: ['zuora', 'https://rest.zuora.com', 'id-1', 'secret-1'],
+      old: { accessToken: 'pasted' },
+      missing: /no (baseUrl|clientId)\. Reconnect it with the Client ID and the Client Secret/,
+    },
+  ])('resolveCredentialsEnvelope ($vendor, runner-080-02, runner-149-03)', ({ vendor, metadata, secret, creds, asked, old, missing }) => {
+    const HOUR = 3_600_000;
+    const instance = (meta: Record<string, unknown> = metadata) =>
+      ({
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'connector-id',
+        name: 'Mine',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        metadata: meta,
+        connector: connectorStub(vendor, ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+      }) as ConnectorInstance;
+
+    /** What is in the vault after the first run. */
+    async function storedByFirstRun(expiresAt: Date): Promise<string> {
+      const first = build({ instance: instance(), vaultValue: JSON.stringify(secret) });
+      first.clientCredentialsMintFn.mockResolvedValue({ accessToken: 'token-1', expiresAt });
+      expect(await first.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toEqual({ vendor, authType: 'API_KEY', creds: { ...creds, accessToken: 'token-1' }, expiresAt: expiresAt.toISOString() });
+      expect(first.clientCredentialsMintFn.mock.calls).toEqual([asked]);
+      expect(first.secretRefUpdateFn).toHaveBeenCalledTimes(1);
+      return (first.secretRefUpdateFn.mock.calls as unknown as [string, string, { value: string }][])[0][2].value;
+    }
+
+    it('the runner gets a token without the secret, and the next run the same one', async () => {
+      const expiresAt = new Date(Date.now() + HOUR);
+      const second = build({ instance: instance(), vaultValue: await storedByFirstRun(expiresAt) });
+      expect(await second.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toEqual({ vendor, authType: 'API_KEY', creds: { ...creds, accessToken: 'token-1' }, expiresAt: expiresAt.toISOString() });
+      expect(second.clientCredentialsMintFn).not.toHaveBeenCalled();
+      expect(second.secretRefUpdateFn).not.toHaveBeenCalled();
+    });
+
+    it('a token that is about to end is renewed, and the secret stays in the vault', async () => {
+      const stored = await storedByFirstRun(new Date(Date.now() + 19 * 60_000));
+      const second = build({ instance: instance(), vaultValue: stored });
+      expect(await second.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'fresh-token' } });
+      const [, , { value }] = (second.secretRefUpdateFn.mock.calls as unknown as [string, string, { value: string }][])[0];
+      expect(JSON.parse(value)).toMatchObject({ ...secret, accessToken: 'fresh-token' });
+    });
+
+    it.each(Object.keys(metadata))('another %s gets a token of its own', async (key) => {
+      const stored = await storedByFirstRun(new Date(Date.now() + HOUR));
+      const changed = { ...metadata, [key]: key === 'baseUrl' ? 'https://rest.eu.zuora.com' : 'id-2' };
+      const second = build({ instance: instance(changed), vaultValue: stored });
+      expect(await second.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'fresh-token' } });
+    });
+
+    it('the run goes on when the token could not be stored', async () => {
+      const { svc, secretRefUpdateFn } = build({ instance: instance(), vaultValue: JSON.stringify(secret) });
+      secretRefUpdateFn.mockRejectedValue(new Error('vault down'));
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toMatchObject({ creds: { accessToken: 'fresh-token' } });
+    });
+
+    it('a connection with a pasted token says that it has to be made again', async () => {
+      const { svc, clientCredentialsMintFn } = build({ instance: instance({}), vaultValue: JSON.stringify(old) });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(missing);
+      expect(clientCredentialsMintFn).not.toHaveBeenCalled();
     });
   });
 

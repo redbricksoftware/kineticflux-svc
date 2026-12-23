@@ -93,6 +93,7 @@ import { AdpProxyService } from './internal/adpProxy.service.js';
 import { ZohoTokenService } from './services/zohoToken.service.js';
 import { YotpoTokenService } from './services/yotpoToken.service.js';
 import { ShopwareTokenService } from './services/shopwareToken.service.js';
+import { ClientCredentialsTokenService } from './services/clientCredentialsToken.service.js';
 
 // FlowRun (read arm only is used) — the internal credential-resolution endpoint
 // derives the caller's org from the run named in X-KF-Run-Id (G2 IDOR fix).
@@ -191,6 +192,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     ZohoTokenService,
     YotpoTokenService,
     ShopwareTokenService,
+    ClientCredentialsTokenService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
     // GoogleOauthService claim OAuth state nonces here to enforce single-use
@@ -258,6 +260,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     ZohoTokenService,
     YotpoTokenService,
     ShopwareTokenService,
+    ClientCredentialsTokenService,
   ],
 })
 export class ConnectorsModule {}
