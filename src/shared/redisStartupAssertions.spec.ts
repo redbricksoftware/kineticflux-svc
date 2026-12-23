@@ -1,5 +1,6 @@
 import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { assertRedisNotPublic } from './redisStartupAssertions.js';
 
 const SRC = join(import.meta.dirname, '..');
@@ -36,5 +37,16 @@ describe('assertRedisNotPublic', () => {
   it.each([...read])('refuses a %s that is open to everybody, but not on the computer of a developer', (name) => {
     expect(() => start({ [name]: ' redis://0.0.0.0:6379' })).toThrow('publicly bound');
     expect(() => start({ [name]: 'redis://0.0.0.0:6379', NODE_ENV: 'development' })).not.toThrow();
+  });
+
+  it.each([...read])('names a %s that is no address and does not show it, because the password is in it (svc-961-04)', (name) => {
+    let error: unknown;
+    try {
+      start({ [name]: 'redis://:pass#word@redis.invalid:6379' });
+    } catch (err) {
+      error = err;
+    }
+    expect((error as Error).message).toContain(name);
+    expect(inspect(error, { showHidden: true })).not.toMatch(/pass#|#?word@/);
   });
 });
