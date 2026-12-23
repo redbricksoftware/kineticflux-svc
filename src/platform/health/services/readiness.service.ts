@@ -1,4 +1,5 @@
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import { cleanAndCut } from '../../../shared/cleanAndCut.js';
 import { withTimeout } from '../../../shared/withTimeout.js';
 import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
 import type { HealthStatus, ProbeResult } from '../probes/healthProbe.interface.js';
@@ -160,7 +161,7 @@ export class ReadinessService implements OnApplicationBootstrap {
     this.postgresProbe ??= probe.probe().finally(() => (this.postgresProbe = null));
     return withTimeout<ProbeResult>(this.postgresProbe, READINESS_POSTGRES_TIMEOUT_MS, () => ({ status: 'down', errorSummary: `no answer within ${READINESS_POSTGRES_TIMEOUT_MS}ms` })).catch((err: unknown) => ({
       status: 'down',
-      errorSummary: err instanceof Error ? err.message : String(err),
+      errorSummary: cleanAndCut(err instanceof Error ? err.message : String(err), 200),
     }));
   }
 }

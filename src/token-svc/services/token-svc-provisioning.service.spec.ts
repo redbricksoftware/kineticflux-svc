@@ -197,6 +197,24 @@ describe('TokenSvcProvisioningService', () => {
     expect(secretRefSvc.saved).toHaveLength(1);
   });
 
+  it('does not log a secret that token-svc sends back, nor its whole answer (svc-963-01)', async () => {
+    const key = `ghp_${'aB3dE6gH9k'.repeat(4).slice(0, 36)}`;
+    fetchMock.mockResolvedValueOnce(new Response(`refused for ${key}, ${'so '.repeat(500)}`, { status: 500 }));
+    await service.provisionOrg(makeOrg());
+    expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('returned 500'));
+    expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('refused for [REDACTED], so'));
+    expect(String(errorSpy.mock.lastCall?.[0]).length).toBeLessThan(700);
+
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 409 }));
+    fetchMock.mockImplementationOnce((_url: string, init: RequestInit) => Promise.resolve(new Response(`cannot save ${init.body as string}`, { status: 422 })));
+    await service.provisionOrg(makeOrg());
+    const [, wanted] = secretRefSvc.transactionWithNewSecrets.mock.lastCall!;
+    const logged = String(errorSpy.mock.lastCall?.[0]);
+    expect(logged).toContain('returned 422');
+    expect(logged).toContain('cannot save {"alertWebhookUrl"');
+    for (const { value } of Object.values(wanted)) expect(logged).not.toContain(value.slice(0, 12));
+  });
+
   it.each<[string, Record<string, string>, number]>([
     ['the header of its throttler', { 'Retry-After-admin': '3' }, 3_000],
     ['the usual header', { 'Retry-After': '2' }, 2_000],

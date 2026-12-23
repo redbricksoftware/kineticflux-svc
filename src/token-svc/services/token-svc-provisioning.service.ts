@@ -1,3 +1,4 @@
+import { cleanAndCut } from '../../shared/cleanAndCut.js';
 import { pathSegment } from '../../shared/http/pathSegment.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -9,6 +10,9 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { parseRetryAfterSeconds } from '../../shared/http/upstreamRetry.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
+
+/** How much of an answer of token-svc is logged. */
+const LOGGED_BODY_MAX = 512;
 
 const SYSTEM_ACTOR = 'token-svc-provisioner';
 
@@ -102,7 +106,7 @@ export class TokenSvcProvisioningService {
       });
       if (!createRes.ok && createRes.status !== 409) {
         const body = await createRes.text().catch(() => '');
-        this.log.error(`provisionOrg: token-svc POST /organizations returned ${createRes.status} for org=${orgId}: ${body}`);
+        this.log.error(`provisionOrg: token-svc POST /organizations returned ${createRes.status} for org=${orgId}: ${cleanAndCut(body, LOGGED_BODY_MAX)}`);
         return { done: false, ...rateLimitOf(createRes) };
       }
       if (createRes.status === 409) {
@@ -124,7 +128,7 @@ export class TokenSvcProvisioningService {
 
       if (!webhookRes.ok) {
         const body = await webhookRes.text().catch(() => '');
-        this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${webhookRes.status} for org=${orgId}: ${body}`);
+        this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${webhookRes.status} for org=${orgId}: ${cleanAndCut(body, LOGGED_BODY_MAX)}`);
         return { done: false, ...rateLimitOf(webhookRes) };
       }
       // svc-34-F4: provisioning confirmed — write back tokenSvcOrgId so the
