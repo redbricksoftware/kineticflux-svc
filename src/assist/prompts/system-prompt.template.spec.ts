@@ -1,8 +1,18 @@
 import * as template from './system-prompt.template.js';
+import { beginAutonomousFixTool } from '../tools/fix/begin-autonomous-fix.tool.js';
+import { ASSIST_TOOLS } from '../tools/registry.js';
 import { systemText } from '../llm/types.js';
 
 const buildSystemPrompt = (inputs: template.SystemPromptInputs): string => systemText({ ...template.buildSystemPrompt(inputs), cacheable: true });
 const buildOrgSystemPrompt = (inputs: template.OrgSystemPromptInputs): string => systemText({ ...template.buildOrgSystemPrompt(inputs), cacheable: true });
+
+it('nothing calls a test run sandboxed: it uses the live connections (svc-016-05)', () => {
+  const { text } = template.buildSystemPrompt({ canvasSummary: '', flowTemplateContext: '', availableTemplates: '' });
+  expect(text).toContain('A test run is real');
+  const consent = beginAutonomousFixTool.confirmationSummary!({}, {} as never).detail;
+  expect(consent).toContain('live connections');
+  for (const said of [text, consent, ...ASSIST_TOOLS.map((t) => t.description)]) expect(said).not.toMatch(/sandboxed/i);
+});
 
 describe('what the vendor can cache (svc-011-12)', () => {
   it('is the same in every turn, whatever the canvas, the templates and the summary say', () => {
