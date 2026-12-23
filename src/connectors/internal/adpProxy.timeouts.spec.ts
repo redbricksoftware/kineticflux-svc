@@ -3,13 +3,9 @@
  * `node:https` of adpProxy.service.spec.ts has no socket, so it cannot tell a host that
  * does not answer the handshake from one that takes its time over the answer.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as net from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { FlowRun, SecretRef } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto/connectors/connectorInstance.entity';
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
@@ -19,21 +15,15 @@ import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import type { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 import { AdpProxyService, mtlsRequest } from './adpProxy.service.js';
+import { LOCALHOST_TLS_CERT as cert, LOCALHOST_TLS_KEY as key } from '../../../test/fixtures/localhostTls.js';
 
 const CONNECT_MS = 400;
 
 describe('mtlsRequest — connect phase (svc-028-01)', () => {
-  let cert: string;
-  let key: string;
   let trusted: https.AgentOptions['ca'];
   const servers: net.Server[] = [];
 
   beforeAll(() => {
-    const dir = mkdtempSync(join(tmpdir(), 'adp-tls-'));
-    const file = (name: string) => join(dir, name);
-    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', file('key'), '-out', file('cert')], { stdio: 'ignore' });
-    [key, cert] = [readFileSync(file('key'), 'utf8'), readFileSync(file('cert'), 'utf8')];
-    rmSync(dir, { recursive: true });
     trusted = https.globalAgent.options.ca;
     https.globalAgent.options.ca = cert;
   });
@@ -132,6 +122,20 @@ describe('mtlsRequest — connect phase (svc-028-01)', () => {
       const refused = call(await resetting(), 'POST');
       await expect(refused).rejects.toBeInstanceOf(BadRequestException);
       await expect(refused).rejects.toThrow(/may have been carried out/);
+    });
+
+    // Node says "socket hang up" and "aborted"; only the code tells what it was. (svc-028-03)
+    it.each<[string, http.RequestListener]>([
+      ['before the answer', (req) => void req.socket.destroy()],
+      ['in the middle of the answer', (req, res) => void res.write('{"a":', () => req.socket.destroy())],
+    ])('is the same when the connection is closed %s: 503 for a read, unknown for a write', async (_when, handler) => {
+      const read = call(await answering(handler), 'GET');
+      await expect(read).rejects.toBeInstanceOf(ServiceUnavailableException);
+      await expect(read).rejects.toThrow(/ECONNRESET/);
+
+      const write = call(await answering(handler), 'POST');
+      await expect(write).rejects.toBeInstanceOf(BadRequestException);
+      await expect(write).rejects.toThrow(/may have been carried out/);
     });
 
     it('is 503 for a write that found nobody to connect to', async () => {

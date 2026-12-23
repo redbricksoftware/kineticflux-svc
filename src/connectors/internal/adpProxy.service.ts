@@ -179,6 +179,18 @@ export interface MtlsResponse {
   body: unknown;
 }
 
+/** The connection failed, not the request: the same call may work a moment later. */
+const TRANSPORT_ERROR_CODES: ReadonlySet<string> = new Set(['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']);
+
+/**
+ * Judges by the code: for a closed connection Node says "socket hang up" or "aborted",
+ * and nothing at all when several addresses failed. (svc-028-03)
+ */
+function transportError(what: string, err: NodeJS.ErrnoException): Error {
+  if (!err.code || !TRANSPORT_ERROR_CODES.has(err.code)) return new Error(`${what}: ${err.message}`);
+  return new TransientMintError(`${what}: ${err.message.includes(err.code) ? err.message : `${err.code} ${err.message}`.trim()}`);
+}
+
 /**
  * Perform a single HTTPS request with a client certificate (mTLS).
  *
@@ -253,7 +265,7 @@ export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
       });
 
       res.on('error', (err: Error) => {
-        settle(() => reject(new Error(`ADP proxy response stream error: ${err.message}`)));
+        settle(() => reject(transportError('ADP proxy response stream error', err)));
       });
     });
 
@@ -294,7 +306,7 @@ export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
     });
 
     req.on('error', (err: Error) => {
-      settle(() => reject(new Error(`ADP proxy request error: ${err.message}`)));
+      settle(() => reject(transportError('ADP proxy request error', err)));
     });
 
     if (opts.rawBody) {
