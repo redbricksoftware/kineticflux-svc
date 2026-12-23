@@ -24,7 +24,11 @@
 /** Per-attempt TCP connect budget. */
 export const AWS_CONNECTION_TIMEOUT_MS = 3_000;
 
-/** Per-attempt request budget once connected. */
+/**
+ * Per-attempt budget from the request to the head of the answer. Smithy only logs a
+ * warning when it passes, unless `throwOnRequestTimeout` is set: without that a server
+ * that takes a request and says nothing holds its caller for ever. (svc-1013-01)
+ */
 export const AWS_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
@@ -39,6 +43,16 @@ export const AWS_MAX_ATTEMPTS = 3;
  * `maxAttempts` after it.
  */
 export const AWS_CLIENT_BOUNDS = {
-  requestHandler: { connectionTimeout: AWS_CONNECTION_TIMEOUT_MS, requestTimeout: AWS_REQUEST_TIMEOUT_MS },
+  requestHandler: { connectionTimeout: AWS_CONNECTION_TIMEOUT_MS, requestTimeout: AWS_REQUEST_TIMEOUT_MS, throwOnRequestTimeout: true },
   maxAttempts: AWS_MAX_ATTEMPTS,
 } as const;
+
+/**
+ * For one upload, as the second argument of `send`: a limit for all its attempts together,
+ * 30 s and one more for each MB, and half of it for each. Large ones may take longer than
+ * AWS_REQUEST_TIMEOUT_MS, which would end them.
+ */
+export function uploadBounds(bytes: number, atMostMs = Number.POSITIVE_INFINITY): { abortSignal: AbortSignal; requestTimeout: number } {
+  const ms = Math.ceil(Math.min(30_000 + bytes / 1_000, atMostMs));
+  return { abortSignal: AbortSignal.timeout(ms), requestTimeout: Math.ceil(ms / 2) };
+}

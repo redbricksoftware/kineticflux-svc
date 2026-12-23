@@ -24,6 +24,8 @@ const BY_CODE: Readonly<Record<string, readonly string[]>> = {
   RUN_INPUT_NOT_A_TRIGGER: ['vertexIds'],
   PARTIAL_RUN_NEEDS_MASKED_OUTPUT: ['vertexIds'],
   TEMPLATE_STEP_WITHOUT_POSITION: ['nodeIds'],
+  // The draft as it is now, for the one who wanted to change or publish it.
+  TIER_DRAFT_CHANGED: ['current.id'],
   // The run to ask for its result.
   VERTEX_RUN_TIMEOUT: ['flowRunId'],
 };

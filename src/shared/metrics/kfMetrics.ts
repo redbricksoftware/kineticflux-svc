@@ -24,6 +24,9 @@ export const KFMetrics = {
   partitionsOverdue: meter.createObservableGauge('kf.partitions.overdue', {
     description: 'Old partitions that the archiving should have removed weeks ago',
   }),
+  unsentUsage: meter.createObservableGauge('kf.usage.unsent', {
+    description: 'Usage of the assistant and of the diagnosis that token-svc has not taken yet, by vendor and model',
+  }),
   webhookDelivery: meter.createCounter('kf.webhook_delivery.total', {
     description: 'Outbound webhook delivery attempts',
   }),

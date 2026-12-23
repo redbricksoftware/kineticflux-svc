@@ -2,6 +2,7 @@ import { Body, Controller, HttpCode, HttpStatus, Inject, Logger, Param, ParseUUI
 import { ApiExcludeController } from '@nestjs/swagger';
 import type { Redis } from 'ioredis';
 import { AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
+import type { BillingExportLateUsageDTO, BillingExportNotBilledDTO } from '@kineticflux/shared-dto/token-svc/billingExport.dto';
 import { AlertService } from '../../alerts/services/alerts.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -52,6 +53,10 @@ interface BillingWebhookPayload {
     cacheReadTokens: string;
     costCents: string;
   }>;
+  /** Late usage of earlier months, in the total. (D97) */
+  lateUsage?: BillingExportLateUsageDTO[];
+  /** Not in the total: on the org's own key, or waived. (D101) */
+  notBilled?: BillingExportNotBilledDTO[];
   lineItemsUrl: string;
 }
 
@@ -143,6 +148,8 @@ export class TokenWebhookController {
       totalCents: payload.totalCents,
       eventCount: payload.eventCount,
       breakdownByModel: payload.breakdownByModel,
+      ...(payload.lateUsage ? { lateUsage: payload.lateUsage } : {}),
+      ...(payload.notBilled ? { notBilled: payload.notBilled } : {}),
       lineItemsUrl: payload.lineItemsUrl,
     });
 

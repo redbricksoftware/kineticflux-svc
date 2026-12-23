@@ -4,7 +4,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
-import { AWS_CLIENT_BOUNDS } from '../../shared/aws/awsClientBounds.js';
+import { AWS_CLIENT_BOUNDS, uploadBounds } from '../../shared/aws/awsClientBounds.js';
 
 // SVC-PERF-012: async zlib offloads (de)compression to the libuv threadpool
 // instead of blocking the single Node event loop — gzipSync/gunzipSync on a
@@ -91,6 +91,7 @@ export class PayloadOffloadService {
         Body: compressed,
         ContentType: 'application/gzip',
       }),
+      uploadBounds(compressed.length),
     );
 
     this.log.log(`Offloaded ${field} for run=${flowRunId} size=${raw.length}B compressed=${compressed.length}B`);

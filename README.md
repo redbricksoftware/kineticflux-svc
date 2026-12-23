@@ -33,8 +33,13 @@ container is sealed, unseal it first (`vault operator unseal <KEY>`).
 You will also need to add a matching `SVC_INTERNAL_TOKEN` to both
 `svc/.env` and `runner/.env` for the runner→svc terminal-events bridge
 (`/internal/runs/:flowRunId/terminal`); pick any 32-byte hex value via
-`openssl rand -hex 32` and set it identically in both files. See CLAUDE.md
-"`SVC_INTERNAL_TOKEN` rotation" for the rotation procedure.
+`openssl rand -hex 32` and set it identically in both files.
+
+To change it without an outage: start every svc with the new value in
+`SVC_INTERNAL_TOKEN` and the old one in `SVC_INTERNAL_TOKEN_PREVIOUS`, then restart
+runner and sse-gateway with the new value. When svc no longer warns about
+`SVC_INTERNAL_TOKEN_PREVIOUS`, remove it and restart svc. `NOTIFY_INTERNAL_TOKEN`
+is changed the same way; its only caller is token-svc.
 
 ## Database migrations
 

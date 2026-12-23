@@ -1,3 +1,4 @@
+import { recorderWithSlowTokenSvc } from '../../../test/helpers/usageOutboxKit.js';
 import { Logger } from '@nestjs/common';
 import { LlmResponseError, type LlmCompleteRequest } from '../../assist/llm/types.js';
 import { CommunityTemplateLlmScreen } from './communityTemplateLlmScreen.service.js';
@@ -26,7 +27,7 @@ function stubProvider(svc: CommunityTemplateLlmScreen, completeImpl?: jest.Mock)
 
 /** ASSIST-PLATFORM-COST-CENTER: the screen meters its own spend on token-svc. */
 function makeUsageRecorder() {
-  return { recordAssistUsage: jest.fn().mockResolvedValue('posted') };
+  return { keepAssistUsage: jest.fn().mockResolvedValue('posted') };
 }
 
 function screenWith(resolved: unknown, completeImpl?: jest.Mock) {
@@ -116,7 +117,7 @@ describe('CommunityTemplateLlmScreen', () => {
     const res = await svc.screen(graph, meta, 'org-1');
     expect(res.outcome).toBe('FLAGGED');
     expect(res.findings).toEqual([expect.objectContaining({ code: 'llm_no_verdict', detail: expect.stringContaining(stopReason) as unknown })]);
-    expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(usageRecorder.keepAssistUsage).toHaveBeenCalledTimes(1);
   });
 
   it('sends a schema a vendor can enforce, with room for reasoning', async () => {
@@ -316,8 +317,8 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
 
     await svc.screen(graph, meta, 'publisher-org-1');
 
-    expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
-    const posted = (usageRecorder.recordAssistUsage.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(usageRecorder.keepAssistUsage).toHaveBeenCalledTimes(1);
+    const posted = (usageRecorder.keepAssistUsage.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     // 'platform' + 'COST_CENTER' is the pair that becomes
     // ProviderSourceENUM.PLATFORM_COST_CENTER on the wire: cost recorded, zero
     // credits consumed. Either one alone bills the org.
@@ -332,6 +333,30 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     expect(posted.modelId).toBe('claude-sonnet-5-6');
   });
 
+  it('keeps what token-svc does not take, without a word of the template, and does not wait for the post (D105)', async () => {
+    const { recorder, kept, refuse } = recorderWithSlowTokenSvc();
+    const svc = new CommunityTemplateLlmScreen(makeAssistConfig(OK_CONFIG) as never, recorder);
+    stubProvider(svc, jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' })));
+    await expect(svc.screen(graph, meta, 'publisher-org-1')).resolves.toMatchObject({ outcome: 'CLEAN' });
+    expect(kept).toEqual([
+      {
+        orgId: 'publisher-org-1',
+        name: 'community_template_screen',
+        occurredAt: expect.any(String) as string,
+        llm: 'anthropic',
+        model: 'claude-sonnet-5-6',
+        inputTokens: '1200',
+        outputTokens: '40',
+        cacheWriteTokens: '0',
+        cacheReadTokens: '900',
+        idempotencyKey: expect.stringMatching(/^community-template-screen:/) as string,
+        providerSource: 'PLATFORM_COST_CENTER',
+        metadata: { assistPlatformKey: true },
+      },
+    ]);
+    refuse();
+  });
+
   it('keys each screening pass separately — a re-screen is a second real charge, not a replay', async () => {
     const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }));
     const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
@@ -339,7 +364,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     await svc.screen(graph, meta, 'publisher-org-1');
     await svc.screen(graph, meta, 'publisher-org-1');
 
-    const keys = (usageRecorder.recordAssistUsage.mock.calls as unknown[][]).map((c) => (c[0] as { idempotencyKey: string }).idempotencyKey);
+    const keys = (usageRecorder.keepAssistUsage.mock.calls as unknown[][]).map((c) => (c[0] as { idempotencyKey: string }).idempotencyKey);
     expect(keys).toHaveLength(2);
     // Same template, same org, two passes. Had this keyed on templateId the
     // second event would dedup into the first inside token-svc and its spend
@@ -355,14 +380,14 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     const res = await svc.screen(graph, meta, 'publisher-org-1');
 
     expect(res.outcome).toBe('FLAGGED'); // no tool call -> fail-closed
-    expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(usageRecorder.keepAssistUsage).toHaveBeenCalledTimes(1);
   });
 
   it('meters a response it could not use, and stays fail-closed', async () => {
     const complete = jest.fn().mockRejectedValue(new LlmResponseError('no stop reason', SCREEN_USAGE));
     const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
     expect((await svc.screen(graph, meta, 'publisher-org-1')).outcome).toBe('ERROR');
-    expect(usageRecorder.recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(usageRecorder.keepAssistUsage).toHaveBeenCalledTimes(1);
   });
 
   it('meters nothing when the provider throws — no tokens were delivered', async () => {
@@ -372,7 +397,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     const res = await svc.screen(graph, meta, 'publisher-org-1');
 
     expect(res.outcome).toBe('ERROR');
-    expect(usageRecorder.recordAssistUsage).not.toHaveBeenCalled();
+    expect(usageRecorder.keepAssistUsage).not.toHaveBeenCalled();
   });
 
   it('svc-910-02: logs a provider error without a secret that it echoes', async () => {
@@ -390,7 +415,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
     const res = await svc.screen(graph, meta, 'publisher-org-1');
 
     expect(res.outcome).toBe('UNAVAILABLE');
-    expect(usageRecorder.recordAssistUsage).not.toHaveBeenCalled();
+    expect(usageRecorder.keepAssistUsage).not.toHaveBeenCalled();
   });
 
   it('skips a zero-token event rather than writing ledger noise', async () => {
@@ -404,7 +429,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
 
     await svc.screen(graph, meta, 'publisher-org-1');
 
-    expect(usageRecorder.recordAssistUsage).not.toHaveBeenCalled();
+    expect(usageRecorder.keepAssistUsage).not.toHaveBeenCalled();
   });
 
   // Fail-closed is right for a VERDICT and absurd for a METER: scan() treats any
@@ -413,7 +438,7 @@ describe('CommunityTemplateLlmScreen — usage metering', () => {
   it('a metering failure never changes the verdict', async () => {
     const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }));
     const { svc, usageRecorder } = screenWithSpies(OK_CONFIG, complete);
-    usageRecorder.recordAssistUsage.mockRejectedValue(new Error('token-svc down'));
+    usageRecorder.keepAssistUsage.mockRejectedValue(new Error('token-svc down'));
 
     await expect(svc.screen(graph, meta, 'publisher-org-1')).resolves.toEqual({ outcome: 'CLEAN', findings: [] });
   });

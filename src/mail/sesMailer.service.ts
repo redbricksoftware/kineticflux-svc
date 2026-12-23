@@ -42,7 +42,9 @@ export class SesMailerService extends MailService {
     // RES-SVC-10: this client shipped with smithy's defaults — no request
     // timeout — so a stalled SES socket held the awaiting caller (password
     // reset, invite) until OS TCP teardown.
-    this.client = new SESClient({ region, ...AWS_CLIENT_BOUNDS });
+    // A request that timed out is tried again, and SES has no key to know the mail by: it
+    // could be sent twice. So here the timeout only logs.
+    this.client = new SESClient({ region, ...AWS_CLIENT_BOUNDS, requestHandler: { ...AWS_CLIENT_BOUNDS.requestHandler, throwOnRequestTimeout: false } });
   }
 
   async send(params: SendMailParams): Promise<void> {

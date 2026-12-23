@@ -68,6 +68,13 @@ describe('CostUsageSnapshotService', () => {
     expect(typeof snap.snapshotAt).toBe('string');
   });
 
+  it('an org of which every cost is unknown is listed and active (D100)', async () => {
+    const row = { orgId: 'a', spend24hCents: '0', spend7dCents: '0', eventCount24h: '1', eventCount7d: '1', unknownCostEventCount24h: '1', unknownCostEventCount7d: '1', lastEventAt: 'X' };
+    const snap = await new CostUsageSnapshotService(asSpendProbe({ probe: jest.fn().mockResolvedValue([row]) }), asComputeProbe({ probe: jest.fn().mockResolvedValue([]) }), asOrgRepo(mkOrgRepo([]))).build();
+    expect(snap.orgs).toEqual([expect.objectContaining({ organizationId: 'a', unknownCostEventCount7d: '1' })]);
+    expect(snap.kpi.activeOrgs24h).toBe(1);
+  });
+
   it('surfaces missing org names as null', async () => {
     const spend: MockProbe = { probe: jest.fn().mockResolvedValue([{ orgId: 'gone', spend24hCents: '0', spend7dCents: '25', eventCount24h: '0', eventCount7d: '1', lastEventAt: 'X' }]) };
     const compute: MockProbe = { probe: jest.fn().mockResolvedValue([]) };

@@ -4,6 +4,8 @@ import { QueueMetricsExporterService } from './queueMetricsExporter.service.js';
 import { QueueMetricsService, QueueMetric } from './queueMetrics.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { HealthStateService } from '../health/services/healthState.service.js';
+import { UsageOutboxService } from '../../token-svc/services/usageOutbox.service.js';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 const mockMetrics: QueueMetric[] = [
@@ -15,7 +17,7 @@ const mockMetrics: QueueMetric[] = [
 function ownReaperGauge(): { addCallback: jest.Mock; removeCallback: jest.Mock } {
   const gauge = { addCallback: jest.fn(), removeCallback: jest.fn() };
   jest.replaceProperty(KFMetrics, 'reaperUp', gauge);
-  for (const other of ['partitionArchivalUp', 'partitionsOverdue'] as const) jest.replaceProperty(KFMetrics, other, { addCallback: jest.fn(), removeCallback: jest.fn() });
+  for (const other of ['partitionArchivalUp', 'partitionsOverdue', 'unsentUsage'] as const) jest.replaceProperty(KFMetrics, other, { addCallback: jest.fn(), removeCallback: jest.fn() });
   return gauge;
 }
 
@@ -24,6 +26,7 @@ describe('QueueMetricsExporterService', () => {
   let getMetrics: jest.Mock<Promise<QueueMetric[]>, []>;
   let readState: jest.Mock;
   let archivalResult: jest.Mock;
+  let waiting: jest.Mock;
 
   beforeEach(async () => {
     getMetrics = jest.fn<Promise<QueueMetric[]>, []>();
@@ -31,9 +34,17 @@ describe('QueueMetricsExporterService', () => {
     const mockQueueMetricsService = { getMetrics };
     readState = jest.fn().mockResolvedValue({ status: 'up' });
     archivalResult = jest.fn().mockResolvedValue(null);
+    waiting = jest.fn().mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [QueueMetricsExporterService, { provide: QueueMetricsService, useValue: mockQueueMetricsService }, { provide: HealthStateService, useValue: { readState } }, { provide: SHARED_REDIS_CLIENT, useValue: { get: archivalResult } }],
+      providers: [
+        QueueMetricsExporterService,
+        { provide: QueueMetricsService, useValue: mockQueueMetricsService },
+        { provide: HealthStateService, useValue: { readState } },
+        { provide: SHARED_REDIS_CLIENT, useValue: { get: archivalResult } },
+        { provide: UsageOutboxService, useValue: { waiting } },
+        { provide: PricingCacheService, useValue: { isKnown: (m: string) => m.startsWith('priced') } },
+      ],
     }).compile();
 
     service = module.get<QueueMetricsExporterService>(QueueMetricsExporterService);
@@ -84,6 +95,43 @@ describe('QueueMetricsExporterService', () => {
       await service.refresh();
       expect(loggerWarnSpy).toHaveBeenCalledWith(expect.stringContaining('queue_metrics_refresh_failed'), expect.anything());
       loggerWarnSpy.mockRestore();
+    });
+  });
+
+  describe('usage that token-svc has not taken (D105)', () => {
+    const lines = async () => (await service.getMetricsText()).split('\n').filter((line) => line.startsWith('kf_unsent_usage{'));
+
+    it('counts it by vendor and model, those without a price together, and forgets what is sent', async () => {
+      waiting.mockResolvedValue([
+        { vendor: 'anthropic', model: 'priced-1', count: 2 },
+        { vendor: 'anthropic', model: 'x', count: 3 },
+        { vendor: 'anthropic', model: 'y', count: 4 },
+        { vendor: 'openai', model: 'x', count: 1 },
+      ]);
+      await service.refresh();
+      expect(await lines()).toEqual(['kf_unsent_usage{vendor="anthropic",model="priced-1"} 2', 'kf_unsent_usage{vendor="anthropic",model="other"} 7', 'kf_unsent_usage{vendor="openai",model="other"} 1']);
+      waiting.mockResolvedValue([]);
+      await service.refresh();
+      expect(await lines()).toEqual([]);
+    });
+
+    it('reports nothing, not 0, while the database is away, and the other gauges go on', async () => {
+      waiting.mockRejectedValue(new Error('no database'));
+      await service.refresh();
+      expect(await lines()).toEqual([]);
+      expect(getMetrics).toHaveBeenCalled();
+    });
+
+    it('gives the same to OpenTelemetry', async () => {
+      const gauge = { addCallback: jest.fn(), removeCallback: jest.fn() };
+      jest.replaceProperty(KFMetrics, 'unsentUsage', gauge);
+      service.onModuleInit();
+      waiting.mockResolvedValue([{ vendor: 'openai', model: 'x', count: 1 }]);
+      const observe = jest.fn();
+      const [[callback]] = gauge.addCallback.mock.calls as [[(r: unknown) => Promise<void>]];
+      await callback({ observe });
+      expect(observe.mock.calls).toEqual([[1, { vendor: 'openai', model: 'other' }]]);
+      jest.restoreAllMocks();
     });
   });
 

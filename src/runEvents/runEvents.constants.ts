@@ -87,3 +87,17 @@ export function isRunEventsConsumerEnabled(): boolean {
 
 /** Approximate cap of the shared stream. The runner uses the same. */
 export const RUN_EVENTS_STREAM_MAXLEN = 100_000;
+
+/**
+ * How long an entry must sit un-ACKed before the reaper treats its consumer as
+ * dead and claims it.
+ *
+ * This is now also the RETRY INTERVAL, which it was not before: XCLAIM resets an
+ * entry's idle clock, so a claimed-and-failed entry is not sweepable again for
+ * another full threshold. Previously nothing claimed, the idle clock never
+ * reset, and the entry was re-attempted on every 60s tick — which burned all
+ * three retries inside three minutes and dead-lettered the whole in-flight
+ * backlog during a Postgres blip barely longer than that. Spacing retries by
+ * the idle threshold instead gives a transient outage ~15 minutes to clear.
+ */
+export const REAPER_IDLE_THRESHOLD_MS = requirePosIntEnv('RUN_EVENTS_REAPER_IDLE_THRESHOLD_MS', process.env.RUN_EVENTS_REAPER_IDLE_THRESHOLD_MS, 5 * 60 * 1_000);

@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto';
 import type { AssistProviderENUM } from '@kineticflux/shared-dto';
-import type { PostAdminUsageWithHoldsDTO } from '../../token-svc/dto/index.js';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { KeyedUsage } from '../../token-svc/entities/unsent-usage.entity.js';
+import { UsageOutboxService } from '../../token-svc/services/usageOutbox.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 /**
@@ -76,6 +76,7 @@ export interface AssistUsageInput {
   occurredAt: Date;
   /** Every funding source now takes a hold (bryced ruling 2026-08-06), and only while it is still live (see the caller's liveness check). */
   creditReservationId?: string | null;
+  /** Numbers and ids. Never text of a conversation: it is stored with the usage. */
   metadata?: Record<string, unknown>;
 }
 
@@ -126,7 +127,7 @@ export interface AssistUsageInput {
  * rather than being tier-routed. Naming a tier would price the call at a rate it
  * was never served through.
  */
-export function buildAssistUsageBody(input: AssistUsageInput): PostAdminUsageWithHoldsDTO {
+export function buildAssistUsageBody(input: AssistUsageInput): KeyedUsage {
   const platformFunded = input.source === 'platform';
   const absorbed = platformFunded && input.platformBilling === 'COST_CENTER';
   const { usage } = input;
@@ -164,47 +165,56 @@ export function buildAssistUsageBody(input: AssistUsageInput): PostAdminUsageWit
  * (`providerSource`), the wire shape, and the failure posture live in exactly
  * one place rather than being re-derived at four sites.
  *
- * ── Failure posture: never throw ──────────────────────────────────────────
- * A metering failure must not break the user's turn — the LLM work has already
- * happened and the reply is already streaming. `recordAssistUsage` therefore
- * catches everything and reports `'failed'` instead, leaving the caller to write
- * its own durable advisory stamp (diagnosis does the same with
- * `failReason: 'USAGE_POST_FAILED'`). Note that `TokenSvcClientService`'s axios
- * instance uses `validateStatus` 200-499, so a 4xx does not reject at the
- * transport layer — `run()` converts it into a thrown `HttpException`, which
- * lands in the same catch.
+ * ── Failure posture: never throw, never lose ──────────────────────────────
+ * A metering failure must not break the user's turn: the LLM work has already
+ * happened and the reply is already streaming. So nothing here rejects. What
+ * token-svc does not take is kept and sent again until it does, see
+ * `UsageOutboxService` (D105). `TokenSvcClientService` turns a 4xx into a thrown
+ * `HttpException`, so a refusal takes the same way as an outage.
  *
- * There is deliberately NO retry pipeline here: a failed post is a lost charge
- * until someone replays it, and that durability gap is tracked separately rather
- * than papered over with an in-process retry that a pod restart would lose.
- *
- * The WARN therefore carries every field a manual replay needs — org, event
- * name, idempotency key, provider/model and all four token counters — because
- * the log line IS the record. There is no column on `assist_messages` to stamp
- * (see the entity: blocks/tokens/costUsd/modelId and nothing else), and adding
- * one is a migration, which this work deliberately does not take.
+ * The WARN of a failed post carries every field that a replay by hand needs (org,
+ * event name, idempotency key, provider/model and all four token counters): if the
+ * database was away as well, the log line IS the record.
  */
 @Injectable()
 export class AssistUsageRecorder {
   private readonly log = new Logger(AssistUsageRecorder.name);
 
-  constructor(private readonly tokenSvc: TokenSvcClientService) {}
+  constructor(private readonly outbox: UsageOutboxService) {}
 
-  async recordAssistUsage(input: AssistUsageInput): Promise<'posted' | 'failed'> {
-    try {
-      const { creditHoldStatus } = await this.tokenSvc.recordUsageAdmin(buildAssistUsageBody(input));
-      if (creditHoldStatus === 'expired') this.reportExpiredHold(input);
-      return 'posted';
-    } catch (err) {
-      KFMetrics.assistUsagePostFailed.add(1, { event: input.eventName, source: input.source });
-      const { inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens } = input.usage;
-      this.log.warn(
-        `assist usage post failed org=${input.organizationId} event=${input.eventName} idempotencyKey=${input.idempotencyKey} source=${input.source} llm=${input.provider.toLowerCase()} model=${input.modelId} ` +
-          `in=${inputTokens} out=${outputTokens} cacheWrite=${cacheCreationTokens} cacheRead=${cacheReadTokens} occurredAt=${input.occurredAt.toISOString()} ` +
-          `— the spend is NOT billed and there is no automatic retry; replay from these fields: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return 'failed';
-    }
+  /** Resolves when the post is over. For a caller that gives a credit hold back after it. */
+  async recordAssistUsage(input: AssistUsageInput): Promise<'posted' | 'waiting' | 'failed'> {
+    const { settled } = await this.start(input);
+    return settled;
+  }
+
+  /** Resolves when the usage is kept, while the post goes on. For a caller whose answer is still to come. */
+  async keepAssistUsage(input: AssistUsageInput): Promise<void> {
+    await this.start(input);
+  }
+
+  private async start(input: AssistUsageInput): Promise<{ settled: Promise<'posted' | 'waiting' | 'failed'> }> {
+    const { settled } = await this.outbox.send(buildAssistUsageBody(input));
+    return {
+      settled: settled.then((result) => {
+        if (result.outcome !== 'posted') {
+          this.reportFailedPost(input, result.outcome === 'waiting', result.error);
+          return result.outcome === 'waiting' ? 'waiting' : 'failed';
+        }
+        if (result.creditHoldStatus === 'expired') this.reportExpiredHold(input);
+        return 'posted';
+      }),
+    };
+  }
+
+  private reportFailedPost(input: AssistUsageInput, kept: boolean, err: unknown): void {
+    KFMetrics.assistUsagePostFailed.add(1, { event: input.eventName, source: input.source });
+    const { inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens } = input.usage;
+    this.log.warn(
+      `assist usage post failed org=${input.organizationId} event=${input.eventName} idempotencyKey=${input.idempotencyKey} source=${input.source} llm=${input.provider.toLowerCase()} model=${input.modelId} ` +
+        `in=${inputTokens} out=${outputTokens} cacheWrite=${cacheCreationTokens} cacheRead=${cacheReadTokens} occurredAt=${input.occurredAt.toISOString()} ` +
+        `— ${kept ? 'it is kept and sent again until token-svc has it' : 'the spend is NOT billed and could not be kept either; replay from these fields'}: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 
   /**
@@ -214,7 +224,7 @@ export class AssistUsageRecorder {
    * double-counted the hold against its own charge for the width of the request
    * — so this is the workaround being retired, not merely a new log line.
    *
-   * Deliberately NOT an error and NOT a `'failed'` return: the LLM call already
+   * Deliberately NOT an error and NOT a failed post: the LLM call already
    * happened, the event was recorded, and token-svc's PLATFORM arm priced the
    * credits from the event's own cost rather than from the hold — so the org is
    * billed correctly. What was lost is the netting, and what it tells us is that

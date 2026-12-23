@@ -28,6 +28,8 @@ export function mergeOrgRows(spend: CrossOrgCostRowDTO[], compute: RunnerCompute
       spend24hCents: s.spend24hCents,
       spend7dCents: s.spend7dCents,
       eventCount7d: s.eventCount7d,
+      ...(s.unknownCostEventCount24h === undefined ? {} : { unknownCostEventCount24h: s.unknownCostEventCount24h }),
+      ...(s.unknownCostEventCount7d === undefined ? {} : { unknownCostEventCount7d: s.unknownCostEventCount7d }),
       computeMs24h: '0',
       computeMs7d: '0',
       lastEventAt: s.lastEventAt,

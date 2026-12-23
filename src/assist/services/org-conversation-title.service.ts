@@ -99,7 +99,7 @@ export class OrgConversationTitleService {
    * work and a second attempt on the same conversation cannot double-charge.
    *
    * Titling is decorative and billing is not allowed to break it, so this
-   * swallows everything. `recordAssistUsage` already promises never to throw;
+   * swallows everything. `keepAssistUsage` already promises never to throw;
    * this guard exists so a regression in THAT promise degrades to an unbilled
    * title instead of an untitled conversation.
    */
@@ -108,7 +108,7 @@ export class OrgConversationTitleService {
     // event would only add noise to the org's ledger.
     if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
     try {
-      await this.usageRecorder.recordAssistUsage({
+      await this.usageRecorder.keepAssistUsage({
         organizationId: params.orgId,
         eventName: 'assist_title',
         idempotencyKey: assistTitleUsageKey(params.conversationId),

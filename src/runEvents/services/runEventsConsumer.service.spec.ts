@@ -199,14 +199,11 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
   });
 
   /**
-   * rec-3: flush trouble on run-finished is documented non-fatal so the ACK still
-   * happens — but getOrganizationId and resolveFlowId used to sit OUTSIDE that
-   * handling, so a DB error in either threw to processEntry's catch, SKIPPED the
-   * ACK, and let the reaper eventually dead-letter the run-finished event (with the
-   * flush it was protecting never performed). Both now sit under the same non-fatal
-   * try/catch as the flush.
+   * rec-3 had these acknowledged, so that a database error does not strand the entry. Then
+   * nobody ever stored the trace. Now they are tried again like any failure, and after the
+   * last attempt kept as a dead letter: by then the row of the run is written. (svc-1011-01)
    */
-  it('still ACKs a run-finished entry when getOrganizationId throws (rec-3)', async () => {
+  it('tries a run-finished entry again when getOrganizationId throws (rec-3)', async () => {
     const redis = makeRedis();
     const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockRejectedValue(new Error('read-replica lag')) };
     const results = { upsertFromEvent: jest.fn().mockResolvedValue(false), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
@@ -223,12 +220,12 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
     const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '2026-05-23T21:14:32.001Z', status: 'SUCCEEDED' });
     await svc.processEntry('5000000000000-0', ['event', eventJson]);
 
-    // The flush is skipped (org never resolved) but the entry is NOT stranded.
+    expect(results.upsertFromEvent).toHaveBeenCalled();
     expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
-    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '5000000000000-0');
+    expect(redis.xack).not.toHaveBeenCalled();
   });
 
-  it('still ACKs a run-finished entry when resolveFlowId throws (rec-3)', async () => {
+  it('tries a run-finished entry again when resolveFlowId throws (rec-3)', async () => {
     const redis = makeRedis();
     const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') };
     const results = { upsertFromEvent: jest.fn().mockResolvedValue(false), getSnapshotCache: jest.fn().mockReturnValue(snapshotCache) };
@@ -246,7 +243,7 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
     await svc.processEntry('5000000000000-0', ['event', eventJson]);
 
     expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
-    expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '5000000000000-0');
+    expect(redis.xack).not.toHaveBeenCalled();
   });
 
   it('does NOT call flushIfPresent for vertex-level events', async () => {
@@ -275,7 +272,7 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
     expect(stepTraceFlush.flushIfPresent).not.toHaveBeenCalled();
   });
 
-  it('flush failure does NOT prevent run-finished ACK', async () => {
+  it('does not acknowledge the end of a run whose step trace could not be stored, so that it is tried again (svc-1011-01)', async () => {
     const redis = makeRedis();
     const snapshotCache = { getFlowId: jest.fn().mockResolvedValue('flow-1'), getOrganizationId: jest.fn().mockResolvedValue('org-1') };
     const upsert = jest.fn().mockResolvedValue(false);
@@ -300,7 +297,11 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
     const eventJson = JSON.stringify({ type: 'run-finished', category: 'terminal', runId: 'r1', ts: '', status: 'FAILED' });
     await svc.processEntry('6000000000000-0', ['event', eventJson]);
 
-    // ACK must still happen even when flush throws
+    expect(upsert).toHaveBeenCalled();
+    expect(redis.xack).not.toHaveBeenCalled();
+
+    stepTraceFlush.flushIfPresent.mockResolvedValue(undefined);
+    await svc.processEntry('6000000000000-0', ['event', eventJson]);
     expect(redis.xack).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '6000000000000-0');
   });
 });

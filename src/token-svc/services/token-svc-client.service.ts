@@ -93,8 +93,9 @@ export interface RecordUsageAdminResponse {
    */
   id: string | null;
   replayed: boolean;
-  costCents: string;
-  costUsd: string;
+  /** Null when token-svc has no price for the model: the usage is kept, its cost is unknown. (D100) */
+  costCents: string | null;
+  costUsd: string | null;
   /**
    * The fate of a `creditReservationId` named on the usage body, since token-svc
    * `4b3e49f`. `null` means "no verdict" — see {@link creditHoldStatusOf} for

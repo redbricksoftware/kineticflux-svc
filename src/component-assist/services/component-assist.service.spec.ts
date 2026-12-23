@@ -1,3 +1,4 @@
+import { recorderWithSlowTokenSvc } from '../../../test/helpers/usageOutboxKit.js';
 import { jest as jestEsm } from '@jest/globals';
 import { ForbiddenException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AssistStreamService } from '../../assist/services/assist-stream.service.js';
@@ -781,6 +782,36 @@ describe('ComponentAssistService', () => {
   function firstUsageCall(): Record<string, unknown> {
     return (recordAssistUsage.mock.calls as unknown as unknown[][])[0][0] as Record<string, unknown>;
   }
+
+  it('keeps what token-svc does not take, without a word of the request, and closes the answer before the post (D105)', async () => {
+    const { recorder: slow, kept, refuse } = recorderWithSlowTokenSvc();
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, okConfig, passingBudget, slow, cost, heartbeat);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 300, output: 40 })) } } as never));
+    const sink = fakeSink();
+    const request = svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
+    while (kept.length === 0) await new Promise((r) => setTimeout(r, 5));
+    const done = sink.events.find((e) => e.type === 'done');
+    expect(done).toBeDefined();
+    expect(kept).toEqual([
+      {
+        orgId: 'org-1',
+        name: 'component_assist',
+        occurredAt: expect.any(String) as string,
+        llm: 'anthropic',
+        model: 'claude-opus-5-6',
+        inputTokens: '300',
+        outputTokens: '40',
+        cacheWriteTokens: '0',
+        cacheReadTokens: '0',
+        idempotencyKey: done?.['messageId'],
+        providerSource: 'BYO',
+        creditReservationId: 'cr-passing',
+        metadata: { flowId: 'flow-1', vertexId: 'v-1', componentId: 'http.request' },
+      },
+    ]);
+    refuse();
+    await request;
+  });
 
   it('meters a successful proposal under the request message id', async () => {
     const stream = new AssistStreamService();

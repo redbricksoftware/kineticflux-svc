@@ -107,6 +107,13 @@ describe('TokenWebhookController', () => {
       });
     });
 
+    it('passes late usage and what is not billed on (D97, D101)', async () => {
+      const lateUsage = [{ month: '2026-05', totalCents: '20', eventCount: '1', breakdownByModel: [] }];
+      const notBilled = [{ kind: 'own_key' as const, costCents: '7', eventCount: '1' }];
+      await controller.receiveBilling(ORG_ID, { ...billingPayload, lateUsage, notBilled }, REQUEST);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_webhook.billing.received', expect.objectContaining({ lateUsage, notBilled }));
+    });
+
     it('does not call AlertService (billing has no Alert row in v1)', async () => {
       await controller.receiveBilling(ORG_ID, billingPayload, REQUEST);
       expect(alertServiceMock.create).not.toHaveBeenCalled();

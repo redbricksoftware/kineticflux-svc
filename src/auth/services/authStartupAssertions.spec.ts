@@ -92,6 +92,22 @@ describe('assertAuthProductionConfig', () => {
     expect(() => assertAuthProductionConfig()).toThrow(/SVC_INTERNAL_TOKEN must be at least 32/);
   });
 
+  it('production + short SVC_INTERNAL_TOKEN_PREVIOUS throws; one that is long enough, empty or absent passes (006-03)', () => {
+    prodEnv({ SVC_INTERNAL_TOKEN_PREVIOUS: 'short' });
+    expect(() => assertAuthProductionConfig()).toThrow(/SVC_INTERNAL_TOKEN_PREVIOUS must be at least 32/);
+    for (const value of ['d'.repeat(32), '']) {
+      prodEnv({ SVC_INTERNAL_TOKEN_PREVIOUS: value });
+      expect(() => assertAuthProductionConfig()).not.toThrow();
+    }
+  });
+
+  it.each(['NOTIFY_INTERNAL_TOKEN', 'NOTIFY_INTERNAL_TOKEN_PREVIOUS'])('production + short %s throws; without one svc starts (006-03)', (name) => {
+    prodEnv({ [name]: 'short' });
+    expect(() => assertAuthProductionConfig()).toThrow(`${name} must be at least 32`);
+    prodEnv({ [name]: '' });
+    expect(() => assertAuthProductionConfig()).not.toThrow();
+  });
+
   it('production + valid secrets, WEB_ORIGIN and SVC_INTERNAL_TOKEN passes', () => {
     prodEnv();
     expect(() => assertAuthProductionConfig()).not.toThrow();

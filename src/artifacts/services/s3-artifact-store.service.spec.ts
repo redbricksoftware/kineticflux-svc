@@ -58,7 +58,9 @@ describe('S3ArtifactStore', () => {
       withEnv({ KF_S3_BUCKET: 'my-bucket' });
       const store = new S3ArtifactStore();
       expect(store.isConfigured()).toBe(true);
-      expect(s3ClientCtorMock).toHaveBeenCalledTimes(1);
+      // People who read slowly must not take the connections of the uploads. (svc-1011-01)
+      expect(s3ClientCtorMock).toHaveBeenCalledTimes(2);
+      expect(store.bucketForReaders()?.s3).not.toBe(store.platformBucket()?.s3);
     });
   });
 
@@ -70,7 +72,7 @@ describe('S3ArtifactStore', () => {
       expect(s3ClientCtorMock).toHaveBeenCalledWith(
         expect.objectContaining({
           region: 'us-west-2',
-          requestHandler: { connectionTimeout: 3000, requestTimeout: 15000 },
+          requestHandler: { connectionTimeout: 3000, requestTimeout: 15000, throwOnRequestTimeout: true },
         }),
       );
     });

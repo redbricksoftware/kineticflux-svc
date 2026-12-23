@@ -4,7 +4,9 @@ import type { ObservableResult } from '@opentelemetry/api';
 import { Gauge, Registry } from '@prometheus-io/client';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import type { Redis } from 'ioredis';
+import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { UsageOutboxService } from '../../token-svc/services/usageOutbox.service.js';
 import { readArchivalResult } from '../services/partitionArchival.service.js';
 import { HealthStateService } from '../health/services/healthState.service.js';
 import { QueueMetricsService } from './queueMetrics.service.js';
@@ -25,11 +27,15 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
   /** The same for the archiving of old partitions. (svc-945-01) */
   private readonly archivalGauge: Gauge;
   private readonly overdueGauge: Gauge;
+  /** (D105) */
+  private readonly unsentGauge: Gauge<'vendor' | 'model'>;
 
   constructor(
     private readonly queueMetrics: QueueMetricsService,
     private readonly healthState: HealthStateService,
     @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly usageOutbox: UsageOutboxService,
+    private readonly pricing: PricingCacheService,
   ) {
     this.reaperGauge = new Gauge({
       name: 'kf_reaper_up',
@@ -49,6 +55,12 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
       registers: [this.registry],
     });
     this.overdueGauge.set(NaN);
+    this.unsentGauge = new Gauge({
+      name: 'kf_unsent_usage',
+      help: 'Usage that token-svc has not taken yet; "other" is a model without a price, the log line usage_not_charged names it. Every pod reports the same number, so take the max. Alert when it stays above 0 for an hour',
+      labelNames: ['vendor', 'model'],
+      registers: [this.registry],
+    });
     this.waitingGauge = new Gauge({
       name: 'kf_queue_waiting',
       help: 'Jobs waiting in queue',
@@ -89,6 +101,7 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     KFMetrics.reaperUp.addCallback(this.observeReaper);
     KFMetrics.partitionArchivalUp.addCallback(this.observeArchival);
     KFMetrics.partitionsOverdue.addCallback(this.observeOverdue);
+    KFMetrics.unsentUsage.addCallback(this.observeUnsentUsage);
   }
 
   onModuleDestroy(): void {
@@ -97,6 +110,7 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     KFMetrics.reaperUp.removeCallback(this.observeReaper);
     KFMetrics.partitionArchivalUp.removeCallback(this.observeArchival);
     KFMetrics.partitionsOverdue.removeCallback(this.observeOverdue);
+    KFMetrics.unsentUsage.removeCallback(this.observeUnsentUsage);
   }
 
   /**
@@ -132,6 +146,26 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     if (!Number.isNaN(count)) result.observe(count);
   };
 
+  private readonly observeUnsentUsage = async (result: ObservableResult): Promise<void> => {
+    for (const { count, ...labels } of (await this.unsentUsage()) ?? []) result.observe(count, labels);
+  };
+
+  /** Null while nobody knows. Only models with a price have a label of their own: the names of others come from the settings of customers. */
+  private async unsentUsage(): Promise<Array<{ vendor: string; model: string; count: number }> | null> {
+    try {
+      const sums = new Map<string, { vendor: string; model: string; count: number }>();
+      for (const { vendor, model: name, count } of await this.usageOutbox.waiting()) {
+        const model = this.pricing.isKnown(name) ? name : 'other';
+        const key = `${vendor} ${model}`;
+        sums.set(key, { vendor, model, count: count + (sums.get(key)?.count ?? 0) });
+      }
+      return [...sums.values()];
+    } catch (err) {
+      this.logger.warn('unsent_usage_gauge_refresh_failed', { err: (err as Error).message });
+      return null;
+    }
+  }
+
   /** By the last run of the archiving; NaN while nobody knows. */
   private async overdue(): Promise<number> {
     return (await readArchivalResult(this.redis))?.overdue.length ?? NaN;
@@ -151,6 +185,9 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
     this.reaperGauge.set(await this.upOf('reaper'));
     this.archivalGauge.set(await this.upOf('partition-archival'));
     this.overdueGauge.set(await this.overdue());
+    const unsent = await this.unsentUsage();
+    this.unsentGauge.reset();
+    for (const { count, ...labels } of unsent ?? []) this.unsentGauge.set(labels, count);
     try {
       const metrics = await this.queueMetrics.getMetrics();
       for (const m of metrics) {

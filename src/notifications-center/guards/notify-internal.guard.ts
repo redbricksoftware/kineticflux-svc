@@ -1,10 +1,9 @@
 import { CanActivate, ExecutionContext, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
-import { timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
-import { StringUtil } from '../../utils/string.util.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { verifyInternalHmac, HmacVerifyResult } from '../../artifacts/guards/hmac-verifier.js';
+import { InternalToken } from '../../artifacts/guards/internalToken.js';
 
 /**
  * Guards `POST /internal/notifications/billing-event` — the token-svc → svc
@@ -30,6 +29,7 @@ import { verifyInternalHmac, HmacVerifyResult } from '../../artifacts/guards/hma
 @Injectable()
 export class NotifyInternalGuard implements CanActivate {
   private readonly logger = new Logger(NotifyInternalGuard.name);
+  private readonly token = new InternalToken('NOTIFY_INTERNAL_TOKEN', this.logger);
 
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
 
@@ -45,8 +45,7 @@ export class NotifyInternalGuard implements CanActivate {
       rawBody?: Buffer;
     }>();
 
-    const expectedToken = process.env['NOTIFY_INTERNAL_TOKEN'];
-    if (StringUtil.isUndefinedOrBlank(expectedToken)) {
+    if (!this.token.isConfigured()) {
       this.logger.warn('NOTIFY_INTERNAL_TOKEN is not configured — internal endpoint rejects all requests');
       throw new UnauthorizedException('Internal endpoint not configured');
     }
@@ -58,9 +57,8 @@ export class NotifyInternalGuard implements CanActivate {
     }
 
     const token = rawHeader.slice('Bearer '.length).trim();
-    const tokenBuf = Buffer.from(token);
-    const expectedBuf = Buffer.from(expectedToken as string);
-    if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
+    const which = this.token.match(token);
+    if (!which) {
       this.logger.warn(`NotifyInternalGuard: invalid token from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       throw new UnauthorizedException('Invalid internal token');
     }
@@ -93,13 +91,15 @@ export class NotifyInternalGuard implements CanActivate {
     // hash the exact bytes we received (req.rawBody). Bodyless requests ⇒ ''.
     const body = request.rawBody ? request.rawBody.toString('utf8') : '';
 
-    const result = verifyInternalHmac(expectedToken as string, request.method ?? 'POST', signedPath, ts, nonce, body, sig);
+    const result = verifyInternalHmac(token, request.method ?? 'POST', signedPath, ts, nonce, body, sig);
     if (result !== HmacVerifyResult.VALID) {
       this.logger.warn(`NotifyInternalGuard: HMAC ${result} from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       // Don't echo the specific result to the caller: EXPIRED vs INVALID is a
       // replay/timing oracle. The detail stays in the WARN log above for ops.
       throw new UnauthorizedException('HMAC verification failed');
     }
+
+    if (which === 'previous') this.token.warnOfPrevious(request.ip);
 
     // Replay protection: record the nonce in Redis so that an identical
     // (nonce, body, timestamp) triple cannot be replayed within the skew window.

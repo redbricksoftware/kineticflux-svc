@@ -7,12 +7,11 @@ import { CanActivate, ConflictException, ExecutionContext, Inject, Injectable, L
  * resumes promptly once the env var lands.
  */
 const INTERNAL_MISCONFIG_RETRY_AFTER_SECONDS = 30;
-import { timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
-import { StringUtil } from '../../utils/string.util.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
+import { InternalToken } from './internalToken.js';
 
 /**
  * Guards the `/internal/...` runner-only endpoints.
@@ -34,13 +33,14 @@ import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
  *
  * Only cloud workers use this guard — on-prem agents authenticate via their
  * session bearer (Phase 3). For now any valid bearer token that matches
- * SVC_INTERNAL_TOKEN is accepted.
+ * SVC_INTERNAL_TOKEN is accepted (or the one before, see InternalToken).
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.3
  */
 @Injectable()
 export class InternalRunnerGuard implements CanActivate {
   private readonly logger = new Logger(InternalRunnerGuard.name);
+  private readonly token = new InternalToken('SVC_INTERNAL_TOKEN', this.logger);
 
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
 
@@ -56,8 +56,7 @@ export class InternalRunnerGuard implements CanActivate {
       rawBody?: Buffer;
     }>();
 
-    const expectedToken = process.env['SVC_INTERNAL_TOKEN'];
-    if (StringUtil.isUndefinedOrBlank(expectedToken)) {
+    if (!this.token.isConfigured()) {
       // RES-SVC-12: an unset SVC_INTERNAL_TOKEN is a SERVER misconfiguration,
       // not a caller auth failure. As a 401 it was silent, permanent data loss:
       // a runner correctly treats 401 as "my credential is wrong, stop trying"
@@ -77,9 +76,8 @@ export class InternalRunnerGuard implements CanActivate {
     }
 
     const token = rawHeader.slice('Bearer '.length).trim();
-    const tokenBuf = Buffer.from(token);
-    const expectedBuf = Buffer.from(expectedToken as string);
-    if (tokenBuf.length !== expectedBuf.length || !timingSafeEqual(tokenBuf, expectedBuf)) {
+    const which = this.token.match(token);
+    if (!which) {
       this.logger.warn(`InternalRunnerGuard: invalid token from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       throw new UnauthorizedException('Invalid internal token');
     }
@@ -113,7 +111,7 @@ export class InternalRunnerGuard implements CanActivate {
     // hash the exact bytes we received (req.rawBody). Bodyless GETs ⇒ ''.
     const body = request.rawBody ? request.rawBody.toString('utf8') : '';
 
-    const result = verifyInternalHmac(expectedToken as string, request.method ?? 'POST', signedPath, ts, nonce, body, sig);
+    const result = verifyInternalHmac(token, request.method ?? 'POST', signedPath, ts, nonce, body, sig);
     if (result !== HmacVerifyResult.VALID) {
       this.logger.warn(`InternalRunnerGuard: HMAC ${result} from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       // Don't echo the specific result to the caller: EXPIRED vs INVALID is a
@@ -122,6 +120,8 @@ export class InternalRunnerGuard implements CanActivate {
       // above for ops. (F5-FU1)
       throw new UnauthorizedException('HMAC verification failed');
     }
+
+    if (which === 'previous') this.token.warnOfPrevious(request.ip);
 
     // Replay protection: record the nonce in Redis so that an identical
     // (nonce, body, timestamp) triple cannot be replayed within the skew window.
