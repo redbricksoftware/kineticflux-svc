@@ -161,7 +161,7 @@ async function createHarness(): Promise<Harness> {
   // update reports one affected row; findOne defaults to "no prior active ref".
   // Rows that a transaction locks or writes come from and go to the writer repos.
   const em = {
-    query: jest.fn().mockResolvedValue([]),
+    query: jest.fn((sql: string) => Promise.resolve(sql.includes('"organizations"') ? [{}] : [])),
     findOne: jest.fn().mockImplementation((entity: unknown, options: { lock?: unknown }) => {
       if (entity === OrganizationVault) return orgVaultWrite.findOne(options as never);
       return options.lock ? secretRefWrite.findOne(options as never) : Promise.resolve(null);

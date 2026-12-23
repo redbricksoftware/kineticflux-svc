@@ -6,9 +6,31 @@ import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import * as bcrypt from 'bcrypt';
-import { Agent, AgentStatusENUM, FlowRun, McpServer, Organization, PermissionENUM, RefreshTokenSession, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User } from '@kineticflux/shared-dto';
+import {
+  Agent,
+  AgentStatusENUM,
+  ConnectorAuthTypeENUM,
+  ConnectorInstance,
+  SecretKindENUM,
+  SecretRef,
+  Trigger,
+  TriggerKindENUM,
+  FlowRun,
+  McpServer,
+  Organization,
+  PermissionENUM,
+  RefreshTokenSession,
+  RoleENUM,
+  RunPriorityTierENUM,
+  RunStatusENUM,
+  RunTriggerENUM,
+  User,
+} from '@kineticflux/shared-dto';
 import { AgentRuntimeService } from '../src/agents/services/agentRuntime.service.js';
 import { AppModule } from '../src/app.module.js';
+import { SecretRefService } from '../src/secretRefs/services/secretRef.service.js';
+import { reissueOAuthSecretAndUpsertInstance } from '../src/connectors/services/reissueOAuthInstance.util.js';
+import { KFEventEmitterV2 } from '../src/shared/events/kfEventEmitterV2.service.js';
 import { mountOauth } from '../src/oauth/express/mountOauth.js';
 import { OAuthClientService } from '../src/oauth/services/oauthClient.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -44,6 +66,7 @@ describe('a deleted organization (e2e)', () => {
   afterAll(async () => {
     await ds.getRepository(FlowRun).delete({ organizationId: orgId });
     await ds.getRepository(Agent).delete({ organizationId: orgId });
+    await ds.getRepository(SecretRef).delete({ organizationId: orgId });
     await deleteBootstrappedUser(ds, admin);
     await deleteSeededOrg(ds, orgId);
     await app.close();
@@ -91,6 +114,65 @@ describe('a deleted organization (e2e)', () => {
     // Its token may still be in the cache of a server for a minute.
     const ctx = { agentId: created.agentId, organizationId: orgId, status: AgentStatusENUM.ACTIVE, runsMaxConcurrent: 5 };
     for (const id of ids) await expect(app.get(AgentRuntimeService, { strict: false }).claimStart(id, ctx)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('registers no agent (svc-973-05)', async () => {
+    await ds.getRepository(Agent).delete({ organizationId: orgId });
+    const created = jsonBody<{ agentId: string; registrationToken: string }>(await http('post', `/organizations/${orgId}/agents`, admin.accessToken).send({ name: 'late' }).expect(201));
+    const register = (): request.Test => request(httpServer(app)).post('/agent/register').send({ agentId: created.agentId, registrationToken: created.registrationToken });
+    await deleteOrg();
+    await register().expect(401);
+    await ds.getRepository(Organization).restore({ organizationId: orgId });
+    await register().expect(201);
+  });
+
+  it('shows no run to the holder of a polling key (svc-973-05)', async () => {
+    const { flowId } = seeded.flow;
+    const secret = await app.get(SecretRefService, { strict: false }).create(orgId, { name: 'polling', kind: SecretKindENUM.GENERIC, value: 'the-polling-key' }, seeded.seedUserId);
+    const trigger = await ds.getRepository(Trigger).save({ organizationId: orgId, flowId, vertexId: 'v', kind: TriggerKindENUM.WEBHOOK, pollingSecretRefId: secret.secretRefId } as Partial<Trigger> as Trigger);
+    const { flowRunId } = await ds.getRepository(FlowRun).save({
+      organizationId: orgId,
+      flowId,
+      flowVersionId: seeded.flow.publishedVersionId,
+      flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      triggeredBy: RunTriggerENUM.WEBHOOK,
+      triggerId: trigger.triggerId,
+      priorityTier: RunPriorityTierENUM.DEFAULT,
+      inputs: {},
+      enqueuedAt: new Date(),
+      status: RunStatusENUM.QUEUED,
+      attempt: 1,
+    } as Partial<FlowRun> as FlowRun);
+    const poll = (): request.Test => request(httpServer(app)).get(`/webhooks/${flowId}/${trigger.triggerId}/runs/${flowRunId}`).set('X-Api-Key', 'the-polling-key');
+    await poll().expect(200);
+    await deleteOrg();
+    await poll().expect(404);
+    await ds.getRepository(Trigger).delete({ triggerId: trigger.triggerId });
+  });
+
+  it('gets no connection from a sign-in at a vendor that ends later (svc-973-05)', async () => {
+    const [{ connectorId }] = await ds.query<Array<{ connectorId: string }>>(`SELECT "connectorId" FROM connectors LIMIT 1`);
+    const finish = (id: string): Promise<unknown> =>
+      reissueOAuthSecretAndUpsertInstance(
+        { secretRefService: app.get(SecretRefService, { strict: false }), events: app.get(KFEventEmitterV2, { strict: false }) },
+        {
+          organizationId: orgId,
+          userId: seeded.seedUserId,
+          connectorId,
+          account: { id },
+          secretName: `Vendor OAuth — ${id}`,
+          secretValue: '{}',
+          instanceName: `Vendor — ${id}`,
+          authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
+          metadata: {},
+          eventSource: 'vendor-oauth',
+        },
+      );
+    await finish('before');
+    await deleteOrg();
+    await expect(finish('after')).rejects.toMatchObject({ status: 404 });
+    expect(await ds.getRepository(ConnectorInstance).countBy({ organizationId: orgId })).toBe(1);
+    await ds.getRepository(ConnectorInstance).delete({ organizationId: orgId });
   });
 
   it('is not in the profile of its members (svc-962-09)', async () => {

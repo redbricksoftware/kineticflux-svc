@@ -184,6 +184,28 @@ describe('AgentStreamController', () => {
     expect(pings).toHaveLength(3);
   });
 
+  it('ends the stream of an agent that is no longer let in, and only then (svc-973-05)', async () => {
+    const res = fakeResponse();
+    await ctrl.stream(fakeRequest() as unknown as Request, res as unknown as Response);
+    res.write.mockClear();
+
+    auth.verifyBearer.mockRejectedValueOnce(new Error('database down'));
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(res.end).not.toHaveBeenCalled();
+
+    auth.verifyBearer.mockRejectedValue(new UnauthorizedException('organization deleted'));
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(auth.verifyBearer).toHaveBeenLastCalledWith('test-token', '203.0.113.5');
+    expect(res.write).toHaveBeenLastCalledWith('event: revoked\ndata: {"reason":"organization deleted"}\n\n');
+    expect(res.end).toHaveBeenCalledTimes(1);
+    // Not by its id alone: the agent may have a newer stream.
+    expect(dispatcher.unregisterConnection).toHaveBeenCalledWith('agent-1', res);
+
+    res.write.mockClear();
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(res.write).not.toHaveBeenCalled();
+  });
+
   it('clears the ping timer and unregisters on req close, independent of the metadata write outcome', async () => {
     agents.update.mockRejectedValueOnce(new Error('boom'));
     const res = fakeResponse();
