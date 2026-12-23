@@ -57,6 +57,7 @@ import { zoominfoEntries } from './zoominfo.credentials.js';
 import { anaplanEntries } from './anaplan.credentials.js';
 import { oneloginEntries } from './onelogin.credentials.js';
 import { yotpoEntries } from './yotpo.credentials.js';
+import { shopwareEntries } from './shopware.credentials.js';
 import { gustoEntries } from './gusto.credentials.js';
 import { squareEntries } from './square.credentials.js';
 import { mondayEntries } from './monday.credentials.js';
@@ -124,6 +125,7 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...anaplanEntries,
   ...oneloginEntries,
   ...yotpoEntries,
+  ...shopwareEntries,
   ...gustoEntries,
   ...squareEntries,
   ...mondayEntries,

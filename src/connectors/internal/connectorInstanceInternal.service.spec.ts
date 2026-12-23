@@ -28,6 +28,7 @@ import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
 import { YotpoTokenService } from '../services/yotpoToken.service.js';
+import { ShopwareTokenService } from '../services/shopwareToken.service.js';
 import { GustoTokenService } from '../services/gustoToken.service.js';
 import { SquareTokenService } from '../services/squareToken.service.js';
 import type { OauthRefreshTokenService } from '../services/oauthRefreshToken.service.js';
@@ -341,6 +342,8 @@ function build(
   // yotpo.credentials.spec.ts covers the materialiser's own logic in depth.
   const yotpoMintFn = jest.fn().mockResolvedValue('fresh-yotpo-token');
   const yotpoToken = { mintToken: yotpoMintFn } as unknown as YotpoTokenService;
+  const shopwareMintFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-shopware-token', expiresAt: new Date('2026-12-23T10:10:00Z') });
+  const shopwareToken = { mintToken: shopwareMintFn } as unknown as ShopwareTokenService;
   // GustoTokenService.refresh / SquareTokenService.refresh are exercised by the
   // GUSTO_OAUTH2 / SQUARE_OAUTH2 refresh-writeback arms. Default mocks return a
   // fresh pair; gusto.credentials.spec.ts and square.credentials.spec.ts cover
@@ -401,6 +404,7 @@ function build(
     xeroToken,
     zohoToken,
     yotpoToken,
+    shopwareToken,
     gustoToken,
     squareToken,
     oauthRefreshToken,
@@ -433,6 +437,7 @@ function build(
     xeroRefreshFn,
     zohoMintFn,
     yotpoMintFn,
+    shopwareMintFn,
     gustoRefreshFn,
     squareRefreshFn,
   };
@@ -2443,6 +2448,41 @@ describe('ConnectorInstanceInternalService', () => {
     // lives in yotpo.credentials.spec.ts, which mocks deps.yotpoToken directly —
     // this file's shared `build()` helper has no seam for overriding an
     // individual token service's return value per-test.
+  });
+
+  describe('resolveCredentialsEnvelope (Shopware, svc-984-01)', () => {
+    const shopware = (metadata: Record<string, unknown>) =>
+      ({
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'shopware-connector-id',
+        name: 'My store',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        metadata,
+        connector: connectorStub('shopware', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+      }) as ConnectorInstance;
+
+    it('the runner gets a token, the address, and until when it is valid, but no key', async () => {
+      const { svc, shopwareMintFn, ssrfGuardFn } = build({ instance: shopware({ baseUrl: 'https://shop.example' }), vaultValue: JSON.stringify({ accessKey: 'SWIA1', secretKey: 'secret-1' }) });
+
+      expect(await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).toEqual({
+        vendor: 'shopware',
+        authType: 'API_KEY',
+        creds: { baseUrl: 'https://shop.example', accessToken: 'fresh-shopware-token' },
+        expiresAt: '2026-12-23T10:10:00.000Z',
+      });
+      expect(shopwareMintFn).toHaveBeenCalledWith('https://shop.example', 'SWIA1', 'secret-1');
+      expect(ssrfGuardFn.mock.invocationCallOrder[0]).toBeLessThan(shopwareMintFn.mock.invocationCallOrder[0]);
+    });
+
+    it('an old connection without a secret key says that it has to be made again', async () => {
+      const { svc, shopwareMintFn } = build({ instance: shopware({ baseUrl: 'https://shop.example' }), vaultValue: JSON.stringify({ accessKey: 'SWSC1' }) });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/no secretKey\. Reconnect it/);
+      expect(shopwareMintFn).not.toHaveBeenCalled();
+    });
   });
 
   // ─── D2: Copper — apiKey (Vault) + email (metadata) ─────────────────────────
