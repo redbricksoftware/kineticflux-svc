@@ -2,11 +2,14 @@
 import { config as loadEnv } from 'dotenv';
 loadEnv();
 
+import { MODULE_METADATA } from '@nestjs/common/constants.js';
+import { CronExpression } from '@nestjs/schedule';
 import { DataSource, type Repository } from 'typeorm';
 import { Flow, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, User, uuidv7, WebhookDelivery, WebhookDeliveryResultENUM, WebhookDirectionENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import type { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+import { TriggersModule } from '../triggers.module.js';
 import { WebhookDeliveryPruneService } from './webhookDeliveryPrune.service.js';
 
 describe('WebhookDeliveryPruneService — integration', () => {
@@ -88,7 +91,36 @@ describe('WebhookDeliveryPruneService — integration', () => {
     for (let i = 0; i < 5; i++) await row(200 - i);
     await service.prune(90, 2);
     expect(await left()).toEqual(kept);
-    expect(lock.acquireOrRenew).toHaveBeenCalledTimes(2);
+    expect(lock.acquireOrRenew).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a row that a claim renews at the same moment, and goes on behind it', async () => {
+    const renewed = await row(300);
+    for (let i = 0; i < 4; i++) await row(200 - i);
+    const claim = ds.createQueryRunner();
+    await claim.startTransaction();
+    await claim.query('UPDATE "webhook_deliveries" SET "receivedAt" = now() WHERE "webhookDeliveryId" = $1', [renewed]);
+    const pruning = service.prune(90, 2);
+    // Until the deletion has chosen the row and waits for the claim.
+    const waiting = () => ds.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%DELETE FROM "webhook_deliveries"%'`);
+    while ((await waiting()).length === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+    await claim.commitTransaction();
+    await claim.release();
+    expect(await pruning).toBe(4);
+    expect(await left()).toEqual([renewed]);
+  });
+
+  it('stops when it has lost the lock to another server', async () => {
+    for (let i = 0; i < 4; i++) await row(200 - i);
+    lock.acquireOrRenew.mockResolvedValue(false);
+    expect(await service.prune(90, 2)).toBe(2);
+    expect(await left()).toHaveLength(2);
+  });
+
+  it('runs every day in the server', () => {
+    expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, TriggersModule)).toContain(WebhookDeliveryPruneService);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- the decorator is on the method
+    expect(Reflect.getMetadata('SCHEDULE_CRON_OPTIONS', WebhookDeliveryPruneService.prototype.pruneCron)).toMatchObject({ name: 'webhook-delivery-prune', cronTime: CronExpression.EVERY_DAY_AT_4AM });
   });
 
   it('stops when another server has the lock, or Redis is away', async () => {

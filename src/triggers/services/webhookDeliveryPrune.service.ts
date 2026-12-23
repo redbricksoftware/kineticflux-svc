@@ -21,9 +21,9 @@ const MOST_BATCHES = 2_000;
 /**
  * Deletes the rows of `webhook_deliveries`, incoming and outgoing, that are past their time (svc-1001-04, D104).
  *
- * An accepted row also keeps the same body from starting a second run, but only for WEBHOOK_DEDUP_WINDOW_MS.
- * Vendors send an event again for some days at the most; the ids of those are kept in Redis, not here. A
- * row whose run is still going, such as one that waits for an approval, stays until the run has ended.
+ * An accepted row also keeps the same body from starting a second run, for WEBHOOK_DEDUP_WINDOW_MS, and the
+ * same event of a vendor, for as long as the row is there: vendors send one again for some days at the most.
+ * A row whose run is still going, such as one that waits for an approval, stays until the run has ended.
  */
 @Injectable()
 export class WebhookDeliveryPruneService {
@@ -63,7 +63,8 @@ export class WebhookDeliveryPruneService {
         [before, [...TERMINAL_STATUSES], batch],
       );
       deleted += count;
-      if (count < batch) break;
+      // Not at the first batch that is not full: some of its rows can have been renewed.
+      if (count === 0) break;
       if (!(await this.leaderLock.acquireOrRenew(LOCK, LOCK_TTL_MS))) break;
     }
     this.logger.log(`webhook_deliveries: ${deleted} rows from before ${before.toISOString()} deleted`);
