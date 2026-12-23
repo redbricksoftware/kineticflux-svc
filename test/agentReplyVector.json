@@ -1,0 +1,16 @@
+{
+  "replyKey": "QYUjIP82dJX6UiyUy4OvOR5OiQGDknJbvyCY3ZMbxCQ",
+  "request": {
+    "agentId": "0197f1de-0000-7000-8000-00000000000b",
+    "flowRunId": "0197f1de-0000-7000-8000-00000000000a",
+    "attempt": 2,
+    "nonce": "AAECAwQFBgcICQoLDA0ODw",
+    "replyKey": "QYUjIP82dJX6UiyUy4OvOR5OiQGDknJbvyCY3ZMbxCQ"
+  },
+  "context": "kf-agent-reply-v1\n/agent/runs/0197f1de-0000-7000-8000-00000000000a/secrets\n0197f1de-0000-7000-8000-00000000000b\n2\nAAECAwQFBgcICQoLDA0ODw\n",
+  "plaintext": "{\"secrets\":{\"0197f1de-0000-7000-8000-00000000000c\":\"not a secret ä🔑\"}}",
+  "sealed": {
+    "enc": "YIC75RAF6prMhjWAzlcxfUa-9jM1WNW_qX5GE0KYUAU",
+    "ciphertext": "qUuk6KUwmzy1ehsINkshTVOzYhXaFIG6_L4JAfi0VshfAVIa_B6-rXTNy1pLRTTcijZcW6vCknYsI-P_-3eh8dtW-HHwpyFjexjOKby_38d8Zd0XCnvxXNNH"
+  }
+}
