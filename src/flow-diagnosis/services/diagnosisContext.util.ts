@@ -202,7 +202,10 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
 
   // The notes are our own text about a component, with examples of headers in it.
   // Defense-in-depth: sentinel any value-shaped secret under an innocuous key.
-  return withinLimits(redactSecretsDeep({ ...(hideInError(context) as typeof context), componentNotes: input.componentNotes }) as DiagnosisContext, steps.length);
+  // The configurations went through it above, and it takes the most time of all.
+  const hidden = hideInError({ ...context, failingVertices: failingVertices.map((v) => ({ ...v, config: null })) }) as typeof context;
+  hidden.failingVertices = hidden.failingVertices.map((v, i) => ({ ...v, config: failingVertices[i].config }));
+  return withinLimits(redactSecretsDeep({ ...hidden, componentNotes: input.componentNotes }) as DiagnosisContext, steps.length);
 }
 
 /** One entry for each step, however many iterations of a loop failed in it. */

@@ -1,0 +1,129 @@
+import { hideInStructure } from './hideInStructure.js';
+import { hiderForModel } from './strictHide.js';
+
+/** svc-1019-01 */
+describe('credentials that only the structure of a text gives away', () => {
+  const SECRET = 'plainwordsecret';
+  const hidden = (text: string): string => hiderForModel().hide(text);
+  const holders: Record<string, unknown> = {
+    'a header in a row': [{ header: 'X-Api-Key', val: SECRET }],
+    'a value before its name': { rows: [{ value: { a: [SECRET] }, key: 'X-Api-Key' }] },
+    'a pair': [['X-Api-Key', SECRET]],
+    'an argument of a command': ['mysql', '--password', SECRET],
+    'a group of secrets': { secrets: { crm: SECRET } },
+    'a way to sign in': { auth: { user: 'b', value: SECRET } },
+    'a list of keys': { apiKeys: ['x', SECRET] },
+    'a name': { apiKey: SECRET },
+  };
+  const inText = (text: string, times: number): string => (times === 0 ? text : inText(JSON.stringify({ inner: text }), times - 1));
+
+  it.each<[string, (json: string) => string]>([
+    ['as it is', (t) => t],
+    ['with blanks', (t) => JSON.stringify(JSON.parse(t), null, 2)],
+    ['behind a number', (t) => `[1, ${t}`],
+    ['behind a null, broken', (t) => `[null, ${t},]`],
+    ['in the message of a step', (t) => `Component 'http' at vertex 'v1' threw: HTTP 400 ${t}`],
+    ['before a sentence', (t) => `${t} is what "we" don't send`],
+    ['in a fence', (t) => `Use:\n\`\`\`json\n${t}\n\`\`\``],
+    ['in an event', (t) => `event: x\ndata: ${t}\n\n`],
+    ['in a command', (t) => `curl -d '${t}' https://a.example.com`],
+    ['in a command with double quotes', (t) => `curl -d ${JSON.stringify(t)} https://a.example.com`],
+    ['in code', (t) => `const body = ${t};`],
+    ['behind a comment', (t) => `// it's a "note"\n${t}`],
+    ['with comments in it', (t) => t.replace(/^(.)/, '$1 // the "first\n').replace(':', ': /* x */ ')],
+    ['with a comment that is an address', (t) => `{"url": //cdn.example.com/x, "x":${t}}`],
+    ['with single quotes', (t) => t.replaceAll('"', "'")],
+    ['as Python writes bytes', (t) => t.replace(/"([^"]*)"/g, "b'$1'")],
+    ['with backticks', (t) => t.replaceAll('"', '`')],
+    ['with names without quotes', (t) => t.replace(/"(\w+)":/g, '$1:')],
+    ['as Ruby writes it', (t) => t.replaceAll('":', '"=>')],
+    ['as a JSON string', (t) => JSON.stringify(t)],
+    ['as a JSON string, twice', (t) => JSON.stringify(JSON.stringify(t))],
+    ['in six texts', (t) => inText(t, 6)],
+    ['in a text, with its quotes as codes', (t) => `{"inner":"${t.replaceAll('"', '\\u0022')}"}`],
+    ['with letters as codes', (t) => t.replace('X-Api', '\\u0058-Api').replace('"secrets', '"\\u0073ecrets').replace('"auth', '"\\u0061uth').replace('"apiKey', '"\\u0061piKey').replace('--p', '--\\u0070')],
+    ['with brackets as codes', (t) => `"${t.replace(/["[\]{}:,]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`)}"`],
+    ['beside an expression', (t) => `{"n":{{form.n}},"to":"{{ a["b"] | default("c") }}","x":${t}}`],
+    ['beside an expression that is not closed', (t) => `{"n":{{form.n,"x":${t}}`],
+    ['beside a text with quotes that are not escaped', (t) => `{"n":"he said "yes", then left","x":${t}}`],
+    ['without a comma', (t) => `{"a":"b" "x":${t}}`],
+    ['twice', (t) => `${t}\n${t}`],
+    ['without its last bracket', (t) => t.slice(0, -1)],
+    ['behind an interval', (t) => `it is in [0, 5) and ${t}`],
+    ['encoded for an address', (t) => `payload=${encodeURIComponent(t)}`],
+  ])('are hidden in JSON %s', (_what, form) => {
+    for (const [what, value] of Object.entries(holders)) expect([what, hidden(form(JSON.stringify(value)))]).toEqual([what, expect.not.stringContaining(SECRET)]);
+  });
+
+  it('are hidden in a text of an expression, but not its index', () => {
+    expect(hidden(`{"apiKey": {{ x || "${SECRET}" }}, "token": "{{ steps["a b"].token }}"}`)).toBe('{"apiKey": "[REDACTED]", "token": "{{ steps["a b"].token }}"}');
+    expect(hiderForModel().hide({ pwd: `{{ "${SECRET}" }}` })).toEqual({});
+  });
+
+  it('are hidden in the words of a text in a text', () => {
+    expect(hidden('{"a":"HOST=db\\npwd=plainword1\\nX=1","b":"the password is \\"plainword1\\""}')).not.toContain('plainword1');
+  });
+
+  it('leave every other character as it was written', () => {
+    expect(hidden(`{ "id": 12345678901234567890,\t"a": 1.0, "a": "caf\\u00e9", "secrets": { "crm": "${SECRET}" }, "z": [ 1,2 ] } // sent`)).toBe(
+      '{ "id": 12345678901234567890,\t"a": 1.0, "a": "caf\\u00e9", "secrets": "[REDACTED]", "z": [ 1,2 ] } // sent',
+    );
+    const row = JSON.stringify({ inner: JSON.stringify([{ header: 'X-Api-Key', val: SECRET, n: 1 }]) });
+    expect(hidden(row)).toBe(row.replace(SECRET, '[REDACTED]'));
+  });
+
+  it.each([
+    '{"to":"{{ x | default("a") }}","n":1}',
+    '{"a":"b"{{#if x}},"c":1{{/if}}}',
+    '{"index":{"_index":"a"}}\n{"name":"x"}',
+    '[12:30] the step failed',
+    "[ERROR] no answer (it's down)",
+    '["Hello"](https://a.example.com/x) is a link',
+    '{ user(id: 1) { name } }',
+    '{"error":{"code":429,"message":"You exceeded your quota","details":[{"@type":"x","value":"50","links":[{"descr',
+    '{"rows":[{"header":"Accept","val":"text/plain"}],"auth":{"type":"basic"},"maxTokens":123456789,"token":null}',
+    'Body: [["Accept","text/plain"],["X-Id",7]], sent {"text":"a","data":{"x":1}',
+  ])('are not seen where there are none: %s', (text) => expect(hidden(text)).toBe(text));
+
+  it('are found in any mix of texts, containers and quotes, and nothing else is', () => {
+    let seed = 7;
+    const random = (n: number): number => (seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff) % n;
+    const pick = <T>(of: T[]): T => of[random(of.length)];
+    const plain = (depth: number): unknown => {
+      const kind = depth > 0 ? random(3) : 0;
+      if (kind === 0) return pick<unknown>([1, null, true, 'word', "it's", 'say "hi", you', 'a, b: c', '{x', ']', '{{a.b}}', '{{ x | default("a") }}', 'https://a.b/c?d=e', 'line\nnext', 'C:\\dir\\n', '', '// no', '/* x', "'"]);
+      if (kind === 1) return Array.from({ length: random(4) }, () => plain(depth - 1));
+      return Object.fromEntries(Array.from({ length: random(4) }, (_, i) => [`${pick(['a', 'id', 'to', 'x y', 'list'])}${i}`, plain(depth - 1)]));
+    };
+    const around = (inner: unknown, depth: number): unknown => {
+      if (depth === 0) return inner;
+      const next = random(4) === 0 ? JSON.stringify(inner) : inner;
+      return around(random(2) ? [plain(2), next, plain(2)] : { p: plain(2), q: next, r: plain(2) }, depth - 1);
+    };
+    for (let i = 0; i < 4000; i++) {
+      const harmless = JSON.stringify(plain(5));
+      expect(hideInStructure(harmless, harmless.length, { left: 0 })).toBe(harmless);
+      const text = JSON.stringify(around(pick(Object.values(holders)), random(5)));
+      expect([text, hideInStructure(text, text.length, { left: 0 })]).toEqual([text, expect.not.stringContaining(SECRET)]);
+    }
+  });
+
+  it('are found by a name far behind them, and a value is hidden when nobody has looked for its name', () => {
+    const row = (length: number, name: string): string => `[{"val":"${SECRET}","pad":"${'some words '.repeat(length / 11)}","header":"${name}"}]`;
+    expect(hidden(row(900_000, 'X-Api-Key'))).not.toContain(SECRET);
+    expect(hidden(row(900_000, 'Accept'))).toContain(SECRET);
+    // The limit for one diagnosis, in which all its texts share.
+    expect(hidden(row(1_100_000, 'Accept'))).not.toContain(SECRET);
+    const all = hiderForModel().hide(Array.from({ length: 12 }, () => row(100_000, 'Accept')));
+    expect(all.map((text) => text.includes(SECRET))).toEqual([...Array.from({ length: 11 }, () => true), false]);
+  });
+
+  it('are looked for in a short time, however the text is made', () => {
+    for (const part of ['{', '{{ "a', "{{'", '["', "['", '["\'[', '{"a":"', '/*', '[/*', '[//', '\\', '\\\\"', '["\\', '\\u0022', '["a" ', '" ', '{"val":[', '{"val":"x",', '}', '\\u007b', '["{\\"', '[${', '%7B']) {
+      const text = part.repeat(2_000_000 / part.length);
+      const started = performance.now();
+      hiderForModel().hide({ a: text, b: `["${text}`, c: `[{"val":"x", ${text}`, many: Array.from({ length: 100 }, () => part.repeat(1000 / part.length)) });
+      expect([part, performance.now() - started]).toEqual([part, expect.closeTo(0, -3)]);
+    }
+  });
+});
