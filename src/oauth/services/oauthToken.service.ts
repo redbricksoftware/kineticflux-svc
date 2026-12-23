@@ -244,11 +244,7 @@ export class OAuthTokenService {
         throw new InvalidGrantError('refresh token already rotated by a concurrent request');
       }
 
-      await this.refresh.delete({
-        clientId: existing.clientId,
-        userId: existing.userId,
-        mcpServerId: existing.mcpServerId,
-      });
+      await this.deleteFamily(this.refresh, existing);
       this.recordReuse(existing);
       throw new InvalidGrantError('refresh token reuse detected');
     }
@@ -302,10 +298,19 @@ export class OAuthTokenService {
       const row = await em.findOne(OAuthRefreshToken, { where: { tokenSha256: sha, clientId }, lock: { mode: 'pessimistic_write' } });
       if (!row) return null;
       const reused = row.consumedAt !== null && !(await this.isBenignConcurrentReplay(row, sha, clientId, em.getRepository(OAuthRefreshToken)));
-      await em.delete(OAuthRefreshToken, { clientId, userId: row.userId, mcpServerId: row.mcpServerId });
+      await this.deleteFamily(em.getRepository(OAuthRefreshToken), row);
       return reused ? row : null;
     });
     if (replayed) this.recordReuse(replayed);
+  }
+
+  /**
+   * A delete waits for the rotation of a token of the family, but does not see the new
+   * token that it adds. The next one does. Once a delete finds none, no rotation can be
+   * left, because each holds the row of a token that this delete would have found. (svc-961-01)
+   */
+  private async deleteFamily(refresh: Repository<OAuthRefreshToken>, { clientId, userId, mcpServerId }: OAuthRefreshToken): Promise<void> {
+    while ((await refresh.delete({ clientId, userId, mcpServerId })).affected);
   }
 
   /** Takes back this one token, which was issued a moment ago and never sent. */
