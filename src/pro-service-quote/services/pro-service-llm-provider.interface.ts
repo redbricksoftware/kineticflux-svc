@@ -10,6 +10,8 @@ export interface QuoteTextInput {
    * back to what was drafted (`flowName` is user content and never leaves svc).
    */
   flowId?: string;
+  /** Aborts when nobody waits for the text any more. */
+  signal?: AbortSignal;
 }
 
 export interface QuoteText {

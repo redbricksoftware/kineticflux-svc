@@ -9,6 +9,7 @@ import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT } from './agentRuntime.s
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
 import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
@@ -118,6 +119,7 @@ describe('run-assigned payload parity (SSE frame vs reconciliation list)', () =>
         { provide: ConnectorInstanceInternalService, useValue: { resolveCredentialsEnvelopeForRun: jest.fn() } },
         { provide: AGENT_STREAM_REDIS_CLIENT, useValue: { xadd: jest.fn() } },
         { provide: PlatformSettingsService, useValue: { getInt: jest.fn() } },
+        PayloadOffloadService,
         { provide: SHARED_REDIS_CLIENT, useValue: { get: jest.fn() } },
       ],
     }).compile();

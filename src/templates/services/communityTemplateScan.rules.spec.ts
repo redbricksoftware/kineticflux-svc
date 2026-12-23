@@ -36,6 +36,87 @@ describe('runDeterministicScan', () => {
     jest.clearAllMocks();
   });
 
+  describe('what stands inside a longer text (svc-107-03, svc-912-01)', () => {
+    const codes = async (text: unknown, key = 'note') => (await runDeterministicScan([nodeWith({ [key]: text })])).map((f) => f.code);
+
+    it.each([
+      ['in prose', `Use key ${SECRET} for this`],
+      ['in a JSON text', `{"k":"${SECRET}"}`],
+      ['in the headers as JSON', '{"Authorization":"Basic YWxhZGRpbjpvcGVuc2VzYW1l"}'],
+      ['in code', `const key = "${SECRET}";`],
+      ['within an expression', `{{ call("x${SECRET}") }} or {{ y ? "key ${SECRET}" : 1 }}`],
+      ['cut by an empty expression', `${SECRET.slice(0, 12)}{{''}}${SECRET.slice(12)}`],
+      ['cut by characters that nobody sees', `Key ${SECRET.slice(0, 12)}\u200b${SECRET.slice(12)}`],
+      ['with letters of another alphabet', `Key ${SECRET.replace('sk-ant', 'ѕk-аnt')}`],
+      ['in full-width letters', `Key ${SECRET.replace('sk-ant', 'ｓｋ－ａｎｔ')}`],
+      ['in the address of a database', 'connect to postgres://admin:Zx9kQ2mP4v@db.example.invalid/x now'],
+    ])('a secret %s', async (_name, text) => {
+      dns.lookup.mockResolvedValue([PUBLIC_IP]);
+      expect(await codes(text)).toContain('secret_shaped_value');
+    });
+
+    it('a secret in the name of a field', async () => {
+      expect(await codes('x', `token:${SECRET}`)).toContain('secret_shaped_value');
+    });
+
+    it.each([
+      ["fetch('http://10.0.0.5/x')"],
+      ['call http://169.254.169.254/latest'],
+      ['see (http://10.0.0.5), please'],
+      ['{"url":"http:\\/\\/10.0.0.5\\/x"}'],
+      ['http:/10.0.0.5/x'],
+      ["http://169.254.169.254{{''}}/latest"],
+      ['http://169.254.169.254{{ x }}/latest'],
+      ["http://169.254.{{'169.254'}}/latest"],
+      ['http://{{ name }}.internal/x'],
+      ['first https://{{ host }}/x and then http://localhost./x'],
+    ])('a private target: %s', async (text) => {
+      expect(await codes(text)).toContain('private_target');
+      expect(dns.lookup).not.toHaveBeenCalled();
+    });
+
+    it('every address of a text is checked, not only the first', async () => {
+      dns.lookup.mockImplementation((host: string) => Promise.resolve([host === 'b.example.com' ? METADATA_IP : PUBLIC_IP]));
+      expect(await codes('a https://a.example.com/x, b https://b.example.com/x?key=abc')).toEqual(expect.arrayContaining(['private_target', 'credential_in_url']));
+    });
+
+    it('an address that cannot be read goes to a person, and is not repeated', async () => {
+      const [finding, ...more] = await runDeterministicScan([nodeWith({ note: 'call http://10.0.0.5:99999/abc' })]);
+      expect(more).toEqual([]);
+      expect(finding).toMatchObject({ code: 'unverified_target', field: 'data.note' });
+      expect(finding.detail).not.toContain('abc');
+    });
+
+    it.each([
+      ['https://{{ subdomain }}.example.com/v1?token={{ token }}'],
+      ['https://{{ host }}/x and {{ base }}/y'],
+      ['https://{{ user }}:{{ password }}@example.com/x'],
+      ["if (url.startsWith('https://')) { return 'http://' + host; }"],
+      ['Sends a message to a channel. Keep the key in a secret: http or https, a/b.'],
+      ['{"Authorization":"Bearer {{ token }}","Accept":"application/json"}'],
+    ])('stays clean: %s', async (text) => {
+      dns.lookup.mockResolvedValue([PUBLIC_IP]);
+      expect(await codes(text)).toEqual([]);
+    });
+
+    it('more addresses than anybody writes go to a person', async () => {
+      const text = Array.from({ length: 501 }, (_, i) => `http://10.0.0.${i % 250}/${i}`).join(' ');
+      expect(await runDeterministicScan([nodeWith({ note: text })])).toContainEqual(expect.objectContaining({ code: 'unverified_target', detail: expect.stringContaining('first 500') as string }));
+    });
+
+    it.each([['http://'], ['http://a:b@c '], ['{{'], ["{{''}}"], ['\\\\'], ['http:\\\\']])('reads a long text of %s in linear time', async (part) => {
+      const before = process.cpuUsage().user;
+      await codes(part.repeat(1_000_000 / part.length));
+      expect(process.cpuUsage(undefined).user - before).toBeLessThan(5_000_000);
+    });
+
+    it('a sentence with an address is clean, and only the host is looked up', async () => {
+      dns.lookup.mockResolvedValue([PUBLIC_IP]);
+      expect(await codes('Read [the guide](https://docs.example.com/a) or https://docs.example.com.')).toEqual([]);
+      expect(dns.lookup.mock.calls.map(([host]) => host as string)).toEqual(['docs.example.com']);
+    });
+  });
+
   it('exposes a scanner version', () => {
     expect(SCANNER_VERSION).toBe(1);
   });

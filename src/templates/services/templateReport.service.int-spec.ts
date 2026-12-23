@@ -9,7 +9,9 @@ import { DataSource, Repository } from 'typeorm';
 import { Organization, Template, TemplateAttributionENUM, TemplateReport, TemplateReportReasonENUM, TemplateReportStatusENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { TEMPLATE_SUSPENDED } from '../events/template.events.js';
+import { TEMPLATE_SCAN_COMPLETED, TEMPLATE_SUSPENDED } from '../events/template.events.js';
+import { CommunityTemplateReviewService } from './communityTemplateReview.service.js';
+import { CommunityTemplateScanService } from './communityTemplateScan.service.js';
 import type { TemplateCaller } from './template.service.js';
 import { REPORT_SUSPEND_ORG_THRESHOLD, TemplateReportService } from './templateReport.service.js';
 
@@ -131,6 +133,64 @@ describe('TemplateReportService — report threshold (real DB)', () => {
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_SUSPENDED, expect.objectContaining({ templateId, trigger: 'REPORT_THRESHOLD' }));
     } finally {
       await cleanup([publisherOrgId, reporterOrgA, reporterOrgB, reporterOrgC], templateId);
+    }
+  });
+
+  const review = () => {
+    const reportRepo = dataSource.getRepository(TemplateReport);
+    return new CommunityTemplateReviewService(templateRepo, templateRepo, reportRepo, reportRepo, dataSource, events as unknown as KFEventEmitterV2);
+  };
+
+  it('a reinstated template begins without open reports: one more does not suspend it again (svc-107-05, svc-109-06)', async () => {
+    const orgIds = await Promise.all(['pub-reinstate', 'reporter-1', 'reporter-2', 'reporter-3', 'reporter-4'].map((label) => makeOrg(label)));
+    const templateId = await makeLiveCommunityTemplate(orgIds[0]);
+    const other = await makeLiveCommunityTemplate(orgIds[0]);
+    const admin = randomUUID();
+    const report = (orgId: string, id = templateId) => service.report(orgId, makeCaller(orgId), id, { reason: TemplateReportReasonENUM.BROKEN });
+    try {
+      await report(orgIds[1], other);
+      for (const orgId of orgIds.slice(1, 4)) await report(orgId);
+      expect((await templateRepo.findOneByOrFail({ templateId })).reviewStatus).toBe(TemplateReviewStatusENUM.SUSPENDED);
+
+      await review().reinstate(templateId, admin);
+      const reports = await dataSource.getRepository(TemplateReport).findBy({ templateId });
+      expect(reports.map(({ status, resolvedByUserId }) => [status, resolvedByUserId])).toEqual(Array(3).fill([TemplateReportStatusENUM.RESOLVED, admin]));
+      expect(await templateRepo.findOneByOrFail({ templateId })).toMatchObject({ reviewStatus: TemplateReviewStatusENUM.LIVE, reportCount: 0 });
+
+      await report(orgIds[4]);
+      expect(await templateRepo.findOneByOrFail({ templateId })).toMatchObject({ reviewStatus: TemplateReviewStatusENUM.LIVE, reportCount: 1 });
+      expect(await dataSource.getRepository(TemplateReport).findOneByOrFail({ templateId: other })).toMatchObject({ status: TemplateReportStatusENUM.OPEN });
+    } finally {
+      await templateRepo.delete(other);
+      await cleanup(orgIds, templateId);
+    }
+  });
+
+  it('an update whose name is taken meanwhile waits for a moderator, who sees why and gets a 409 (svc-107-04)', async () => {
+    const orgId = await makeOrg('pub-same-name');
+    const [templateId, namesake] = [await makeLiveCommunityTemplate(orgId), await makeLiveCommunityTemplate(orgId)];
+    const { name: taken } = await templateRepo.findOneByOrFail({ templateId: namesake });
+    const { name: before } = await templateRepo.findOneByOrFail({ templateId });
+    const pendingMetadata = { name: taken.toUpperCase(), description: null, icon: null, gradient: null, attribution: TemplateAttributionENUM.ANONYMOUS };
+    try {
+      await templateRepo.update(templateId, { pendingNodes: [], pendingEdges: [], pendingMetadata, pendingReviewStatus: TemplateReviewStatusENUM.SCANNING });
+      const screen = { screen: () => Promise.resolve({ outcome: 'CLEAN', findings: [] }) };
+      await new CommunityTemplateScanService(templateRepo, screen as never, events as unknown as KFEventEmitterV2).scan(templateId);
+      expect(await templateRepo.findOneByOrFail({ templateId })).toMatchObject({
+        name: before,
+        reviewStatus: TemplateReviewStatusENUM.LIVE,
+        pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW,
+        pendingScanVerdict: { findings: [{ code: 'name_taken', field: 'name' }] },
+      });
+      expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_SCAN_COMPLETED, expect.objectContaining({ templateId, clean: false }));
+      await expect(review().approve(templateId, randomUUID())).rejects.toBeInstanceOf(ConflictException);
+
+      await templateRepo.delete(namesake);
+      await review().approve(templateId, randomUUID());
+      expect((await templateRepo.findOneByOrFail({ templateId })).name).toBe(taken.toUpperCase());
+    } finally {
+      await templateRepo.delete(namesake);
+      await cleanup([orgId], templateId);
     }
   });
 

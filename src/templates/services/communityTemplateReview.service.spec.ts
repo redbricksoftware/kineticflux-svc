@@ -712,8 +712,13 @@ describe('CommunityTemplateReviewService', () => {
     it('SUSPENDED -> LIVE, emits template.reinstated', async () => {
       const row = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.SUSPENDED });
       templateWrite.findOne.mockResolvedValueOnce(row).mockResolvedValueOnce(makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE }));
+      templateWrite.createQueryBuilder.mockReturnValue(makeUpdateQb({}));
       const qb = makeUpdateQb({ affected: 1 });
-      templateWrite.createQueryBuilder.mockReturnValue(qb);
+      const createQueryBuilder = jest
+        .fn()
+        .mockReturnValueOnce(qb)
+        .mockReturnValue(makeUpdateQb({ affected: 2 }));
+      dataSource.transaction.mockImplementation((work: (em: unknown) => unknown) => work({ createQueryBuilder }));
 
       await service.reinstate(TPL_ID, ADMIN_ID);
 

@@ -3,7 +3,7 @@ import type { Redis } from 'ioredis';
 /**
  * In-memory stand-in for the sorted-set subset of `SHARED_REDIS_CLIENT` that
  * `SseSlotAccountingService` uses: `ZREMRANGEBYSCORE`, `ZADD`, `ZCARD`,
- * `EXPIRE`, `ZSCORE`, `ZREM`, and the `MULTI`/`EXEC` pipeline wrapping them.
+ * `EXPIRE`, `ZSCORE`, `ZREM`, the owners of the slots with the script that releases as the owner, and the `MULTI`/`EXEC` pipeline wrapping them.
  *
  * Like {@link FakeRedisKvStore} and `FakeFanoutHub`, ONE store can back SEVERAL
  * clients so a spec can wire "pod A" and "pod B" over separate client objects
@@ -20,6 +20,9 @@ import type { Redis } from 'ioredis';
 export class FakeRedisZSetStore {
   /** key → member → score (epoch-ms of last heartbeat). */
   private readonly sets = new Map<string, Map<string, number>>();
+
+  /** key → field → value. */
+  private readonly hashes = new Map<string, Map<string, string>>();
 
   /** Set to make every subsequent command reject — for fail-open coverage. */
   failing = false;
@@ -63,6 +66,12 @@ export class FakeRedisZSetStore {
     return set;
   }
 
+  private hash(key: string): Map<string, string> {
+    const hash = this.hashes.get(key) ?? new Map<string, string>();
+    this.hashes.set(key, hash);
+    return hash;
+  }
+
   private zremrangebyscore(key: string, min: number, max: number): number {
     const set = this.sets.get(key);
     if (!set) return 0;
@@ -90,6 +99,15 @@ export class FakeRedisZSetStore {
         // A ZREM of an absent member removes nothing and never errors — the
         // property that makes release() safe to call twice.
         return Promise.resolve(set?.delete(member) ? 1 : 0);
+      },
+
+      // RELEASE_AS_OWNER_LUA. The script itself runs in sseSlotAccounting.int-spec.ts.
+      eval: (_script: string, _keys: 2, key: string, ownersKey: string, member: string, owner: string): Promise<number> => {
+        if (this.failing) return Promise.reject(new Error('ECONNREFUSED'));
+        const owners = this.hash(ownersKey);
+        if (owners.has(member) && owners.get(member) !== owner) return Promise.resolve(0);
+        owners.delete(member);
+        return Promise.resolve(this.sets.get(key)?.delete(member) ? 1 : 0);
       },
 
       zrangebyscore: (key: string, min: number | string, max: number | string): Promise<string[]> => {
@@ -135,6 +153,14 @@ export class FakeRedisZSetStore {
           zscore: (key: string, member: string) => {
             // Redis answers a score as a string, and nil for an absent member.
             queued.push(() => this.score(key, member)?.toString() ?? null);
+            return chain;
+          },
+          hset: (key: string, field: string, value: string) => {
+            queued.push(() => this.hash(key).set(field, value).size);
+            return chain;
+          },
+          hsetnx: (key: string, field: string, value: string) => {
+            queued.push(() => (this.hash(key).has(field) ? 0 : this.hash(key).set(field, value).size));
             return chain;
           },
           zcard: (key: string) => {

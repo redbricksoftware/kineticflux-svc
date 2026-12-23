@@ -13,6 +13,7 @@ import type { StandardFields } from '@kineticflux/shared-dto/shared/models/stand
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { VALUE_SET_BY_PERSON } from '../../secretRefs/secretRefNames.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { VaultOperationError, VaultUnavailableException } from '../../secretRefs/services/vault.client.js';
 import { GoogleOauthService } from './googleOauth.service.js';
@@ -5960,5 +5961,39 @@ describe('OAuth revocation coverage invariant (CONNECTORINS-1-1)', () => {
     const orphans = REVOCATION_ARMS.filter((arm) => !KNOWN_CONNECTORS.some((seed) => seed.vendor === arm.vendor && (seed.authType === arm.authType || seed.allowedAuthTypes.includes(arm.authType))));
 
     expect(orphans).toEqual([]);
+  });
+});
+
+/** A yes to a test run holds for these connections as they are (svc-016-05). */
+describe('ConnectorInstanceService.fingerprintOf (svc-1015-08)', () => {
+  const saved = { connectorInstanceId: 'i-1', connectorId: 'c-1', secretRefId: 's-1', authType: ConnectorAuthTypeENUM.API_KEY, metadata: { host: 'a.example' } };
+  type Log = { secretRefId: string; at: string; errorReason: string | null };
+  const entered: Log = { secretRefId: 's-1', at: '2026-01-01', errorReason: VALUE_SET_BY_PERSON };
+
+  function fingerprint(row: object = saved, logs: Log[] = [entered]): Promise<string> {
+    const query = (sql: string, [, ids, reason]: [string, string[], string]) =>
+      Promise.resolve(logs.filter((log) => ids.includes(log.secretRefId) && (!sql.includes('"errorReason" = $3') || log.errorReason === reason)).map(({ secretRefId, at }) => ({ secretRefId, at })));
+    const service = Object.assign(Object.create(ConnectorInstanceService.prototype) as object, {
+      instanceWrite: { find: () => Promise.resolve([row]) },
+      // It can be behind.
+      instanceRead: { find: () => Promise.resolve([saved]) },
+      dataSource: { query },
+    }) as unknown as InstanceType<typeof ConnectorInstanceService>;
+    return service.fingerprintOf('org-1', ['i-1']);
+  }
+
+  it.each([
+    ['another connector', { connectorId: 'c-2' }],
+    ['another secret', { secretRefId: 's-2' }],
+    ['another way to sign in', { authType: ConnectorAuthTypeENUM.BEARER }],
+    ['another address', { metadata: { host: 'b.example' } }],
+  ])('is another one with %s', async (_what, change) => {
+    // Without entries in the log: that of the secret is by its id.
+    expect(await fingerprint({ ...saved, ...change }, [])).not.toBe(await fingerprint(saved, []));
+  });
+
+  it('is another one when a person entered a new value, and the same when svc renewed a token or somebody read it', async () => {
+    expect(await fingerprint(saved, [{ ...entered, at: '2026-01-02' }])).not.toBe(await fingerprint());
+    expect(await fingerprint(saved, [entered, { ...entered, at: '2026-01-03', errorReason: null }, { ...entered, at: '2026-01-04', errorReason: 'renewed' }])).toBe(await fingerprint());
   });
 });

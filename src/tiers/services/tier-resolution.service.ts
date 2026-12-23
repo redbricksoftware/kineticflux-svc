@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { ResolveTierResponseDTO, ResolvedCandidateDTO, TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/index';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { TierOrgConfigService } from './tier-org-config.service.js';
+import type { LlmCredential } from '../dto/llmCredential.type.js';
 import { PlatformLlmCredentialService } from './platform-llm-credential.service.js';
 import { filterCandidates } from './provider-allowlist.service.js';
 import { TierCapabilityMissError, TierNotPublishedError } from '../errors/tierResolution.errors.js';
@@ -33,6 +34,8 @@ export interface ResolveTierInput {
  */
 @Injectable()
 export class TierResolutionService {
+  private readonly logger = new Logger(TierResolutionService.name);
+
   constructor(
     private readonly tokenSvc: TokenSvcClientService,
     private readonly orgConfig: TierOrgConfigService,
@@ -51,8 +54,19 @@ export class TierResolutionService {
 
     // 2. Request-need gate per candidate (publish-time floor already holds — this is the dynamic gate).
     const resolved: ResolvedCandidateDTO[] = [];
+    let failure: Error | undefined;
     for (const cand of allowed) {
-      const cap = await this.tokenSvc.resolveModelCapabilities(cand.provider, cand.modelSlug);
+      let cap: ResolvedCandidateDTO['capabilities'];
+      let credential: LlmCredential;
+      try {
+        cap = await this.tokenSvc.resolveModelCapabilities(cand.provider, cand.modelSlug);
+        credential = this.creds.resolveFor(cand.provider);
+      } catch (err) {
+        // One candidate that this deployment cannot use must not take the others with it (svc-110-04).
+        failure = err instanceof Error ? err : new Error(String(err));
+        this.logger.error(`Tier ${view.tierKey} ${view.version}: left out ${cand.provider}/${cand.modelSlug}: ${failure.message}`);
+        continue;
+      }
       if (input.needs.tools && !cap.supportsToolCalling) continue;
       if (input.needs.vision && !cap.supportsVision) continue;
       if (input.needs.structuredOutput && !cap.supportsStructuredOutput) continue;
@@ -63,7 +77,7 @@ export class TierResolutionService {
         config: cand.config ?? {},
         capabilities: cap,
         // Mirrors runner's tierModelResolver.ts:mapResolveTierResponse cast, in
-        // the opposite direction: `this.creds.resolveFor` returns svc's own
+        // the opposite direction: `PlatformLlmCredentialService.resolveFor` returns svc's own
         // typed `LlmCredential` discriminated union, but `ResolvedCandidateDTO
         // .credential` is `Record<string, unknown>` on the wire (shared-dto has
         // no dependency on either side's concrete union) — every `LlmCredential`
@@ -73,12 +87,13 @@ export class TierResolutionService {
         // one — narrowing `Record<string, unknown>` to a concrete union isn't
         // structural, so a shape mismatch there surfaces loudly at the first
         // vendor-client construction call instead).
-        credential: this.creds.resolveFor(cand.provider),
+        credential,
       });
     }
 
     // 3. Empty set → hard-fail with a specific, actionable message.
     if (resolved.length === 0) {
+      if (failure) throw failure;
       throw new TierCapabilityMissError(this.missMessage(input, view));
     }
     return { tierKey: view.tierKey, tierVersion: view.version, candidates: resolved };

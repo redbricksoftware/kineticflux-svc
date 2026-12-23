@@ -11,13 +11,14 @@ import { MAX_TOKEN_ANSWER_BYTES, readTokenAnswer } from '../internal/tokenAnswer
  *   - instanceUrl  — base URL of the SugarCRM instance (non-secret, stored on instance.metadata)
  *   - username     — Sugar username (non-secret, stored on instance.metadata)
  *   - clientId     — OAuth2 client ID, default 'sugar' (non-secret, stored on instance.metadata)
+ *   - platform     — platform of the login, default 'base' (non-secret, stored on instance.metadata)
  *   - password     — Sugar password (sensitive, stored in Vault)
  *   - clientSecret — OAuth2 client secret (sensitive, stored in Vault when non-empty)
  *
  * Token endpoint:
  *   POST {instanceUrl}/rest/v11/oauth2/token
  *   Content-Type: application/json
- *   Body: { grant_type: 'password', client_id, client_secret, username, password, platform: 'base' }
+ *   Body: { grant_type: 'password', client_id, client_secret, username, password, platform }
  *
  * Tokens are minted JIT on every flow run — never persisted in Vault.
  * Vault stores: `{ password, clientSecret? }`.
@@ -43,10 +44,11 @@ export class SugarcrmTokenService {
    * @param password     SugarCRM password (never logged)
    * @param clientId     OAuth2 client ID (default 'sugar')
    * @param clientSecret OAuth2 client secret (default '' for built-in sugar client)
+   * @param platform     A name other than 'base' has to be registered in Sugar
    * @returns The minted access token string
    * @throws BadRequestException on auth failure, network error, or unexpected response shape
    */
-  async mintToken(instanceUrl: string, username: string, password: string, clientId: string, clientSecret: string): Promise<string> {
+  async mintToken(instanceUrl: string, username: string, password: string, clientId: string, clientSecret: string, platform = 'base'): Promise<string> {
     const tokenUrl = `${instanceUrl.replace(/\/$/, '')}/rest/v11/oauth2/token`;
 
     // Per-mint diagnostic — debug level, no URL/credentials in the message
@@ -66,7 +68,7 @@ export class SugarcrmTokenService {
           // comes back as it is and is a failure below.
           redirect: 'manual',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ grant_type: 'password', client_id: clientId, client_secret: clientSecret, username, password, platform: 'base' }),
+          body: JSON.stringify({ grant_type: 'password', client_id: clientId, client_secret: clientSecret, username, password, platform }),
           signal: AbortSignal.timeout(30_000),
         },
         async (resp) => ({ status: resp.status, body: await readTokenAnswer(resp) }),
@@ -88,6 +90,17 @@ export class SugarcrmTokenService {
       const errorMsg = typeof body.error_message === 'string' ? body.error_message : undefined;
       this.logger.warn(`SugarcrmTokenService: HTTP ${status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}${errorMsg ? `: ${errorMsg}` : ''}`);
 
+      // Sugar has 'base' always. It documents only that the answer to another one that is not registered says
+      // so. The user's own name may hold the word too, and need_login is about the password (D114).
+      if (platform !== 'base' && [400, 401, 422].includes(status) && error !== 'need_login') {
+        if ([error, errorDesc, errorMsg].some((text) => text && /platform/i.test(text.replaceAll(username, '')))) {
+          throw new BadRequestException(`SugarCRM does not accept the Platform "${platform}" of this connection. Register it in Sugar under Administration > Configure API Platforms, or clear the Platform field.`);
+        }
+        if (error === 'invalid_grant') {
+          throw new BadRequestException(`SugarCRM refused the login — verify the instance URL, username, and password, and that the Platform "${platform}" is registered in Sugar under Administration > Configure API Platforms.`);
+        }
+      }
+
       if (status === 401 || (status === 400 && (error === 'invalid_grant' || error === 'invalid_client' || error === 'need_login'))) {
         throw new BadRequestException(`SugarCRM credentials are invalid — verify the instance URL, username, and password.`);
       }
@@ -103,36 +116,5 @@ export class SugarcrmTokenService {
     }
 
     return body.access_token;
-  }
-
-  /**
-   * Test SugarCRM credentials by minting a token and confirming acceptance.
-   *
-   * A successful token mint proves the instanceUrl, username, and password are valid.
-   * Token is discarded after the test.
-   *
-   * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
-   */
-  async testCredentials(instanceUrl: string, username: string, password: string, clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-    try {
-      await this.mintToken(instanceUrl, username, password, clientId, clientSecret);
-      return { ok: true };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Redact EVERY occurrence of any accidentally-included secret from the
-      // message (split/join, not replace which only hits the first). Skip empty
-      // secrets so we don't splice [REDACTED] into every gap.
-      let safeMsg = password ? msg.split(password).join('[REDACTED]') : msg;
-      if (clientSecret) safeMsg = safeMsg.split(clientSecret).join('[REDACTED]');
-
-      if (safeMsg.toLowerCase().includes('invalid') || safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('credentials are invalid')) {
-        return {
-          ok: false,
-          reason: 'Authentication failed — verify the Instance URL, username, and password are correct.',
-        };
-      }
-
-      return { ok: false, reason: safeMsg };
-    }
   }
 }

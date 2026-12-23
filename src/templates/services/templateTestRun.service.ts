@@ -21,18 +21,17 @@ interface RunTerminalPayload {
   flowRunId?: string;
 }
 
+/** How long the run of a test can be looked at after its end. */
+export const TEST_RUN_KEPT_MS = 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class TemplateTestRunService {
   private readonly log = new Logger(TemplateTestRunService.name);
 
   /**
-   * svc-34-F6: In-memory set of ephemeral flowIds kicked off in this svc
-   * replica. Lets onRunTerminal skip the DB read for the overwhelmingly common
-   * non-ephemeral case — only flowIds registered here trigger the Flow lookup.
-   *
-   * Trade-off: a terminal event arriving after a svc restart will miss the
-   * in-memory hint and fall back to the DB read, which is correct (the hourly
-   * sweeper provides the safety net for orphaned ephemeral flows post-restart).
+   * svc-34-F6: the ephemeral flows of this replica whose run has not ended. Lets
+   * onRunTerminal do nothing for the overwhelmingly common other runs. What
+   * another replica started, or this one before a restart, the hourly sweep hides.
    */
   private readonly ephemeralFlowIds = new Set<string>();
 
@@ -51,7 +50,7 @@ export class TemplateTestRunService {
    * TEMPLATE_TEST_RUN_STARTED.
    *
    * The ephemeral flow is flagged with `isEphemeralTestRun = true` so the
-   * terminal-event listener and hourly sweeper can clean it up.
+   * terminal-event listener can hide it and the hourly sweep delete it.
    */
   async kickoff(orgId: string, templateId: string, graph: { nodes: unknown[]; edges: unknown[] }, caller: TemplateTestRunCaller): Promise<TestRunResponseDTO> {
     // svc-34-F3: validate that the templateId belongs to this org (ORG scope)
@@ -185,10 +184,8 @@ export class TemplateTestRunService {
 
   /**
    * Listens for run.completed / run.failed / run.cancelled / run.timed_out events.
-   * When the run was on an ephemeral flow, deletes Run → FlowVersion → Flow.
-   *
-   * run.timed_out must trigger the same cleanup path as run.failed — a timed-out
-   * test run is a terminal outcome and the ephemeral flow must not be orphaned.
+   * The ephemeral flow leaves the lists, but its run stays for a day: "View logs"
+   * is offered when the run has ended. (svc-109-01)
    */
   @OnEvent('run.completed')
   @OnEvent('run.failed')
@@ -197,23 +194,27 @@ export class TemplateTestRunService {
   async onRunTerminal(payload: RunTerminalPayload): Promise<void> {
     if (!payload?.flowId) return;
 
-    // svc-34-F6: skip the DB read for the overwhelming majority of runs that
-    // are NOT ephemeral test runs. Only flows registered in the in-memory set
-    // (added in kickoff()) bypass this guard. A terminal event for an ephemeral
-    // flow whose kickoff happened before a svc restart falls through and also
-    // hits the DB read path — the hourly sweeper covers that residual case.
     if (!this.ephemeralFlowIds.has(payload.flowId)) return;
 
-    const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: terminal run event handler; ephemeral cleanup by flowId PK').where('flow."flowId" = :flowId', { flowId: payload.flowId }).getOne();
+    await this.hideEnded(payload.flowId);
+    this.ephemeralFlowIds.delete(payload.flowId);
+  }
 
-    if (!flow || !flow.isEphemeralTestRun) {
-      // Entry was in the set but the DB row is not ephemeral (or was already
-      // deleted) — clean up the stale set entry.
-      this.ephemeralFlowIds.delete(payload.flowId);
-      return;
-    }
-
-    await this.deleteEphemeralFlow(flow.flowId);
+  /** Marks ephemeral flows as deleted whose run has ended: the given one, or all. */
+  private async hideEnded(flowId?: string): Promise<void> {
+    // The event may be faster than the end of the run in the row. A run that is still QUEUED there
+    // is left to the sweep: the waiting runs of a deleted flow are cancelled.
+    const goesOn = flowId ? `r."status" = 'QUEUED'` : 'r."finishedAt" IS NULL';
+    const update = this.dataSource
+      .getRepository(Flow)
+      .createQueryBuilder()
+      .update()
+      .comment('@cross-org: the flows of ended test runs of all orgs')
+      .set({ standardFields: { deletedDate: () => 'NOW()' } })
+      .where('"isEphemeralTestRun" AND "deletedDate" IS NULL')
+      .andWhere(`NOT EXISTS (SELECT 1 FROM "flow_runs" r WHERE r."flowId" = "flows"."flowId" AND ${goesOn})`);
+    if (flowId) update.andWhere('"flowId" = :flowId', { flowId });
+    await update.execute();
   }
 
   /**
@@ -222,7 +223,7 @@ export class TemplateTestRunService {
    * the isEphemeralTestRun flag.
    */
   async findFlowOrThrow(flowId: string): Promise<Flow> {
-    const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: ephemeral DELETE route; controller post-verifies flow.organizationId').where('flow."flowId" = :flowId', { flowId }).getOne();
+    const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: ephemeral DELETE route; controller post-verifies flow.organizationId').withDeleted().where('flow."flowId" = :flowId', { flowId }).getOne();
     if (!flow) {
       throw new NotFoundException(`Flow ${flowId} not found`);
     }
@@ -236,7 +237,7 @@ export class TemplateTestRunService {
    */
   async deleteEphemeralFlow(flowId: string): Promise<void> {
     await this.dataSource.transaction(async (em) => {
-      const flow = await em.createQueryBuilder(Flow, 'flow').comment('@cross-org: ephemeral flow PK lookup; ephemeral flag re-checked before delete').where('flow."flowId" = :flowId', { flowId }).getOne();
+      const flow = await em.createQueryBuilder(Flow, 'flow').comment('@cross-org: ephemeral flow PK lookup; ephemeral flag re-checked before delete').withDeleted().where('flow."flowId" = :flowId', { flowId }).getOne();
       if (!flow || !flow.isEphemeralTestRun) return;
 
       // Delete child rows first (FK constraints), then the flow itself.
@@ -252,22 +253,25 @@ export class TemplateTestRunService {
   // ─── Hourly sweeper ────────────────────────────────────────────────────────
 
   /**
-   * Sweeps ephemeral flows older than 1 hour that were not cleaned up by the
-   * terminal-event listener (e.g. if the worker pod crashed before emitting).
+   * Deletes ephemeral flows a day after the end of their run, and hides those whose
+   * end was told to another replica. One whose run is still going stays.
    */
   @Cron(CronExpression.EVERY_HOUR, { name: 'template-test-run-orphan-sweep' })
   async sweepOrphans(): Promise<void> {
-    const cutoff = new Date(Date.now() - 60 * 60 * 1000);
+    await this.hideEnded();
+    const cutoff = new Date(Date.now() - TEST_RUN_KEPT_MS);
     const orphans = await this.dataSource
       .getRepository(Flow)
       .createQueryBuilder('flow')
       .comment('@cross-org: hourly orphan sweeper for ephemeral test-run flows across all orgs')
+      .withDeleted()
       .where('flow."isEphemeralTestRun" = :flag', { flag: true })
       .andWhere('flow."createdDate" < :cutoff', { cutoff })
+      .andWhere('NOT EXISTS (SELECT 1 FROM "flow_runs" r WHERE r."flowId" = flow."flowId" AND (r."finishedAt" IS NULL OR r."finishedAt" >= :cutoff))')
       .getMany();
 
     if (orphans.length > 0) {
-      this.log.log(`sweepOrphans: found ${orphans.length} orphan(s) older than 1h; deleting`);
+      this.log.log(`sweepOrphans: found ${orphans.length} test run(s) that ended more than a day ago; deleting`);
     }
 
     for (const orphan of orphans) {

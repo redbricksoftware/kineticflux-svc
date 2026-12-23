@@ -7,6 +7,7 @@ import { DataSource, Repository } from 'typeorm';
 import { Category, Flow, FlowVersion, PermissionENUM, Template, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { MIGRATIONS } from '../../migrations/index.js';
+import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { TemplateService, type TemplateCaller } from './template.service.js';
 
 /**
@@ -130,6 +131,27 @@ describe('TemplateService — referenced-template delete is blocked by ON DELETE
     // Sanity: the referencing flow is the one we seeded.
     const counted: Array<{ cnt: number }> = await dataSource.query(`SELECT COUNT(*)::int AS cnt FROM public.flows WHERE "flowId" = $1 AND "basedOnTemplateId" = $2`, [flowId, tpl.templateId]);
     expect(counted[0].cnt).toBe(1);
+  });
+
+  it('service.delete() is not held up by flows that nobody can open: deleted ones and those of test runs (svc-108-01, svc-108-02)', async () => {
+    // As main.ts does outside production.
+    installMissingOrgFilterGuard(dataSource);
+    const orgId = await seedOrg();
+    const tpl = await seedTemplate();
+    const deleted = await seedFlowReferencing(tpl.templateId, orgId);
+    const tested = await seedFlowReferencing(tpl.templateId, orgId);
+    await dataSource.query('UPDATE public.flows SET "deletedDate" = now() WHERE "organizationId" = $2 AND "flowId" = $1', [deleted, orgId]);
+    await dataSource.query('UPDATE public.flows SET "isEphemeralTestRun" = true WHERE "organizationId" = $2 AND "flowId" = $1', [tested, orgId]);
+
+    const used = await seedFlowReferencing(tpl.templateId, orgId);
+    await expect(service.delete(tpl.templateId, platformAdmin)).rejects.toMatchObject({ response: { referencingFlowIds: [used] } });
+    const lineage = () => dataSource.query('SELECT "basedOnTemplateId" FROM public.flows WHERE "organizationId" = $2 AND "flowId" = ANY($1)', [[deleted, tested], orgId]);
+    expect(await lineage()).toEqual(Array(2).fill({ basedOnTemplateId: tpl.templateId }));
+
+    await dataSource.query('UPDATE public.flows SET "deletedDate" = now() WHERE "organizationId" = $2 AND "flowId" = $1', [used, orgId]);
+    await service.delete(tpl.templateId, platformAdmin);
+    expect(await templateRepo.existsBy({ templateId: tpl.templateId })).toBe(false);
+    expect(await lineage()).toEqual(Array(2).fill({ basedOnTemplateId: null }));
   });
 
   it('service.delete() TRANSLATES the real RESTRICT violation to a 409 when a flow races in after the pre-check', async () => {

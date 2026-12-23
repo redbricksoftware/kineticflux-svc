@@ -227,4 +227,19 @@ describe('SseSlotAccountingService (real Redis)', () => {
 
     await expect(svc.admit(key, 'c-1', 0)).resolves.toEqual({ admitted: true, count: -1 });
   });
+
+  it('an id that connected again on another pod keeps its slot when the old pod lets go (svc-104-04)', async () => {
+    const [old, now] = [pod(), pod()];
+    await old.admit(key, 'agent', 1, 'old');
+    expect((await now.admit(key, 'agent', 1, 'now')).admitted).toBe(true);
+    await old.touch(key, 'agent', 'old');
+    await old.release(key, 'agent', 'old');
+    expect(await now.liveMembers(key)).toEqual(new Set(['agent']));
+    await now.release(key, 'agent', 'now');
+    expect(await now.liveMembers(key)).toEqual(new Set());
+    // One that Redis forgot the owner of, or that an older version admitted.
+    await old.admit(key, 'agent', 1);
+    await now.release(key, 'agent', 'now');
+    expect(await now.liveMembers(key)).toEqual(new Set());
+  });
 });

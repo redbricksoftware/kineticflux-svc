@@ -5,12 +5,14 @@ import type { AddressInfo } from 'node:net';
 export class ForgetfulRedis {
   readonly ran: string[][] = [];
   mute: (command: string[]) => boolean = () => false;
+  /** Which connections (from 1) are to a server that is a replica: it refuses writes. */
+  isReplica: (connection: number) => boolean = () => false;
   /** Takes connections and closes them again, like the port of a container that is starting. */
   flapping = false;
   connections = 0;
   private readonly sockets = new Set<net.Socket>();
   private readonly server = net.createServer((socket) => {
-    this.connections++;
+    const connection = ++this.connections;
     this.sockets.add(socket);
     const flaps = this.flapping;
     if (flaps) setTimeout(() => socket.destroy(), 20);
@@ -23,7 +25,8 @@ export class ForgetfulRedis {
         rest = c.rest;
         this.ran.push(c.args);
         silent ||= flaps || this.mute(c.args);
-        if (!silent) socket.write(this.reply(c.args));
+        const refuses = /^(set|incr|del|eval|xadd)$/i.test(c.args[0] ?? '') && this.isReplica(connection);
+        if (!silent) socket.write(refuses ? "-READONLY You can't write against a read only replica.\r\n" : this.reply(c.args));
       }
     });
   });
