@@ -2,20 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { AssistToolNameENUM, InputTypeENUM, RESERVED_NODE_DATA_KEYS, VERTEX_SAMPLE_OUTPUTS_KEY } from '@kineticflux/shared-dto';
 import { holdsWrittenCredential, isCredentialName } from '@kineticflux/shared-dto/templates/writtenCredential';
 import type { AssistToolWorkingFlowData } from '../types.js';
-import {
-  ADDRESS_PASSWORD_RX,
-  hasSecretForm,
-  INVISIBLE,
-  isAddressPassword,
-  isOpaqueBuiltin,
-  isSensitiveKey,
-  isTooLongToRead,
-  looksLikeBearerToken,
-  redactSecretsDeep,
-  SECRET_REDACTION_SENTINEL,
-  secretKind,
-  splitTrailing,
-} from './secret-pattern-detector.js';
+import { ADDRESS_CREDENTIALS, hasSecretForm, INVISIBLE, isOpaqueBuiltin, isSensitiveKey, isTooLongToRead, looksLikeBearerToken, redactSecretsDeep, SECRET_REDACTION_SENTINEL, secretKind, splitTrailing } from './secret-pattern-detector.js';
 import { credentialPlacesIn, type JsonPart, jsonPartsOf, withoutNamesOfCookie } from './secrets-in-text.js';
 
 /**
@@ -141,8 +128,7 @@ const holdsSession = (name: string, text: string): boolean => namesSession(name)
 const MARKED: ReadonlyArray<[form: RegExp, holds?: (value: string) => boolean]> = [
   [/-----BEGIN (?:[A-Z]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g],
   [/\b(?:AccountKey|SharedAccessKey)=[A-Za-z0-9+/=]{16,}/gi],
-  // The password of a URL or connection string.
-  [ADDRESS_PASSWORD_RX, isAddressPassword],
+  ...ADDRESS_CREDENTIALS,
   // Who has the address of a webhook may post there.
   [/\bhooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9]+\/[A-Za-z0-9/]{8,}/gi],
   [/\bdiscord(?:app)?\.com\/api\/(?:v\d{1,2}\/)?webhooks\/\d{10,25}\/[A-Za-z0-9_-]{20,}/gi],
