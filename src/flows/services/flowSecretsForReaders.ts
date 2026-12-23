@@ -1,7 +1,8 @@
 import { type CallHandler, type ExecutionContext, Inject, Injectable, type NestInterceptor, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { type ComponentManifestDTO, PermissionENUM } from '@kineticflux/shared-dto';
+import { type BlankedFieldDTO, type ComponentManifestDTO, type FlowNode, PermissionENUM } from '@kineticflux/shared-dto';
 import { map, type Observable } from 'rxjs';
+import { isDeepStrictEqual } from 'node:util';
 import { componentInputs, hideSecretsInField, hideSecretsInStep, hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { type ActingRequest, actingUserOf, evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
@@ -20,6 +21,25 @@ type Manifests = ReadonlyArray<ComponentManifestDTO>;
 const isRow = (value: unknown): value is Row => typeof value === 'object' && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value) as null);
 /** A step of a graph, wherever it stands: in a flow, a version, the snapshot of a run. */
 const isStep = (value: Row): value is Row & { data: Row } => isRow(value.data) && (typeof value.data.componentId === 'string' || value.type === 'component');
+
+/** Whether the person who acts may edit the flows of the organization, and so sees the credentials in them. */
+export function mayEditFlowsOf(request: ActingRequest, organizationId: string | null): boolean {
+  const user = actingUserOf(request);
+  return user !== undefined && evaluateUserPermissions(user, organizationId, { requireAny: [PermissionENUM.FLOW_EDIT] });
+}
+
+/** The fields of a graph that people who may not edit the flow see only as a mark, or with one inside. */
+export function fieldsHiddenFromReaders(nodes: readonly FlowNode[], manifests: Manifests): BlankedFieldDTO[] {
+  const inputsOf = componentInputs(manifests);
+  return nodes.flatMap((node) => {
+    const step = node as unknown as Row;
+    if (!isStep(step)) return [];
+    const shown = hideSecretsInStep(step.data, inputsOf);
+    return Object.keys(shown)
+      .filter((name) => !isDeepStrictEqual(shown[name], step.data[name]))
+      .map((fieldName) => ({ nodeId: node.id, fieldName }));
+  });
+}
 
 /** The message of an error stays readable, without the credential in it. */
 const hideInError = (value: unknown): unknown => {
@@ -82,7 +102,7 @@ export class FlowSecretsForReadersInterceptor implements NestInterceptor {
     const request = context.switchToHttp().getRequest<ActingRequest & { params?: Record<string, string>; route?: { path?: string } }>();
     const user = actingUserOf(request);
     const path = `${request.route?.path ?? ''}/`;
-    const mayEdit = !path.includes('/platform/') && user !== undefined && evaluateUserPermissions(user, request.params?.orgId ?? null, { requireAny: [PermissionENUM.FLOW_EDIT] });
+    const mayEdit = !path.includes('/platform/') && mayEditFlowsOf(request, request.params?.orgId ?? null);
     if (!user || mayEdit || this.reflector.getAllAndOverride<boolean | undefined>(SERVES_TEMPLATES, [context.getHandler(), context.getClass()])) return next.handle();
     return next.handle().pipe(map((answer) => withoutFlowSecrets(answer, this.manifests, /\/(?:runs|vertices)\//.test(path))));
   }

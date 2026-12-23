@@ -26,7 +26,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED, type CommunityTemplatePublishedPayload } from '../events/template.events.js';
 import { toCommunityTemplateDetailDTO, toCommunityTemplateRowDTO } from '../mappers/communityTemplate.mapper.js';
 import { applyTemplateMetadata } from './pendingTemplateMetadata.js';
-import { applyBlanking } from './templateBlanking.js';
+import { type SavedTemplate, stepsForTemplate } from './templateFromFlow.js';
 import { assertStepsHavePosition, loadOrgFlowGraph } from './templateGraphSource.js';
 import { rethrowIfNameCollision } from './templateNameCollision.js';
 import type { TemplateCaller } from './template.service.js';
@@ -140,10 +140,10 @@ export class CommunityTemplateService {
    * Blanking is fail-closed (spec §4.1): applyBlanking runs BEFORE any row is
    * written — a throw here aborts the whole publish with no save, no event.
    */
-  async publish(orgId: string, userId: string, dto: PublishCommunityTemplateDTO): Promise<Template> {
+  async publish(orgId: string, userId: string, dto: PublishCommunityTemplateDTO, mayEditFlow: boolean): Promise<SavedTemplate> {
     const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
     assertStepsHavePosition(nodes);
-    const blanked = applyBlanking(nodes, dto.blankedFields ?? [], this.manifestById);
+    const { nodes: blanked, blankedFields } = stepsForTemplate(nodes, dto.blankedFields ?? [], this.manifestById, mayEditFlow);
     const categories = await this.loadCategories(dto.categoryIds ?? []);
 
     let saved: Template;
@@ -176,7 +176,7 @@ export class CommunityTemplateService {
       mode: 'INITIAL',
     } satisfies CommunityTemplatePublishedPayload);
 
-    return saved;
+    return Object.assign(saved, { blankedFields });
   }
 
   // ─── publishUpdate ───────────────────────────────────────────────────────
@@ -213,7 +213,7 @@ export class CommunityTemplateService {
    *   categories are preserved (only replaced when explicitly supplied) —
    *   an omitted list must never silently wipe them.
    */
-  async publishUpdate(orgId: string, userId: string, templateId: string, dto: PublishCommunityTemplateDTO): Promise<Template> {
+  async publishUpdate(orgId: string, userId: string, templateId: string, dto: PublishCommunityTemplateDTO, mayEditFlow: boolean): Promise<SavedTemplate> {
     const template = await this.templateWrite.findOne({
       where: { templateId, organizationId: orgId, scope: TemplateScopeENUM.COMMUNITY },
       relations: { categories: true },
@@ -235,7 +235,7 @@ export class CommunityTemplateService {
 
     const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
     assertStepsHavePosition(nodes);
-    const blanked = applyBlanking(nodes, dto.blankedFields ?? [], this.manifestById);
+    const { nodes: blanked, blankedFields } = stepsForTemplate(nodes, dto.blankedFields ?? [], this.manifestById, mayEditFlow);
     // categoryIds is @IsOptional() — an omitted list means "leave categories alone",
     // not "clear them". Only replace when the publisher explicitly sent a list
     // (mirrors TemplateService.updateFromSource's identical guard).
@@ -317,7 +317,7 @@ export class CommunityTemplateService {
       mode,
     } satisfies CommunityTemplatePublishedPayload);
 
-    return template;
+    return Object.assign(template, { blankedFields });
   }
 
   /**

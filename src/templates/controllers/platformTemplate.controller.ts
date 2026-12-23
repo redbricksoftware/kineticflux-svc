@@ -22,6 +22,7 @@ import { TemplateService } from '../services/template.service.js';
 import { buildTemplateCaller } from './buildTemplateCaller.js';
 import type { AuthedRequest } from './buildTemplateCaller.js';
 import { toTemplateDetailDTO } from '../mappers/template.mapper.js';
+import { SavedTemplateDetailDTO } from '../dto/savedTemplate.dto.js';
 import { ServesTemplates } from '../../flows/services/flowSecretsForReaders.js';
 
 @ApiTags('Templates')
@@ -39,11 +40,11 @@ export class PlatformTemplateController {
     description: 'Snapshots the source flow into a new PLATFORM-scoped Template visible to every org. Requires TEMPLATE_CREATE_PLATFORM. Body `scope` MUST be `PLATFORM`; `organizationId` must NOT be supplied.',
   })
   @ApiBody({ type: CreateTemplateDTO })
-  @ApiCreatedResponse({ type: TemplateDetailDTO, description: 'Template created.' })
+  @ApiCreatedResponse({ type: SavedTemplateDetailDTO, description: 'Template created.' })
   @ApiBadRequestResponse({ description: 'Validation failure, scope mismatch, or organizationId provided for a PLATFORM template.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_CREATE_PLATFORM)
   @Post()
-  async createPlatform(@Body() body: CreateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
+  async createPlatform(@Body() body: CreateTemplateDTO, @Req() req: AuthedRequest): Promise<SavedTemplateDetailDTO> {
     if (body.scope !== TemplateScopeENUM.PLATFORM) {
       throw new BadRequestException('Body scope must be PLATFORM for this route');
     }
@@ -51,7 +52,8 @@ export class PlatformTemplateController {
       throw new BadRequestException('organizationId not allowed for PLATFORM-scoped templates');
     }
     const caller = buildTemplateCaller(req);
-    return toTemplateDetailDTO(await this.service.create({ ...body, scope: TemplateScopeENUM.PLATFORM, organizationId: undefined }, caller));
+    const saved = await this.service.create({ ...body, scope: TemplateScopeENUM.PLATFORM, organizationId: undefined }, caller);
+    return { ...toTemplateDetailDTO(saved), blankedFields: saved.blankedFields };
   }
 
   @ApiOperation({
@@ -60,14 +62,15 @@ export class PlatformTemplateController {
   })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid', description: 'Template id.' })
   @ApiBody({ type: UpdateTemplateDTO })
-  @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template updated.' })
+  @ApiOkResponse({ type: SavedTemplateDetailDTO, description: 'Template updated.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Template not found.' })
   @RequirePermissions(PermissionENUM.TEMPLATE_EDIT)
   @Put(':templateId')
-  async update(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: UpdateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
+  async update(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: UpdateTemplateDTO, @Req() req: AuthedRequest): Promise<SavedTemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
-    return toTemplateDetailDTO(await this.service.update(templateId, body, caller));
+    const saved = await this.service.update(templateId, body, caller);
+    return { ...toTemplateDetailDTO(saved), blankedFields: saved.blankedFields };
   }
 
   @ApiOperation({

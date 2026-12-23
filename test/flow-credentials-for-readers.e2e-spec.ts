@@ -75,6 +75,7 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
   let editor: BootstrappedUser;
   let viewer: BootstrappedUser;
   let nearlyAll: BootstrappedUser;
+  let tokenWith: (permissions: PermissionENUM[], everywhere?: PermissionENUM[]) => string;
   let staff: BootstrappedUser;
 
   beforeAll(async () => {
@@ -96,7 +97,20 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     nearlyAll = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.OPERATOR);
     const { userId, emailOrUserName, tokenVersion } = nearlyAll.user;
     const permissions = all.filter((p) => p !== PermissionENUM.FLOW_EDIT && p !== PermissionENUM.SUPER_ADMIN_SUPER_ADMIN);
-    nearlyAll.accessToken = jwt.sign({ sub: userId, username: emailOrUserName, tokenVersion, userPermissions: [{ organizationId: orgId, permissions }] }, { secret: process.env.JWT_ACCESS_SECRET, expiresIn: '15m' });
+    tokenWith = (granted, everywhere = []) =>
+      jwt.sign(
+        {
+          sub: userId,
+          username: emailOrUserName,
+          tokenVersion,
+          userPermissions: [
+            { organizationId: orgId, permissions: granted },
+            { organizationId: null, permissions: everywhere },
+          ],
+        },
+        { secret: process.env.JWT_ACCESS_SECRET, expiresIn: '15m' },
+      );
+    nearlyAll.accessToken = tokenWith(permissions);
     staff = await bootstrapPlatformUser(ds, jwt, all);
     const { roleId } = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
     staff.roleMembershipId = (await ds.getRepository(RoleMembership).save(ds.getRepository(RoleMembership).create({ userId: staff.user.userId, organizationId: undefined, roleId, isActive: true }))).roleMembershipId;
@@ -260,12 +274,36 @@ describe('credentials written into a flow, for people who may not edit it (e2e)'
     const { templateId } = JSON.parse(made.text) as { templateId: string };
     const [{ stored }] = await ds.query<Array<{ stored: string }>>('SELECT nodes::text stored FROM templates WHERE "templateId" = $1', [templateId]);
     const shown = await get(viewer, `/templates/${templateId}`);
+    // The route has no organization in it, so it asks for the permission everywhere.
+    const maintainer = { ...nearlyAll, accessToken: tokenWith([PermissionENUM.FLOW_READ, PermissionENUM.MEMBERSHIP_MANAGE], [PermissionENUM.TEMPLATE_EDIT]) };
+    const again = await send(maintainer, 'PUT', `/templates/${templateId}`, { sourceFlowId: ids.flowId, name: 'T', lockVersion: (JSON.parse(made.text) as { lockVersion: number }).lockVersion });
     await ds.query('DELETE FROM templates WHERE "templateId" = $1', [templateId]);
     expect(stored).toContain('https://zero.example/items');
     expect(shown.status).toBe(200);
-    // Whoever makes a template is shown each field and leaves out what is private. Only a credential that nothing gives away can stay.
-    const known = leaksIn(CREDENTIALS['plain field that the manifest no longer has']);
-    for (const text of [made.text, stored, shown.text]) expect(leaksIn(text).filter((where) => !known.includes(where))).toEqual([]);
+    expect(again.status).toBe(200);
+    for (const text of [made.text, stored, shown.text, again.text]) expect(leaksIn(text)).toEqual([]);
+    // A copy of the flow itself is for editors.
+    expect((await send(nearlyAll, 'POST', `/organizations/${orgId}/flows/${ids.flowId}/duplicate`, {})).status).toBe(403);
+    // Nobody named a field in the request. The answer says what was left out (svc-948-01).
+    expect((JSON.parse(made.text) as { blankedFields: unknown }).blankedFields).toEqual([
+      { nodeId: WEBHOOK, fieldName: 'apiKey' },
+      { nodeId: WHATSAPP, fieldName: 'verifyToken' },
+      { nodeId: HTTP, fieldName: 'headers' },
+      { nodeId: HTTP, fieldName: 'password' },
+      { nodeId: HTTP, fieldName: 'formerField' },
+      { nodeId: HTTP, fieldName: '__sampleOutputs' },
+      { nodeId: GONE, fieldName: 'apiKey' },
+    ]);
+  });
+
+  it('somebody who may edit the flow is shown each of its fields, and decides about the ordinary ones of a template', async () => {
+    const maker = { ...nearlyAll, accessToken: tokenWith(Object.values(PermissionENUM).filter((p) => p !== PermissionENUM.SUPER_ADMIN_SUPER_ADMIN)) };
+    const made = await send(maker, 'POST', `/organizations/${orgId}/templates`, { sourceFlowId: ids.flowId, name: 'T2', scope: 'ORG', organizationId: orgId });
+    expect(made.status).toBe(201);
+    const { templateId, blankedFields } = JSON.parse(made.text) as { templateId: string; blankedFields: Array<{ fieldName: string }> };
+    await ds.query('DELETE FROM templates WHERE "templateId" = $1', [templateId]);
+    expect(leaksIn(made.text)).toEqual(['plain field that the manifest no longer has']);
+    expect(blankedFields.map((f) => f.fieldName)).not.toContain('formerField');
   });
 
   it('no GET route of the platform shows one to the staff', async () => {

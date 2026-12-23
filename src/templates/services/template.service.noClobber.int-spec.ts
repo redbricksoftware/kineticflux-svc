@@ -38,6 +38,7 @@ describe('TemplateService — patch/archive/unarchive never clobber a concurrent
     userId: randomUUID(),
     hasPlatformPermission: (p: PermissionENUM) => p === PermissionENUM.PLATFORM_ADMIN,
     hasOrgRole: () => false,
+    mayEditFlowsOf: () => true,
     membershipOrgIds: [],
   };
 

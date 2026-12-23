@@ -102,6 +102,7 @@ describe('TemplateReportService — report threshold (real DB)', () => {
       userId,
       hasPlatformPermission: () => false,
       hasOrgRole: () => false,
+      mayEditFlowsOf: () => true,
       membershipOrgIds: [orgId],
     };
   }

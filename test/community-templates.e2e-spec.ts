@@ -147,7 +147,8 @@ async function bootstrapCommunityPublisher(ds: DataSource, jwt: JwtService, orga
       tokenVersion: user.tokenVersion,
       userPermissions: [
         { organizationId, permissions: [] },
-        { organizationId: null, permissions: [PermissionENUM.TEMPLATE_CREATE_ORG] },
+        // With FLOW_EDIT, as the only seeded role that has the other one: without it every hidden value stays out (svc-948-01).
+        { organizationId: null, permissions: [PermissionENUM.TEMPLATE_CREATE_ORG, PermissionENUM.FLOW_EDIT] },
       ],
     },
     {
@@ -859,7 +860,7 @@ describe('Community Templates (e2e)', () => {
 
     it('a DISTINCT org installing the same template increments installCount to 2', async () => {
       // A flow-capable member of org A (distinct from org B) → counts as +1.
-      // publisherA holds only TEMPLATE_CREATE_ORG, not FLOW_EDIT, so bootstrap a
+      // publisherA holds FLOW_EDIT only platform-wide, so bootstrap a
       // real org-A member who can POST /flows.
       const memberA = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.MEMBER);
       await request(httpServer(app))

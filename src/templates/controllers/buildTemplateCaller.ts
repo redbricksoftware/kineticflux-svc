@@ -1,5 +1,6 @@
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
+import { mayEditFlowsOf } from '../../flows/services/flowSecretsForReaders.js';
 import type { TemplateCaller } from '../services/template.service.js';
 
 /**
@@ -97,5 +98,7 @@ export function buildTemplateCaller(req: AuthedRequest): TemplateCaller {
     },
 
     membershipOrgIds,
+
+    mayEditFlowsOf: (orgId) => mayEditFlowsOf(req, orgId),
   };
 }
