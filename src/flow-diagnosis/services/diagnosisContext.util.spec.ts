@@ -123,4 +123,42 @@ describe('buildDiagnosisContext', () => {
     const cfg = ctx.failingVertices[0].config;
     expect(cfg.url).toBe('[REDACTED]');
   });
+
+  // svc-051-02: the prompt goes to the model provider of the organisation, so a credential inside a text must not be in it.
+  describe('credentials inside texts', () => {
+    const KEY = 'sk-ant-abcdefghijklmnopqrstuvwxyz012345';
+    const withConfig = (data: Record<string, unknown>): string => {
+      const input = makeInput();
+      input.run.flowSnapshot!.nodes[0].data = { componentId: 'kineticflux.http_request', label: 'Fetch order', ...data };
+      return JSON.stringify(buildDiagnosisContext(input));
+    };
+
+    it.each([
+      ['a key in a sentence', { body: `call it with ${KEY} please` }, KEY],
+      ['headers as JSON', { headers: '{"Authorization":"Basic dXNlcjpodW50ZXIy","Accept":"text/plain"}' }, 'dXNlcjpodW50ZXIy'],
+      ['headers as JSON with a short key', { headers: '{"X-Api-Key":"hunter2"}' }, 'hunter2'],
+      ['headers as rows', { headers: [{ key: 'X-Api-Key', value: 'hunter2' }] }, 'hunter2'],
+      ['a password in an address', { url: 'https://bob:hunter2hunter@api.example.com/orders' }, 'hunter2hunter'],
+      ['a parameter of an address', { url: 'https://api.example.com/orders?limit=5&api_key=hunter2hunter' }, 'hunter2hunter'],
+    ])('hides %s in the configuration', (_what, data, secret) => {
+      expect(withConfig(data)).not.toContain(secret);
+    });
+
+    it('hides them in the error of the run and of the step', () => {
+      const message = `GET https://api.example.com/orders?api_key=hunter2hunter failed for ${KEY}`;
+      const input = makeInput({ vertexResults: [makeVertex({ error: { errorType: 'ComponentError', code: 'HTTP_500', message, retryable: false, userMessage: message } })] });
+      input.run.error = { type: 'ComponentError', message };
+      const text = JSON.stringify(buildDiagnosisContext(input));
+      expect(text).not.toContain('hunter2hunter');
+      expect(text).not.toContain(KEY);
+      expect(text).toContain('https://api.example.com/orders');
+    });
+
+    it('keeps what the diagnosis needs', () => {
+      const data = { url: 'https://api.example.com/orders?limit=5', headers: '{"Accept":"text/plain"}', method: 'GET', prompt: 'Summarize the order in one sentence.', timeoutMs: 5000 };
+      const input = makeInput();
+      input.run.flowSnapshot!.nodes[0].data = { componentId: 'kineticflux.http_request', label: 'Fetch order', ...data };
+      expect(buildDiagnosisContext(input).failingVertices[0].config).toMatchObject(data);
+    });
+  });
 });

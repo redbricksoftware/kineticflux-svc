@@ -3,17 +3,21 @@ import type { FlowGraph } from '@kineticflux/shared-dto/runs/flow.entity';
 import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRunVertexResult.dto';
 import type { VertexErrorPayload, VertexIOSummary } from '@kineticflux/shared-dto/runs/flowRunVertexResult.entity';
 import { isSensitiveKey, redactSecretsDeep } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { hideInError } from '../../shared/hideInError.js';
 
 /**
  * AUTODIAG task 4 — diagnosis LLM context assembly.
  *
  * The context is the ONLY thing the diagnosis prompt ships to the model, so its
- * two-layer secret hygiene is load-bearing (D7 fail-closed):
+ * secret hygiene is load-bearing (D7 fail-closed):
  *   1. {@link stripSecretKeysDeep} REMOVES any config key whose name reads as a
  *      credential (`apiKey`, `token`, `secret`, `password`, `credential`, …) from
  *      the failing-vertex config lifted off the flow graph — the key is absent,
  *      not sentinel-masked.
- *   2. {@link redactSecretsDeep} then walks the WHOLE assembled object and replaces
+ *   2. {@link hideInError} hides a credential INSIDE a text: a key in a sentence, headers
+ *      as JSON, the password or a parameter of an address. The rules are those by which the
+ *      API shows errors to readers (svc-051-02).
+ *   3. {@link redactSecretsDeep} then walks the WHOLE assembled object and replaces
  *      any value-shaped secret sitting under an innocuous key (e.g. a raw `sk-ant-…`
  *      stored in a `url` field) with `[REDACTED]`.
  *
@@ -129,7 +133,8 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
         componentId: v.componentId,
         status: v.status,
         error: v.error ?? null,
-        config: stripSecretKeysDeep(rawConfig) as Record<string, unknown>,
+        // Hidden first: in a row such as { key: 'X-Api-Key', value } the key says what the value is, and goes too.
+        config: stripSecretKeysDeep(hideInError(rawConfig)) as Record<string, unknown>,
         inputSummary: v.inputSummary ?? null,
         outputSummary: v.outputSummary ?? null,
       };
@@ -143,7 +148,7 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
     edges: graph.edges.map((e) => ({ source: e.source, target: e.target })),
   };
 
-  const context: DiagnosisContext = {
+  const context: Omit<DiagnosisContext, 'componentNotes'> = {
     runSummary: {
       flowRunId: input.run.flowRunId,
       flowId: input.run.flowId,
@@ -154,9 +159,9 @@ export function buildDiagnosisContext(input: DiagnosisContextInput): DiagnosisCo
     },
     failingVertices,
     graphSummary,
-    componentNotes: input.componentNotes,
   };
 
+  // The notes are our own text about a component, with examples of headers in it.
   // Defense-in-depth: sentinel any value-shaped secret under an innocuous key.
-  return redactSecretsDeep(context) as DiagnosisContext;
+  return redactSecretsDeep({ ...(hideInError(context) as typeof context), componentNotes: input.componentNotes }) as DiagnosisContext;
 }
