@@ -308,6 +308,11 @@ export class AuthService {
     if (payload.sub !== newUserId) await this.logout(payload);
   }
 
+  /** Whether this token can be exchanged for a new one: its session goes on, and it was not used yet. */
+  async hasSession({ sub, jti }: RefreshTokenPayload): Promise<boolean> {
+    return (await this.findSessionByJti(sub, jti)) !== null;
+  }
+
   private async findSessionByJti(userId: string, jti: string): Promise<RefreshTokenSession | null> {
     // Indexed O(1) lookup by sha256(jti). Replaces a previous O(N×bcrypt)
     // loop that took 25–60s once a user accumulated >100 refresh sessions
