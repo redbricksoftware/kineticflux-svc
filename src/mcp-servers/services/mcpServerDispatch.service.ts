@@ -15,6 +15,7 @@ import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { PostCommitEnqueueError } from '../../runs/exceptions/postCommitEnqueue.exception.js';
 import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
 import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService } from './mcpServerToolset.service.js';
 import { RunTerminalWaiter, TERMINAL_STATUSES, type TerminalOutcome } from '../../runs/services/runTerminalWaiter.service.js';
@@ -282,9 +283,15 @@ export class McpServerDispatchService {
       }
 
       const tools = await this.toolset.resolveToolset(server);
-      const payload = tools.map((t) => ({
+      // By its randomness the scan takes a long name for a secret, and the names are in
+      // tools/list anyway. So only the description, which is free text, goes through it, and
+      // names lose no more than what has the form of a credential (svc-063-02).
+      const { sanitized, redactions } = redactForbiddenValues(tools.map((t) => ({ description: t.description })));
+      this.recordRedactions(redactions, ctx.errorId);
+      const descriptions = this.scrubEmbeddedSecrets(sanitized) as Array<{ description: string }>;
+      const payload = tools.map((t, i) => ({
         toolName: t.toolName,
-        description: t.description,
+        description: descriptions[i].description,
         inputFields: Object.entries(t.inputSchema?.properties ?? {}).map(([name, prop]) => ({
           name,
           type: (prop as Record<string, unknown>).type as string,
@@ -293,9 +300,7 @@ export class McpServerDispatchService {
       }));
 
       ctx.outcome = 'success';
-      const { sanitized, redactions } = redactForbiddenValues(payload);
-      this.recordRedactions(redactions, ctx.errorId);
-      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(this.scrubEmbeddedSecrets(sanitized)) }] };
+      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(hideSecretsInValue(payload, undefined, true)) }] };
     });
   }
 
@@ -350,9 +355,8 @@ export class McpServerDispatchService {
       });
 
       ctx.outcome = 'success';
-      const { sanitized, redactions } = redactForbiddenValues(payload);
-      this.recordRedactions(redactions, ctx.errorId);
-      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(this.scrubEmbeddedSecrets(sanitized)) }] };
+      // Ids, states, times and names, which the scan for randomness would take for secrets (svc-063-02).
+      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(hideSecretsInValue(payload, undefined, true)) }] };
     });
   }
 

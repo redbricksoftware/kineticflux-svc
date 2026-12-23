@@ -592,6 +592,14 @@ describe('McpServerDispatchService', () => {
       ]);
     });
 
+    it('gives long names of tools and inputs as tools/list does, not the mark for a secret (svc-063-02)', async () => {
+      const toolName = 'sync_salesforce_accounts_q3_2026_to_hubspot_v2';
+      const fields = ['employee_time_off_balance_as_of_date', 'api_token'];
+      toolset.resolveToolset.mockResolvedValue([makeTool({ toolName, inputSchema: { type: 'object', properties: Object.fromEntries(fields.map((f) => [f, { type: 'string' }])) } })]);
+      const [flow] = JSON.parse((await service.listFlows(makeUserActor(), makeServer())).content![0].text) as ListFlowsPayloadItem[];
+      expect(flow).toEqual({ toolName, description: 'Greeter', inputFields: fields.map((name) => ({ name, type: 'string', required: false })) });
+    });
+
     it('emits a single audit event with toolName kf_list_flows', async () => {
       await service.listFlows(makeUserActor(), makeServer());
       expect(audit.record).toHaveBeenCalledTimes(1);
@@ -674,6 +682,13 @@ describe('McpServerDispatchService', () => {
           finishedAt: FINISHED_AT.toISOString(),
         },
       ]);
+    });
+
+    it('gives a long tool name as it is (svc-063-02)', async () => {
+      const toolName = 'create_zendesk_ticket_from_slack_message';
+      toolset.resolveToolset.mockResolvedValue([makeTool({ flowId: FLOW_ID, toolName })]);
+      const [run] = JSON.parse((await service.listRuns(makeUserActor(), makeServer(), 60)).content![0].text) as ListRunsPayloadItem[];
+      expect(run.toolName).toBe(toolName);
     });
 
     it('emits startedAt: null for a QUEUED run that has not started (still reports enqueuedAt)', async () => {
