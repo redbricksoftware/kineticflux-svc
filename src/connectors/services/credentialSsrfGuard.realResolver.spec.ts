@@ -428,12 +428,10 @@ describe('CredentialSsrfGuardService against the REAL assertPublicUrlAsync', () 
       expectTemporary(await result);
     });
 
-    it('DNS that answers again at the second look: a public address is temporary, a private one is refused', async () => {
-      lookupMock.mockImplementationOnce(failsWith('EAI_AGAIN')).mockResolvedValue([{ address: '93.184.216.1', family: 4 }]);
-      expectTemporary(await guard());
-      lookupMock.mockReset();
+    it('one look is enough', async () => {
       lookupMock.mockImplementationOnce(failsWith('EAI_AGAIN')).mockResolvedValue([{ address: '10.0.0.7', family: 4 }]);
-      expect(responseBody(await guard()).message).toBe(HOST_NOT_ALLOWED_MESSAGE);
+      expectTemporary(await guard());
+      expect(lookupMock).toHaveBeenCalledTimes(1);
     });
 
     it('the token service decides the same, and does not tell a private address from a name that does not exist', async () => {

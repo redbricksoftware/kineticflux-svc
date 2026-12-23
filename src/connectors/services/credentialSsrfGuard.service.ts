@@ -2,7 +2,6 @@ import { BadRequestException, Injectable, Logger, ServiceUnavailableException } 
 import { resolveSrv } from 'node:dns/promises';
 import { assertPublicUrlAsync, assertPublicUrlSync } from '@kineticflux/shared-dto/network';
 import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
-import { classifyPublicUrl } from '../../shared/network/classifyPublicUrl.js';
 import { isDnsUnavailable } from '../../shared/network/dnsUnavailable.js';
 
 /**
@@ -94,14 +93,7 @@ const AZURE_ACCOUNT_NAME_RE = /^[a-z0-9]{3,24}$/;
  * must agree exactly: a stricter svc set rejects a site the runner would dial, a
  * looser one leaves the host-injection gap this allowlist exists to close.
  */
-const DATADOG_ALLOWED_SITES = new Set([
-  'datadoghq.com',
-  'datadoghq.eu',
-  'us3.datadoghq.com',
-  'us5.datadoghq.com',
-  'ap1.datadoghq.com',
-  'ddog-gov.com',
-]);
+const DATADOG_ALLOWED_SITES = new Set(['datadoghq.com', 'datadoghq.eu', 'us3.datadoghq.com', 'us5.datadoghq.com', 'ap1.datadoghq.com', 'ddog-gov.com']);
 
 /**
  * True when `err` is shared-dto's PRE-DNS "the string does not parse as a URL"
@@ -328,11 +320,9 @@ export class CredentialSsrfGuardService {
       await assertPublicUrlAsync(rawUrl, field);
     } catch (err) {
       if (isMalformedUrlError(err, field)) throw this.notAValidUrl(field);
-      // The refusal has one text for all reasons, so look again for this one. Nothing is let through here:
-      // a name that has a public address by now had none a moment ago.
-      const target = err instanceof Error && err.message === `${field}: host not allowed` ? await classifyPublicUrl(rawUrl) : 'blocked';
-      if (target === 'unanswered' || target === 'public') throw this.dnsUnavailable(field);
-      if (target === 'unresolvable') this.logger.warn(`${field}: refused, the name does not exist`);
+      // The refusal has one text for all reasons; only its cause tells them apart, and that is for us.
+      if (isDnsUnavailable(err)) throw this.dnsUnavailable(field);
+      if (err instanceof Error && err.cause !== undefined) this.logger.warn(`${field}: refused, the name does not exist`);
       throw this.hostNotAllowed(field);
     }
   }
