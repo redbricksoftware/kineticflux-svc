@@ -16,7 +16,10 @@ export const KFMetrics = {
     description: 'Whether a run reaper is alive (1) or not (0). Without one the runs of lost workers stay RUNNING',
   }),
   partitionArchivalUp: meter.createObservableGauge('kf.partition_archival.up', {
-    description: 'Whether the old partitions go (1) or some are overdue or the archiving does not run (0)',
+    description: 'Whether the archiving of old partitions runs (1) or not (0)',
+  }),
+  partitionsOverdue: meter.createObservableGauge('kf.partitions.overdue', {
+    description: 'Old partitions that the archiving should have removed weeks ago',
   }),
   webhookDelivery: meter.createCounter('kf.webhook_delivery.total', {
     description: 'Outbound webhook delivery attempts',

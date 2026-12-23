@@ -22,7 +22,7 @@ import { ReadinessService } from './services/readiness.service.js';
 import { HealthProbeRegistry } from './probes/healthProbeRegistry.js';
 import { ConnectionPoolProbe } from './probes/connectionPool.probe.js';
 import { EvalSvcProbe } from './probes/evalSvc.probe.js';
-import { PartitionArchivalProbe } from './probes/partitionArchival.probe.js';
+import { PartitionArchivalProbe, PartitionsOverdueProbe } from './probes/partitionArchival.probe.js';
 import { PostgresPrimaryProbe } from './probes/postgresPrimary.probe.js';
 import { PostgresReplicaProbe } from './probes/postgresReplica.probe.js';
 import { REDIS_SVC_PROBE_TOKEN, RedisSvcProbe } from './probes/redisSvc.probe.js';
@@ -62,6 +62,7 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
     RedisHealthProbe,
     TokenSvcDbProbe,
     PartitionArchivalProbe,
+    PartitionsOverdueProbe,
     {
       // svc-probe Redis client — uses ConfigService to fail at boot if REDIS_URL
       // is absent, rather than silently connecting to localhost:6379.
@@ -88,8 +89,24 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
         rH: RedisHealthProbe,
         tDb: TokenSvcDbProbe,
         archival: PartitionArchivalProbe,
-      ) => new HealthProbeRegistry([pool, svc, runner, reaper, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb, archival]),
-      inject: [ConnectionPoolProbe, SvcProbe, RunnerPoolProbe, ReaperProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe, PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe, PartitionArchivalProbe],
+        overdue: PartitionsOverdueProbe,
+      ) => new HealthProbeRegistry([pool, svc, runner, reaper, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb, archival, overdue]),
+      inject: [
+        ConnectionPoolProbe,
+        SvcProbe,
+        RunnerPoolProbe,
+        ReaperProbe,
+        TokenSvcProbe,
+        EvalSvcProbe,
+        VaultProbe,
+        PostgresPrimaryProbe,
+        PostgresReplicaProbe,
+        RedisSvcProbe,
+        RedisHealthProbe,
+        TokenSvcDbProbe,
+        PartitionArchivalProbe,
+        PartitionsOverdueProbe,
+      ],
     },
     HealthPollerService,
     ReadinessService,
