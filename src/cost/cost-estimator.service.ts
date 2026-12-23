@@ -12,7 +12,7 @@ import type { CostRangeStringified } from './handlers/types.js';
 import { estimateTokensFromSchema } from './estimate-tokens-from-schema.js';
 import { estimateLlmCallCost } from './estimate-llm-call-cost.js';
 import { PricingCacheService } from './pricing-cache.service.js';
-import { charsToTokens, countTokens } from './tokenizer.js';
+import { charsToTokens, TokenBudget } from './tokenizer.js';
 import { describeUsd, MAX_USD_AMOUNT_STRING, toUsdAmount } from './usd-amount.js';
 
 const DEFAULT_MAX_OUT_TOKENS = 4096;
@@ -104,6 +104,7 @@ function tokenizePromptInputs(
   outputCharSize: Map<string, number>,
   modelId: string,
   contract: { promptInputs?: readonly string[]; cacheableInputs?: readonly string[]; toolGrowthFactor?: number },
+  budget: TokenBudget,
 ): { cacheableTokens: number; freshTokens: number } {
   const data = nodeData(node);
   const cacheableInputs = new Set(contract.cacheableInputs ?? []);
@@ -121,7 +122,7 @@ function tokenizePromptInputs(
       }
     } else {
       const literal = data[inputName];
-      if (typeof literal === 'string') tokens += countTokens(literal, modelId);
+      if (typeof literal === 'string') tokens += budget.countTokens(literal, modelId);
     }
     if (cacheableInputs.has(inputName)) {
       cacheableTokens += tokens;
@@ -187,6 +188,7 @@ export class CostEstimatorService {
 
     const perVertex: CostEstimateVertexDTO[] = [];
     const warnings: string[] = [];
+    const budget = new TokenBudget();
 
     // ---- Loop body-subgraph detection ----
     // For each Loop vertex: find the body vertices (the engine's rule, from shared-dto),
@@ -287,7 +289,7 @@ export class CostEstimatorService {
           const maxIterations = asInt(nodeData(node)[contract.iterationsFrom], 1);
           const maxOutTokens = asInt(upstreamData['maxTokens'], DEFAULT_MAX_OUT_TOKENS);
 
-          const { cacheableTokens, freshTokens } = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract) : { cacheableTokens: 0, freshTokens: 0 };
+          const { cacheableTokens, freshTokens } = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract, budget) : { cacheableTokens: 0, freshTokens: 0 };
 
           const expectedItersOverride = input.expectedIterationsByAgentVertexId?.[node.id];
           const effectiveContract = typeof expectedItersOverride === 'number' && Number.isFinite(expectedItersOverride) ? { ...contract, expectedIterations: Math.max(0, Math.floor(expectedItersOverride)) } : contract;
@@ -338,7 +340,7 @@ export class CostEstimatorService {
 
           // Base input tokens from promptInputs — same tokenization the agent arm
           // uses; this arm declares no cacheableInputs and no tools, so it is all fresh.
-          const baseTokens = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract).freshTokens : 0;
+          const baseTokens = resolvedModelId ? tokenizePromptInputs(node, node.id, flowData, sizes.outputCharSize, resolvedModelId, contract, budget).freshTokens : 0;
 
           // schemaInput/retryFactor are optional on the llmCall arm: single-shot
           // callers (LlmExtract) supply them; a model-handle router (LlmRouter)
