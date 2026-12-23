@@ -33,6 +33,7 @@
 import net from 'node:net';
 import { GenericContainer, getContainerRuntimeClient, type StartedTestContainer, Wait } from 'testcontainers';
 import { migrateDatabase } from '../../helpers/migrateDatabase.js';
+import { setRedisUrl } from '../../helpers/testRedis.js';
 
 /** Image tags are pinned so a chaos run never depends on `:latest` drifting. */
 const POSTGRES_IMAGE = process.env.KF_CHAOS_PG_IMAGE ?? 'postgres:18-alpine';
@@ -89,9 +90,9 @@ export function pointAppAtChaosPostgres(pgc: ChaosContainer): void {
   process.env.DB_READ_NAME = CHAOS_PG_DB;
 }
 
-/** Points `REDIS_URL` at a chaos Redis container. Same import-order rule. */
+/** Points every Redis client at a chaos Redis container. Same import-order rule. */
 export function pointAppAtChaosRedis(redis: ChaosContainer): void {
-  process.env.REDIS_URL = `redis://${redis.host}:${redis.hostPort}`;
+  setRedisUrl(process.env, `redis://${redis.host}:${redis.hostPort}`);
 }
 
 /**

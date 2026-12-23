@@ -21,8 +21,10 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
+import { ModulesContainer } from '@nestjs/core';
 import type { TestingModule } from '@nestjs/testing';
 import express from 'express';
+import { Redis } from 'ioredis';
 
 /**
  * Closes the app, but never waits on it forever.
@@ -111,4 +113,14 @@ export async function createChaosApp(moduleRef: TestingModule): Promise<INestApp
   // `init()` alone would not catch it.
   await app.listen(0);
   return app;
+}
+
+/** The ports that the app's own Redis clients go to. One with a URL of its own went to the developer's Redis. (svc-022-03) */
+export function redisPortsOf(app: INestApplication): number[] {
+  const clients = new Set<Redis>();
+  for (const module of app.get(ModulesContainer).values()) {
+    for (const { instance } of module.providers.values()) if (instance instanceof Redis) clients.add(instance);
+  }
+  expect(clients.size).toBeGreaterThan(2); // the shared one, those of the stream, of health and of the fan-out
+  return [...new Set([...clients].map(({ options }) => options.port ?? 0))];
 }

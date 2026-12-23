@@ -25,6 +25,8 @@ class PlatformEventLogQueryDTO {
   @IsOptional() @IsString() redactionStatus?: string;
 }
 
+const DEFAULT_STREAM_MS = 15 * 60_000;
+
 @ApiTags('Platform — Event Log')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth.' })
@@ -104,10 +106,20 @@ export class PlatformEventLogController {
       this.eventLogStream.touch(connId);
     }, 25_000);
 
-    req.on('close', () => {
+    const stop = (): void => {
       clearInterval(heartbeat);
+      clearTimeout(end);
       conn.unsubscribe();
-    });
+    };
+    // The guards ran once, so whoever loses the role would read on for ever. The client
+    // connects again with a new token, and they run again. (svc-081-04)
+    const endsAt = req.user.exp !== undefined ? req.user.exp * 1000 : Date.now() + DEFAULT_STREAM_MS;
+    const end = setTimeout(() => {
+      stop();
+      res.end();
+    }, endsAt - Date.now());
+
+    req.on('close', stop);
   }
 }
 

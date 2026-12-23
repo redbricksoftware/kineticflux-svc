@@ -244,17 +244,8 @@ export class OAuthTokenService {
         throw new InvalidGrantError('refresh token already rotated by a concurrent request');
       }
 
-      await this.refresh.delete({
-        clientId: existing.clientId,
-        userId: existing.userId,
-        mcpServerId: existing.mcpServerId,
-      });
-      this.audit.record(OAUTH_EVENTS.REFRESH_REUSE_DETECTED, {
-        clientId: existing.clientId,
-        userId: existing.userId,
-        mcpServerId: existing.mcpServerId,
-        organizationId: existing.organizationId,
-      });
+      await this.deleteFamily(this.refresh, existing);
+      this.recordReuse(existing);
       throw new InvalidGrantError('refresh token reuse detected');
     }
 
@@ -284,23 +275,50 @@ export class OAuthTokenService {
    * branches — so the cost is a missed detection signal in a several-second window,
    * paid to stop shredding real users' grants on ordinary parallel requests.
    */
-  private async isBenignConcurrentReplay(consumed: OAuthRefreshToken, sha: string, clientId: string): Promise<boolean> {
+  private async isBenignConcurrentReplay(consumed: OAuthRefreshToken, sha: string, clientId: string, refresh = this.refresh): Promise<boolean> {
     if (consumed.consumedAt === null) return false;
     if (Date.now() - consumed.consumedAt.getTime() > REFRESH_REPLAY_GRACE_MS) return false;
 
-    const successor = await this.refresh.findOne({ where: { rotatedFromSha256: sha, clientId } });
+    const successor = await refresh.findOne({ where: { rotatedFromSha256: sha, clientId } });
     return successor != null && successor.consumedAt === null && successor.expiresAt.getTime() > Date.now();
   }
 
   /**
-   * RFC 7009 revocation of a refresh token: deletes the row keyed by the raw
-   * token's sha256 AND the presenting client. Idempotent — a token that is
-   * unknown, already rotated/revoked, or is actually an ACCESS token (which has
-   * no stored row) matches zero rows and is a silent no-op, exactly as RFC 7009
-   * requires. Access tokens are stateless, so their "revocation" is inherently
-   * a no-op here; the 1h TTL bounds their lifetime.
+   * RFC 7009 revocation of a refresh token: ends the whole family of rotated
+   * tokens it belongs to, or whoever rotated a stolen one would keep the live
+   * successor (svc-072-01). A token that is unknown, is another client's, or is
+   * actually an ACCESS token (which has no stored row) is a silent no-op, exactly
+   * as RFC 7009 requires. Access tokens are stateless, so their "revocation" is
+   * inherently a no-op here; the 1h TTL bounds their lifetime.
    */
   async revokeRefreshToken(raw: string, clientId: string): Promise<void> {
+    const sha = sha256Hex(raw);
+    const replayed = await this.refresh.manager.transaction(async (em) => {
+      // The lock waits for a rotation in progress, so that the delete sees its new token.
+      const row = await em.findOne(OAuthRefreshToken, { where: { tokenSha256: sha, clientId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) return null;
+      const reused = row.consumedAt !== null && !(await this.isBenignConcurrentReplay(row, sha, clientId, em.getRepository(OAuthRefreshToken)));
+      await this.deleteFamily(em.getRepository(OAuthRefreshToken), row);
+      return reused ? row : null;
+    });
+    if (replayed) this.recordReuse(replayed);
+  }
+
+  /**
+   * A delete waits for the rotation of a token of the family, but does not see the new
+   * token that it adds. The next one does. Once a delete finds none, no rotation can be
+   * left, because each holds the row of a token that this delete would have found. (svc-961-01)
+   */
+  private async deleteFamily(refresh: Repository<OAuthRefreshToken>, { clientId, userId, mcpServerId }: OAuthRefreshToken): Promise<void> {
+    while ((await refresh.delete({ clientId, userId, mcpServerId })).affected);
+  }
+
+  /** Takes back this one token, which was issued a moment ago and never sent. */
+  async discardRefreshToken(raw: string, clientId: string): Promise<void> {
     await this.refresh.delete({ tokenSha256: sha256Hex(raw), clientId });
+  }
+
+  private recordReuse({ clientId, userId, mcpServerId, organizationId }: OAuthRefreshToken): void {
+    this.audit.record(OAUTH_EVENTS.REFRESH_REUSE_DETECTED, { clientId, userId, mcpServerId, organizationId });
   }
 }

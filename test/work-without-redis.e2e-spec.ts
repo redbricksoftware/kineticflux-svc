@@ -10,6 +10,7 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { httpServer, jsonBody } from './helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from './helpers/seedFixtures.js';
 import { SwitchedRedis } from './helpers/switchedRedis.js';
+import { setRedisUrl } from './helpers/testRedis.js';
 import { prodValidationPipe } from './helpers/validationPipe.js';
 
 /** svc-916-01: without Redis a signed-in request works or answers 503, and readiness says what is true (D42). */
@@ -30,7 +31,7 @@ describe('Working without Redis (e2e)', () => {
   };
 
   beforeAll(async () => {
-    process.env.REDIS_URL = await redis.listen();
+    setRedisUrl(process.env, await redis.listen());
     const { AppModule } = await import('../src/app.module.js'); // reads REDIS_URL when it is imported
     const { GlobalExceptionFilter } = await import('../src/exception.filter.js');
     const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -52,7 +53,7 @@ describe('Working without Redis (e2e)', () => {
     await deleteBootstrappedUser(ds, user);
     await app.close();
     redis.close();
-    process.env.REDIS_URL = before.redisUrl;
+    setRedisUrl(process.env, before.redisUrl);
   });
 
   it('answers 500 on no route that reads', async () => {

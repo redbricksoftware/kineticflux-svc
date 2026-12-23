@@ -9,6 +9,7 @@ import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type 
 import { httpServer } from './helpers/http.js';
 import { deleteSeededOrg, seedOrgAndFlow, type SeededFixture } from './helpers/seedFixtures.js';
 import { SwitchedRedis } from './helpers/switchedRedis.js';
+import { setRedisUrl } from './helpers/testRedis.js';
 import { prodValidationPipe } from './helpers/validationPipe.js';
 
 /** The lock is decided by a row in Postgres, so it has to work when Redis does not (svc-903-05). */
@@ -28,7 +29,7 @@ describe('Locking a vault without Redis (e2e)', () => {
   const status = async (): Promise<string> => (await ds.getRepository(OrganizationVault).findOneByOrFail({ organizationId: org.org.organizationId })).status;
 
   beforeAll(async () => {
-    process.env.REDIS_URL = await redis.listen();
+    setRedisUrl(process.env, await redis.listen());
     const { AppModule } = await import('../src/app.module.js'); // reads REDIS_URL when it is imported
     const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = module.createNestApplication();
@@ -58,7 +59,7 @@ describe('Locking a vault without Redis (e2e)', () => {
     await deleteSeededOrg(ds, organizationId);
     await app.close();
     redis.close();
-    process.env.REDIS_URL = before.redisUrl;
+    setRedisUrl(process.env, before.redisUrl);
   });
 
   it('the lock keeps its rate limit while Redis works', async () => {

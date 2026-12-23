@@ -75,7 +75,7 @@ describe('OAuthClientService', () => {
     store = new Map();
     audit = { record: jest.fn<void, [string, Record<string, unknown>]>() };
     const repo = makeRepoMock(store);
-    const readRepo = makeRepoMock(store);
+    const readRepo = makeRepoMock(new Map()); // a replica that never has the row yet (svc-071-06)
 
     const moduleRef = await Test.createTestingModule({
       providers: [OAuthClientService, { provide: getRepositoryToken(OAuthClient), useValue: repo }, { provide: getRepositoryToken(OAuthClient, 'read'), useValue: readRepo }, { provide: OauthAuditService, useValue: audit }],
@@ -188,6 +188,11 @@ describe('OAuthClientService', () => {
   });
 
   describe('getClientRow / toSdkClient', () => {
+    it('getClientRow finds a client that registered a moment ago, which the replica does not have yet (svc-071-06)', async () => {
+      const { client_id } = await service.registerDynamicClient({ redirect_uris: ['https://app.example/cb'] });
+      expect(await service.getClientRow(client_id)).toMatchObject({ clientId: client_id });
+    });
+
     it('getClientRow returns null for an unknown id', async () => {
       await expect(service.getClientRow('client_unknown')).resolves.toBeNull();
     });

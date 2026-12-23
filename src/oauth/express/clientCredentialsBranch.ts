@@ -1,3 +1,4 @@
+import { UnauthorizedException } from '@nestjs/common';
 import type { Request, RequestHandler, Response } from 'express';
 import { canonicalServerUrl } from '../oauth.config.js';
 import type { OAuthClientService } from '../services/oauthClient.service.js';
@@ -62,7 +63,8 @@ async function handleClientCredentials(req: Request, res: Response, clientServic
   let client: Awaited<ReturnType<OAuthClientService['authenticateConfidential']>>;
   try {
     client = await clientService.authenticateConfidential(creds.clientId, creds.clientSecret);
-  } catch {
+  } catch (err) {
+    if (!(err instanceof UnauthorizedException)) throw err; // answered below as 503
     auditService.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: creds.clientId, grantType: 'client_credentials', reason: 'invalid_client' });
     respondInvalidClient(res, 'client authentication failed');
     return;
@@ -160,7 +162,7 @@ export function clientCredentialsBranch(clientService: OAuthClientService, token
       // eslint-disable-next-line no-console -- no NestJS logger at express-mount time.
       console.warn('[clientCredentialsBranch] unexpected error:', err instanceof Error ? err.message : err);
       if (!res.headersSent) {
-        res.status(500).json({ error: 'server_error', error_description: 'unexpected error issuing client_credentials token' });
+        res.status(503).json({ error: 'server_error', error_description: 'unexpected error issuing client_credentials token' });
       }
     });
   };

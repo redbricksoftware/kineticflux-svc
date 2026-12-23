@@ -32,7 +32,6 @@ function generateClientId(): string {
 export class OAuthClientService {
   constructor(
     @InjectRepository(OAuthClient) private readonly clients: Repository<OAuthClient>,
-    @InjectRepository(OAuthClient, 'read') private readonly clientsRead: Repository<OAuthClient>,
     private readonly audit: OauthAuditService,
   ) {}
 
@@ -121,9 +120,9 @@ export class OAuthClientService {
     return { clientId, clientSecret };
   }
 
-  /** PK lookup by clientId. oauth_clients is not a tenant-scoped guard table (a client is not itself tenant data), so a PK-only lookup is fine here. */
+  /** PK lookup by clientId. oauth_clients is not a tenant-scoped guard table (a client is not itself tenant data), so a PK-only lookup is fine here. From the primary: a client registers and authorizes in the same moment. */
   async getClientRow(clientId: string): Promise<OAuthClient | null> {
-    return this.clientsRead.findOne({ where: { clientId } });
+    return this.clients.findOne({ where: { clientId } });
   }
 
   /** Projects a persisted row to the SDK's client-info shape. NEVER includes secret material — `client_secret` is always omitted. */

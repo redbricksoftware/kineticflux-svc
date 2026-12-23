@@ -38,7 +38,7 @@ describe('Redis clients after their connection froze — integration', () => {
   afterAll(() => direct.disconnect());
   beforeEach(async () => {
     proxy = await startFreezeProxy(target.hostname, Number(target.port || 6379));
-    url = `redis://127.0.0.1:${proxy.port}`;
+    url = `redis://127.0.0.1:${proxy.port}${target.pathname}`;
     key = `kf-test:${randomUUID()}`;
   });
   afterEach(async () => {

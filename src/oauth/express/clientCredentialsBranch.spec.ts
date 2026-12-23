@@ -125,6 +125,20 @@ describe('clientCredentialsBranch', () => {
     expect(auditService.record).toHaveBeenCalledWith('oauth.token.refused', { clientId: CLIENT_ID, grantType: 'client_credentials', reason: 'invalid_client' });
   });
 
+  it('a database that is down while the client is checked → 503 server_error, not "your secret is wrong" (svc-070-03)', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    clientService.authenticateConfidential.mockRejectedValue(new Error('Connection terminated unexpectedly'));
+
+    const res = await request(app).post('/token').type('form').send({ grant_type: 'client_credentials', client_id: CLIENT_ID, client_secret: CLIENT_SECRET });
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: 'server_error', error_description: expect.any(String) as unknown });
+    expect(res.headers['www-authenticate']).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.any(String), 'Connection terminated unexpectedly');
+    expect(auditService.record).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('missing credentials on a client_credentials request → 401 invalid_client', async () => {
     const res = await request(app).post('/token').type('form').send({ grant_type: 'client_credentials' });
 

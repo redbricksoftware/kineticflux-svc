@@ -10,7 +10,7 @@ import { getImpersonationContext } from '../helpers/impersonationContext.als.js'
 // platformImpersonation.service.ts — encodes as base64url JSON for opaqueness.
 
 interface AuditCursorPayload {
-  t: string; // ISO 8601 createdAt
+  t: string; // createdAt as Postgres writes it, with microseconds
   i: string; // row id (UUID)
 }
 
@@ -18,8 +18,8 @@ function isAuditCursorPayload(v: unknown): v is AuditCursorPayload {
   return typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).t === 'string' && typeof (v as Record<string, unknown>).i === 'string';
 }
 
-function encodeAuditCursor(createdAt: Date, id: string): string {
-  return Buffer.from(JSON.stringify({ t: createdAt.toISOString(), i: id })).toString('base64url');
+function encodeAuditCursor(createdAt: string, id: string): string {
+  return Buffer.from(JSON.stringify({ t: createdAt, i: id })).toString('base64url');
 }
 
 function decodeAuditCursor(cursor: string): AuditCursorPayload | null {
@@ -84,6 +84,8 @@ export class PlatformAuditLogService {
   async listAuditLog(input: ListAuditLogInput): Promise<{ items: PlatformAuditLogDTO[]; nextCursor: string | null }> {
     const qb = this.readRepo
       .createQueryBuilder('a')
+      // A JS Date has no microseconds, and the rows after the cursor would be skipped. (svc-086-01)
+      .addSelect('CAST(a.createdAt AS text)', 'cursorAt')
       .orderBy('a.createdAt', 'DESC')
       .addOrderBy('a.id', 'DESC')
       .limit(input.limit + 1);
@@ -104,7 +106,7 @@ export class PlatformAuditLogService {
       qb.andWhere('a.impersonationSessionId = :sid', { sid: input.impersonationSessionId });
     }
 
-    const rows = await qb.getMany();
+    const { entities: rows, raw } = await qb.getRawAndEntities<{ cursorAt: string }>();
     const hasMore = rows.length > input.limit;
     const page = hasMore ? rows.slice(0, input.limit) : rows;
     const items = page.map((r) => ({
@@ -120,7 +122,7 @@ export class PlatformAuditLogService {
       impersonationSessionId: r.impersonationSessionId ?? null,
     }));
     const last = page[page.length - 1];
-    const nextCursor = hasMore && last ? encodeAuditCursor(last.createdAt, last.id) : null;
+    const nextCursor = hasMore && last ? encodeAuditCursor(raw[page.length - 1].cursorAt, last.id) : null;
     return { items, nextCursor };
   }
 }

@@ -177,7 +177,7 @@ describe('GoogleOauthService', () => {
       const { svc } = build();
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const goodState = url.searchParams.get('state')!;
-      const tampered = goodState.replace(/[a-f0-9]$/, '0'); // flip last hex char
+      const tampered = goodState.slice(0, -1) + (goodState.endsWith('0') ? '1' : '0'); // always another last hex char
       await expect(svc.completeCallback('code', tampered)).rejects.toBeInstanceOf(BadRequestException);
     });
 

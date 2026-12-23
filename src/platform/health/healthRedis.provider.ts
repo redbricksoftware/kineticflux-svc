@@ -4,6 +4,10 @@ import { makeRedisClient } from '../../shared/redisClientFactory.js';
 
 export const HEALTH_REDIS_TOKEN = Symbol('HEALTH_REDIS');
 
+export function healthRedisUrl(config: Pick<ConfigService, 'get' | 'getOrThrow'>): string {
+  return config.get<string>('HEALTH_REDIS_URL')?.trim() || config.getOrThrow<string>('REDIS_URL');
+}
+
 /**
  * Dedicated ioredis client for the health module's state hash and SSE
  * broadcaster. Uses ConfigService so a misconfigured environment fails at
@@ -13,7 +17,7 @@ export const HEALTH_REDIS_TOKEN = Symbol('HEALTH_REDIS');
 export const healthRedisProvider: FactoryProvider = {
   provide: HEALTH_REDIS_TOKEN,
   useFactory: (config: ConfigService) => {
-    const url = config.get<string>('HEALTH_REDIS_URL') ?? config.getOrThrow<string>('REDIS_URL');
+    const url = healthRedisUrl(config);
     // commandTimeout bounds BOTH in-flight and offline-queued commands (ioredis
     // arms the timer before the offline-queue push — Redis.js sendCommand
     // L352-353 vs L388). Without it, `maxRetriesPerRequest:null` + default

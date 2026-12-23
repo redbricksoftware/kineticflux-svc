@@ -31,6 +31,7 @@
  * Nothing in this file allocates anything — it only shapes `process.env`.
  */
 import { CHAOS_PG_DB } from './helpers/chaosInfra.js';
+import { setRedisUrl } from '../helpers/testRedis.js';
 
 /**
  * A port nothing can be listening on: 1 is privileged and unused, so a connect
@@ -58,7 +59,7 @@ process.env.DB_READ_USER = 'chaos-unset';
 process.env.DB_READ_PASSWORD = 'chaos-unset';
 
 // --- Redis ----------------------------------------------------------------
-process.env.REDIS_URL = `redis://${DEAD_HOST}:${DEAD_PORT}`;
+setRedisUrl(process.env, `redis://${DEAD_HOST}:${DEAD_PORT}`);
 
 // --- Vault ----------------------------------------------------------------
 // Dead by default: scenario 4 wants exactly this, and the other three must not

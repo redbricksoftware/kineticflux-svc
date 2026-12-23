@@ -22,9 +22,13 @@ export function extractOrgId(payload: unknown): string | null {
   return candidates.find(isUuidString) ?? null;
 }
 
-export function extractActorUserId(payload: unknown): string | null {
+/** In these events `userId` is the person it was done to. */
+const ABOUT_A_USER = /^(user|membership)\./;
+
+export function extractActorUserId(payload: unknown, eventName: string): string | null {
   if (!payload || typeof payload !== 'object') return null;
   const p = payload as Record<string, unknown>;
-  const candidates: unknown[] = [p.userId, p.actorUserId, prop(p.user, 'id'), prop(p.actor, 'id')];
+  const candidates: unknown[] = [p.actorUserId, prop(p.actor, 'userId'), prop(p.actor, 'id')];
+  if (!ABOUT_A_USER.test(eventName)) candidates.push(p.userId, prop(p.user, 'id'));
   return candidates.find(isUuidString) ?? null;
 }

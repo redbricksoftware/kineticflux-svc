@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { ImpersonationSession } from '@kineticflux/shared-dto';
 import { ImpersonationContextMiddleware } from './impersonationContext.middleware.js';
 import type { RequestWithImpersonation } from './impersonationContext.middleware.js';
+import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
@@ -32,7 +33,7 @@ type ReqInit = {
 function makeReq(init: ReqInit): RequestWithImpersonation {
   return init as unknown as RequestWithImpersonation;
 }
-const emptyRes = {} as unknown as Response;
+const emptyRes = { once: jest.fn() } as unknown as Response;
 
 function makeRepos() {
   return {
@@ -55,6 +56,7 @@ async function build(deps: ReturnType<typeof makeRepos>): Promise<ImpersonationC
       { provide: getRepositoryToken(ImpersonationSession), useValue: deps.sessionsWriter },
       { provide: UserService, useValue: deps.users },
       { provide: ACCESS_TOKEN_SECRET_INJECT, useValue: SECRET },
+      { provide: PlatformAuditLogService, useValue: { auditPlatformAction: jest.fn().mockResolvedValue(undefined) } },
     ],
   }).compile();
   return mod.get(ImpersonationContextMiddleware);
@@ -160,6 +162,17 @@ describe('ImpersonationContextMiddleware', () => {
     expect(seenCtx?.sessionId).toBe('sess-1');
   });
 
+  it('leaves out what the user may do in other organizations and on the platform (svc-085-01)', async () => {
+    const deps = makeRepos();
+    const session = { id: 'sess-1', adminUserId: 'admin', targetUserId: 'tgt', targetOrgId: 'org-1', startedAt: new Date(), expiresAt: new Date(Date.now() + 60_000), lastActivityAt: new Date() };
+    deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({ where: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(session) });
+    deps.users.computeUserPermissions.mockResolvedValue(['org-2', 'org-1', null].map((organizationId) => ({ organizationId, permissions: ['FLOW_READ'] })));
+    const mw = await build(deps);
+    const req = makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x' });
+    await mw.use(req, emptyRes, () => undefined);
+    expect(req.impersonation?.effectiveUserPermissions).toEqual([{ organizationId: 'org-1', permissions: ['FLOW_READ'] }]);
+  });
+
   it('caps activity-bump expiresAt at startedAt + IMPERSONATION_HARD_CAP_HOURS', async () => {
     const deps = makeRepos();
     const startedAt = new Date(Date.now() - 3.9 * 3_600_000); // 3h54m ago
@@ -185,6 +198,17 @@ describe('ImpersonationContextMiddleware', () => {
     const newExpiresAt = updateCall[1].expiresAt;
     const hardCap = new Date(startedAt.getTime() + 4 * 3_600_000);
     expect(newExpiresAt.getTime()).toBeLessThanOrEqual(hardCap.getTime());
+  });
+
+  // passport takes them all, so the request went on as the admin, outside the limits of the session.
+  it.each(['Bearer ', 'bearer ', 'BEARER ', 'Bearer\t'])('finds the session with the scheme written as %j (svc-952-01)', async (scheme) => {
+    const deps = makeRepos();
+    const session = { id: 's', adminUserId: 'admin', targetUserId: 'tgt', targetOrgId: 'org-1', startedAt: new Date(), expiresAt: new Date(Date.now() + 60_000), lastActivityAt: new Date() };
+    deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({ where: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(session) });
+    const mw = await build(deps);
+    const req = makeReq({ headers: { authorization: bearerHeader('admin').replace('Bearer ', scheme) }, method: 'GET', path: '/x' });
+    await mw.use(req, emptyRes, () => undefined);
+    expect(req.impersonation?.sessionId).toBe('s');
   });
 
   it('does not break the request when activity-bump fails', async () => {

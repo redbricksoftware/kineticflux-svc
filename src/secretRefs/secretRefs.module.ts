@@ -9,7 +9,7 @@ import { SecretRefService } from './services/secretRef.service.js';
 import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultClient } from './services/vault.client.js';
 import { AppRoleTokenProvider, StaticTokenProvider, type VaultTokenProvider } from './services/vaultTokenProvider.js';
 import { SecretAccessLogService } from './services/secretAccessLog.service.js';
-import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN } from './services/secretAccessLogPrune.schedule.js';
+import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN, secretAuditRetentionDays } from './services/secretAccessLogPrune.schedule.js';
 // RES-X-4: OrgVaultUnsealService lives here (not orgVault.module.ts) so
 // OrgVaultService (in OrgVaultModule, which already imports SecretRefsModule
 // for VaultClient) AND SecretRefService (in this module) can both inject it
@@ -57,7 +57,7 @@ const VAULT_FETCH_TIMEOUT_MS = 'VAULT_FETCH_TIMEOUT_MS';
     },
     {
       provide: SECRET_AUDIT_RETENTION_DAYS_TOKEN,
-      useFactory: () => Number(process.env.SECRET_AUDIT_RETENTION_DAYS ?? 365),
+      useFactory: secretAuditRetentionDays,
     },
     {
       // SVC-PERF-002: bounds every VaultClient fetch (secret resolution is a
