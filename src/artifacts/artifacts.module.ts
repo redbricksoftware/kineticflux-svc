@@ -8,10 +8,12 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { RunArtifactsController } from './controllers/run-artifacts.controller.js';
 import { RunArtifactsInternalController } from './controllers/run-artifacts-internal.controller.js';
 import { RunArtifactsReconcileInternalController } from './controllers/run-artifacts-reconcile-internal.controller.js';
+import { StepTraceController } from './controllers/stepTrace.controller.js';
 import { ArtifactRetentionScheduler } from './eventControllers/artifact-retention.scheduler.js';
 import { ArtifactAuditEventController } from './eventControllers/artifact-audit.event-controller.js';
 import { RunArtifactService } from './services/run-artifact.service.js';
 import { S3ArtifactStore } from './services/s3-artifact-store.service.js';
+import { StepTraceService } from './services/stepTrace.service.js';
 import { SignedUrlService } from './services/signed-url.service.js';
 import { ArtifactValidationService } from './services/artifact-validation.service.js';
 import { CredentialSsrfGuardService } from '../connectors/services/credentialSsrfGuard.service.js';
@@ -31,8 +33,8 @@ const ENTITIES = [RunArtifact, Runner, ConnectorInstance, SecretRef, FlowRun];
  */
 @Module({
   imports: [AuthModule, PlatformSettingsModule, SecretRefsModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [RunArtifactsController, RunArtifactsInternalController, RunArtifactsReconcileInternalController],
-  providers: [KFEventEmitterV2, RunArtifactService, S3ArtifactStore, SignedUrlService, CredentialSsrfGuardService, ArtifactValidationService, ArtifactRetentionScheduler, ArtifactAuditEventController],
+  controllers: [RunArtifactsController, StepTraceController, RunArtifactsInternalController, RunArtifactsReconcileInternalController],
+  providers: [KFEventEmitterV2, RunArtifactService, StepTraceService, S3ArtifactStore, SignedUrlService, CredentialSsrfGuardService, ArtifactValidationService, ArtifactRetentionScheduler, ArtifactAuditEventController],
   exports: [RunArtifactService, S3ArtifactStore, ArtifactValidationService],
 })
 export class ArtifactsModule {}
