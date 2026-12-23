@@ -337,10 +337,11 @@ export class McpServerDispatchService {
         take: 50,
       });
 
-      // Resolve flowId → toolName via the current toolset; fall back to flowId
-      // for runs from flows that were detached since the run executed.
+      // Resolve flowId → toolName via the current toolset, then via the name that a flow
+      // had while it was a tool: it may be off or unpublished now (svc-989-01). The
+      // flowId is left for a flow whose name was given up.
       const tools = await this.toolset.resolveToolset(server);
-      const toolByFlowId = new Map(tools.map((t) => [t.flowId, t.toolName]));
+      const toolByFlowId = new Map([...(await this.toolset.reservedNames(server)), ...tools.map((t) => [t.flowId, t.toolName] as const)]);
 
       const payload = rows.map((r) => {
         const entry: Record<string, unknown> = {

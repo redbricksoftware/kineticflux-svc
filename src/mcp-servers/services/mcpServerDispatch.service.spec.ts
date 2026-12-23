@@ -59,7 +59,7 @@ function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
 // --- suite --------------------------------------------------------------
 
 describe('McpServerDispatchService', () => {
-  let toolset: { resolveToolset: jest.Mock };
+  let toolset: { resolveToolset: jest.Mock; reservedNames: jest.Mock };
   let waiter: { waitForTerminal: jest.Mock };
   let enqueue: { enqueue: jest.Mock };
   let audit: { record: jest.Mock };
@@ -69,7 +69,7 @@ describe('McpServerDispatchService', () => {
   let service: McpServerDispatchService;
 
   beforeEach(() => {
-    toolset = { resolveToolset: jest.fn().mockResolvedValue([makeTool()]) };
+    toolset = { resolveToolset: jest.fn().mockResolvedValue([makeTool()]), reservedNames: jest.fn().mockResolvedValue(new Map()) };
     waiter = { waitForTerminal: jest.fn() };
     enqueue = { enqueue: jest.fn().mockResolvedValue(makeRun()) };
     audit = { record: jest.fn() };
@@ -725,6 +725,20 @@ describe('McpServerDispatchService', () => {
       expect(payload[0].startedAt).toBeNull();
       expect(payload[0].enqueuedAt).toBe(ENQUEUED_AT.toISOString());
       expect(payload[0].finishedAt).toBeUndefined();
+    });
+
+    it('names the tool of a flow that is off now, and prefers the name of today (svc-989-01)', async () => {
+      const today = makeTool();
+      toolset.reservedNames.mockResolvedValue(
+        new Map([
+          ['off-flow-id', 'send_invoice'],
+          [today.flowId, 'old_name'],
+        ]),
+      );
+      runsRead.find.mockResolvedValue([makeRunRow({ flowId: 'off-flow-id' }), makeRunRow({ flowId: today.flowId })]);
+      const res = await service.listRuns(makeUserActor(), makeServer(), 60);
+      const payload = JSON.parse(res.content![0].text) as ListRunsPayloadItem[];
+      expect(payload.map((p) => p.toolName)).toEqual(['send_invoice', today.toolName]);
     });
 
     it('falls back to flowId when run.flowId not in current toolset', async () => {
