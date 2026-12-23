@@ -467,6 +467,22 @@ describe('AgentDispatcherService', () => {
       expect(svc.hasConnection('agent-1')).toBe(true);
     });
 
+    it('a late close on the pod that the agent left does not release the slot it holds on another (svc-104-04)', async () => {
+      const key = agentSseSlotsKey('org-1');
+      const pod = () => new AgentDispatcherService({} as never, {} as never, {} as never, {} as never, new SseSlotAccountingService(slotStore.client()));
+      const [left, now] = [pod(), pod()];
+      const oldRes = makeRes() as unknown as Response;
+      await left.registerConnection('agent-1', 'org-1', 5, oldRes);
+      await now.registerConnection('agent-1', 'org-1', 5, makeRes() as unknown as Response);
+      left.touchConnection('agent-1');
+      left.unregisterConnection('agent-1', oldRes);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(slotStore.members(key)).toEqual(['agent-1']);
+      now.unregisterConnection('agent-1');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(slotStore.members(key)).toEqual([]);
+    });
+
     it('touchConnection refreshes a live agent’s slot and no-ops for an unknown agent', async () => {
       const key = agentSseSlotsKey('org-1');
       await svc.registerConnection('agent-1', 'org-1', 5, makeRes() as unknown as Response);

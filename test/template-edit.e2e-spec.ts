@@ -390,8 +390,12 @@ describe('Template Edit (e2e)', () => {
       // in e2e tests.
       await testRunService.onRunTerminal({ flowId: ephFlowId });
 
-      const afterFlow = await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId } });
-      expect(afterFlow).toBeNull();
+      // It leaves the lists, and its run can still be looked at. (svc-109-01)
+      expect(await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId } })).toBeNull();
+      await request(httpServer(app)).get(`/organizations/${orgA.org.organizationId}/runs/${testRunBody.runId}`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(200);
+
+      await request(httpServer(app)).delete(`/organizations/${orgA.org.organizationId}/flows/${ephFlowId}/ephemeral`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(204);
+      expect(await ds.getRepository(Flow).findOne({ where: { flowId: ephFlowId }, withDeleted: true })).toBeNull();
       expect(await ds.getRepository(FlowVersion).findOne({ where: { flowId: ephFlowId } })).toBeNull();
       expect(await ds.getRepository(FlowRun).findOne({ where: { flowId: ephFlowId } })).toBeNull();
     });

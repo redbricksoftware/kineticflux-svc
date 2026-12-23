@@ -23,6 +23,7 @@ import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.
 import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import type { AdminCommunityTemplateDetailDTO, CommunityTemplateGraphDTO } from '../dto/communityTemplateReview.dto.js';
 import { toAdminCommunityTemplateRowDTO, toTemplateReportRowDTO } from '../mappers/communityTemplate.mapper.js';
+import { rethrowIfNameCollision } from './templateNameCollision.js';
 import { promoteTemplateMetadataSet } from './pendingTemplateMetadata.js';
 
 /** Raw row shape from listQueue's addSelect() aliases. */
@@ -199,6 +200,8 @@ export class CommunityTemplateReviewService {
           } as unknown as QueryDeepPartialEntity<Template>)
           .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW' AND "lockVersion" = :lockVersion`, { templateId, lockVersion: row.lockVersion })
           .execute()
+          // Another template of the publisher took the name since this update was staged (svc-107-04).
+          .catch(rethrowIfNameCollision)
       : await this.templateWrite
           .createQueryBuilder()
           .comment('@cross-org: platform-admin community review approve (initial)')
@@ -316,17 +319,27 @@ export class CommunityTemplateReviewService {
       throw this.wrongStateConflict(templateId, row);
     }
 
-    const result = await this.templateWrite
-      .createQueryBuilder()
-      .comment('@cross-org: platform-admin community review reinstate')
-      .update(Template)
-      .set({ reviewStatus: TemplateReviewStatusENUM.LIVE })
-      .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'SUSPENDED'`, { templateId })
-      .execute();
-
-    if ((result.affected ?? 0) === 0) {
-      await this.classifyRaceLoss(templateId);
-    }
+    // The administrator has judged the open reports: left open, the next report of anybody would
+    // suspend the template again (svc-107-05). The first write locks the row, as report() does.
+    const reinstated = await this.dataSource.transaction(async (em) => {
+      const result = await em
+        .createQueryBuilder()
+        .comment('@cross-org: platform-admin community review reinstate')
+        .update(Template)
+        .set({ reviewStatus: TemplateReviewStatusENUM.LIVE, reportCount: 0 })
+        .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'SUSPENDED'`, { templateId })
+        .execute();
+      if ((result.affected ?? 0) === 0) return false;
+      await em
+        .createQueryBuilder()
+        .comment('@cross-org: platform-admin community review reinstate, its open reports')
+        .update(TemplateReport)
+        .set({ status: TemplateReportStatusENUM.RESOLVED, resolvedByUserId: adminUserId })
+        .where(`"templateId" = :templateId AND "status" = 'OPEN'`, { templateId })
+        .execute();
+      return true;
+    });
+    if (!reinstated) await this.classifyRaceLoss(templateId);
 
     await this.events.sendMessage(TEMPLATE_REINSTATED, {
       templateId,

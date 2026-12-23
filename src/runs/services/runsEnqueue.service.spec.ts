@@ -1108,6 +1108,42 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  describe('the ways through the reuse that no test held (svc-1015-08)', () => {
+    const run = (flowRunId: string, data: ReturnType<typeof makeChain>, result: object) => ({ flowRunId, status: RunStatusENUM.SUCCEEDED, result, vertexConfigHashes: computeHashesFor(data), enqueuedAt: new Date() }) as unknown as FlowRun;
+
+    it('a step that failed in the last run is not taken from an older one', async () => {
+      const data = makeChain('A', 'B');
+      flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data }));
+      recentRunsGetMany.mockResolvedValue([run('new', data, { outputs: { A: { __error__: { message: 'm' } } } }), run('old', data, { outputs: { A: { v: 'old' } } })]);
+      expect(await service.previewReuse({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'B' })).toMatchObject({ reusable: [], mustReExecute: expect.arrayContaining(['A', 'B']) as string[] });
+    });
+
+    it('a masked output is needed by a step that runs again only in the end, and is named once', async () => {
+      const step = (id: string, componentId: string) => ({ id, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId, ...(componentId === 'kineticflux.http_request' ? { url: 'https://a.example' } : {}) } });
+      const wire = (source: string, sourceHandle: string, target: string, targetHandle: string) => ({ id: `${source}-${target}`, source, target, sourceHandle, targetHandle });
+      // An id counts as used where the text of a step holds it, hence the #. b runs again, for its output is masked. So a runs again, whose link was not saved. And a needs the masked one of k.
+      const data = {
+        nodes: [step('#j', 'kineticflux.http_request'), step('#k', 'kineticflux.http_request'), step('#a', 's3.s3_signed_url'), step('#b', 'kineticflux.http_request'), step('#z', 'kineticflux.http_request')],
+        edges: [wire('#k', 'body', '#a', 'key'), wire('#a', 'signedUrl', '#b', 'url'), wire('#b', 'body', '#z', 'body'), wire('#j', 'body', '#z', 'headers')],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data }));
+      recentRunsGetMany.mockResolvedValue([
+        run('r', data, {
+          outputs: { '#j': { body: '***' }, '#k': { body: '***' }, '#a': { expiresAt: 'x' }, '#b': { body: '***' } },
+          maskedOutputs: [
+            { vertexId: '#j', mayRepeat: false },
+            { vertexId: '#k', mayRepeat: false },
+            { vertexId: '#b', mayRepeat: true },
+          ],
+        }),
+      ]);
+      const { mustReExecute, needsMaskedOutputs } = await service.previewReuse({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: '#z' });
+      expect(mustReExecute.sort()).toEqual(['#a', '#b', '#z']);
+      expect(needsMaskedOutputs?.sort()).toEqual(['#j', '#k']);
+    });
+  });
+
   describe('masked outputs (runner-003-03)', () => {
     const preview = (graphData: ReturnType<typeof makeChain>, maskedOutputs: object[], target = 'D') => {
       flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphData }));

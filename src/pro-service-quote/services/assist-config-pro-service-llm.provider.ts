@@ -13,8 +13,24 @@ const CANNED_FALLBACK: QuoteText = {
   conversationSummary: null,
 };
 
-// SVC-PERF-012: wall-clock cap for the synchronous quote-draft LLM call (preview()).
-const QUOTE_LLM_TIMEOUT_MS = 30_000;
+// SVC-PERF-012: wall-clock cap for the draft that preview() waits for, from its start. The
+// browser gives up after 20 s and asks again: the canned text must be there before (svc-089-02).
+const QUOTE_DRAFT_TIMEOUT_MS = 12_000;
+
+/** The same flow with the same estimate gets the draft it had: each one costs tokens (svc-089-03). */
+const DRAFT_KEPT_MS = 60 * 60_000;
+const MAX_KEPT_DRAFTS = 500;
+
+/** `work`, or a rejection as soon as `signal` aborts. For what takes no signal itself. */
+function until<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason as Error);
+    if (signal.aborted) stop();
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
 const SYSTEM_PROMPT =
   'You draft a 1-paragraph headline summary (<=240 chars) and a 3-paragraph narrative for a professional services quote. ' +
   'Inputs: flow name, per-component minute breakdown. ' +
@@ -25,6 +41,8 @@ const SYSTEM_PROMPT =
 @Injectable()
 export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider {
   private readonly logger = new Logger(AssistConfigProServiceLLMProvider.name);
+  /** The oldest first. */
+  private readonly drafts = new Map<string, { text: QuoteText; until: number }>();
 
   constructor(
     private readonly assistConfig: AssistConfigService,
@@ -44,11 +62,27 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
     buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) }, { maxRetries: METERED_LLM_MAX_RETRIES });
 
   async generateQuoteText(input: QuoteTextInput): Promise<QuoteText> {
-    if (!input.organizationId) {
+    const { organizationId, flowId, flowName, componentBreakdown } = input;
+    if (!organizationId) {
       this.logger.warn('generateQuoteText: no organizationId — returning canned fallback');
       return CANNED_FALLBACK;
     }
-    const organizationId = input.organizationId;
+    const key = JSON.stringify([organizationId, flowId, flowName, componentBreakdown]);
+    const kept = this.drafts.get(key);
+    if (kept && kept.until > Date.now()) return kept.text;
+
+    const text = await this.draft(input, organizationId);
+    if (text !== CANNED_FALLBACK) {
+      this.drafts.delete(key);
+      this.drafts.set(key, { text, until: Date.now() + DRAFT_KEPT_MS });
+      if (this.drafts.size > MAX_KEPT_DRAFTS) this.drafts.delete(this.drafts.keys().next().value!);
+    }
+    return text;
+  }
+
+  private async draft(input: QuoteTextInput, organizationId: string): Promise<QuoteText> {
+    const timeout = AbortSignal.timeout(QUOTE_DRAFT_TIMEOUT_MS);
+    const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
 
     // SVC-ARCH-023: `source` is retained (it used to be dropped here) because it
     // IS the billing decision. This draft runs on whatever key `resolveForOrg`
@@ -57,7 +91,7 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
     // this call site burn platform tokens with no ledger row.
     let resolved: { provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
     try {
-      const r = await this.assistConfig.resolveForOrg(organizationId);
+      const r = await until(signal, this.assistConfig.resolveForOrg(organizationId));
       if (r.status !== 'OK') {
         this.logger.warn(`generateQuoteText: resolveForOrg status=${r.status} — returning canned fallback`);
         return CANNED_FALLBACK;
@@ -86,7 +120,7 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
       // Select the org's configured provider (Anthropic / OpenAI / Ollama) via the
       // shared factory, so an OpenAI-configured org drafts quotes on OpenAI. The
       // adapter applies prompt caching on non-Ollama providers (cacheable flag).
-      const provider = await this.buildProvider(resolved);
+      const provider = await until(signal, this.buildProvider(resolved));
 
       const response = await provider.complete(
         {
@@ -101,7 +135,7 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
         // provider must not stall the request for the SDK's ~10-min default. Bound it — on
         // timeout the SDK aborts, the catch below returns CANNED_FALLBACK. (complete() also
         // carries an SDK-level timeout as a second layer.)
-        AbortSignal.timeout(QUOTE_LLM_TIMEOUT_MS),
+        signal,
       );
       usage = response.usage;
       if (response.stopReason !== 'complete') {

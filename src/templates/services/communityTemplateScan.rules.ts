@@ -2,7 +2,8 @@ import ipaddr from 'ipaddr.js';
 import { isLiteralHostBlocked, isBlockedIp, normalizeNumericHost } from '@kineticflux/shared-dto/network';
 import type { TemplateScanFinding } from '@kineticflux/shared-dto/templates/templateScanVerdict';
 import type { FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
-import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { hideSecretsInValue } from '../../assist/tools/mutation/config-secrets.js';
+import { INVISIBLE, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { resolveAllAddresses } from '../../shared/network/fetchPinned.js';
 import { MAX_FIELD_LENGTH, MAX_NODE_ID_LENGTH, shorten, TemplateScanFindings } from './templateScanFindings.js';
 import { nameLooksLikeSecret, redactName, urlTarget } from './templateScanRedaction.js';
@@ -56,16 +57,60 @@ const PRIVATE_HOSTNAME_RE = /^(localhost|.*\.local|.*\.internal|metadata\.google
 // `stripTemplateExpressions`: otherwise each `{{` in a run rescans the rest.
 const TEMPLATE_EXPR_RE_G = /\{\{[^}]*(\}\})?/g;
 
-/** The text outside the `{{…}}` expressions, and the words within them. */
-function splitTemplateExpressions(value: string): { residual: string; words: string[] } {
-  const words: string[] = [];
+/** Stands for an expression whose value is not known here. No text that Postgres stores holds it. */
+const UNKNOWN = '\0';
+const UNKNOWN_RE_G = /\0/g;
+/** `{{ 'abc' }}` is the text `abc`, and `{{''}}` none at all: either could cut a secret or a host in two (svc-107-03). */
+const LITERAL_RE = /^\s*(?:'([^']*)'|"([^"]*)")\s*$/;
+
+/** The text outside the `{{…}}` expressions, with `UNKNOWN` for each, and what stands within them. */
+function splitTemplateExpressions(value: string): { residual: string; expressions: string[] } {
+  const expressions: string[] = [];
   const residual = value.replace(TEMPLATE_EXPR_RE_G, (match: string, close: string | undefined) => {
     if (!close) return match;
-    // Without quotes, brackets and pipes: `x | default('abc')` holds `x`, `default` and `abc`.
-    for (const word of match.slice(2, -2).split(/[\s'"`()[\]|,]+/)) if (word) words.push(word);
-    return ' ';
+    const inner = match.slice(2, -2);
+    expressions.push(inner);
+    const literal = LITERAL_RE.exec(inner);
+    return literal ? (literal[1] ?? literal[2]) : UNKNOWN;
   });
-  return { residual, words };
+  return { residual, expressions };
+}
+
+/** Without quotes, brackets and pipes: `x | default('abc')` holds `x`, `default` and `abc`. */
+const wordsOf = (expression: string): string[] => expression.split(/[\s'"`()[\]|,]+/).filter(Boolean);
+
+/** Letters of other alphabets that look like those of a key. A person who reads the key corrects them (svc-912-01). */
+const LOOK_ALIKES = new Map([...'аеорсухіјѕкһԁνοαρτυΑΒΕΖΗΙΚΜΝΟΡΤΧАВЕКМНОРСТХЅІЈ'].map((letter, i) => [letter, 'aeopcyxijskhdvoaptuABEZHIKMNOPTXABEKMHOPCTXSIJ'[i]]));
+const LOOK_ALIKE_RE_G = /[Α-ωЀ-ԯ]/g;
+
+/** Whether a known form of a credential stands anywhere in the text: in a sentence, in code, in JSON (svc-107-03, svc-912-01). */
+function holdsKnownSecret(text: string): boolean {
+  const latin = text.replace(LOOK_ALIKE_RE_G, (letter) => LOOK_ALIKES.get(letter) ?? letter);
+  return hideSecretsInValue(latin, undefined, true) !== latin;
+}
+
+const SCHEME_RE = /[a-z][a-z0-9+.-]*$/i;
+const LONGEST_SCHEME = 30;
+/** Also `http:/host` and `http:\\host`, which every reader of a web address takes for `http://host`. */
+const START_OF_URL_RE_G = /:\/\/|(?<=\b(?:https?|wss?|ftp)):(?:\\?\/|\\)+/gi;
+const END_OF_URL_RE = /[\s'"`<>|)},;]|$/;
+
+/** No honest text holds more. The rest is not read, and a person looks at it. */
+const MAX_URLS_PER_TEXT = 500;
+
+/** Every address in a text, once each. In JSON and code a slash can be written `\/`. */
+function urlsIn(text: string): string[] {
+  const urls: string[] = [];
+  const starts = [...text.matchAll(START_OF_URL_RE_G)];
+  starts.forEach((match, i) => {
+    const scheme = SCHEME_RE.exec(text.slice(Math.max(0, match.index - LONGEST_SCHEME), match.index))?.[0];
+    const from = match.index + match[0].length;
+    // Up to the next one, so that a text of nothing but addresses is read once. One in a query is checked by itself.
+    const rest = text.slice(from, starts[i + 1]?.index);
+    const end = rest.slice(0, END_OF_URL_RE.exec(rest)!.index).replaceAll('\\/', '/');
+    if (scheme && end) urls.push(`${scheme}://${end}`);
+  });
+  return [...new Set(urls)];
 }
 
 /** Parsed + normalized (lowercased, IPv6-bracket-stripped) hostname, or null for an unparseable URL. */
@@ -86,7 +131,8 @@ function parseHostname(raw: string): string | null {
   // IPv6 brackets first").
   let hostname = url.hostname.toLowerCase();
   if (hostname.startsWith('[') && hostname.endsWith(']')) hostname = hostname.slice(1, -1);
-  return hostname;
+  // `localhost.` is `localhost`.
+  return hostname.replace(/\.$/, '');
 }
 
 /** True when `hostname` is conclusively blocked WITHOUT any DNS lookup (loopback name or literal/numeric-encoded IP). */
@@ -177,8 +223,10 @@ function resolveHostnameVerdict(hostname: string): Promise<'blocked' | 'clean' |
   ]);
 }
 
-function hasUrlCredential(raw: string): boolean {
-  if (CRED_QUERY_RE.test(raw)) return true;
+/** `user:password@host:port` of an address. */
+const authorityOf = (url: string): string => /^[^:]*:\/\/([^/?#\\]*)/.exec(url)?.[1] ?? '';
+
+function hasUserInfo(raw: string): boolean {
   try {
     const url = new URL(raw);
     return url.username !== '' || url.password !== '';
@@ -200,32 +248,55 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
   // TEMPLATE_EXPR_RE_G) — do NOT exempt the whole string on the mere presence of
   // an expression.
   // svc-910-01: an expression can hold content too, as a variable name or a default.
-  const { residual, words } = splitTemplateExpressions(value);
-  if ((isName ? nameLooksLikeSecret(residual) : looksLikeSecret(residual)) || words.some(nameLooksLikeSecret)) {
+  // Full-width letters and characters that nobody sees are put away first (svc-912-01).
+  const { residual, expressions } = splitTemplateExpressions(value.normalize('NFKC').replace(INVISIBLE, ''));
+  const text = residual.replace(UNKNOWN_RE_G, ' ');
+  const words = expressions.flatMap(wordsOf);
+  if ((isName ? nameLooksLikeSecret(text) : looksLikeSecret(text)) || words.some(nameLooksLikeSecret) || [text, ...expressions].some(holdsKnownSecret)) {
     findings.push({ code: 'secret_shaped_value', nodeId, field, detail: 'Secret-shaped string in template config.' });
   }
-  checkUrl(residual, nodeId, field, findings, dnsCandidates);
-  for (const word of words) checkUrl(word, nodeId, field, findings, dnsCandidates);
-  if (EMAIL_RE.test(residual)) {
+  checkUrls(residual, nodeId, field, findings, dnsCandidates);
+  for (const expression of expressions) checkUrls(expression, nodeId, field, findings, dnsCandidates);
+  if (EMAIL_RE.test(text)) {
     findings.push({ code: 'pii_email', nodeId, field, detail: 'Email address in a default value.' });
   }
 }
 
-/** Checks `text` when it is a URL. A finding names only its target (svc-910-02). */
-function checkUrl(text: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
-  if (!text.includes('://')) return;
-  if (hasUrlCredential(text)) {
+/** Checks every address in `text`, wherever it stands (svc-107-03). A finding names only its target (svc-910-02). */
+function checkUrls(text: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
+  const urls = urlsIn(text);
+  if (urls.length === 0) return;
+  const holdsUser = (url: string): boolean => !authorityOf(url).includes(UNKNOWN) && hasUserInfo(url.replace(UNKNOWN_RE_G, ' '));
+  if (CRED_QUERY_RE.test(text.replace(UNKNOWN_RE_G, ' ')) || urls.slice(0, MAX_URLS_PER_TEXT).some(holdsUser)) {
     findings.push({ code: 'credential_in_url', nodeId, field, detail: 'Credential embedded in URL.' });
   }
-  const hostname = parseHostname(text);
-  if (hostname === null) return;
-  if (isPrivateTargetLiteral(hostname)) {
-    findings.push({ code: 'private_target', nodeId, field, detail: `Private/metadata network target: ${urlTarget(text)}` });
-  } else if (isDnsName(hostname)) {
+  if (urls.length > MAX_URLS_PER_TEXT) findings.push({ code: 'unverified_target', nodeId, field, detail: `Too many addresses in one text: only the first ${MAX_URLS_PER_TEXT} were checked` });
+  for (const url of urls.slice(0, MAX_URLS_PER_TEXT)) checkTarget(url, nodeId, field, findings, dnsCandidates);
+}
+
+function checkTarget(url: string, nodeId: string, field: string, findings: TemplateScanFindings, dnsCandidates: DnsCandidate[]): void {
+  const start = url.slice(0, url.indexOf('://') + 3);
+  const authority = authorityOf(url);
+  if (authority === '') return;
+  if (authority.includes(UNKNOWN)) {
+    // The host is made when the flow runs. What is written of it can be private all the same.
+    const written = start + authority.slice(authority.lastIndexOf('@') + 1).replace(UNKNOWN_RE_G, '');
+    const hostname = parseHostname(written);
+    if (hostname && isPrivateTargetLiteral(hostname)) findings.push({ code: 'private_target', nodeId, field, detail: `Private/metadata network target: ${urlTarget(written)}` });
+    return;
+  }
+  const target = url.replace(UNKNOWN_RE_G, ' ');
+  // The end of a sentence, or of a link in Markdown, is no part of the host.
+  const hostname = parseHostname(target) ?? parseHostname(start + authority.replace(/[\].:!*_]{1,9}$/, ''));
+  if (hostname === null) {
+    findings.push({ code: 'unverified_target', nodeId, field, detail: `Network target that could not be read: ${urlTarget(target)}` });
+  } else if (isPrivateTargetLiteral(hostname)) {
+    findings.push({ code: 'private_target', nodeId, field, detail: `Private/metadata network target: ${urlTarget(target)}` });
+  } else if (hostname !== '' && isDnsName(hostname)) {
     // Deferred to the async DNS-resolution phase below — resolving here
     // would force every recursive `walk` call to be async for no benefit;
     // collecting candidates keeps the (hot, synchronous) tree walk cheap.
-    dnsCandidates.push({ hostname, target: urlTarget(text), nodeId, field });
+    dnsCandidates.push({ hostname, target: urlTarget(target), nodeId, field });
   }
 }
 

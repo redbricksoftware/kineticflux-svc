@@ -12,7 +12,7 @@ import { throwClassifiedMintError } from '../helpers.js';
  *   - accessToken — minted JIT during resolution — NOT persisted
  *
  * Token endpoint: POST {instanceUrl}/rest/v11/oauth2/token
- * Body: { grant_type: 'password', client_id, client_secret, username, password, platform: 'base' }
+ * Body: { grant_type: 'password', client_id, client_secret, username, password, platform }
  *
  * SSRF guard on instanceUrl runs at egress (resolveCredentialsEnvelope →
  * CredentialSsrfGuardService; CONNSAVE-SSRF) and in the runner client factory (assertPublicUrl).
@@ -53,11 +53,13 @@ async function materialiseSugarcrmOAuth2(connectorInstanceId: string, instance: 
   const clientId = typeof merged.clientId === 'string' && merged.clientId ? merged.clientId : 'sugar';
   const clientSecret = typeof merged.clientSecret === 'string' ? merged.clientSecret : '';
 
+  const platform = typeof merged.platform === 'string' && merged.platform ? merged.platform : 'base';
+
   // Mint a fresh access token JIT — tokens are short-lived.
   // Never persisted in Vault; generated on every resolve call.
   let accessToken: string;
   try {
-    accessToken = await deps.sugarcrmToken.mintToken(merged.instanceUrl, merged.username, merged.password, clientId, clientSecret);
+    accessToken = await deps.sugarcrmToken.mintToken(merged.instanceUrl, merged.username, merged.password, clientId, clientSecret, platform);
   } catch (err) {
     throwClassifiedMintError('SugarCRM', connectorInstanceId, err);
   }

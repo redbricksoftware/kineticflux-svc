@@ -22,7 +22,7 @@ jestEsm.unstable_mockModule('../../shared/metrics/kfMetrics.js', () => ({
 const { WebhookCircuitBreakerService } = await import('./webhookCircuitBreaker.service.js');
 const { WEBHOOK_CB_COOLDOWN_MS, WEBHOOK_CB_THRESHOLD, WEBHOOK_CB_WINDOW_MS, isHostFailureStatus, webhookCircuitBreakerKey, webhookCircuitBreakerOpenKey } = await import('./webhookCircuitBreaker.js');
 
-const HOST = 'hooks.example.com';
+const HOST = 'org-1:hooks.example.com';
 const COUNTER_KEY = webhookCircuitBreakerKey(HOST);
 const OPEN_KEY = webhookCircuitBreakerOpenKey(HOST);
 
@@ -46,19 +46,23 @@ function makeService(redis: MockRedis): InstanceType<typeof WebhookCircuitBreake
   return new WebhookCircuitBreakerService(redis as unknown as Redis);
 }
 
-describe('WebhookCircuitBreakerService.hostOf', () => {
+describe('WebhookCircuitBreakerService.targetOf', () => {
   const svc = makeService(makeRedis());
 
   it('lowercases the host so casing variants share one breaker', () => {
-    expect(svc.hostOf('https://Hooks.EXAMPLE.com/path')).toBe('hooks.example.com');
+    expect(svc.targetOf('org-1', 'https://Hooks.EXAMPLE.com/path')).toBe('org-1:hooks.example.com');
   });
 
   it('ignores port, path, query and userinfo — a host that is down is down on every endpoint it serves', () => {
-    expect(svc.hostOf('https://user:pw@hooks.example.com:8443/a/b?token=x')).toBe('hooks.example.com');
+    expect(svc.targetOf('org-1', 'https://user:pw@hooks.example.com:8443/a/b?token=x')).toBe('org-1:hooks.example.com');
+  });
+
+  it('keeps organizations apart that share a host (svc-121-05)', () => {
+    expect(svc.targetOf('org-2', 'https://hooks.example.com/a')).not.toBe(svc.targetOf('org-1', 'https://hooks.example.com/a'));
   });
 
   it('returns null for an unparseable URL rather than inventing a key', () => {
-    expect(svc.hostOf('not a url')).toBeNull();
+    expect(svc.targetOf('org-1', 'not a url')).toBeNull();
   });
 });
 
@@ -118,7 +122,7 @@ describe('WebhookCircuitBreakerService.recordFailure', () => {
     // NX is what makes the transition single-winner across replicas; PX is what
     // makes the cooldown expire into half-open instead of latching open.
     expect(redis.set).toHaveBeenCalledWith(OPEN_KEY, '1', 'PX', WEBHOOK_CB_COOLDOWN_MS, 'NX');
-    expect(metrics.add).toHaveBeenCalledWith(1, { host: HOST });
+    expect(metrics.add).toHaveBeenCalledWith(1, { host: 'hooks.example.com' });
   });
 
   it('re-arms the counter window ON THE TRIP, so a host that stays down cannot fall out of the open/half-open cycle', async () => {

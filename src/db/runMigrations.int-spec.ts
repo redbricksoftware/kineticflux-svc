@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { type DataSourceOptions, DataSource, type MigrationInterface, type QueryRunner } from 'typeorm';
 import { AppDataSource } from '../data-source.js';
 import { migrateDatabase } from '../../test/helpers/migrateDatabase.js';
@@ -220,3 +221,17 @@ it('lets svc connect only when the migrations of this build have run', async () 
   open.push(connected);
   expect(connected.isInitialized).toBe(true);
 });
+
+it('the command logs why a migration failed, without the value in the message of the database (svc-1015-10)', async () => {
+  const db = await connect();
+  await db.query(`CREATE FUNCTION refuse() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'invalid input syntax for type uuid: "HIDE-1"' USING ERRCODE = '22P02', DETAIL = 'HIDE-2'; END $$`);
+  await db.query(`CREATE EVENT TRIGGER refuse ON ddl_command_start WHEN TAG IN ('CREATE TYPE') EXECUTE FUNCTION refuse()`);
+  const env = { ...process.env, DB_NAME: DATABASE, NODE_OPTIONS: '' };
+  const { code, output } = await new Promise<{ code: unknown; output: string }>((resolve) =>
+    execFile(process.execPath, ['--import', '@swc-node/register/esm-register', 'src/db/migrate.ts'], { env }, (err, stdout, stderr) => resolve({ code: err?.code, output: stdout + stderr })),
+  );
+  expect(code).toBe(1);
+  expect(output).toContain('Migrations failed');
+  expect(output).toContain('22P02');
+  expect(output).not.toContain('HIDE');
+}, 60_000);

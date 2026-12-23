@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { FlowRun } from '@kineticflux/shared-dto';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -185,6 +186,19 @@ export class PayloadOffloadService {
     // The resolved payload is the original value that was offloaded, so its runtime
     // shape matches T (e.g. the FlowRun.inputs object). resolve() returns `unknown`.
     return (await this.resolve(organizationId, value)) as T;
+  }
+
+  /**
+   * The inputs of a run as whoever executes it needs them. Only a marker that svc itself
+   * wrote for this run is replaced: the caller of a run may have sent a `$ref` of their own,
+   * which is data. The object is named by the nonce, that nobody outside learns.
+   */
+  async inputsOf(run: Pick<FlowRun, 'organizationId' | 'enqueueNonce' | 'inputs'>): Promise<object | null> {
+    const { organizationId, enqueueNonce, inputs } = run;
+    if (!enqueueNonce || !this.isOffloadedRef(inputs)) return inputs;
+    const ref: unknown = inputs[OFFLOAD_REF_KEY];
+    if (typeof ref !== 'string' || !ref.startsWith('s3://') || !ref.endsWith(`/payloads/${organizationId}/${enqueueNonce}/inputs.json.gz`)) return inputs;
+    return (await this.resolve(organizationId, inputs, enqueueNonce)) as object;
   }
 
   async presignedUrl(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string }, flowRunId?: string): Promise<string> {
