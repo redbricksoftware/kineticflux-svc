@@ -127,6 +127,24 @@ describe('generate_flow', () => {
     expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
+  it('refuses a plan with a cycle and applies nothing (svc-015-07)', async () => {
+    const c = ctx();
+    const plan = {
+      nodes: [
+        { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+        { ref: 'a', componentId: 'kineticflux.http_request' },
+        { ref: 'b', componentId: 'kineticflux.http_request' },
+      ],
+      edges: [
+        { sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'a', targetInput: 'url' },
+        { sourceRef: 'a', sourceOutput: 'body', targetRef: 'b', targetInput: 'url' },
+        { sourceRef: 'b', sourceOutput: 'body', targetRef: 'a', targetInput: 'url' },
+      ],
+    };
+    await expect(generateFlowTool.handler(plan, c)).rejects.toThrow(/edges between "b", "a" form a cycle/);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
+  });
+
   it('declines on a non-empty flow without mutating', async () => {
     const c = ctx([{ id: 'x', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post' } }]);
     await expect(generateFlowTool.handler({ nodes: [{ ref: 't', componentId: 'generic.webhook_trigger' }], edges: [] }, c)).rejects.toThrow(/already has components/i);

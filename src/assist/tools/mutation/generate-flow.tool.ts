@@ -8,6 +8,7 @@ import { applySetField } from './apply-set-field.js';
 import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
 import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
+import { detectCycles } from '../../../flows/services/flowGraph.validator.js';
 import { isStepIdInput, rewriteRefsInConfigValue } from './rewrite-refs.js';
 import { stampFlowReturnFields } from './dynamic-handles.js';
 
@@ -213,6 +214,13 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
       } catch (err) {
         errors.push(`edge ${e.sourceRef}.${e.sourceOutput} → ${e.targetRef}.${e.targetInput}: ${err instanceof Error ? err.message : String(err)}`);
       }
+    }
+
+    // 4f. A cycle would fail the save of the whole flow, when the plan can no longer be sent again.
+    const idToRef = new Map([...refToId].map(([ref, id]) => [id, ref]));
+    for (const cycle of detectCycles({ nodes: scratchNodes, edges: scratchEdges })) {
+      if (cycle.code !== 'CYCLE_DETECTED') continue;
+      errors.push(`the edges between ${cycle.nodeIds.map((id) => `"${idToRef.get(id)}"`).join(', ')} form a cycle. A flow only goes forward: use core.loop for repeated steps, and set_error_policy for retries.`);
     }
 
     // 5. Any error → reject the WHOLE plan; nothing applied.
