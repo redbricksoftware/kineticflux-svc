@@ -4,6 +4,7 @@ import type { FlowGraph, FlowNode } from '@kineticflux/shared-dto/runs/flow.enti
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
 import { joinEdgesOf } from '@kineticflux/shared-dto/flow-graph/deadSteps';
 import { loopScopes } from '@kineticflux/shared-dto/flow-graph/loopBody';
+import { ModelSourceENUM } from '@kineticflux/shared-dto/enums/modelSource.enum';
 import type { ComponentCostContractDTO } from '@kineticflux/shared-dto/cost/component-cost-contract.dto';
 import type { CostEstimateRequestDTO, CostEstimateResponseDTO, CostEstimateVertexDTO } from '@kineticflux/shared-dto/cost/cost-estimate.dto';
 import { withDefaultInputs } from './default-inputs.js';
@@ -60,6 +61,15 @@ function findUpstreamLlm(vertexId: string, flowData: FlowGraph, manifestById: Re
     if (m?.costContract?.kind === 'llmHandle') return { node: upstream, manifest: m };
   }
   return null;
+}
+
+/**
+ * The managed tier an LlmComponent runs on, or null when it has a model of its own. Its
+ * `model` input is not read then, and may still hold an earlier choice. (svc-047-05)
+ */
+function managedTierOf(llmData: Record<string, unknown>): string | null {
+  if (llmData['modelSource'] !== ModelSourceENUM.KF_TIER) return null;
+  return typeof llmData['tier'] === 'string' ? llmData['tier'] : 'KF';
 }
 
 function asInt(v: unknown, fallback: number): number {
@@ -283,6 +293,12 @@ export class CostEstimatorService {
             break;
           }
           const upstreamData = nodeData(upstream.node);
+          const tier = managedTierOf(upstreamData);
+          if (tier) {
+            cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
+            warnings.push(`${manifest.name} vertex ${node.id}: the cost of the managed ${tier} tier is not estimated; shown as $0`);
+            break;
+          }
           const llmContract = upstream.manifest.costContract as Extract<ComponentCostContractDTO, { kind: 'llmHandle' }>;
           const modelIdRaw = upstreamData[llmContract.modelFrom];
           resolvedModelId = typeof modelIdRaw === 'string' ? modelIdRaw : null;
@@ -335,6 +351,12 @@ export class CostEstimatorService {
             break;
           }
           const upstreamData = nodeData(upstream.node);
+          const tier = managedTierOf(upstreamData);
+          if (tier) {
+            cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
+            warnings.push(`${manifest.name} vertex ${node.id}: the cost of the managed ${tier} tier is not estimated; shown as $0`);
+            break;
+          }
           const llmContract = upstream.manifest.costContract as Extract<ComponentCostContractDTO, { kind: 'llmHandle' }>;
           const modelIdRaw = upstreamData[llmContract.modelFrom];
           resolvedModelId = typeof modelIdRaw === 'string' ? modelIdRaw : null;

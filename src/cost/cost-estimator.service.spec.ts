@@ -6,6 +6,7 @@ import { ComponentCategoryENUM } from '@kineticflux/shared-dto/enums/componentCa
 import { ComponentKindENUM } from '@kineticflux/shared-dto/enums/componentKind.enum';
 import { FlowEdgeKindENUM } from '@kineticflux/shared-dto/enums/flowEdgeKind.enum';
 import { InputTypeENUM } from '@kineticflux/shared-dto/enums/inputType.enum';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { BOOTSTRAP_PRICING } from './pricing-table.js';
 import type { PricingCacheService } from './pricing-cache.service.js';
 
@@ -145,6 +146,32 @@ describe('CostEstimatorService', () => {
     expect(parseFloat(r.perVertex[0].highUsd)).toBeGreaterThan(4 * parseFloat(r.perVertex[0].lowUsd));
     // The graph of the caller stays as it is.
     expect(untouched.nodes[1].data).toEqual({ componentId: 'kineticflux.agent' });
+  });
+
+  // svc-047-05: on a managed tier the runner does not read `model`.
+  it.each([
+    ['as it is by default', {}],
+    ['with the model of an earlier choice still there', { model: 'claude-haiku-5-5' }],
+  ])('does not price a step on a managed tier from `model`, and says so (%s)', (_name, llm) => {
+    const manifests = Object.fromEntries(ALL_MANIFESTS.map((m) => [m.componentId, m]));
+    const service = new CostEstimatorService(makeCache(), manifests);
+    for (const componentId of ['kineticflux.agent', 'kineticflux.llm-extract']) {
+      expect(manifests[componentId]).toBeDefined();
+      const flowData: FlowGraph = {
+        nodes: [
+          { id: 'llm', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', ...llm } },
+          { id: 'step', position: { x: 0, y: 0 }, data: { componentId, input: 'hi' } },
+        ],
+        edges: [{ id: 'e1', source: 'llm', target: 'step', sourceHandle: 'llm', targetHandle: 'llm' }],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      const r = service.estimate({ flowData, sampleSizesByVertexId: {} });
+      expect(r.perVertex.find((v) => v.vertexId === 'step')).toMatchObject({ resolvedModelId: null, highUsd: '0.000000' });
+      expect(r.warnings).toEqual([expect.stringContaining('the cost of the managed FOCUS tier is not estimated')]);
+
+      flowData.nodes[0].data = { componentId: 'kineticflux.llm', modelSource: 'BYO', provider: 'anthropic', model: 'claude-haiku-5-5' };
+      expect(parseFloat(service.estimate({ flowData, sampleSizesByVertexId: {} }).total.highUsd)).toBeGreaterThan(0);
+    }
   });
 
   it('emits warning when Agent has no upstream Llm', () => {
